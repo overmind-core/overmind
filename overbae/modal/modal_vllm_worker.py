@@ -159,6 +159,7 @@ from modal_shared.images.serve import (  # noqa: E402
     dedicated_sglang_qwen4_image,
     dedicated_vllm_image,
     dedicated_vllm_lfm3_image,
+    dedicated_vllm_minicpm_image,
 )
 from modal_shared.stacks import (  # noqa: E402
     GPU_TIER,
@@ -360,6 +361,15 @@ def _metered(method):
             return await method(self, **kwargs)
 
     return call
+
+
+def _visible_completion(model_path: str, body: bytes) -> bytes:
+    from modal_shared.modelfam import resolve
+    from modal_shared.modelfam.chat_template import strip_cohere_text_channel
+
+    if resolve(model_path).key != "north":
+        return body
+    return strip_cohere_text_channel(body)
 
 
 class _BaseVLLMWorker:
@@ -877,7 +887,7 @@ class _BaseVLLMWorker:
         return {
             "status": resp.status_code,
             "headers": dict(resp.headers),
-            "body": resp.content,
+            "body": _visible_completion(self.model_path, resp.content),
         }
 
     @modal.method()
@@ -924,7 +934,7 @@ class _BaseVLLMWorker:
         ):
             yield {"status": resp.status_code, "headers": dict(resp.headers)}
             async for chunk in resp.aiter_bytes():
-                yield chunk
+                yield _visible_completion(self.model_path, chunk)
 
     @modal.method()
     def shutdown_self(self) -> None:
@@ -1703,6 +1713,21 @@ def register_dedicated_classes(target_app, owner) -> None:
             image_override=dedicated_vllm_lfm3_image,
         )
         owner[lfm3_name] = lfm3_slot[lfm3_name]
+        minicpm_name = f"{token}_vllm_minicpm_dedicated"
+        minicpm_slot = {}
+        _register_worker(
+            minicpm_name,
+            gpu_type,
+            "vllm",
+            target_app=target_app,
+            pin_resources=True,
+            snapshot=False,
+            engine="vllm_minicpm",
+            max_containers=8,
+            owner=minicpm_slot,
+            image_override=dedicated_vllm_minicpm_image,
+        )
+        owner[minicpm_name] = minicpm_slot[minicpm_name]
         inkling_name = f"{token}_sglang_inkling_dedicated"
         inkling_slot = {}
         _register_worker(

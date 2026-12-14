@@ -223,6 +223,47 @@ MINISTRAL = FamilySpec(
     notes="Mistral3 vision checkpoints. [TOOL_CALLS]/[TOOL_RESULTS]; [/INST] starts the response.",
 )
 
+# Before ANTARES: "granite" would send Granite 4.2 dense checkpoints through the hybrid MoE hooks.
+GRANITE42 = FamilySpec(
+    key="granite42",
+    patterns=("granite-4.2",),
+    train_image=TRAIN_U2026_10_7,
+    tool_call_parser="qwen3_coder",
+    reasoning_parser="qwen3",
+    pretok_headers=(r"<\|im_start\|>(\w+)\n",),
+    notes="Granite 4.2 dense. Qwen-style XML tools. Thinking off is enable_thinking=false.",
+)
+
+MINICPM5 = FamilySpec(
+    key="minicpm5",
+    patterns=("minicpm5",),
+    # Pinned 2026.10.7 (transformers 5.17) has no minicpm5_moe. The Qwen4 image does.
+    train_image=TRAIN_QWEN4,
+    serve_image="vllm_minicpm",
+    pretok_headers=(r"<\|im_start\|>(\w+)\n",),
+    notes="MiniCPM5 MoE. ChatML headers. enable_thinking=false still writes an empty think block.",
+)
+
+NORTH = FamilySpec(
+    key="north",
+    patterns=("north-mini",),
+    train_image=TRAIN_U2026_10_7,
+    pretok_headers=(r"<\|START_OF_TURN_TOKEN\|><\|(\w+)\|>",),
+    emit_thinking_kwargs=False,
+    default_reasoning_effort="none",
+    default_chat_template_kwargs=(("reasoning_effort", "none"),),
+    config_fixups=("cohere_channel_tokens",),
+    notes="Cohere2 MoE coder. Thinking off is reasoning_effort=none. <|START_TEXT|> markers are stripped from the reply.",
+)
+
+MELLUM = FamilySpec(
+    key="mellum",
+    patterns=("mellum",),
+    train_image=TRAIN_U2026_10_7,
+    pretok_headers=(r"<\|im_start\|>(\w+)\n",),
+    notes="Mellum MoE coder. Hermes JSON tool calls. The template does not open a think block.",
+)
+
 ANTARES = FamilySpec(
     key="antares",
     patterns=("antares", "granite"),
@@ -233,6 +274,20 @@ ANTARES = FamilySpec(
     hooks_module="families.antares",
 )
 
+# Before BOLT: the tf510 image now resolves transformers 5.24, which refuses E2B's
+# per-layer head_dim. Gemma 4's capped 2026.11.9 image loads it. E4B stays on tf510.
+BOLT_E2B = FamilySpec(
+    key="bolt_e2b",
+    patterns=("nemotron-3.5-bolt-e2b",),
+    train_image=TRAIN_U2026_11_9,
+    tool_call_parser="gemma4",
+    pretok_headers=(r"<\|turn>(\w+)\n",),
+    force_mask_pairs=(("<|tool_response>", "<tool_response|>"),),
+    notes="Gemma 4 E2B finetune. Same hooks as Bolt E4B, on the capped Gemma 4 image.",
+    hooks_module="families.bolt",
+    forced_tool_regex=_GEMMA_TOOL_REGEX,
+)
+
 # Before NEMOTRON35: "nemotron-3.5" would send Bolt through the Nemotron-H hooks.
 BOLT = FamilySpec(
     key="bolt",
@@ -241,7 +296,7 @@ BOLT = FamilySpec(
     tool_call_parser="gemma4",
     pretok_headers=(r"<\|turn>(\w+)\n",),
     force_mask_pairs=(("<|tool_response>", "<tool_response|>"),),
-    notes="Gemma 4 E4B finetune. FastModel, SDPA, checkpointing off.",
+    notes="Gemma 4 E2B and E4B finetunes. FastModel, SDPA, checkpointing off.",
     hooks_module="families.bolt",
     forced_tool_regex=_GEMMA_TOOL_REGEX,
 )
@@ -320,14 +375,14 @@ QWEN38 = FamilySpec(
 
 QWEN35 = FamilySpec(
     key="qwen35",
-    patterns=("qwen3.5", "qwen3.6", "ornith", "fara"),
+    patterns=("qwen3.5", "qwen3.6", "ornith", "fara", "dr-tulu"),
     train_image=TRAIN_U2026_10_7,
     tool_call_parser="qwen3_coder",
     pretok_headers=(r"<\|im_start\|>(\w+)\n",),
     natively_multimodal=True,
-    multimodal_id_tokens=("qwen3-5", "qwen3-6"),
+    multimodal_id_tokens=("qwen3-5", "qwen3-6", "dr-tulu"),
     config_fixups=("nest_qwen3_5_text",),
-    notes="Qwen3.5/3.6 and their Ornith and Fara finetunes. XML tool calls; natively multimodal.",
+    notes="Qwen3.5/3.6 and their Ornith, Fara and DR-Tulu finetunes. XML tool calls; natively multimodal.",
     hooks_module="families.qwen35",
     string_content_as_parts=True,
 )

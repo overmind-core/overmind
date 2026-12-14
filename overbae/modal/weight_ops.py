@@ -133,6 +133,63 @@ def fix_model_type(model_dir: Path, base_model_dir: Path | None = None) -> None:
 
     if changed:
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
+    if "cohere_channel_tokens" in fixups:
+        mark_cohere_text_channel_special(model_dir)
+
+
+_COHERE_TEXT_CHANNEL = {"<|START_TEXT|>", "<|END_TEXT|>"}
+
+
+def mark_cohere_text_channel_special(model_dir: Path) -> None:
+    """Those markers are ordinary tokens, so the detokenizer leaves them in content."""
+    _mark_decoder_special(model_dir / "tokenizer_config.json")
+    _mark_added_special(model_dir / "tokenizer.json")
+
+
+def _mark_decoder_special(path: Path) -> None:
+    if not path.is_file():
+        return
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    decoder = cfg.get("added_tokens_decoder")
+    if not isinstance(decoder, dict):
+        return
+    changed = False
+    for entry in decoder.values():
+        if (
+            isinstance(entry, dict)
+            and entry.get("content") in _COHERE_TEXT_CHANNEL
+            and entry.get("special") is not True
+        ):
+            entry["special"] = True
+            changed = True
+    if changed:
+        path.write_text(json.dumps(cfg) + "\n")
+
+
+def _mark_added_special(path: Path) -> None:
+    if not path.is_file():
+        return
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    added = cfg.get("added_tokens")
+    if not isinstance(added, list):
+        return
+    changed = False
+    for entry in added:
+        if (
+            isinstance(entry, dict)
+            and entry.get("content") in _COHERE_TEXT_CHANNEL
+            and entry.get("special") is not True
+        ):
+            entry["special"] = True
+            changed = True
+    if changed:
+        path.write_text(json.dumps(cfg) + "\n")
 
 
 def apply_fp8(source_dir: str, output_dir: str) -> None:

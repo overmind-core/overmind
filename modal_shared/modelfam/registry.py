@@ -8,6 +8,7 @@ from modal_shared.modelfam.families import (
     ANTARES,
     BASELABS,
     BOLT,
+    BOLT_E2B,
     CLEF,
     CLEF2,
     D1,
@@ -16,16 +17,20 @@ from modal_shared.modelfam.families import (
     GEMMA4,
     GLM,
     GPT_OSS,
+    GRANITE42,
     INKLING,
     KEV,
     LFM2,
     LFM3,
     LLAMA,
+    MELLUM,
+    MINICPM5,
     MINISTRAL,
     MUSE_GLIMMER,
     NANBEIGE,
     NEMOTRON,
     NEMOTRON35,
+    NORTH,
     OLMO,
     PHI4,
     QWEN,
@@ -53,7 +58,12 @@ _FAMILIES: tuple[FamilySpec, ...] = (
     LFM3,
     LFM2,
     MINISTRAL,
+    GRANITE42,
+    MINICPM5,
+    NORTH,
+    MELLUM,
     ANTARES,
+    BOLT_E2B,
     BOLT,
     NEMOTRON35,
     NEMOTRON,
@@ -211,6 +221,8 @@ def fixups_for_model_type(model_type: str) -> tuple[str, ...]:
         return ("lfm_layer_types",)
     if mtype == "nemotron_h":
         return ("nemotron_h",)
+    if mtype == "cohere2_moe":
+        return ("cohere_channel_tokens",)
     # Granite/Antares only — do NOT catch-all. gpt_oss (and others) use Hub
     # ``full_attention`` which vLLM/HF validate; rewriting to ``attention``
     # crashes serve (StrictDataclassClassValidationError).

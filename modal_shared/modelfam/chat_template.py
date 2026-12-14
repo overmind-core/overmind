@@ -9,6 +9,16 @@ import re
 _GENERATION_TAG = re.compile(r"\{%-?\s*(?:end)?generation\s*-?%\}")
 
 
+_COHERE_TEXT_CHANNEL = (b"<|START_TEXT|>", b"<|END_TEXT|>")
+
+
+def strip_cohere_text_channel(body: bytes) -> bytes:
+    """Drop Cohere's answer-channel markers. The words between them are the reply."""
+    for token in _COHERE_TEXT_CHANNEL:
+        body = body.replace(token, b"")
+    return body
+
+
 def strip_training_generation_markers(template: str) -> str:
     return _GENERATION_TAG.sub("", template)
 

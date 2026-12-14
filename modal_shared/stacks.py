@@ -122,6 +122,8 @@ def train_function_name(stack_or_alias: str | None) -> str:
 SERVE_VLLM = "vllm"
 SERVE_SGLANG = "sglang"
 SERVE_VLLM_LFM3 = "vllm_lfm3"
+# vLLM 0.33 and SGLang 0.5.22 both refuse minicpm5_moe. 0.35.0 loads the base.
+SERVE_VLLM_MINICPM = "vllm_minicpm"
 # Kev's pointer head is served by SGLang 0.5.23. 0.5.22 does not load it.
 SERVE_SGLANG_KEV = "sglang_kev"
 # Inkling2Loop is not in v0.5.22. The vendor image is the one that loads it.
@@ -137,6 +139,7 @@ SERVE_STACKS: tuple[str, ...] = (
     SERVE_VLLM,
     SERVE_SGLANG,
     SERVE_VLLM_LFM3,
+    SERVE_VLLM_MINICPM,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_QWEN4,
@@ -148,6 +151,7 @@ SERVE_STACK_PINS: dict[str, str] = {
     SERVE_VLLM: "vllm/vllm-openai:v0.33.0 + runai-model-streamer>=0.15.7",
     SERVE_SGLANG: "lmsysorg/sglang:v0.5.22",
     SERVE_VLLM_LFM3: "vllm/vllm-openai:v0.34.0 + runai-model-streamer>=0.15.7",
+    SERVE_VLLM_MINICPM: "vllm/vllm-openai:v0.35.0 + runai-model-streamer>=0.15.7",
     SERVE_SGLANG_KEV: "lmsysorg/sglang:v0.5.23",
     SERVE_SGLANG_INKLING: "lmsysorg/sglang:inkling-2-mini",
     SERVE_SGLANG_QWEN4: "lmsysorg/sglang@sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",

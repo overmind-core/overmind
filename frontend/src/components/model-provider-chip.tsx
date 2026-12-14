@@ -13,6 +13,7 @@ import Cohere from "@lobehub/icons/es/Cohere/components/Color";
 import Cursor from "@lobehub/icons/es/Cursor/components/Mono";
 import DeepSeek from "@lobehub/icons/es/DeepSeek/components/Color";
 import Gemini from "@lobehub/icons/es/Gemini/components/Color";
+import Ibm from "@lobehub/icons/es/IBM/components/Mono";
 import Inception from "@lobehub/icons/es/Inception/components/Mono";
 import Inflection from "@lobehub/icons/es/Inflection/components/Mono";
 import Kimi from "@lobehub/icons/es/Kimi/components/Color";
@@ -83,6 +84,42 @@ function TypeSafe({ className, size = "1em" }: { className?: string; size?: numb
   );
 }
 
+/** @lobehub/icons ships no JetBrains mark. */
+function JetBrains({ className, size = "1em" }: { className?: string; size?: number | string }) {
+  return (
+    <svg
+      aria-hidden
+      className={className}
+      data-testid="logo-jetbrains"
+      fill="currentColor"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M4 4h7v7H4V4Zm9 0h7v7h-7V4ZM4 13h7v7H4v-7Zm9 2h7v5h-7v-5Z" />
+    </svg>
+  );
+}
+
+/** @lobehub/icons ships no OpenBMB mark. */
+function OpenBmb({ className, size = "1em" }: { className?: string; size?: number | string }) {
+  return (
+    <svg
+      aria-hidden
+      className={className}
+      data-testid="logo-openbmb"
+      fill="currentColor"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M6 4h4.2L12 10.2 13.8 4H18l-4.2 16h-3.6L6 4Z" />
+    </svg>
+  );
+}
+
 /** @lobehub/icons ships no Nanbeige mark. */
 function Nanbeige({ className, size = "1em" }: { className?: string; size?: number | string }) {
   return (
@@ -115,9 +152,11 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   cursor: Cursor,
   deepseek: DeepSeek,
   google: Gemini,
+  ibm: Ibm,
   inception: Inception,
   inflection: Inflection,
   jaredpalmer: JaredPalmer,
+  jetbrains: JetBrains,
   kimi: Kimi,
   liquid: Liquid,
   meta: Meta,
@@ -128,6 +167,7 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   nous: NousResearch,
   nvidia: Nvidia,
   openai: OpenAI,
+  openbmb: OpenBmb,
   openrouter: OpenRouter,
   perplexity: Perplexity,
   qwen: Qwen,

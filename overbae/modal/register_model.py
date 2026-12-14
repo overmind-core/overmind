@@ -885,6 +885,9 @@ def fetch_base_model(*, base_model: str) -> dict:
     base_dir = _base_model_dir(base_model)
     cached = cached_base_ready(base_dir, base_model)
     if cached:
+        from overbae.modal.weight_ops import mark_cohere_text_channel_special
+
+        mark_cohere_text_channel_special(base_dir)
         manifest = seal_ready_base(base_dir, base_model)
         print(f"[base] {base_model} already cached at {base_dir}")
     else:
@@ -905,6 +908,9 @@ def fetch_base_model(*, base_model: str) -> dict:
                 f"Base snapshot for {base_model} is incomplete after download "
                 f"({base_dir}) — refusing to hand a partial base to the LoRA merge"
             )
+        from overbae.modal.weight_ops import mark_cohere_text_channel_special
+
+        mark_cohere_text_channel_special(base_dir)
         manifest = seal_ready_base(base_dir, base_model)
         print(f"[base] {base_model} ready at {base_dir}")
     _ensure_draft(base_model)
