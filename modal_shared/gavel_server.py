@@ -8,6 +8,8 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from modal_shared.clef2_server import RequestTooLargeError, bearer_ok, content_length
+
 
 def _kind(path: Path) -> str:
     if (path / "d3_runtime.py").is_file():
@@ -18,6 +20,7 @@ def _kind(path: Path) -> str:
 
 
 def _apply_adapter(backbone, readout, adapter: Path):
+    # The serving image has peft. The API test process imports this module and does not.
     from peft import PeftModel
     from safetensors.torch import load_file
 
@@ -36,7 +39,7 @@ class _Runtime:
             sys.path.insert(0, str(model))
             from d3_runtime import D3
 
-            self.runtime = D3.from_pretrained(str(model), verify="fast")
+            self.runtime = D3.from_pretrained(str(model), verify="fast", max_length=max_length)
             self.runtime.fast = None
             if adapter:
                 self.runtime.backbone = _apply_adapter(
@@ -46,7 +49,9 @@ class _Runtime:
         sys.path.insert(0, str(model / "source" / "src"))
         from pplx_decider import Decider
 
-        self.judge = Decider.from_pretrained(model, device="cuda", locate=False)
+        self.judge = Decider.from_pretrained(
+            model, device="cuda", locate=False, max_length=max_length
+        )
         if adapter:
             self.judge.backbone = _apply_adapter(
                 self.judge.backbone, self.judge.readout, Path(adapter)
@@ -58,13 +63,19 @@ class _Runtime:
         return self.judge.decide({"state": state, "questions": questions})
 
 
-def main() -> None:
+def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--adapter", default="")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--max-length", type=int, default=32768)
-    args = parser.parse_args()
+    # Dedicated launch appends this. Health checks do not send it.
+    parser.add_argument("--api-key", default="")
+    return parser
+
+
+def main() -> None:
+    args = argument_parser().parse_args()
     runtime = _Runtime(Path(args.model), args.adapter, args.max_length)
 
     class Handler(BaseHTTPRequestHandler):
@@ -79,21 +90,30 @@ def main() -> None:
             self.end_headers()
             self.wfile.write(body)
 
+        def _json(self, status: int, payload: dict) -> None:
+            raw = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
         def do_POST(self) -> None:
-            if self.path != "/v1/systemone":
+            if self.path.split("?", 1)[0] != "/v1/systemone":
                 self.send_error(404)
                 return
-            length = int(self.headers.get("content-length") or 0)
+            if not bearer_ok(self.headers.get("authorization"), args.api_key):
+                self._json(401, {"error": "unauthorized"})
+                return
             try:
+                length = content_length(self.headers.get("content-length"))
                 payload = json.loads(self.rfile.read(length))
                 result = runtime.answer(payload["state"], payload["questions"])
+            except RequestTooLargeError as exc:
+                self._json(413, {"error": str(exc)})
+                return
             except (KeyError, TypeError, ValueError) as exc:
-                message = json.dumps({"error": str(exc)}).encode()
-                self.send_response(400)
-                self.send_header("content-type", "application/json")
-                self.send_header("content-length", str(len(message)))
-                self.end_headers()
-                self.wfile.write(message)
+                self._json(400, {"error": str(exc)})
                 return
             body = json.dumps(
                 {"answers": result["answers"], "usage": result.get("usage") or {}}

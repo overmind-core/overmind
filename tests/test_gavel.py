@@ -1,10 +1,15 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from modal_shared.decision_artifact import inventory
+from modal_shared.gavel_server import argument_parser
 from modal_shared.modelfam import resolve
+from modal_shared.serving.decision_http import decision_endpoint_name, gavel_serve_command
 from modal_shared.stacks import TRAIN_GAVEL
+from overbae.services.benchmarks.artifact import scores_for
+from overbae.services.dedicated_runtime import worker_class_name
 from overbae.services.sft_assets.gavel_engine import (
     admit_gavel_row,
     native_question,
@@ -89,11 +94,6 @@ def test_prepared_example_keeps_soft_targets() -> None:
 
 
 def test_gavel_serves_on_its_own_endpoint() -> None:
-    from types import SimpleNamespace
-
-    from modal_shared.serving.decision_http import decision_endpoint_name, gavel_serve_command
-    from overbae.services.dedicated_runtime import worker_class_name
-
     assert decision_endpoint_name("grafanalabs/gavel-1-flash") == "GavelEndpoint"
     assert decision_endpoint_name("grafanalabs/gavel-1-nano") == "GavelEndpoint"
     command = gavel_serve_command(
@@ -109,9 +109,15 @@ def test_gavel_serves_on_its_own_endpoint() -> None:
     assert worker_class_name(deployed, "H100") == "H100_gavel_dedicated"
 
 
-def test_gavel_recommendation_scores_are_lab_claimed() -> None:
-    from overbae.services.benchmarks.artifact import scores_for
+def test_gavel_server_accepts_the_dedicated_api_key() -> None:
+    args = argument_parser().parse_args(
+        ["--model", "/weights/gavel", "--api-key", "secret", "--max-length", "2048"]
+    )
+    assert args.api_key == "secret"
+    assert args.max_length == 2048
 
+
+def test_gavel_recommendation_scores_are_lab_claimed() -> None:
     flash = {score.benchmark: score for score in scores_for("grafanalabs/gavel-1-flash")}
     nano = {score.benchmark: score for score in scores_for("grafanalabs/gavel-1-nano")}
     assert flash["judgebench"].raw_score == 64.2

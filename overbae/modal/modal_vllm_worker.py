@@ -164,6 +164,7 @@ from modal_shared.images.serve import (  # noqa: E402
 from modal_shared.stacks import (  # noqa: E402
     GPU_TIER,
     SERVE_CLEF2,
+    SERVE_GAVEL,
     WORKER_CLS,
     WORKER_MEMORY_MIB,
 )
@@ -1569,9 +1570,6 @@ def _register_gavel_dedicated(cls_name: str, gpu_type: str, target_app, owner) -
             "shutdown": modal.exit()(_qev_shutdown),
         },
     )
-    from modal_shared.images.serve import SERVE_IMAGES
-    from modal_shared.stacks import SERVE_GAVEL
-
     owner[cls_name] = target_app.cls(
         image=SERVE_IMAGES[SERVE_GAVEL],
         gpu=gpu_type,
