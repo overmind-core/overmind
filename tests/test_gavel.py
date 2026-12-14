@@ -16,6 +16,7 @@ from overbae.services.sft_assets.gavel_engine import (
     optimizer_windows,
     prepared_example,
 )
+from overbae.services.training_monitoring import resolve as resolve_monitoring
 from overbae.services.training_preparation import training_stack
 
 pytestmark = pytest.mark.covers("model-runtime")
@@ -77,6 +78,15 @@ def test_prepared_example_keeps_soft_targets() -> None:
     assert weight == 2.0
     windows = optimizer_windows(3, epochs=1, micro=2, max_steps=0)
     assert windows == [[0, 1], [2]]
+    assert optimizer_windows(3, epochs=2, micro=1, max_steps=0) == [
+        [0],
+        [1],
+        [2],
+        [0],
+        [1],
+        [2],
+    ]
+    assert optimizer_windows(3, epochs=2, micro=2, max_steps=0) == [[0, 1], [2], [0, 1], [2]]
     with pytest.raises(ValueError, match="target_probabilities"):
         admit_gavel_row(
             {
@@ -107,6 +117,16 @@ def test_gavel_serves_on_its_own_endpoint() -> None:
         base_model_id="grafanalabs/gavel-1-nano", inference_contract="decision"
     )
     assert worker_class_name(deployed, "H100") == "H100_gavel_dedicated"
+
+
+def test_omitted_gavel_monitoring_stays_off() -> None:
+    policy = resolve_monitoring(
+        {"objective": "decision_cross_entropy"},
+        has_development=True,
+        provider="modal",
+        model_id="grafanalabs/gavel-1-flash",
+    )
+    assert policy["mode"] == "off"
 
 
 def test_gavel_server_accepts_the_dedicated_api_key() -> None:

@@ -78,9 +78,14 @@ def optimizer_windows(
     micro = max(1, micro)
     if max_steps > 0:
         indexes = [index % row_count for index in range(max_steps * micro)]
-    else:
-        indexes = list(range(max(1, epochs) * row_count))
-    return [indexes[start : start + micro] for start in range(0, len(indexes), micro)]
+        return [indexes[start : start + micro] for start in range(0, len(indexes), micro)]
+    windows: list[list[int]] = []
+    for _ in range(max(1, epochs)):
+        windows.extend(
+            list(range(start, min(start + micro, row_count)))
+            for start in range(0, row_count, micro)
+        )
+    return windows
 
 
 def runtime_kind(path: Path) -> str:

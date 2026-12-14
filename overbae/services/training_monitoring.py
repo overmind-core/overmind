@@ -83,8 +83,8 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None, mode
         if value is None:
             from modal_shared.modelfam import resolve as family_of
 
-            # This runtime cannot run the adaptive default, so an omitted policy stays off.
-            if family_of(model_id).key == "baselabs":
+            # These runtimes cannot run the adaptive default, so an omitted policy stays off.
+            if family_of(model_id).key in {"baselabs", "gavel"}:
                 value = {"mode": "off"}
             else:
                 value = {} if has_development else {"mode": "off"}
