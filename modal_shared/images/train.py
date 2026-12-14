@@ -13,6 +13,7 @@ from modal_shared.stacks import (
     KEV_REV,
     TRAIN_CLEF2,
     TRAIN_DECISION,
+    TRAIN_GAVEL,
     TRAIN_INKLING,
     TRAIN_KEV,
     TRAIN_QEV,
@@ -455,6 +456,7 @@ _qev = attach_sft_assets(
 
 TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_DECISION: _decision,
+    TRAIN_GAVEL: _decision,
     TRAIN_KEV: _kev,
     TRAIN_QEV: _qev,
     TRAIN_U2026_7: _u2026_7,

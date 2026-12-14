@@ -16,6 +16,7 @@ from modal_shared.decision_artifact import read_artifact
 from modal_shared.decisions import decision_request
 from modal_shared.images.serve import SERVE_IMAGES, dedicated_sglang_kev_image
 from modal_shared.images.train import TRAIN_IMAGES
+from modal_shared.modelfam import resolve
 from modal_shared.operational_events import STORE, Journal
 from modal_shared.serving.artifacts import read_base_manifest
 from modal_shared.serving.decision_http import (
@@ -221,6 +222,8 @@ def _decision_worker(cls_name, *, engine="vllm"):
                     model_path=model_path, max_model_len=self.max_model_len, port=VLLM_PORT
                 )
             elif self.base_repo:
+                if resolve(self.base_repo).key == "gavel":
+                    raise ValueError("Gavel serving is not deployed")
                 if self.base_repo == "LiquidAI/d1-omni-600M":
                     raise ValueError(
                         "LiquidAI/d1-omni-600M cannot be served: text_config has no num_attention_heads."

@@ -8,7 +8,7 @@ def models() -> dict[str, dict]:
         model_id: {
             **entry,
             "training_available": entry["decision"]["family"]
-            in {"clef", "clef2", "kev", "baselabs"}
+            in {"clef", "clef2", "kev", "baselabs", "gavel"}
             and not entry.get("disabled"),
         }
         for model_id, entry in get_all_models_by_backend("decision", include_disabled=True).items()
@@ -41,5 +41,5 @@ def options() -> list[dict]:
             "decision_index": entry["decision"].get("decision_index"),
         }
         for entry in models().values()
-        if (entry.get("inference") or {}).get("enabled", True)
+        if entry["training_available"] or (entry.get("inference") or {}).get("enabled", True)
     ]

@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 
 from modal_shared.decisions import DECISION_OBJECTIVES
-from modal_shared.stacks import TRAIN_CLEF2, TRAIN_KEV, TRAIN_QEV
+from modal_shared.stacks import TRAIN_CLEF2, TRAIN_GAVEL, TRAIN_KEV, TRAIN_QEV
 from modal_shared.training_telemetry import record_stage
 
 if __name__ == "__main__":
@@ -24,6 +24,8 @@ if __name__ == "__main__":
             from qev_engine import main
         elif os.environ.get("UNSLOTH_IMAGE") == TRAIN_CLEF2:
             from clef2_engine import main
+        elif os.environ.get("UNSLOTH_IMAGE") == TRAIN_GAVEL:
+            from gavel_engine import main
         else:
             from decision_engine import main
     else:

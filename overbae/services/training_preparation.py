@@ -25,6 +25,7 @@ from modal_shared.preparation import validate_preparation_report
 from modal_shared.stacks import (
     TRAIN_CLEF2,
     TRAIN_DECISION,
+    TRAIN_GAVEL,
     TRAIN_KEV,
     TRAIN_QEV,
     train_function_name,
@@ -73,7 +74,9 @@ def training_stack(model: str, objective: str) -> str:
         return get_unsloth_image(model)
     family = resolve(get_hf_base(model) or model).train_image
     return (
-        family if family in {TRAIN_DECISION, TRAIN_KEV, TRAIN_QEV, TRAIN_CLEF2} else TRAIN_DECISION
+        family
+        if family in {TRAIN_DECISION, TRAIN_GAVEL, TRAIN_KEV, TRAIN_QEV, TRAIN_CLEF2}
+        else TRAIN_DECISION
     )
 
 

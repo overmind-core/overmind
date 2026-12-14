@@ -35,6 +35,8 @@ TRAIN_QWEN4 = "qwen4_56397f9"
 # Same image as Qwen4. The trainer is the Clef-2 decision engine, not chat SFT.
 TRAIN_CLEF2 = "clef2_qwen4"
 TRAIN_DECISION = "u2026_10_3_decision"
+# Same pins as the decision image. The trainer is the native Gavel readout, not Unsloth's Clef head.
+TRAIN_GAVEL = "gavel_decision"
 # Kev's trainer is not Unsloth and refuses torch 2.10. Own image, own key.
 TRAIN_KEV = "kev_2026_11"
 KEV_REV = "051142bf849c2c6ad3f23e17a7b5aea2686d9a91"
@@ -58,6 +60,7 @@ TRAIN_STACKS: tuple[str, ...] = (
     TRAIN_QWEN4,
     TRAIN_CLEF2,
     TRAIN_DECISION,
+    TRAIN_GAVEL,
     TRAIN_KEV,
     TRAIN_QEV,
 )
@@ -84,6 +87,7 @@ TRAIN_FUNCTION_NAMES: dict[str, str] = {s: f"sft_{s}" for s in TRAIN_STACKS}
 
 TRAIN_STACK_PINS: dict[str, str] = {
     TRAIN_DECISION: "unsloth==2026.10.3 / unsloth_zoo==2026.10.3 / torch==2.10.0 / transformers==5.17.0 / trl==1.13.0",
+    TRAIN_GAVEL: "decision image; native pplx/d3 LoRA plus the readout head",
     TRAIN_KEV: "torch==2.8.0 / transformers==5.17.0 / peft==0.22.0 / huggingface_hub==1.33.0 / kev@051142bf",
     TRAIN_QEV: "torch==2.10.0 / transformers==5.19.0 / peft==0.21.2 / OneJev@81ce62f + baselabs serve patch",
     TRAIN_U2026_7: "unsloth[cu128-torch270]==2026.7.5 / torch==2.7.0 / transformers>=5.2 / trl v1.10.0",
