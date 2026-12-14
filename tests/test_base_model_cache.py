@@ -16,7 +16,12 @@ pytestmark = pytest.mark.covers("model-runtime")
 
 
 def _shard(d: Path, name: str, size: int = 16) -> None:
-    (d / name).write_bytes(b"\0" * size)
+    path = d / name
+    if size <= 0:
+        path.write_bytes(b"")
+        return
+    header = json.dumps({"w": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}).encode()
+    path.write_bytes(len(header).to_bytes(8, "little") + header + b"\0\0\0\0")
 
 
 def _write_sharded(d: Path, shards: list[str]) -> None:
@@ -98,6 +103,14 @@ def test_repaired_kev_base_seals_the_pointer_head(tmp_path: Path):
     assert repaired["files"]["head.pt"]["size"] == 4
     assert repaired["identity"] != first["identity"]
     assert seal_ready_base(d, "jaredpalmer/kev-0.8b")["identity"] == repaired["identity"]
+
+
+def test_rejects_a_truncated_shard(tmp_path: Path):
+    d = tmp_path / "base"
+    _write_sharded(d, ["a.safetensors"])
+    header = json.dumps({"w": {"dtype": "U8", "shape": [8], "data_offsets": [0, 8]}}).encode()
+    (d / "a.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + b"\0\0")
+    assert not _snapshot_is_complete(d)
 
 
 def test_rejects_missing_dir(tmp_path: Path):

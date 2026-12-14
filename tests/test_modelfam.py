@@ -418,6 +418,14 @@ def test_serve_strips_training_chat_template(tmp_path) -> None:
     assert Path(served).read_text(encoding="utf-8") == "hi"
 
 
+def test_glm47_uses_the_xml_tool_parser() -> None:
+    spec = resolve("zai-org/GLM-4.7-Flash")
+    assert spec.key == "glm"
+    assert spec.tool_call_parser == "glm47"
+    cmd = _argv("zai-org/GLM-4.7-Flash")
+    assert cmd[cmd.index("--tool-call-parser") + 1] == "glm47"
+
+
 def test_qwen4_resolves_before_generic_qwen() -> None:
     spec = resolve("Qwen/Qwen4-35B-A3B")
     assert spec.key == "qwen4"

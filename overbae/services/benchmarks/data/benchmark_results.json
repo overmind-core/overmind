@@ -9521,8 +9521,8 @@
         "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
         "observed_at": "2026-12-09",
         "provenance": "lab_claimed",
-        "percentile": 92.65,
-        "cohort_n": 34
+        "percentile": 79.3,
+        "cohort_n": 562
       },
       {
         "benchmark": "harvey-lab",

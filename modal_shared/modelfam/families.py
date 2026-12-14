@@ -411,6 +411,8 @@ GLM = FamilySpec(
     key="glm",
     patterns=("glm-4", "glm4"),
     train_image=TRAIN_U2026_10_7,
+    # vLLM 0.33 registers glm47 on glm47_moe, the GLM-4.7 XML parser.
+    tool_call_parser="glm47",
     pretok_headers=(r"<\|(user|assistant|system|observation)\|>",),
     notes="GLM-4 MoE lite. Tool calls are GLM XML; the chat template gates thinking with enable_thinking.",
 )

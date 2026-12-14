@@ -11,11 +11,39 @@ import os
 import sys
 from collections.abc import Generator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import torch
-from safetensors import safe_open
+if TYPE_CHECKING:
+    import torch
 
 _ENV = "OVERMIND_FOLD_ADAPTER"
+
+
+def fold_process_env(base: dict | None) -> dict:
+    """Env for the vLLM process and the workers it spawns.
+
+    The engine loads weights in a spawned child. A fold installed in the
+    launcher does not survive spawn, so the child runs this hook itself.
+    """
+    env = os.environ.copy() if base is None else dict(base)
+    if not env.get(_ENV):
+        return env
+    hook = Path("/tmp/overmind-fold-hook")
+    hook.mkdir(parents=True, exist_ok=True)
+    # site.py logs a sitecustomize exception and continues, which would serve the base.
+    (hook / "sitecustomize.py").write_text(
+        "try:\n"
+        "    from modal_shared.serving.merge import install_weight_fold\n"
+        "    install_weight_fold()\n"
+        "except Exception:\n"
+        "    import os\n"
+        "    import traceback\n"
+        "    traceback.print_exc()\n"
+        "    os._exit(1)\n"
+    )
+    previous = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(hook) if not previous else str(hook) + os.pathsep + previous
+    return env
 
 
 def install_weight_fold(adapter: Path | None = None) -> None:
@@ -23,12 +51,13 @@ def install_weight_fold(adapter: Path | None = None) -> None:
     if not path:
         return
     adapter_dir = Path(path)
+    import vllm.model_executor.model_loader.weight_utils as weight_utils
+
+    if getattr(weight_utils, "_overmind_fold", None) == str(adapter_dir):
+        return
     scale = _scale(json.loads((adapter_dir / "adapter_config.json").read_text()))
     weights = _load_adapter(adapter_dir / "adapter_model.safetensors")
     consumed: set[str] = set()
-
-    import vllm.model_executor.model_loader.weight_utils as weight_utils
-
     original = weight_utils.runai_safetensors_weights_iterator
 
     def folded(
@@ -49,6 +78,7 @@ def install_weight_fold(adapter: Path | None = None) -> None:
             first = sorted(leftover)[0]
             raise RuntimeError(f"{len(leftover)} adapter keys were not merged; first: {first}")
 
+    weight_utils._overmind_fold = str(adapter_dir)
     weight_utils.runai_safetensors_weights_iterator = folded
     loader = sys.modules.get("vllm.model_executor.model_loader.runai_streamer_loader")
     if loader is not None:
@@ -66,6 +96,8 @@ def _scale(config: dict) -> float:
 
 
 def _load_adapter(path: Path) -> dict[str, torch.Tensor]:
+    from safetensors import safe_open
+
     weights: dict[str, torch.Tensor] = {}
     with safe_open(path, framework="torch") as handle:
         for name in handle.keys():  # noqa: SIM118
@@ -98,6 +130,7 @@ def write_folded_checkpoint(base: Path, adapter: Path, output: Path) -> None:
     import gc
     import shutil
 
+    from safetensors import safe_open
     from safetensors.torch import save_file
 
     base = base.resolve()
