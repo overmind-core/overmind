@@ -138,6 +138,8 @@ SERVE_SGLANG_QWEN4 = "sglang_qwen4"
 SERVE_QEV = "qev"
 # Clef-2 decision server. The pinned Qwen4 SGLang image rejects this tokenizer.
 SERVE_CLEF2 = "clef2"
+# Gavel readout. vLLM 0.33 and SGLang 0.5.22 do not load this head.
+SERVE_GAVEL = "gavel"
 
 SERVE_STACKS: tuple[str, ...] = (
     SERVE_VLLM,
@@ -149,6 +151,7 @@ SERVE_STACKS: tuple[str, ...] = (
     SERVE_SGLANG_QWEN4,
     SERVE_QEV,
     SERVE_CLEF2,
+    SERVE_GAVEL,
 )
 
 SERVE_STACK_PINS: dict[str, str] = {
@@ -161,6 +164,7 @@ SERVE_STACK_PINS: dict[str, str] = {
     SERVE_SGLANG_QWEN4: "lmsysorg/sglang@sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",
     SERVE_QEV: "torch==2.10.0 / transformers==5.19.0 / OneJev@81ce62f + baselabs serve patch",
     SERVE_CLEF2: "qwen4_56397f9 image; joint schema systemone",
+    SERVE_GAVEL: "decision image; native pplx/d3 systemone",
 }
 
 # (gpu_type, serve_image) pairs we deploy. Cls name is ``{gpu}_{serve_image}``

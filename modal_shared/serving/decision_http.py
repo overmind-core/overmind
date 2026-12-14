@@ -42,6 +42,8 @@ def decision_endpoint_name(base_model_id: str) -> str:
         return "QevEndpoint"
     if key == "clef2":
         return "Clef2Endpoint"
+    if key == "gavel":
+        return "GavelEndpoint"
     return "DecisionEndpoint"
 
 
@@ -74,6 +76,26 @@ def clef2_serve_command(
         "python",
         "-m",
         "modal_shared.clef2_server",
+        "--model",
+        model_path,
+        "--port",
+        str(port),
+        "--max-length",
+        str(max_model_len),
+    ]
+    if adapter_path:
+        command += ["--adapter", adapter_path]
+    return command
+
+
+def gavel_serve_command(
+    *, model_path: str, adapter_path: str = "", max_model_len: int, port: int = 8000
+) -> list[str]:
+    """Native pplx or d3 systemone. vLLM and SGLang do not load this readout."""
+    command = [
+        "python",
+        "-m",
+        "modal_shared.gavel_server",
         "--model",
         model_path,
         "--port",

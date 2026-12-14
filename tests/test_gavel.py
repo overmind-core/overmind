@@ -84,6 +84,39 @@ def test_prepared_example_keeps_soft_targets() -> None:
         )
 
 
+def test_gavel_serves_on_its_own_endpoint() -> None:
+    from types import SimpleNamespace
+
+    from modal_shared.serving.decision_http import decision_endpoint_name, gavel_serve_command
+    from overbae.services.dedicated_runtime import worker_class_name
+
+    assert decision_endpoint_name("grafanalabs/gavel-1-flash") == "GavelEndpoint"
+    assert decision_endpoint_name("grafanalabs/gavel-1-nano") == "GavelEndpoint"
+    command = gavel_serve_command(
+        model_path="/weights/.base_models/grafanalabs--gavel-1-flash",
+        adapter_path="/weights/.decisions/abc",
+        max_model_len=32768,
+    )
+    assert command[:3] == ["python", "-m", "modal_shared.gavel_server"]
+    assert command[command.index("--adapter") + 1] == "/weights/.decisions/abc"
+    deployed = SimpleNamespace(
+        base_model_id="grafanalabs/gavel-1-nano", inference_contract="decision"
+    )
+    assert worker_class_name(deployed, "H100") == "H100_gavel_dedicated"
+
+
+def test_gavel_recommendation_scores_are_lab_claimed() -> None:
+    from overbae.services.benchmarks.artifact import scores_for
+
+    flash = {score.benchmark: score for score in scores_for("grafanalabs/gavel-1-flash")}
+    nano = {score.benchmark: score for score in scores_for("grafanalabs/gavel-1-nano")}
+    assert flash["judgebench"].raw_score == 64.2
+    assert nano["judgebench"].raw_score == 37.7
+    assert flash["judgebench"].provenance == "lab_claimed"
+    assert flash["s1mb"].raw_score == 63.6
+    assert nano["s1mb"].raw_score == 46.3
+
+
 def test_gavel_artifact_requires_the_readout(tmp_path) -> None:
     (tmp_path / "adapter_config.json").write_text("{}")
     (tmp_path / "adapter_model.safetensors").write_bytes(b"not-a-tensor")

@@ -16,18 +16,18 @@ from modal_shared.decision_artifact import read_artifact
 from modal_shared.decisions import decision_request
 from modal_shared.images.serve import SERVE_IMAGES, dedicated_sglang_kev_image
 from modal_shared.images.train import TRAIN_IMAGES
-from modal_shared.modelfam import resolve
 from modal_shared.operational_events import STORE, Journal
 from modal_shared.serving.artifacts import read_base_manifest
 from modal_shared.serving.decision_http import (
     clef2_serve_command,
     decision_endpoint_name,
     decision_sglang_command,
+    gavel_serve_command,
     probabilities_for,
     qev_serve_command,
     systemone_body,
 )
-from modal_shared.stacks import SERVE_CLEF2, SERVE_QEV, TRAIN_DECISION
+from modal_shared.stacks import SERVE_CLEF2, SERVE_GAVEL, SERVE_QEV, TRAIN_DECISION
 from modal_shared.training_release import serving_identity
 
 RELEASE = (
@@ -178,6 +178,36 @@ def _decision_worker(cls_name, *, engine="vllm"):
                     max_model_len=self.max_model_len,
                     port=VLLM_PORT,
                 )
+            elif engine == "gavel":
+                weights.reload()
+                if self.base_repo:
+                    model_path = self.base_repo
+                    adapter = ""
+                    self.identity = self.base_repo
+                    self.served_name = self.base_repo
+                else:
+                    checkpoint = artifact_path(self.artifact_identity)
+                    if str(checkpoint) != self.weights_path:
+                        raise ValueError("Serving path differs from the pinned artifact")
+                    artifact = read_artifact(checkpoint)
+                    if artifact["identity"] != self.artifact_identity:
+                        raise ValueError("Serving identity differs")
+                    contract = json.loads((checkpoint / "decision.json").read_text())
+                    model_path = contract["training"]["model_config"]["BASE_MODEL_PATH"]
+                    if (
+                        read_base_manifest(Path(model_path))["identity"]
+                        != contract["training"]["base_identity"]
+                    ):
+                        raise ValueError("Serving base differs from the trained base")
+                    adapter = str(checkpoint)
+                    self.identity = self.artifact_identity
+                    self.served_name = self.artifact_identity
+                command = gavel_serve_command(
+                    model_path=model_path,
+                    adapter_path=adapter,
+                    max_model_len=self.max_model_len,
+                    port=VLLM_PORT,
+                )
             elif engine == "qev":
                 if self.base_repo:
                     model_path = self.base_repo
@@ -222,8 +252,6 @@ def _decision_worker(cls_name, *, engine="vllm"):
                     model_path=model_path, max_model_len=self.max_model_len, port=VLLM_PORT
                 )
             elif self.base_repo:
-                if resolve(self.base_repo).key == "gavel":
-                    raise ValueError("Gavel serving is not deployed")
                 if self.base_repo == "LiquidAI/d1-omni-600M":
                     raise ValueError(
                         "LiquidAI/d1-omni-600M cannot be served: text_config has no num_attention_heads."
@@ -373,6 +401,9 @@ Clef2Endpoint = register_decision_endpoint(
     image=SERVE_IMAGES[SERVE_CLEF2],
     memory=131072,
 )
+GavelEndpoint = register_decision_endpoint(
+    app, "GavelEndpoint", engine="gavel", image=SERVE_IMAGES[SERVE_GAVEL]
+)
 # Modal loads a deployed class with getattr(module, name). This is the user class.
 decision_dedicated = _decision_worker("decision_dedicated")
 
@@ -383,6 +414,7 @@ def _endpoint(base_model_id: str):
         "QevEndpoint": QevEndpoint,
         "DecisionEndpoint": DecisionEndpoint,
         "Clef2Endpoint": Clef2Endpoint,
+        "GavelEndpoint": GavelEndpoint,
     }[decision_endpoint_name(base_model_id)]
 
 

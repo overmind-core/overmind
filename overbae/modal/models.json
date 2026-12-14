@@ -4247,9 +4247,10 @@
       "num_kv_heads": 2,
       "head_dim": 256,
       "inference": {
+        "dedicated_engine": "gavel",
+        "serverless_engine": "gavel",
         "gpu_type": "L4",
-        "max_model_len": 32768,
-        "enabled": false
+        "max_model_len": 32768
       },
       "finetuning": {
         "context_length": 32768,
@@ -4272,8 +4273,8 @@
           "score_levels": 10,
           "questions": 64
         },
-        "decision_index": null,
-        "decision_index_edition": null
+        "decision_index": 37.7,
+        "decision_index_edition": "judgebench"
       },
       "pricing": {
         "train_from_usd": 0.43,
@@ -4299,9 +4300,10 @@
       "num_kv_heads": 4,
       "head_dim": 256,
       "inference": {
+        "dedicated_engine": "gavel",
+        "serverless_engine": "gavel",
         "gpu_type": "L40S",
-        "max_model_len": 32768,
-        "enabled": false
+        "max_model_len": 32768
       },
       "finetuning": {
         "context_length": 32768,
@@ -4324,8 +4326,8 @@
           "score_levels": 10,
           "questions": 64
         },
-        "decision_index": null,
-        "decision_index_edition": null
+        "decision_index": 64.2,
+        "decision_index_edition": "judgebench"
       },
       "pricing": {
         "train_from_usd": 0.61,

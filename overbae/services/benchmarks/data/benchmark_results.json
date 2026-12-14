@@ -2,6 +2,62 @@
   "generated_at": "2026-12-09",
   "parser_version": 2,
   "models": {
+    "grafanalabs/gavel-1-flash": [
+      {
+        "benchmark": "judgebench",
+        "skills": ["Faithfulness", "Agentic"],
+        "domains": [],
+        "raw_score": 64.2,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/grafanalabs/gavel-1-flash",
+        "observed_at": "2026-12-10",
+        "provenance": "lab_claimed",
+        "percentile": 66.67,
+        "cohort_n": 7
+      },
+      {
+        "benchmark": "s1mb",
+        "skills": ["Faithfulness"],
+        "domains": [],
+        "raw_score": 63.6,
+        "scale": "task_avg_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/grafanalabs/gavel-1-flash",
+        "observed_at": "2026-12-10",
+        "provenance": "lab_claimed",
+        "percentile": 100.0,
+        "cohort_n": 2
+      }
+    ],
+    "grafanalabs/gavel-1-nano": [
+      {
+        "benchmark": "judgebench",
+        "skills": ["Faithfulness", "Agentic"],
+        "domains": [],
+        "raw_score": 37.7,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/grafanalabs/gavel-1-nano",
+        "observed_at": "2026-12-10",
+        "provenance": "lab_claimed",
+        "percentile": 33.33,
+        "cohort_n": 7
+      },
+      {
+        "benchmark": "s1mb",
+        "skills": ["Faithfulness"],
+        "domains": [],
+        "raw_score": 46.3,
+        "scale": "task_avg_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/grafanalabs/gavel-1-nano",
+        "observed_at": "2026-12-10",
+        "provenance": "lab_claimed",
+        "percentile": 0.0,
+        "cohort_n": 2
+      }
+    ],
     "LiquidAI/LFM2.5-1.2B-Instruct": [
       {
         "benchmark": "critpt",
