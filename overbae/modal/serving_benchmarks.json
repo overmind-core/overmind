@@ -5,6 +5,15 @@
     "concurrency": 1
   },
   "models": {
+    "Cloudflare/clef-2": {
+      "decision": {
+        "H200": {
+          "latency_ms_p50": 999.1,
+          "measured_at": "2026-12-12T02:58:00Z",
+          "runtime": "clef2"
+        }
+      }
+    },
     "jaredpalmer/kev-0.8b": {
       "decision": {
         "L4": {

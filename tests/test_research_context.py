@@ -294,6 +294,7 @@ def test_native_catalogue_discovers_all_tools_and_runs_the_selected_model_lookup
     research.complete(action, result, cost=0)
     assert {item["model"] for item in result["models"]} == {
         "Cloudflare/clef",
+        "Cloudflare/clef-2",
         "Cloudflare/clef-flash",
     }
     response_schema = read_all(lead, **entry["response_schema"])

@@ -15,6 +15,7 @@
 
 /**
  * * `clef` - clef
+ * * `clef2` - clef2
  * * `d3` - d3
  * * `d1` - d1
  * * `kev` - kev
@@ -23,6 +24,7 @@
  */
 export const FamilyEnum = {
     clef: 'clef',
+    clef2: 'clef2',
     d3: 'd3',
     d1: 'd1',
     kev: 'kev',
