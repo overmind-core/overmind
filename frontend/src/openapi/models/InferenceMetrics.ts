@@ -135,6 +135,12 @@ export interface InferenceMetrics {
      * @type {number}
      * @memberof InferenceMetrics
      */
+    ttftP50Ms: number | null;
+    /**
+     *
+     * @type {number}
+     * @memberof InferenceMetrics
+     */
     latencyP95Ms: number | null;
     /**
      *
@@ -182,6 +188,7 @@ export function instanceOfInferenceMetrics(value: object): value is InferenceMet
     if (!('costIsEstimate' in value) || value['costIsEstimate'] === undefined) return false;
     if (!('avgTokensPerSecond' in value) || value['avgTokensPerSecond'] === undefined) return false;
     if (!('avgLatencyMs' in value) || value['avgLatencyMs'] === undefined) return false;
+    if (!('ttftP50Ms' in value) || value['ttftP50Ms'] === undefined) return false;
     if (!('latencyP95Ms' in value) || value['latencyP95Ms'] === undefined) return false;
     if (!('coldStartMs' in value) || value['coldStartMs'] === undefined) return false;
     if (!('baselineModel' in value) || value['baselineModel'] === undefined) return false;
@@ -216,6 +223,7 @@ export function InferenceMetricsFromJSONTyped(json: any, ignoreDiscriminator: bo
         'costIsEstimate': json['cost_is_estimate'],
         'avgTokensPerSecond': json['avg_tokens_per_second'],
         'avgLatencyMs': json['avg_latency_ms'],
+        'ttftP50Ms': json['ttft_p50_ms'],
         'latencyP95Ms': json['latency_p95_ms'],
         'coldStartMs': json['cold_start_ms'],
         'baselineModel': json['baseline_model'],
@@ -251,6 +259,7 @@ export function InferenceMetricsToJSONTyped(value?: InferenceMetrics | null, ign
         'cost_is_estimate': value['costIsEstimate'],
         'avg_tokens_per_second': value['avgTokensPerSecond'],
         'avg_latency_ms': value['avgLatencyMs'],
+        'ttft_p50_ms': value['ttftP50Ms'],
         'latency_p95_ms': value['latencyP95Ms'],
         'cold_start_ms': value['coldStartMs'],
         'baseline_model': value['baselineModel'],
