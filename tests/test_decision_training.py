@@ -129,6 +129,9 @@ def test_a_foundation_trains_decisions_on_the_qualified_decision_runtime():
     from modal_shared.stacks import TRAIN_QEV
 
     assert training_stack("baselabs/joey-1", decision) == TRAIN_QEV
+    from modal_shared.stacks import TRAIN_CLEF2
+
+    assert training_stack("Cloudflare/clef-2", decision) == TRAIN_CLEF2
     assert training_stack("ornith-ai/Ornith-1.5-9B", "sft") == get_unsloth_image(
         "ornith-ai/Ornith-1.5-9B"
     )

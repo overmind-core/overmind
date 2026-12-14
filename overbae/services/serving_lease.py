@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from modal_shared.modelfam import serve_image_key
 from modal_shared.serving.artifacts import digest_json
+from modal_shared.serving.decision_http import decision_endpoint_name
 from modal_shared.shared import base_pool_name, rel_weights_path, worker_cls_name
 from modal_shared.stacks import WORKER_MEMORY_MIB
 from overbae.core.errors import InputValidationError
@@ -150,19 +151,21 @@ def cpu(function, deployed):
 async def worker(deployed):
     lease = policy(deployed)
     if lease and deployed.inference_contract == "decision":
+        memory_mib = WORKER_MEMORY_MIB[deployed.gpu_type]
         return modal.Cls.from_name(
             deployed.serving_runtime["app"],
-            "DecisionEndpoint",
+            decision_endpoint_name(deployed.base_model_id or ""),
             environment_name=lease["environment"],
         ).with_options(
             **options(lease, gpu=True),
             gpu=deployed.gpu_type,
             cpu=(8, 8),
-            memory=(WORKER_MEMORY_MIB[deployed.gpu_type], WORKER_MEMORY_MIB[deployed.gpu_type]),
+            memory=(memory_mib, memory_mib),
         )(
             weights_path=deployed.weights_path,
             artifact_identity=deployed.checkpoint_hash,
             max_model_len=deployed.max_model_len,
+            memory_gib=memory_mib // 1024,
         )
     if not lease or not deployed.adapter_path:
         raise InputValidationError("A bounded LoRA serving allocation is required")

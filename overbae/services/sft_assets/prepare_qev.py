@@ -17,9 +17,9 @@ class _Encoded:
 def _encode(tokenizer, record, max_length):
     if max_length < 1:
         raise ValueError("max_length")
-    state = record["state"]
-    ids = tokenizer(state, add_special_tokens=False)["input_ids"]
-    return _Encoded(input_ids=list(ids), state=state)
+    from qev_engine import prompt_token_ids
+
+    return _Encoded(input_ids=prompt_token_ids(tokenizer, record), state=record["state"])
 
 
 def prepare(request, output):

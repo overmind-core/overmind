@@ -136,6 +136,21 @@ def test_committed_artifact_parses_and_validates():
             assert 0.0 <= score.percentile <= 100.0
 
 
+def test_scicode_reference_percentiles_follow_the_score():
+    payload = json.loads(artifact.ARTIFACT_PATH.read_text(encoding="utf-8"))
+    rows = [
+        (score["raw_score"], score["percentile"], model_id)
+        for model_id, scores in payload["models"].items()
+        for score in scores
+        if score["benchmark"] == "scicode" and score["cohort_n"] == 562
+    ]
+    rows.sort()
+    assert any(model_id.startswith("Nanbeige/") for _, _, model_id in rows)
+    for earlier, later in zip(rows, rows[1:], strict=False):
+        if earlier[0] < later[0]:
+            assert earlier[1] <= later[1]
+
+
 def test_committed_artifact_is_what_load_serves():
     loaded = artifact.load(refresh=True)
 

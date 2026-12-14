@@ -1926,6 +1926,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                     hp,
                     has_development=attrs.get("validation_enabled", True),
                     provider=settings.FINETUNING_BACKEND,
+                    model_id=base_model or "",
                 )
                 hp = {**hp, "monitoring": monitoring}
                 attrs["hyperparameters"] = hp

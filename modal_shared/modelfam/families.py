@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from modal_shared.modelfam.spec import FamilySpec
 from modal_shared.stacks import (
+    SERVE_CLEF2,
     SERVE_QEV,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_QWEN4,
+    TRAIN_CLEF2,
     TRAIN_DECISION,
     TRAIN_INKLING,
     TRAIN_KEV,
@@ -48,6 +50,17 @@ KEV = FamilySpec(
     train_image=TRAIN_KEV,
     serve_image=SERVE_SGLANG_KEV,
     notes="Pointer head. Trains with kev.train and serves on SGLang 0.5.23.",
+)
+
+CLEF2 = FamilySpec(
+    key="clef2",
+    patterns=("cloudflare/clef-2",),
+    train_image=TRAIN_CLEF2,
+    serve_image=SERVE_CLEF2,
+    # 8,192 tokens OOM on H100 (70 GB at 2,048). 16,384 fits on one H200.
+    max_train_gpus=1,
+    train_gpu="H200",
+    notes="Qwen4 joint schema head. Trains on the Qwen4 image and serves systemone itself.",
 )
 
 CLEF = FamilySpec(
@@ -453,6 +466,8 @@ GLM = FamilySpec(
     key="glm",
     patterns=("glm-4", "glm4"),
     train_image=TRAIN_U2026_10_7,
+    # vLLM 0.33 registers glm47 on glm47_moe, the GLM-4.7 XML parser.
+    tool_call_parser="glm47",
     pretok_headers=(r"<\|(user|assistant|system|observation)\|>",),
     notes="GLM-4 MoE lite. Tool calls are GLM XML; the chat template gates thinking with enable_thinking.",
 )

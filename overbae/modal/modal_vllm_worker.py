@@ -20,7 +20,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import urllib.request
@@ -38,9 +37,24 @@ from modal_shared.context_budget import (
 from modal_shared.operational_events import STORE, Journal, pool_key
 from modal_shared.serving.args import lora_load_request
 from modal_shared.serving.artifacts import BASE_MANIFEST, read_base_manifest
+from modal_shared.serving.decision_http import clef2_serve_command
 from modal_shared.serving.sglang import select_sglang_adapter
 
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT", "overmind-dev")
+
+
+def _adapter_spec(model_path: str, base_identity: str):
+    """Family for a runtime adapter load.
+
+    ``base_identity`` is the sealed digest. Family patterns match the repo id.
+    """
+    from modal_shared.modelfam import resolve
+
+    repo = ""
+    base = Path(WEIGHTS_MOUNT) / model_path
+    if (base / BASE_MANIFEST).is_file():
+        repo = read_base_manifest(base)["repo"]
+    return resolve(repo or base_identity)
 
 
 def _serve_process_env(engine: str, spec) -> dict | None:
@@ -147,7 +161,12 @@ from modal_shared.images.serve import (  # noqa: E402
     dedicated_vllm_lfm3_image,
     dedicated_vllm_minicpm_image,
 )
-from modal_shared.stacks import GPU_TIER, WORKER_CLS, WORKER_MEMORY_MIB  # noqa: E402
+from modal_shared.stacks import (  # noqa: E402
+    GPU_TIER,
+    SERVE_CLEF2,
+    WORKER_CLS,
+    WORKER_MEMORY_MIB,
+)
 
 APP_NAME = INFERENCE_APP_NAME
 app = modal.App(APP_NAME)
@@ -471,7 +490,15 @@ class _BaseVLLMWorker:
             slug = self.model_path.split(".base_models/", 1)[1].split("/", 1)[0]
             base_model = slug.replace("--", "/", 1)
         engine = getattr(self, "engine", "vllm")
-        if adapter_rel:
+        if adapter_rel and engine == "clef2":
+            self._clef2_adapter = str(Path(WEIGHTS_MOUNT) / adapter_rel)
+            contract = _json.loads((Path(self._clef2_adapter) / "decision.json").read_text())
+            if (
+                read_base_manifest(Path(full_path))["identity"]
+                != contract["training"]["base_identity"]
+            ):
+                raise RuntimeError("Clef-2 base revision differs from the trained checkpoint")
+        elif adapter_rel:
             adapter_dir = Path(WEIGHTS_MOUNT) / adapter_rel
             if (adapter_dir / "head.pt").is_file():
                 full_path = str(adapter_dir)
@@ -541,7 +568,7 @@ class _BaseVLLMWorker:
                 )
         cap = (
             None
-            if getattr(self, "_kev_checkpoint", "") or engine in {"sglang_kev", "qev"}
+            if getattr(self, "_kev_checkpoint", "") or engine in {"sglang_kev", "qev", "clef2"}
             else sequence_cap_for_checkpoint(
                 Path(full_path), vram_gb=vram_gb, max_model_len=self.max_model_len
             )
@@ -554,7 +581,14 @@ class _BaseVLLMWorker:
             f"tool_parser={spec.tool_call_parser} family={spec.key} "
             f"max_num_seqs={max_num_seqs} vram_gb={vram_gb})"
         )
-        if engine == "qev":
+        if engine == "clef2":
+            cmd = clef2_serve_command(
+                model_path=full_path,
+                adapter_path=getattr(self, "_clef2_adapter", ""),
+                max_model_len=self.max_model_len,
+                port=VLLM_PORT,
+            )
+        elif engine == "qev":
             from modal_shared.serving.decision_http import qev_serve_command
 
             cmd = qev_serve_command(
@@ -642,8 +676,6 @@ class _BaseVLLMWorker:
                 )
                 cmd += multimodal_text_only_args()
 
-            if _os.environ.get("OVERMIND_FOLD_ADAPTER"):
-                cmd = [sys.executable, "-m", "modal_shared.serving.fold_serve", *cmd[1:]]
         print(f"Starting {engine}:", " ".join(cmd))
         if getattr(self, "direct_vllm", False) and _os.environ.get("INFERENCE_API_KEY"):
             # The public tunnel hits this port. The key is not part of the logged command.
@@ -653,6 +685,10 @@ class _BaseVLLMWorker:
         # are not mangled by the shell.
         self._journal.emit("starting_engine_process")
         launch_env = _serve_process_env(engine, spec)
+        if _os.environ.get("OVERMIND_FOLD_ADAPTER"):
+            from modal_shared.serving.merge import fold_process_env
+
+            launch_env = fold_process_env(launch_env)
         self._sglang_admin_key = (launch_env or {}).get("SGLANG_ADMIN_API_KEY", "")
         self._proc = subprocess.Popen(cmd, env=launch_env)  # noqa: S603
         _wait_for_vllm(proc=self._proc, journal=self._journal)
@@ -742,10 +778,12 @@ class _BaseVLLMWorker:
             engine = str(getattr(self, "engine", "vllm"))
             headers: dict = {}
             if engine.startswith("sglang"):
-                from modal_shared.modelfam import resolve
                 from modal_shared.serving.sglang import normalize_sglang_adapter
 
-                spec = resolve(getattr(self, "base_identity", "") or "")
+                spec = _adapter_spec(
+                    getattr(self, "model_path", ""),
+                    getattr(self, "base_identity", "") or "",
+                )
                 keep_targets = spec.sglang_adapter_targets or spec.lora_target_modules or ""
                 normalize_sglang_adapter(staged, keep_targets=keep_targets)
                 load_url = f"http://localhost:{VLLM_PORT}/load_lora_adapter"
@@ -1408,6 +1446,66 @@ def _register_qev_dedicated(cls_name: str, gpu_type: str, target_app, owner) -> 
     )(cls)
 
 
+def _register_clef2_dedicated(cls_name: str, gpu_type: str, target_app, owner) -> None:
+    """Clef-2 base plus LoRA. The n-gram table stays on CPU, so the host needs the extra RAM."""
+
+    def startup(self) -> None:
+        self.snapshot_weights = False
+        self.engine = "clef2"
+        self.direct_vllm = True
+        self.gpu_type = gpu_type
+        self.meter_cpu = 2
+        self.meter_memory_gib = 128
+        for name in (
+            "_startup_inner",
+            "_open_direct",
+            "_fail_startup",
+            "_ensure_ready",
+            "_start_journal",
+        ):
+            setattr(self, name, getattr(_BaseVLLMWorker, name).__get__(self, _BaseVLLMWorker))
+        _BaseVLLMWorker._start(self)
+
+    cls = type(
+        cls_name,
+        (),
+        {
+            "__annotations__": {
+                "model_path": str,
+                "model_name": str,
+                "max_model_len": int,
+                "enable_lora": bool,
+                "max_lora_rank": int,
+                "adapter_path": str,
+                "snapshot_engine": bool,
+            },
+            "model_path": modal.parameter(),
+            "model_name": modal.parameter(),
+            "max_model_len": modal.parameter(default=2048),
+            "enable_lora": modal.parameter(default=False),
+            "max_lora_rank": modal.parameter(default=16),
+            "adapter_path": modal.parameter(default=""),
+            "snapshot_engine": modal.parameter(default=False),
+            "gpu_type": gpu_type,
+            "startup": modal.enter()(startup),
+            "infer": modal.method()(_metered(_qev_infer)),
+            "direct_url": modal.method()(_qev_direct_url),
+            "shutdown": modal.exit()(_qev_shutdown),
+        },
+    )
+    owner[cls_name] = target_app.cls(
+        image=SERVE_IMAGES[SERVE_CLEF2],
+        gpu=gpu_type,
+        memory=131072,
+        cpu=2,
+        timeout=1800,
+        retries=0,
+        volumes=_volume_mounts,
+        secrets=[inference_secret],
+        scaledown_window=120,
+    )(cls)
+
+
 async def _qev_infer(
     self,
     *,
@@ -1664,11 +1762,13 @@ def register_dedicated_classes(target_app, owner) -> None:
         _register_kev_dedicated(kev_name, gpu_type, target_app, owner)
         qev_name = f"{token}_qev_dedicated"
         _register_qev_dedicated(qev_name, gpu_type, target_app, owner)
+        clef2_name = f"{token}_clef2_dedicated"
+        _register_clef2_dedicated(clef2_name, gpu_type, target_app, owner)
 
 
 for (_gpu, _serve_image), _cls_name in WORKER_CLS.items():
-    if _serve_image == "qev":
-        # Dedicated classes serve this image. A shared vLLM pool cannot load the readout.
+    if _serve_image in {"qev", "clef2"}:
+        # Dedicated classes serve these images. A shared vLLM pool cannot load them.
         continue
     if _serve_image == "vllm":
         _register_worker(_cls_name, _gpu, _serve_image)

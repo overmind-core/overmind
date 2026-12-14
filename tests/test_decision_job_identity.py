@@ -65,6 +65,7 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
     entries = {entry["id"]: entry for entry in catalog.data}
     assert {entry["family"] for entry in entries.values()} == {
         "clef",
+        "clef2",
         "d3",
         "d1",
         "kev",
@@ -118,6 +119,7 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
     assert not mcp_catalog.isError, mcp_catalog.structuredContent
     assert {entry["family"] for entry in mcp_catalog.structuredContent["models"]} == {
         "clef",
+        "clef2",
         "d3",
         "d1",
         "kev",

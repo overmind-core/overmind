@@ -389,6 +389,7 @@ def monitoring_policy(payload, cell=None, *, has_development=True):
             monitoring=value,
             has_development=has_development,
             provider=settings.FINETUNING_BACKEND,
+            model_id=getattr(payload, "base_model", "") or "",
         )
     except ValueError as exc:
         raise MCPError("finetune_invalid", str(exc)) from exc
