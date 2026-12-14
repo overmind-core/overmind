@@ -185,6 +185,28 @@
         }
       }
     },
+    "grafanalabs/gavel-1-nano": {
+      "decision": {
+        "L4": {
+          "latency_ms_p50": 74.2,
+          "latency_ms_p95": 80.4,
+          "cold_start_ms": 24925.8,
+          "measured_at": "2026-12-14T19:48:00Z",
+          "runtime": "gavel"
+        }
+      }
+    },
+    "grafanalabs/gavel-1-flash": {
+      "decision": {
+        "L40S": {
+          "latency_ms_p50": 48.9,
+          "latency_ms_p95": 50.9,
+          "cold_start_ms": 12402.6,
+          "measured_at": "2026-12-14T19:48:00Z",
+          "runtime": "gavel"
+        }
+      }
+    },
     "Cloudflare/clef-2": {
       "decision": {
         "H200": {

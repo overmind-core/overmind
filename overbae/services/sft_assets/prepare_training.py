@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from modal_shared.decisions import DECISION_OBJECTIVES
-from modal_shared.stacks import TRAIN_CLEF2, TRAIN_KEV, TRAIN_QEV
+from modal_shared.stacks import TRAIN_CLEF2, TRAIN_GAVEL, TRAIN_KEV, TRAIN_QEV
 
 if __name__ == "__main__":
     request, output = Path(sys.argv[1]), Path(sys.argv[2])
@@ -15,6 +15,8 @@ if __name__ == "__main__":
             from prepare_qev import prepare
         elif payload.get("stack") == TRAIN_CLEF2:
             from prepare_clef2 import prepare
+        elif payload.get("stack") == TRAIN_GAVEL:
+            from prepare_gavel import prepare
         else:
             from prepare_native_training import prepare
 

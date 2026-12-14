@@ -116,7 +116,14 @@ def test_native_full_weight_training_is_rejected_before_gpu_allocation(settings)
 
 def test_a_foundation_trains_decisions_on_the_qualified_decision_runtime():
     from modal_shared.decisions import DECISION_OBJECTIVES
-    from modal_shared.stacks import NATIVE_FOUNDATION_STACKS, TRAIN_DECISION, TRAIN_KEV
+    from modal_shared.stacks import (
+        NATIVE_FOUNDATION_STACKS,
+        TRAIN_CLEF2,
+        TRAIN_DECISION,
+        TRAIN_GAVEL,
+        TRAIN_KEV,
+        TRAIN_QEV,
+    )
     from overbae.modal.model_registry import get_unsloth_image
     from overbae.services.training_preparation import training_stack
 
@@ -126,12 +133,9 @@ def test_a_foundation_trains_decisions_on_the_qualified_decision_runtime():
     assert training_stack("ornith-ai/Ornith-1.5-9B", decision) == TRAIN_DECISION
     # Kev's trainer brings its own runtime; chat training keeps the family's image.
     assert training_stack("jaredpalmer/kev-4b", decision) == TRAIN_KEV
-    from modal_shared.stacks import TRAIN_QEV
-
     assert training_stack("baselabs/joey-1", decision) == TRAIN_QEV
-    from modal_shared.stacks import TRAIN_CLEF2
-
     assert training_stack("Cloudflare/clef-2", decision) == TRAIN_CLEF2
+    assert training_stack("grafanalabs/gavel-1-nano", decision) == TRAIN_GAVEL
     assert training_stack("ornith-ai/Ornith-1.5-9B", "sft") == get_unsloth_image(
         "ornith-ai/Ornith-1.5-9B"
     )

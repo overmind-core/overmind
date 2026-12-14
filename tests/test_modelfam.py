@@ -42,6 +42,8 @@ _ORDERING = [
     ("baselabs/joey-1", "baselabs"),
     ("baselabs/bison-1", "baselabs"),
     ("OvermindLab/qwen-3.5-0.8B-decision", "clef"),
+    ("grafanalabs/gavel-1-flash", "gavel"),
+    ("grafanalabs/gavel-1-nano", "gavel"),
     ("vllm-sr/d3-mini", "d3"),
     ("LiquidAI/d1-3B", "d1"),
     ("openai/gpt-oss-20b", "gpt_oss"),

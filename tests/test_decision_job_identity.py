@@ -70,6 +70,7 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
         "d1",
         "kev",
         "baselabs",
+        "gavel",
     }
     assert entries["Cloudflare/clef-flash"]["training_available"]
     assert entries["jaredpalmer/kev-0.8b"]["training_available"]
@@ -124,6 +125,7 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
         "d1",
         "kev",
         "baselabs",
+        "gavel",
     }
     receipt = call_tool("get_job", {"kind": "decision_job", "id": first.data["id"]}, context)
     assert not receipt.isError, receipt.structuredContent

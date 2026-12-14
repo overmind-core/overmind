@@ -41,6 +41,8 @@ def inventory(directory):
         raise ValueError("Kev artifact is missing head.pt")
     if renderer == "clef2" and "joint_head.safetensors" not in files:
         raise ValueError("Clef-2 artifact is missing its trained head")
+    if renderer == "gavel" and "readout.safetensors" not in files:
+        raise ValueError("Gavel artifact is missing readout.safetensors")
     return files
 
 

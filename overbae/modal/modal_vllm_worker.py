@@ -37,7 +37,7 @@ from modal_shared.context_budget import (
 from modal_shared.operational_events import STORE, Journal, pool_key
 from modal_shared.serving.args import lora_load_request
 from modal_shared.serving.artifacts import BASE_MANIFEST, read_base_manifest
-from modal_shared.serving.decision_http import clef2_serve_command
+from modal_shared.serving.decision_http import clef2_serve_command, gavel_serve_command
 from modal_shared.serving.sglang import select_sglang_adapter
 
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT", "overmind-dev")
@@ -164,6 +164,7 @@ from modal_shared.images.serve import (  # noqa: E402
 from modal_shared.stacks import (  # noqa: E402
     GPU_TIER,
     SERVE_CLEF2,
+    SERVE_GAVEL,
     WORKER_CLS,
     WORKER_MEMORY_MIB,
 )
@@ -498,6 +499,14 @@ class _BaseVLLMWorker:
                 != contract["training"]["base_identity"]
             ):
                 raise RuntimeError("Clef-2 base revision differs from the trained checkpoint")
+        elif adapter_rel and engine == "gavel":
+            self._gavel_adapter = str(Path(WEIGHTS_MOUNT) / adapter_rel)
+            contract = _json.loads((Path(self._gavel_adapter) / "decision.json").read_text())
+            if (
+                read_base_manifest(Path(full_path))["identity"]
+                != contract["training"]["base_identity"]
+            ):
+                raise RuntimeError("Gavel base revision differs from the trained checkpoint")
         elif adapter_rel:
             adapter_dir = Path(WEIGHTS_MOUNT) / adapter_rel
             if (adapter_dir / "head.pt").is_file():
@@ -568,7 +577,8 @@ class _BaseVLLMWorker:
                 )
         cap = (
             None
-            if getattr(self, "_kev_checkpoint", "") or engine in {"sglang_kev", "qev", "clef2"}
+            if getattr(self, "_kev_checkpoint", "")
+            or engine in {"sglang_kev", "qev", "clef2", "gavel"}
             else sequence_cap_for_checkpoint(
                 Path(full_path), vram_gb=vram_gb, max_model_len=self.max_model_len
             )
@@ -585,6 +595,13 @@ class _BaseVLLMWorker:
             cmd = clef2_serve_command(
                 model_path=full_path,
                 adapter_path=getattr(self, "_clef2_adapter", ""),
+                max_model_len=self.max_model_len,
+                port=VLLM_PORT,
+            )
+        elif engine == "gavel":
+            cmd = gavel_serve_command(
+                model_path=full_path,
+                adapter_path=getattr(self, "_gavel_adapter", ""),
                 max_model_len=self.max_model_len,
                 port=VLLM_PORT,
             )
@@ -1506,6 +1523,66 @@ def _register_clef2_dedicated(cls_name: str, gpu_type: str, target_app, owner) -
     )(cls)
 
 
+def _register_gavel_dedicated(cls_name: str, gpu_type: str, target_app, owner) -> None:
+    """Gavel base plus the saved readout adapter."""
+
+    def startup(self) -> None:
+        self.snapshot_weights = False
+        self.engine = "gavel"
+        self.direct_vllm = True
+        self.gpu_type = gpu_type
+        self.meter_cpu = 2
+        self.meter_memory_gib = 64
+        for name in (
+            "_startup_inner",
+            "_open_direct",
+            "_fail_startup",
+            "_ensure_ready",
+            "_start_journal",
+        ):
+            setattr(self, name, getattr(_BaseVLLMWorker, name).__get__(self, _BaseVLLMWorker))
+        _BaseVLLMWorker._start(self)
+
+    cls = type(
+        cls_name,
+        (),
+        {
+            "__annotations__": {
+                "model_path": str,
+                "model_name": str,
+                "max_model_len": int,
+                "enable_lora": bool,
+                "max_lora_rank": int,
+                "adapter_path": str,
+                "snapshot_engine": bool,
+            },
+            "model_path": modal.parameter(),
+            "model_name": modal.parameter(),
+            "max_model_len": modal.parameter(default=2048),
+            "enable_lora": modal.parameter(default=False),
+            "max_lora_rank": modal.parameter(default=16),
+            "adapter_path": modal.parameter(default=""),
+            "snapshot_engine": modal.parameter(default=False),
+            "gpu_type": gpu_type,
+            "startup": modal.enter()(startup),
+            "infer": modal.method()(_metered(_qev_infer)),
+            "direct_url": modal.method()(_qev_direct_url),
+            "shutdown": modal.exit()(_qev_shutdown),
+        },
+    )
+    owner[cls_name] = target_app.cls(
+        image=SERVE_IMAGES[SERVE_GAVEL],
+        gpu=gpu_type,
+        memory=65536,
+        cpu=2,
+        timeout=1800,
+        retries=0,
+        volumes=_volume_mounts,
+        secrets=[inference_secret],
+        scaledown_window=120,
+    )(cls)
+
+
 async def _qev_infer(
     self,
     *,
@@ -1764,6 +1841,8 @@ def register_dedicated_classes(target_app, owner) -> None:
         _register_qev_dedicated(qev_name, gpu_type, target_app, owner)
         clef2_name = f"{token}_clef2_dedicated"
         _register_clef2_dedicated(clef2_name, gpu_type, target_app, owner)
+        gavel_name = f"{token}_gavel_dedicated"
+        _register_gavel_dedicated(gavel_name, gpu_type, target_app, owner)
 
 
 for (_gpu, _serve_image), _cls_name in WORKER_CLS.items():

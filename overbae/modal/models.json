@@ -10,6 +10,7 @@
       "google": "Google",
       "nvidia": "NVIDIA",
       "cloudflare": "Cloudflare",
+      "grafanalabs": "Grafana Labs",
       "jaredpalmer": "Jared Palmer",
       "liquidai": "Liquid AI",
       "mistralai": "Mistral",
@@ -4225,6 +4226,118 @@
       "pricing": {
         "train_from_usd": 1.22,
         "run_from_usd_per_1m_output": 12.0
+      },
+      "disabled": false,
+      "disabled_reason": null
+    },
+{
+      "id": "grafanalabs/gavel-1-nano",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "gavel-1-nano",
+      "hf_model_id": "grafanalabs/gavel-1-nano",
+      "tier": "small",
+      "params": "2.21B",
+      "total_params_b": 2.21,
+      "context_length": 32768,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 2048,
+      "num_attn_layers": 6,
+      "num_kv_heads": 2,
+      "head_dim": 256,
+      "inference": {
+        "dedicated_engine": "gavel",
+        "serverless_engine": "gavel",
+        "gpu_type": "L4",
+        "max_model_len": 32768
+      },
+      "finetuning": {
+        "context_length": 32768,
+        "gpu_type": "H100",
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 32768,
+            "validated_context_length": false
+          }
+        },
+        "real_max_context_length": 32768
+      },
+      "decision": {
+        "family": "gavel",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": 37.7,
+        "decision_index_edition": "judgebench"
+      },
+      "pricing": {
+        "train_from_usd": 0.43,
+        "run_from_usd_per_1m_output": 2.5
+      },
+      "disabled": false,
+      "disabled_reason": null
+    },
+{
+      "id": "grafanalabs/gavel-1-flash",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "gavel-1-flash",
+      "hf_model_id": "grafanalabs/gavel-1-flash",
+      "tier": "mid",
+      "params": "4.67B",
+      "total_params_b": 4.67,
+      "context_length": 32768,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 2560,
+      "num_attn_layers": 8,
+      "num_kv_heads": 4,
+      "head_dim": 256,
+      "inference": {
+        "dedicated_engine": "gavel",
+        "serverless_engine": "gavel",
+        "gpu_type": "L40S",
+        "max_model_len": 32768
+      },
+      "finetuning": {
+        "context_length": 32768,
+        "gpu_type": "H100",
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 32768,
+            "validated_context_length": false
+          }
+        },
+        "real_max_context_length": 32768
+      },
+      "decision": {
+        "family": "gavel",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": 64.2,
+        "decision_index_edition": "judgebench"
+      },
+      "pricing": {
+        "train_from_usd": 0.61,
+        "run_from_usd_per_1m_output": 4.0
       },
       "disabled": false,
       "disabled_reason": null

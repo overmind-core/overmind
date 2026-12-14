@@ -5,7 +5,7 @@ description: Rules for adding a new model or model family to the finetuning pipe
 
 # Finetuning model onboarding
 
-All finetuning runs on Modal with Unsloth (`overbae/services/sft_assets/engine_unsloth.py`). Every chat model and family goes through the same engine — the rules below exist to keep it that way. Clef, D3 and D1 run `sft_assets/decision_engine.py`. Kev runs `sft_assets/kev_engine.py`. Base Labs runs `sft_assets/qev_engine.py`.
+All finetuning runs on Modal with Unsloth (`overbae/services/sft_assets/engine_unsloth.py`). Every chat model and family goes through the same engine — the rules below exist to keep it that way. Clef, D3 and D1 run `sft_assets/decision_engine.py`. Kev runs `sft_assets/kev_engine.py`. Base Labs runs `sft_assets/qev_engine.py`. Gavel runs `sft_assets/gavel_engine.py`.
 
 ## 1. Never branch on model/family in the shared script
 
@@ -58,7 +58,7 @@ If a new model OOMs or errors on its assigned GPU:
 
 For every new model, before it's usable for finetuning:
 
-1. **Find the real max context length.** This is the HF `max_position_embeddings` (no RoPE/YaRN scaling) — it goes in `finetuning.context_length` in `models.json`, distinct from the top-level `context_length` (published inference window, which may be YaRN-extended).
+1. **Find the real max context length.** This is the HF `max_position_embeddings` (no RoPE/YaRN scaling) — it goes in `finetuning.context_length` in `models.json`, distinct from the top-level `context_length` (published inference window, which may be YaRN-extended). A decision runtime that rejects a shorter window records that window. Gavel Flash raises past 32,768.
 1. **Probe each enabled training type (`full`, `lora`) independently.** Run tiny real Modal jobs (`MAX_STEPS=2`) at increasing `MAX_LENGTH` and read `vram_peak_gb` from the run's metrics records to find the largest context that trains without OOM. The repo has no calibration script for this sweep.
 1. **Try H100 first, then H200.** `TRAINING_GPU_VRAM_GB = {"H100": 80.0, "H200": 141.0}` (`finetuning_policy.py`) — H100 has less VRAM, so it's the cheaper GPU and must be tried first. Only fall back to H200 if the model can't reach its real max context length on H100.
 1. **Record the result per training type** in `models.json` under `finetuning.training_type.<full|lora>`:
@@ -138,8 +138,8 @@ A missing catalog row is not unused family code. `qwen3_coder` still resolves se
 
 - [ ] Family resolves correctly (`modal_shared/modelfam/registry.py` pattern order) — add a `FamilySpec` only if genuinely new, otherwise reuse
 - [ ] Family quirks live in a hooks module, not in `engine_unsloth.py`/`finetuning_runner.py`/`finetuning_policy.py`
-- [ ] Chat template is pretok Path A on the **`hf_model_id` tokenizer** (`pretok_row` returns `path` `trl_training_template` or `native_generation_markers`). If TRL cannot auto-patch, add a byte-identical `{% generation %}` twin and register it in `training_chat_template.py` `KNOWN_TEMPLATE_PATCHES`; LoRA-only is enough to verify. Redeploy the SFT worker after jinja/pretok edits
-- [ ] `finetuning.context_length` set to the real HF max position embeddings
+- [ ] Chat template is pretok Path A on the **`hf_model_id` tokenizer** (`pretok_row` returns `path` `trl_training_template` or `native_generation_markers`). If TRL cannot auto-patch, add a byte-identical `{% generation %}` twin and register it in `training_chat_template.py` `KNOWN_TEMPLATE_PATCHES`; LoRA-only is enough to verify. Redeploy the SFT worker after jinja/pretok edits. Decision trainers that encode with their own prompt (Gavel) skip this.
+- [ ] `finetuning.context_length` set to the real HF max position embeddings, or the shorter window the decision runtime enforces
 - [ ] Context probed per training type, H100 before H200, with real Modal runs
 - [ ] `training_type.{full,lora}.context_length` + `validated_context_length` set from actual probe results
 - [ ] `real_max_context_length` set and consistent with validated training types

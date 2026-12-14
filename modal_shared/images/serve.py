@@ -8,6 +8,7 @@ from modal_shared.images import attach_modelfam
 from modal_shared.images.train import TRAIN_IMAGES
 from modal_shared.stacks import (
     SERVE_CLEF2,
+    SERVE_GAVEL,
     SERVE_QEV,
     SERVE_SGLANG,
     SERVE_SGLANG_INKLING,
@@ -17,6 +18,7 @@ from modal_shared.stacks import (
     SERVE_VLLM_LFM3,
     SERVE_VLLM_MINICPM,
     TRAIN_CLEF2,
+    TRAIN_DECISION,
     TRAIN_QEV,
 )
 
@@ -118,6 +120,7 @@ SERVE_IMAGES: dict[str, modal.Image] = {
     SERVE_SGLANG_QWEN4: dedicated_sglang_qwen4_image,
     SERVE_QEV: TRAIN_IMAGES[TRAIN_QEV],
     SERVE_CLEF2: TRAIN_IMAGES[TRAIN_CLEF2],
+    SERVE_GAVEL: TRAIN_IMAGES[TRAIN_DECISION],
 }
 
 # The snapshot reader uses a version-specific pinned-buffer allocation site.

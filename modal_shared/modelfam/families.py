@@ -5,12 +5,14 @@ from __future__ import annotations
 from modal_shared.modelfam.spec import FamilySpec
 from modal_shared.stacks import (
     SERVE_CLEF2,
+    SERVE_GAVEL,
     SERVE_QEV,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_QWEN4,
     TRAIN_CLEF2,
     TRAIN_DECISION,
+    TRAIN_GAVEL,
     TRAIN_INKLING,
     TRAIN_KEV,
     TRAIN_QEV,
@@ -72,6 +74,14 @@ CLEF = FamilySpec(
     ),
     train_image=TRAIN_DECISION,
     notes="Typed decision head; only the qualified native decision runtime may train it.",
+)
+
+GAVEL = FamilySpec(
+    key="gavel",
+    patterns=("grafanalabs/gavel-1",),
+    train_image=TRAIN_GAVEL,
+    serve_image=SERVE_GAVEL,
+    notes="Native pplx or d3 readout. LoRA on the language-model linears plus the readout head.",
 )
 
 D3 = FamilySpec(
