@@ -6,6 +6,7 @@ No torch / django / modal imports — ships into bare Modal containers.
 from modal_shared.modelfam.chat_template import (
     has_training_generation_markers,
     restore_serve_chat_template,
+    strip_cohere_text_channel,
     strip_training_generation_markers,
 )
 from modal_shared.modelfam.registry import (
@@ -48,5 +49,6 @@ __all__ = [
     "restore_serve_chat_template",
     "serve_image_from_checkpoint",
     "serve_image_key",
+    "strip_cohere_text_channel",
     "strip_training_generation_markers",
 ]

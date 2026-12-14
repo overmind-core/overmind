@@ -239,7 +239,8 @@ NORTH = FamilySpec(
     emit_thinking_kwargs=False,
     default_reasoning_effort="none",
     default_chat_template_kwargs=(("reasoning_effort", "none"),),
-    notes="Cohere2 MoE coder. Thinking off is reasoning_effort=none.",
+    config_fixups=("cohere_channel_tokens",),
+    notes="Cohere2 MoE coder. Thinking off is reasoning_effort=none. <|START_TEXT|> markers are stripped from the reply.",
 )
 
 MELLUM = FamilySpec(

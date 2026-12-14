@@ -161,7 +161,7 @@
 {
       "id": "CohereLabs/North-Mini-Code-1.0",
       "openrouter_id": null,
-      "hf_model_id": "unsloth/North-Mini-Code-1.0",
+      "hf_model_id": "CohereLabs/North-Mini-Code-1.0",
       "display": "North Mini Code 1.0",
       "tier": "large",
       "params": "30.5B-A3B",
@@ -199,8 +199,8 @@
       "num_kv_heads": 4,
       "head_dim": 128,
       "backend": "modal",
-      "disabled": true,
-      "disabled_reason": "Completions keep Cohere channel tokens in content.",
+      "disabled": false,
+      "disabled_reason": null,
       "group": "North",
       "pricing": {
         "train_from_usd": 1.22,

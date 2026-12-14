@@ -219,6 +219,8 @@ def fixups_for_model_type(model_type: str) -> tuple[str, ...]:
         return ("lfm_layer_types",)
     if mtype == "nemotron_h":
         return ("nemotron_h",)
+    if mtype == "cohere2_moe":
+        return ("cohere_channel_tokens",)
     # Granite/Antares only — do NOT catch-all. gpt_oss (and others) use Hub
     # ``full_attention`` which vLLM/HF validate; rewriting to ``attention``
     # crashes serve (StrictDataclassClassValidationError).

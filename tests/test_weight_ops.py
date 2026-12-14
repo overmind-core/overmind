@@ -257,6 +257,40 @@ def test_merge_lora_weights_parallel_shards_match_serial(tmp_path: Path):
             assert torch.allclose(h.get_tensor(name), want, atol=1e-5), name
 
 
+def test_fix_model_type_marks_cohere_text_channel_special(tmp_path: Path):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({"model_type": "cohere2_moe"}))
+    (d / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "added_tokens_decoder": {
+                    "1": {"content": "<|START_TEXT|>", "special": False},
+                    "2": {"content": "<|END_TEXT|>", "special": False},
+                    "3": {"content": "<|USER_TOKEN|>", "special": False},
+                }
+            }
+        )
+    )
+    (d / "tokenizer.json").write_text(
+        json.dumps(
+            {
+                "added_tokens": [
+                    {"id": 1, "content": "<|START_TEXT|>", "special": False},
+                    {"id": 2, "content": "<|END_TEXT|>", "special": False},
+                ]
+            }
+        )
+    )
+    fix_model_type(d)
+    decoder = json.loads((d / "tokenizer_config.json").read_text())["added_tokens_decoder"]
+    assert decoder["1"]["special"] is True
+    assert decoder["2"]["special"] is True
+    assert decoder["3"]["special"] is False
+    added = json.loads((d / "tokenizer.json").read_text())["added_tokens"]
+    assert all(entry["special"] is True for entry in added)
+
+
 def test_fix_model_type_patches_qwen35(tmp_path: Path):
     d = tmp_path / "m"
     d.mkdir()

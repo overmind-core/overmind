@@ -344,6 +344,15 @@ def _metered(method):
     return call
 
 
+def _visible_completion(model_path: str, body: bytes) -> bytes:
+    from modal_shared.modelfam import resolve
+    from modal_shared.modelfam.chat_template import strip_cohere_text_channel
+
+    if resolve(model_path).key != "north":
+        return body
+    return strip_cohere_text_channel(body)
+
+
 class _BaseVLLMWorker:
     """Shared vLLM lifecycle for GPU workers.
 
@@ -840,7 +849,7 @@ class _BaseVLLMWorker:
         return {
             "status": resp.status_code,
             "headers": dict(resp.headers),
-            "body": resp.content,
+            "body": _visible_completion(self.model_path, resp.content),
         }
 
     @modal.method()
@@ -887,7 +896,7 @@ class _BaseVLLMWorker:
         ):
             yield {"status": resp.status_code, "headers": dict(resp.headers)}
             async for chunk in resp.aiter_bytes():
-                yield chunk
+                yield _visible_completion(self.model_path, chunk)
 
     @modal.method()
     def shutdown_self(self) -> None:

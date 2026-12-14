@@ -265,6 +265,14 @@ def test_muse_pretok_headers_match_tool_turns() -> None:
     assert any("(tool)" in h for h in all_pretok_headers())
 
 
+def test_cohere_text_channel_strips_to_the_answer() -> None:
+    from modal_shared.modelfam.chat_template import strip_cohere_text_channel
+
+    raw = b'{"content":"<|START_TEXT|>4<|END_TEXT|>"}'
+    assert strip_cohere_text_channel(raw) == b'{"content":"4"}'
+    assert strip_cohere_text_channel(b"plain") == b"plain"
+
+
 def test_fixups_for_model_type() -> None:
     assert "nest_qwen3_5_text" in fixups_for_model_type("qwen3_5_text")
     assert "lfm_layer_types" in fixups_for_model_type("lfm2")
@@ -272,6 +280,7 @@ def test_fixups_for_model_type() -> None:
     assert "nemotron_h" in fixups_for_model_type("nemotron_h")
     assert "granite_layer_types" in fixups_for_model_type("granite")
     assert "granite_layer_types" in fixups_for_model_type("granitemoehybrid")
+    assert "cohere_channel_tokens" in fixups_for_model_type("cohere2_moe")
     assert fixups_for_model_type("gpt_oss") == ()
     assert fixups_for_model_type("qwen2") == ()
 
