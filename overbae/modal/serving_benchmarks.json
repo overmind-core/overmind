@@ -10,7 +10,31 @@
         "L4": {
           "ttft_ms_p50": 48.8,
           "tokens_per_second_p50": 51.9,
-          "measured_at": "2026-12-13T23:50:00Z",
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "L40S": {
+          "ttft_ms_p50": 22.0,
+          "tokens_per_second_p50": 131.1,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 17.1,
+          "tokens_per_second_p50": 192.6,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 17.6,
+          "tokens_per_second_p50": 298.3,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 21.9,
+          "tokens_per_second_p50": 321.2,
+          "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "vllm-0.33.0"
         }
       }
@@ -20,7 +44,31 @@
         "L4": {
           "ttft_ms_p50": 103.8,
           "tokens_per_second_p50": 29.1,
-          "measured_at": "2026-12-13T23:50:00Z",
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "L40S": {
+          "ttft_ms_p50": 56.0,
+          "tokens_per_second_p50": 81.9,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 59.3,
+          "tokens_per_second_p50": 143.0,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 46.7,
+          "tokens_per_second_p50": 243.2,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 42.4,
+          "tokens_per_second_p50": 301.2,
+          "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "vllm-0.33.0"
         }
       }
@@ -30,17 +78,53 @@
         "L4": {
           "ttft_ms_p50": 139.8,
           "tokens_per_second_p50": 15.2,
-          "measured_at": "2026-12-13T23:45:00Z",
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "L40S": {
+          "ttft_ms_p50": 56.3,
+          "tokens_per_second_p50": 42.8,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 33.6,
+          "tokens_per_second_p50": 84.8,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H100": {
+          "ttft_ms_p50": 29.0,
+          "tokens_per_second_p50": 142.6,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H200": {
+          "ttft_ms_p50": 27.5,
+          "tokens_per_second_p50": 179.9,
+          "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "sglang-0.5.22"
         }
       }
     },
     "ibm-granite/granite-4.2-30b": {
       "lora_bf16": {
+        "A100-80GB": {
+          "ttft_ms_p50": 89.6,
+          "tokens_per_second_p50": 26.6,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
         "H100": {
           "ttft_ms_p50": 51.6,
           "tokens_per_second_p50": 45.5,
-          "measured_at": "2026-12-13T23:45:00Z",
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H200": {
+          "ttft_ms_p50": 52.0,
+          "tokens_per_second_p50": 65.3,
+          "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "sglang-0.5.22"
         }
       }
@@ -50,17 +134,53 @@
         "L40S": {
           "ttft_ms_p50": 51.2,
           "tokens_per_second_p50": 130.7,
-          "measured_at": "2026-12-13T23:45:00Z",
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 46.1,
+          "tokens_per_second_p50": 212.1,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H100": {
+          "ttft_ms_p50": 49.9,
+          "tokens_per_second_p50": 368.0,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H200": {
+          "ttft_ms_p50": 44.2,
+          "tokens_per_second_p50": 420.7,
+          "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "sglang-0.5.22"
         }
       }
     },
     "openbmb/MiniCPM5-15B-A2.5B": {
-      "lora_bf16": {
+      "merged_fp8": {
         "L40S": {
           "ttft_ms_p50": 41.7,
           "tokens_per_second_p50": 120.8,
-          "measured_at": "2026-12-13T23:55:00Z",
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 24.0,
+          "tokens_per_second_p50": 177.0,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 19.2,
+          "tokens_per_second_p50": 314.1,
+          "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 14.1,
+          "tokens_per_second_p50": 348.6,
+          "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "vllm-0.35.0"
         }
       }
