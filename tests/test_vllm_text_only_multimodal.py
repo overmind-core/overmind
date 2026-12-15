@@ -63,6 +63,26 @@ def test_with_processor_config_is_not_text_only(tmp_path: Path):
     )
 
 
+def test_folded_adapter_on_a_vision_base_is_text_only(tmp_path: Path):
+    (tmp_path / "preprocessor_config.json").write_text("{}")
+    assert _is_text_only_finetune_of_multimodal_base(
+        "unsloth/Ministral-3-3B-Instruct-2512",
+        str(tmp_path),
+        "dedicated/ft",
+        folding=True,
+    )
+
+
+def test_folded_adapter_with_a_vision_processor_is_text_only(tmp_path: Path):
+    (tmp_path / "preprocessor_config.json").write_text("{}")
+    assert _is_text_only_finetune_of_multimodal_base(
+        "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16",
+        str(tmp_path),
+        "dedicated/ft",
+        folding=True,
+    )
+
+
 def test_plain_llama_not_flagged(tmp_path: Path):
     (tmp_path / "config.json").write_text(
         json.dumps({"model_type": "llama", "architectures": ["LlamaForCausalLM"]})

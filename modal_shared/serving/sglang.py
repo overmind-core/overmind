@@ -203,9 +203,46 @@ def normalize_sglang_adapter(adapter_dir, *, keep_targets: str = "") -> None:
         _keep_lora_leaves(Path(adapter_dir), set(wanted))
         return
     if not isinstance(targets, str) or targets in {"all", "all-linear"}:
+        _drop_peft_base_layer(Path(adapter_dir))
         return
     cfg["target_modules"] = "all-linear"
     path.write_text(json.dumps(cfg))
+    _drop_peft_base_layer(Path(adapter_dir))
+
+
+def _drop_peft_base_layer(adapter_dir) -> None:
+    """Unsloth writes LoRA on PEFT's ``base_layer`` wrapper. SGLang has no such module."""
+    _keep_lora_leaves_unless(adapter_dir, drop_leaf="base_layer")
+
+
+def _keep_lora_leaves_unless(adapter_dir, *, drop_leaf: str) -> None:
+    from pathlib import Path
+
+    weight_path = Path(adapter_dir) / "adapter_model.safetensors"
+    if not weight_path.is_file():
+        return
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    suffixes = (
+        ".lora_A.weight",
+        ".lora_B.weight",
+        ".lora_A.default.weight",
+        ".lora_B.default.weight",
+    )
+    kept = {}
+    with safe_open(weight_path, framework="pt") as handle:
+        for key in handle.keys():  # noqa: SIM118
+            name = key
+            for suffix in suffixes:
+                if name.endswith(suffix):
+                    name = name[: -len(suffix)]
+                    break
+            if name.split(".")[-1] == drop_leaf:
+                continue
+            kept[key] = handle.get_tensor(key)
+    if kept:
+        save_file(kept, weight_path)
 
 
 def _keep_lora_leaves(adapter_dir, leaves: set[str]) -> None:

@@ -108,16 +108,31 @@ def _load_adapter(path: Path) -> dict[str, torch.Tensor]:
     return weights
 
 
+def _lora_prefix(prefix: str, lora_weights: dict[str, torch.Tensor]) -> str | None:
+    if f"{prefix}.lora_A.weight" in lora_weights and f"{prefix}.lora_B.weight" in lora_weights:
+        return prefix
+    return None
+
+
 def _pair_prefix(tensor_name: str, lora_weights: dict[str, torch.Tensor]) -> str | None:
     if not tensor_name.endswith(".weight"):
         return None
     prefix = tensor_name.rsplit(".", 1)[0]
-    if f"{prefix}.lora_A.weight" in lora_weights and f"{prefix}.lora_B.weight" in lora_weights:
-        return prefix
+    found = _lora_prefix(prefix, lora_weights)
+    if found is None and prefix.startswith("language_model.model."):
+        rest = prefix[len("language_model.model.") :]
+        found = _lora_prefix(f"model.language_model.{rest}", lora_weights)
+    elif found is None and prefix.startswith("language_model."):
+        rest = prefix[len("language_model.") :]
+        found = _lora_prefix(f"model.language_model.{rest}", lora_weights)
+    elif found is None and prefix.startswith("model."):
+        found = _lora_prefix(prefix.removeprefix("model."), lora_weights)
+    elif found is None:
+        found = _lora_prefix(f"model.{prefix}", lora_weights)
+    if found is not None:
+        return found
     if prefix.endswith(".linear"):
-        outer = prefix[: -len(".linear")]
-        if f"{outer}.lora_A.weight" in lora_weights and f"{outer}.lora_B.weight" in lora_weights:
-            return outer
+        return _lora_prefix(prefix[: -len(".linear")], lora_weights)
     return None
 
 

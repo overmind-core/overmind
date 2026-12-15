@@ -683,7 +683,12 @@ class _BaseVLLMWorker:
             if "--chat-template" in cmd:
                 print(f"[vLLM] Using checkpoint chat template: {full_path}/chat_template.jinja")
 
-            if _is_text_only_finetune_of_multimodal_base(base_model, full_path, self.model_name):
+            if _is_text_only_finetune_of_multimodal_base(
+                base_model,
+                full_path,
+                self.model_name,
+                folding=bool(_os.environ.get("OVERMIND_FOLD_ADAPTER")),
+            ):
                 # Skip vLLM's multimodal init entirely, or it looks for the
                 # preprocessor_config.json this checkpoint does not have.
                 print(
@@ -1196,7 +1201,7 @@ def _normalize_model_blob(*parts: str) -> str:
 
 
 def _is_text_only_finetune_of_multimodal_base(
-    base_model: str, full_path: str, model_name: str = ""
+    base_model: str, full_path: str, model_name: str = "", *, folding: bool = False
 ) -> bool:
     """Detection must not rest on ``.meta.json``'s ``base_model`` alone: older registers wrote it
     empty, which skipped ``--language-model-only`` and crash-looped vLLM on a missing
@@ -1205,6 +1210,16 @@ def _is_text_only_finetune_of_multimodal_base(
     import os as _os
 
     from modal_shared.modelfam import is_natively_multimodal_blob
+
+    # A folded text adapter serves the base snapshot, which still has the vision
+    # processor. vLLM then inits the tower and exits. Bolt's id does not say
+    # gemma, so the processor file is the signal.
+    if folding and (
+        is_natively_multimodal_blob(base_model, model_name)
+        or _os.path.exists(f"{full_path}/preprocessor_config.json")
+        or _os.path.exists(f"{full_path}/processor_config.json")
+    ):
+        return True
 
     # Qwen-VL / Gemma4 ship preprocessor_config.json; Muse ships processor_config.json.
     if _os.path.exists(f"{full_path}/preprocessor_config.json") or _os.path.exists(
