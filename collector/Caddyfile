@@ -16,6 +16,9 @@
 
 	handle {
 		reverse_proxy {$DJANGO_UPSTREAM:127.0.0.1:8000} {
+			# The internal ALB listens on HTTP and overwrites X-Forwarded-Proto
+			# to http; preserve the public ALB's scheme in a header it leaves alone.
+			header_up X-Edge-Proto {http.request.header.X-Forwarded-Proto}
 			flush_interval -1
 			health_uri /health
 			health_interval 10s
