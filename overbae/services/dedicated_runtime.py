@@ -14,7 +14,9 @@ import modal
 from asgiref.sync import async_to_sync
 from django.conf import settings
 
+from modal_shared.modelfam import resolve
 from modal_shared.serving.capacity import sequence_cap
+from modal_shared.serving.sglang import BOOT_ADAPTER_NAME
 from modal_shared.shared import rel_weights_path
 from overbae.core.errors import InputValidationError
 from overbae.modal.gpu_selector import gpu_vram_gb
@@ -482,9 +484,12 @@ def served_body(deployment, body: bytes, *, stream: bool) -> bytes:
         return body
     payload["model"] = deployment.served_model_id
     payload["stream"] = stream
-    shape_chat_payload(
-        payload, base_model_id=getattr(deployment.deployed_model, "base_model_id", "") or ""
-    )
+    base_model_id = getattr(deployment.deployed_model, "base_model_id", "") or ""
+    shape_chat_payload(payload, base_model_id=base_model_id)
+    if resolve(base_model_id).sglang_runtime_lora and getattr(
+        deployment.deployed_model, "is_lora", False
+    ):
+        payload["lora_path"] = BOOT_ADAPTER_NAME
     if stream:
         # Usage and per-request timing ride the last SSE chunk. The view strips both
         # unless the caller asked to see usage.

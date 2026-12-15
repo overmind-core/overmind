@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -86,9 +87,6 @@ VLLM_PORT = 8000
 
 
 def _load_boot_lora(*, name: str, path: str, admin_key: str) -> None:
-    import urllib.error
-    import urllib.request
-
     payload = json.dumps({"lora_name": name, "lora_path": path}).encode()
     headers = {"Content-Type": "application/json"}
     if admin_key:
@@ -575,7 +573,7 @@ class _BaseVLLMWorker:
             elif engine.startswith("sglang"):
                 from modal_shared.modelfam import resolve
                 from modal_shared.serving.merge import write_folded_checkpoint
-                from modal_shared.serving.sglang import normalize_sglang_adapter
+                from modal_shared.serving.sglang import BOOT_ADAPTER_NAME, normalize_sglang_adapter
 
                 spec = resolve(base_model or folded_repo)
                 staged_adapter = Path("/tmp/overmind-fold-adapter")
@@ -588,7 +586,7 @@ class _BaseVLLMWorker:
                 if spec.sglang_runtime_lora:
                     # Packed experts have no bf16 base tensor. The server loads this file.
                     self.enable_lora = True
-                    self._boot_lora_name = "ft"
+                    self._boot_lora_name = BOOT_ADAPTER_NAME
                     self._boot_lora_path = str(staged_adapter)
                 else:
                     folded = Path("/tmp/overmind-folded")

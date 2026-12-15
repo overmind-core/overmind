@@ -13,6 +13,7 @@ from overbae.services import dedicated_runtime
 from overbae.services.dedicated_runtime import (
     parameters,
     repair_forced_calls,
+    served_body,
     shape_chat_payload,
     worker_class_name,
 )
@@ -365,3 +366,29 @@ def test_dedicated_chat_disables_thinking_and_keeps_parallel_tools():
     assert json.loads(
         repaired["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
     ) == {"timezone": "Europe/Paris"}
+
+
+def test_inkling_dedicated_request_selects_the_boot_adapter():
+    deployment = SimpleNamespace(
+        served_model_id="dedicated/ft-inkling",
+        deployed_model=SimpleNamespace(
+            base_model_id="thinkingmachines/Inkling-2-Mini", is_lora=True
+        ),
+    )
+    sent = json.loads(
+        served_body(
+            deployment,
+            json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode(),
+            stream=False,
+        )
+    )
+    assert sent["lora_path"] == "ft"
+    deployment.deployed_model.is_lora = False
+    plain = json.loads(
+        served_body(
+            deployment,
+            json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode(),
+            stream=False,
+        )
+    )
+    assert "lora_path" not in plain

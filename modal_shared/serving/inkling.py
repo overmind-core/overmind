@@ -61,6 +61,7 @@ def rewrite_fused_expert_adapter(adapter_dir: Path) -> None:
     rank = int(config.get("r") or 0)
     if experts <= 0 or rank <= 0:
         return
+    # The API image does not install torch.
     import torch
     from safetensors import safe_open
     from safetensors.torch import save_file

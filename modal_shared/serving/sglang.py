@@ -175,6 +175,10 @@ def build_sglang_args(
     return cmd
 
 
+# Dedicated traffic hits the engine tunnel, so it must send this same name.
+BOOT_ADAPTER_NAME = "ft"
+
+
 def select_sglang_adapter(body: bytes, name: str) -> bytes:
     """A loaded adapter is applied only when ``lora_path`` is that name.
 
@@ -194,6 +198,7 @@ def normalize_sglang_adapter(adapter_dir, *, keep_targets: str = "") -> None:
     import json
     from pathlib import Path
 
+    # Local: inkling imports build_sglang_args from this module.
     from modal_shared.serving.inkling import rewrite_fused_expert_adapter
 
     rewrite_fused_expert_adapter(Path(adapter_dir))
