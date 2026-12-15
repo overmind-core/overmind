@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -41,7 +42,7 @@ def modal_billed(start: datetime, end: datetime) -> Decimal:
         return await asyncio.wait_for(report.aio(start=start, end=end, resolution="d"), timeout=60)
 
     items = async_to_sync(fetch)()
-    environment = settings.MODAL_ENVIRONMENT
+    environment = os.environ.get("MODAL_ENVIRONMENT")
     return sum(
         (
             Decimal(str(item.cost))

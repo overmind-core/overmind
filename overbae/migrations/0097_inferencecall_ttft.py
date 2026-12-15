@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("overbae", "0080_trigger_cap_credits"),
+        ("overbae", "0096_billing_budget"),
     ]
 
     operations = [
