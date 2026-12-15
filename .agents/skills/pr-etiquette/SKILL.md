@@ -7,15 +7,16 @@ description: How to open a complete pull request on overmind-core/overmind — t
 
 ## Before you push — what CI will run
 
-`.github/workflows/ci.yml` runs five jobs on every non-draft PR; pushes to `main` run all but `migrations`. Run the equivalents locally rather than discovering them in CI:
+`.github/workflows/ci.yml` runs on every non-draft PR; pushes to `main` run all but `migrations`. The test jobs are shards, and each restores its environment and the collector image from the Actions cache; the `collector` job builds that image only when its sources changed. Run the equivalents locally rather than discovering them in CI:
 
-| CI job       | What it runs                                                                                                                                  | Local equivalent                                                                |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `lint`       | ruff check and format, then the `coverage-map`, `agent-docs-size` and `test-seams` checks                                                     | `make lint-backend`, then `pre-commit run --from-ref origin/main --to-ref HEAD` |
-| `frontend`   | `bun run check`, `bun run typecheck`, `bun run check:all`, `bun run test` — in parallel, all must pass                                        | same four, from `frontend/`                                                     |
-| `test`       | `uv run pytest tests/ -m 'not load' -n auto --dist worksteal -q`                                                                              | `make test`                                                                     |
-| `journeys`   | `make test-journeys` with Postgres, Redis and Tesseract, then the journeys budget                                                             | `make test-journeys`                                                            |
-| `migrations` | `makemigrations --check` on the merge commit plus `scripts/check_migrations.py`; only when `overbae/models/` or `overbae/migrations/` changed | `make check-migrations`                                                         |
+| CI job          | What it runs                                                                                                                                  | Local equivalent                                                                |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `lint`          | ruff check and format, then the `coverage-map`, `agent-docs-size` and `test-seams` checks                                                     | `make lint-backend`, then `pre-commit run --from-ref origin/main --to-ref HEAD` |
+| `frontend`      | `bun run check`, `bun run typecheck`, `bun run check:all`                                                                                     | same three, from `frontend/`                                                    |
+| `frontend-test` | `bun run test --shard N/2`                                                                                                                    | `bun run test`, from `frontend/`                                                |
+| `test`          | `make test` on a tuned in-memory Postgres, `--shard N/14`                                                                                     | `make test`                                                                     |
+| `journeys`      | `make test-journeys`, `--shard N/6`, then the journeys budget                                                                                 | `make test-journeys`                                                            |
+| `migrations`    | `makemigrations --check` on the merge commit plus `scripts/check_migrations.py`; only when `overbae/models/` or `overbae/migrations/` changed | `make check-migrations`                                                         |
 
 `pre-commit run --files <changed files>` before committing substantial work. Note that `mdformat` reflows markdown, so commit its output rather than fighting it.
 

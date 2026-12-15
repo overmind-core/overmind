@@ -4,6 +4,7 @@ Beat: every 15 s."""
 import logging
 
 from celery import shared_task
+from django.conf import settings
 from django.utils import timezone
 
 from overbae.services import operational_progress, training_submission, training_transfer
@@ -48,7 +49,7 @@ def _reconcile() -> dict:
 
     operational_progress.reconcile_training_terminals()
     celery_app = get_celery_app()
-    inspect = celery_app.control.inspect(timeout=2)
+    inspect = celery_app.control.inspect(timeout=settings.WORKER_INVENTORY_SECONDS)
 
     active_response, reserved_response, scheduled_response = (
         inspect.active(),

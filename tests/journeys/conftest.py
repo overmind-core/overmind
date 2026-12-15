@@ -22,13 +22,12 @@ from overbae.models import APIToken  # noqa: E402
 from overbae.tasks.research import advance  # noqa: E402
 
 from .browser import (  # noqa: E402
-    FRONTEND,
     PASSWORD,
     Browser,
     Console,
-    build_console,
     serve_console,
 )
+from .console_build import FRONTEND, build_console  # noqa: E402
 from .stack import RUNS, LiveAPI, celery_worker, drain  # noqa: E402
 from .surfaces import CliSurface, McpSurface, RestSurface, SampleAgent  # noqa: E402
 
@@ -291,7 +290,11 @@ def replay_recorder(tmp_path_factory):
 def console_url(live_api, tmp_path_factory, worker_id):
     # xdist workers share this run's base temp parent; a serial run's parent outlives it.
     run = tmp_path_factory.getbasetemp()
-    built = build_console((run if worker_id == "master" else run.parent) / "console")
+    shared = (
+        os.environ.get("JOURNEY_CONSOLE")
+        or (run if worker_id == "master" else run.parent) / "console"
+    )
+    built = build_console(Path(shared))
     with serve_console(built, tmp_path_factory.mktemp("console"), live_api.url) as url:
         yield url
 

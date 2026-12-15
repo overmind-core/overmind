@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { ReadableStream, TransformStream, WritableStream } from "node:stream/web";
 import { beforeAll } from "vitest";
+
+// jsdom has no web streams, and a VM context does not inherit the ones Node defines.
+Object.assign(globalThis, { ReadableStream, TransformStream, WritableStream });
 
 // Node 22+ can expose a broken window.localStorage under jsdom without
 // --localstorage-file; guest and client tests need a working store.

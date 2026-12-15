@@ -89,8 +89,9 @@ def native_workspace(fake_modal, session):
 @pytest.mark.parametrize("produces_output", [True, False])
 @pytest.mark.parametrize("interrupted", [None, "running", "unknown"])
 def test_python_branches_share_capacity_but_not_output_files(
-    native_workspace, produces_output, interrupted
+    native_workspace, produces_output, interrupted, settings
 ):
+    settings.RESEARCH_WORKSPACE_SETTLE_SECONDS = 0
     session = native_workspace
     experiment, user = flow()
     document = deepcopy(experiment.revisions.get(number=1).document)

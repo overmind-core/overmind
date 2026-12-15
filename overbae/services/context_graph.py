@@ -10,7 +10,8 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
-from django.db.models import DateTimeField, F, Q
+from django.db.models import CharField, Count, DateTimeField, F, Q, TextField, Value
+from django.db.models.functions import Cast
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
@@ -47,6 +48,15 @@ class Source:
         ):
             names.append("created_at")
         return names
+
+    @cached_property
+    def relations(self):
+        """The model's foreign keys to records the graph also holds."""
+        return [
+            field
+            for field in apps.get_model("overbae", self.model)._meta.concrete_fields
+            if field.is_relation and field.related_model._meta.model_name in BY_MODEL
+        ]
 
 
 SOURCES = (
@@ -396,12 +406,7 @@ def snapshot_receipt(snapshot):
 def source_rows(source, project):
     model = apps.get_model("overbae", source.model)
     fields = [model._meta.pk.attname, *source.field_names]
-    relations = [
-        field
-        for field in model._meta.concrete_fields
-        if field.is_relation and field.related_model._meta.model_name in BY_MODEL
-    ]
-    fields.extend(field.attname for field in relations)
+    fields.extend(field.attname for field in source.relations)
     query = model.objects.filter(**{source.scope: project.pk})
     if source.kind == "capability":
         query = query.exclude(status="deleted")
@@ -410,7 +415,7 @@ def source_rows(source, project):
     if source.kind == "research_action":
         query = query.exclude(tool__in=["model", "explore_context", "inspect_action", "history"])
         query = query.annotate(error=F("result__error"))
-    return model, relations, query.order_by(model._meta.pk.name).values(*fields)
+    return model, source.relations, query.order_by(model._meta.pk.name).values(*fields)
 
 
 def chunks(query, size=100):
@@ -534,6 +539,20 @@ def final_assignments(project):
     )
 
 
+def populated(sources, project):
+    """The sources that hold a row of this project, found in one query."""
+    present = [
+        source_rows(source, project)[2]
+        .order_by()
+        .values_list(Value(source.kind, output_field=CharField()))[:1]
+        for source in sources
+    ]
+    if not present:
+        return []
+    kinds = {kind for (kind,) in present[0].union(*present[1:], all=True)}
+    return [source for source in sources if source.kind in kinds]
+
+
 @transaction.atomic
 def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None):
     ContextGraph.objects.get_or_create(project=project)
@@ -550,12 +569,11 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
     if kinds is not None and set(kinds) - BY_KIND.keys():
         raise InputValidationError("Unknown context source kind")
     sources = [source for source in SOURCES if kinds is None or source.kind in kinds]
-    coverage = dict(graph.coverage)
-    for source in sources:
+    read = populated(sources, project) if object_ids is None else sources
+    for source in read:
         model, relations, query = source_rows(source, project)
         if object_ids is not None:
             query = query.filter(pk__in=object_ids.get(source.kind, ()))
-        count = 0
         for batch in chunks(query):
             nodes = []
             for row in batch:
@@ -650,9 +668,7 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
                     "observed_at",
                 ],
             )
-            count += len(nodes)
-        coverage[source.kind] = count
-    for source in sources:
+    for source in read:
         model, relations, query = source_rows(source, project)
         if object_ids is not None:
             query = query.filter(pk__in=object_ids.get(source.kind, ()))
@@ -714,17 +730,23 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
                 unique_fields=["source", "target", "relationship"],
                 update_fields=["generation"],
             )
-    for source in sources:
-        nodes = ContextNode.objects.filter(project=project, kind=source.kind)
-        if object_ids is not None:
-            nodes = nodes.filter(object_id__in=object_ids.get(source.kind, ()))
-        ContextEdge.objects.filter(project=project, source__in=nodes).exclude(
-            generation=generation
-        ).delete()
-        nodes.exclude(generation=generation).delete()
-        coverage[source.kind] = ContextNode.objects.filter(
-            project=project, kind=source.kind
-        ).count()
+    refreshed = [source.kind for source in sources]
+    nodes = ContextNode.objects.filter(project=project, kind__in=refreshed)
+    if object_ids is not None:
+        named = Q(pk__in=[])
+        for kind in refreshed:
+            named |= Q(kind=kind, object_id__in=object_ids.get(kind, ()))
+        nodes = nodes.filter(named)
+    ContextEdge.objects.filter(project=project, source__in=nodes).exclude(
+        generation=generation
+    ).delete()
+    nodes.exclude(generation=generation).delete()
+    counted = dict(
+        ContextNode.objects.filter(project=project, kind__in=refreshed)
+        .values_list("kind")
+        .annotate(Count("pk"))
+    )
+    coverage = {**graph.coverage, **{kind: counted.get(kind, 0) for kind in refreshed}}
     graph.generation = generation
     graph.coverage = coverage
     graph.started_at = started
@@ -772,23 +794,26 @@ def adjacent(project, references):
             for binding in record_links(kind, row):
                 target, _, identity = binding["reference"].partition(":")
                 found.setdefault(target, set()).add(identity)
+        pointing = []
         for candidate in SOURCES:
             if candidate.kind in TELEMETRY:
                 continue
-            candidate_model, fields, candidates = source_rows(candidate, project)
             condition = Q()
-            for field in fields:
+            for field in candidate.relations:
                 if field.related_model is model:
                     condition |= Q(**{f"{field.attname}__in": identities})
             if condition:
-                found.setdefault(candidate.kind, set()).update(
-                    map(
-                        str,
-                        candidates.filter(condition).values_list(
-                            candidate_model._meta.pk.name, flat=True
-                        ),
+                _, _, candidates = source_rows(candidate, project)
+                pointing.append(
+                    candidates.filter(condition)
+                    .order_by()
+                    .values_list(
+                        Value(candidate.kind, output_field=CharField()), Cast("pk", TextField())
                     )
                 )
+        if pointing:
+            for kind, identity in pointing[0].union(*pointing[1:], all=True):
+                found.setdefault(kind, set()).add(identity)
     for kind, identities in json_neighbors(project, references, outgoing=False).items():
         found.setdefault(kind, set()).update(identities)
     return {

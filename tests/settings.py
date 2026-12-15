@@ -69,6 +69,8 @@ SALES_DASHBOARD_TOKEN = "sales-test-token"
 JOURNEY_REDIS_URL = os.environ.get("TEST_REDIS_URL", "")
 CELERY_BROKER_URL = JOURNEY_REDIS_URL or "memory://"
 CELERY_RESULT_BACKEND = JOURNEY_REDIS_URL or "cache+memory://"
+# A broadcast waits its whole window for workers that may exist; here the one worker is local.
+WORKER_INVENTORY_SECONDS = 0.3
 os.environ["CELERY_BROKER_URL"] = CELERY_BROKER_URL
 os.environ["CELERY_RESULT_BACKEND"] = CELERY_RESULT_BACKEND
 

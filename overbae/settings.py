@@ -424,6 +424,8 @@ CELERY_TIMEZONE = "UTC"
 # worker so trace scoring cannot occupy preparation and serving slots. Landing
 # has its own process pool: fair scheduling cannot preempt six occupied bulk slots.
 CELERY_TASK_DEFAULT_QUEUE = "control"
+# How long a reconciler collects the workers' answers about the tasks they hold.
+WORKER_INVENTORY_SECONDS = 2
 
 # Enabled explicitly on the hosted control worker; local development is offline.
 QUEUE_METRICS_ENABLED = os.environ.get("QUEUE_METRICS_ENABLED", "0") == "1"
@@ -846,6 +848,8 @@ RESEARCH_DOCKER_NETWORK = os.environ.get("RESEARCH_DOCKER_NETWORK", "host")
 RESEARCH_DOCKER_IMAGE = os.environ.get("RESEARCH_DOCKER_IMAGE", "overmind-research:local")
 # The internal research API as the executor reaches it, ending in /api/internal/research.
 RESEARCH_CALLBACK_URL = os.environ.get("RESEARCH_CALLBACK_URL", "").rstrip("/")
+# How long a workspace call waits for its program before it returns the running receipt.
+RESEARCH_WORKSPACE_SETTLE_SECONDS = 45
 if RESEARCH_EXECUTOR not in {"modal", "docker"}:
     raise ImproperlyConfigured("RESEARCH_EXECUTOR must be modal or docker.")
 # Prompt tokens of one assistant reply above which the older conversation is summarized.

@@ -2,6 +2,7 @@ import json
 from uuid import uuid4
 
 import pytest
+from django.db import transaction
 from factories import make_project, make_user
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
@@ -428,22 +429,25 @@ def test_published_assets_are_discoverable_without_losing_entries_between_pages(
 def test_all_tools_keep_call_outcome_separate_from_native_status_and_original_receipt(state):
     _, lead = assignment()
     for name in TOOLS:
-        raw = {"state": "running", "id": str(uuid4()), "measured_score": None}
-        if state != "completed":
-            raw["error"] = "Admission could not be confirmed"
-        action = research.claim(lead, f"receipt-{name}", name, {})
-        research.complete(action, raw, state=state, cost=0)
-        result = research_agent.tool_observation(action)
-        assert result["status"] == state
-        assert result["data"]["state"] == "running"
-        assert result["data"]["id"] == raw["id"]
-        assert result["data"]["measured_score"] is None
-        receipt = invoke(lead, "inspect_action", {"action": result["receipt"]}).result
-        assert json.loads(receipt["text"])["result"] == raw
-        if state == "unknown":
-            assert result["error"]["code"] == "outcome_unknown"
-        action.refresh_from_db()
-        assert action.result == raw
+        # Each claim reads every earlier receipt, so one tool's leave before the next.
+        with transaction.atomic():
+            raw = {"state": "running", "id": str(uuid4()), "measured_score": None}
+            if state != "completed":
+                raw["error"] = "Admission could not be confirmed"
+            action = research.claim(lead, f"receipt-{name}", name, {})
+            research.complete(action, raw, state=state, cost=0)
+            result = research_agent.tool_observation(action)
+            assert result["status"] == state
+            assert result["data"]["state"] == "running"
+            assert result["data"]["id"] == raw["id"]
+            assert result["data"]["measured_score"] is None
+            receipt = invoke(lead, "inspect_action", {"action": result["receipt"]}).result
+            assert json.loads(receipt["text"])["result"] == raw
+            if state == "unknown":
+                assert result["error"]["code"] == "outcome_unknown"
+            action.refresh_from_db()
+            assert action.result == raw
+            transaction.set_rollback(True)
 
 
 def test_identifiers_damaged_in_copying_are_restored_before_a_call_is_judged():

@@ -8,6 +8,12 @@ on:
 
 permissions:
   contents: read
+  # The test jobs poll the cache while a changed collector builds.
+  actions: read
+
+env:
+  # A cache download can stall near its end; the default gives up after 10 minutes.
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -61,8 +67,7 @@ jobs:
           uv run python scripts/check_agent_docs.py
           PRE_COMMIT_FROM_REF=HEAD^1 uv run python scripts/check_test_seams.py
 
-  # Frontend install once, then biome / tsc / vitest in parallel.
-  # Add this job as a required status check if branch protection still only lists `lint`.
+  # Bun installs in less time than the Actions cache restores, so neither Console job caches.
   frontend:
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -71,45 +76,34 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v5
-
       - uses: oven-sh/setup-bun@v2
         with:
-          # Match packageManager in frontend/package.json for cache stability.
           bun-version: "1.3.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run typecheck
+        if: ${{ !cancelled() }}
+      - run: bun run check:all
+        if: ${{ !cancelled() }}
 
-      - name: Cache bun dependencies
-        uses: actions/cache@v5
+  frontend-test:
+    name: frontend-test (${{ matrix.shard }})
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
         with:
-          path: |
-            frontend/node_modules
-            ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('frontend/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Check, typecheck, guardrails, and test
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/fe-ci
-          # set +e per subshell: inherited -e kills the subshell before it can
-          # record the exit code, so a failing check loses its own log group.
-          (set +e; bun run check > /tmp/fe-ci/check.log 2>&1; echo $? > /tmp/fe-ci/check.exit) &
-          (set +e; bun run typecheck > /tmp/fe-ci/typecheck.log 2>&1; echo $? > /tmp/fe-ci/typecheck.exit) &
-          (set +e; bun run check:all > /tmp/fe-ci/guardrails.log 2>&1; echo $? > /tmp/fe-ci/guardrails.exit) &
-          (set +e; bun run test > /tmp/fe-ci/test.log 2>&1; echo $? > /tmp/fe-ci/test.exit) &
-          wait
-          status=0
-          for name in check typecheck guardrails test; do
-            code=$(cat /tmp/fe-ci/$name.exit 2>/dev/null || echo 1)
-            echo "::group::$name (exit $code)"
-            cat /tmp/fe-ci/$name.log 2>/dev/null || echo "(no log — $name never started)"
-            echo "::endgroup::"
-            if [ "$code" != "0" ]; then status=1; fi
-          done
-          exit $status
+          bun-version: "1.3.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   # Migration graph on the PR's merge commit. pytest runs --nomigrations, so a
   # branch that predates main's newest migration passes `test` and only forks
@@ -150,138 +144,78 @@ jobs:
           touch .env
           make check-migrations MIGRATIONS_BASE=HEAD^1
 
-  test:
+  # Builds the collector image once when its sources changed. The test jobs start at the
+  # same time: they restore an image that is already cached and wait for one that is not.
+  collector:
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_DB: overbae
-          POSTGRES_USER: overbae
-          POSTGRES_PASSWORD: overbae
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U overbae"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: "0.11.0"
-          enable-cache: true
-          # Pin to 3.13: spacy 3.8.x has no cp314 wheels, so uv must not
-          # auto-select the newer 3.14 interpreter. Matches .python-version.
-          python-version: "3.13"
+      - run: bash .github/scripts/collector_key.sh
 
-      - name: Install dependencies
-        run: uv sync --frozen --group test
-
-      - name: Create .env file
-        run: touch .env
-
-      - name: Read the runner image version
-        id: image
-        run: echo "version=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache document OCR packages
+      - name: Look for this collector's image
+        id: cache
         uses: actions/cache@v5
         with:
-          path: ~/apt-tesseract
-          # The debs hold only what this image lacked, so they belong to the image.
-          key: tesseract-ocr-eng-osd-fra-spa-${{ steps.image.outputs.version }}
+          path: /tmp/collector.tar.zst
+          key: ${{ env.COLLECTOR_KEY }}
+          lookup-only: true
 
-      - name: Install document OCR runtime
-        run: bash .github/scripts/ci_apt_install.sh ~/apt-tesseract tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-fra tesseract-ocr-spa
+      - uses: docker/setup-buildx-action@v4
+        if: steps.cache.outputs.cache-hit != 'true'
 
-      - name: Build trace collector for integration tests
-        run: docker build -f collector/Dockerfile -t overmind-collector-test .
+      - name: Build the collector image
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: collector/Dockerfile
+          tags: overmind-collector-test
+          outputs: type=docker,dest=/tmp/collector.tar
+          # The collector's deploy writes these layers on every merge that changes it.
+          cache-from: type=gha
 
-      - name: Run tests
-        # Match local `make test`: xdist is already in the test dep group.
-        run: uv run pytest tests/ -m 'not load' -n auto --dist worksteal -q
+      - name: Compress the image for the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: zstd -T0 -3 --rm /tmp/collector.tar
 
-  journeys:
+  test:
+    name: test (${{ matrix.shard }})
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_DB: overbae
-          POSTGRES_USER: overbae
-          POSTGRES_PASSWORD: overbae
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U overbae"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: ./.github/actions/backend
         with:
-          version: "0.11.0"
-          enable-cache: true
-          # Pin to 3.13: spacy 3.8.x has no cp314 wheels, so uv must not
-          # auto-select the newer 3.14 interpreter. Matches .python-version.
-          python-version: "3.13"
+          github-token: ${{ github.token }}
 
-      - name: Install dependencies
-        run: uv sync --frozen --group test
+      - name: Run tests
+        run: make test WORKERS=logical test_args="--shard ${{ matrix.shard }}/${{ strategy.job-total }}"
 
-      - name: Create .env file
-        run: touch .env
+  journeys:
+    name: journeys (${{ matrix.shard }})
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v5
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/backend
         with:
-          bun-version: "1.3.5"
-
-      - name: Cache bun dependencies
-        uses: actions/cache@v5
-        with:
-          path: |
-            frontend/node_modules
-            ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('frontend/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-
-      - name: Read the runner image version
-        id: image
-        run: echo "version=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache document OCR packages
-        uses: actions/cache@v5
-        with:
-          path: ~/apt-tesseract
-          # The debs hold only what this image lacked, so they belong to the image.
-          key: tesseract-ocr-eng-osd-fra-spa-${{ steps.image.outputs.version }}
+          console: "true"
+          github-token: ${{ github.token }}
 
       - name: Read the Playwright version
         id: playwright
@@ -293,19 +227,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-chromium-headless-shell-${{ steps.playwright.outputs.version }}
 
-      - name: Install Console dependencies and browser for the Console journeys
+      - name: Install the browser for the Console journeys
         # No --with-deps: the runner image has the browser libraries, and the flag adds only font packages from apt.
-        run: |
-          cd frontend && bun install --frozen-lockfile
-          cd ..
-          bash .github/scripts/ci_apt_install.sh ~/apt-tesseract tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-fra tesseract-ocr-spa
-          uv run playwright install chromium-headless-shell
-
-      - name: Build trace collector for integration tests
-        run: docker build -f collector/Dockerfile -t overmind-collector-test .
+        run: uv run playwright install chromium-headless-shell
 
       - name: Run journeys
-        run: make test-journeys WORKERS=4 test_args="--junitxml=journeys.xml -o junit_duration_report=call"
+        run: make test-journeys WORKERS=4 test_args="--shard ${{ matrix.shard }}/${{ strategy.job-total }} --junitxml=journeys.xml -o junit_duration_report=call"
 
       - name: Check the journeys budget
         run: uv run python scripts/check_journey_budget.py journeys.xml

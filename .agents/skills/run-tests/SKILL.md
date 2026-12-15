@@ -36,6 +36,12 @@ changing code, scoped to the failing files/tests:
 uv run pytest tests/test_foo.py::test_bar 2>&1 | tee "$SCRATCHPAD/pytest-rerun.log"
 ```
 
+## Shards
+
+CI runs each suite in parts: `make test test_args="--shard 3/14"`. `tests/conftest.py` gives each small test file to one shard and deals a large file's tests out in turn, so a new test needs no registration. To replay a shard's failure, run the same `--shard` locally.
+
+A test must not depend on another test's imports or leftovers: its neighbours change with the shard count.
+
 ## Coverage map
 
 `tests/coverage_map.py` lists every entry a test may cover, ordered by severity.
@@ -90,11 +96,11 @@ docker build -f collector/Dockerfile -t overmind-collector-test .
 
 ## Journeys
 
-`make test-journeys` runs `tests/journeys/` against the live stack with xdist (`--dist loadfile`, one Redis DB pair per worker; DB 12 stays with the load subprocess). It needs the compose `postgres` and `redis` services. The Console builds once per run into a shared folder and each worker serves it against its own API; `uv run playwright install chromium-headless-shell` once per machine. Each journey writes a run record to `tests/journeys/.runs/<timestamp>/`; read it for the LLM requests, background task failures and the error. `make test` never collects journeys. `make test-journeys test_args="-k <name>"` runs one.
+`make test-journeys` runs `tests/journeys/` against the live stack with xdist (one Redis DB pair per worker; DB 12 stays with the load subprocess). It needs the compose `postgres` and `redis` services. The Console builds once per run into a shared folder and each worker serves it against its own API; `uv run playwright install chromium-headless-shell` once per machine. Each journey writes a run record to `tests/journeys/.runs/<timestamp>/`; read it for the LLM requests, background task failures and the error. `make test` never collects journeys. `make test-journeys test_args="-k <name>"` runs one.
 
 A journey waits on observable state (`drain`, `drain_scoring` before it reads scores, `settle`, `until`, `console.sees`), never on wall time, animations or fonts; the `test-seams` hook refuses new ones.
 
-CI fails when the journeys run takes longer than `JOURNEY_BUDGET_SECONDS` (`tests/coverage_map.py`) or one test takes more than a third of it. Make a slow journey cheaper by moving its edge cases to a lower tier.
+CI fails when a journeys shard takes longer than `JOURNEY_BUDGET_SECONDS` (`tests/coverage_map.py`) or one test takes more than half of it. Make a slow journey cheaper by moving its edge cases to a lower tier.
 
 ## Database transactions
 

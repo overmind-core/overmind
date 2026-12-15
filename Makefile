@@ -100,7 +100,7 @@ test-serial: ## Run all tests serially (for debugging)
 
 test-journeys: ## Run end-to-end journeys on the live stack (needs compose Postgres and Redis)
 	TEST_REDIS_URL=redis://localhost:6379/15 OVERMIND_JOURNEY_XDIST=1 \
-		uv run pytest tests/journeys -m 'not load' -n $(WORKERS) --maxprocesses 6 --dist loadfile -v -o console_output_style=count --durations=10 $(test_args)
+		uv run pytest tests/journeys -m 'not load' -n $(WORKERS) --maxprocesses 6 --dist worksteal -v -o console_output_style=count --durations=10 $(test_args)
 
 test-load: ## Run the capacity checks with wall-clock bounds (needs compose Postgres and Redis)
 	TEST_REDIS_URL=redis://localhost:6379/15 uv run pytest tests/journeys tests/test_dataset_scale.py -m load -v $(test_args)

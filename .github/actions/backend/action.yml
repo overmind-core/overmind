@@ -1,0 +1,98 @@
+name: Backend test environment
+description: Postgres, Redis, the Python environment, OCR and the trace collector, set up side by side.
+
+inputs:
+  console:
+    description: Also build the Console that the journeys drive.
+    default: "false"
+  github-token:
+    description: Reads the Actions cache while the collector job builds a changed collector.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+      if: inputs.console == 'true'
+      with:
+        bun-version: "1.3.5"
+
+    - name: Start the services
+      shell: bash
+      run: |
+        echo "JOURNEY_CONSOLE=/tmp/journey-console" >> "$GITHUB_ENV"
+        export JOURNEY_CONSOLE=/tmp/journey-console
+        bash .github/scripts/ci_backend_setup.sh start postgres redis ${{ inputs.console == 'true' && 'console' || '' }}
+
+    - uses: astral-sh/setup-uv@v7
+      with:
+        version: "0.11.0"
+        enable-cache: false
+        # Pin to 3.13: spacy 3.8.x has no cp314 wheels, so uv must not
+        # auto-select the newer 3.14 interpreter. Matches .python-version.
+        python-version: "3.13"
+
+    - name: Read the runner image version
+      id: image
+      shell: bash
+      run: echo "version=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+    # The installed and compiled environment: a package cache still leaves both to do.
+    - name: Cache the Python environment
+      id: venv
+      uses: actions/cache@v5
+      with:
+        path: |
+          .venv
+          ${{ env.UV_PYTHON_INSTALL_DIR }}
+        key: venv-${{ steps.image.outputs.version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+
+    - name: Cache document OCR packages
+      uses: actions/cache@v5
+      with:
+        path: ~/apt-tesseract
+        # The debs hold only what this image lacked, so they belong to the image.
+        key: tesseract-ocr-eng-osd-fra-spa-${{ steps.image.outputs.version }}
+
+    - name: Name the trace collector image by its sources
+      shell: bash
+      run: bash .github/scripts/collector_key.sh
+
+    - name: Restore the trace collector image
+      id: collector
+      uses: actions/cache/restore@v5
+      with:
+        path: /tmp/collector.tar.zst
+        key: ${{ env.COLLECTOR_KEY }}
+
+    - name: Wait for the collector job to build a changed collector
+      if: steps.collector.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        for _ in {1..120}; do
+          found=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$COLLECTOR_KEY" --jq '.total_count')
+          if ((found)); then exit 0; fi
+          sleep 5
+        done
+        echo "::error::The collector job stored no image in 10 minutes."
+        exit 1
+
+    - name: Restore the newly built trace collector image
+      if: steps.collector.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: /tmp/collector.tar.zst
+        key: ${{ env.COLLECTOR_KEY }}
+        fail-on-cache-miss: true
+
+    - name: Wait for every part
+      shell: bash
+      run: |
+        touch .env
+        # The environment is complete: `uv run` must not add the default groups to it.
+        echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"
+        late="ocr collector ${{ steps.venv.outputs.cache-hit != 'true' && 'environment' || '' }}"
+        bash .github/scripts/ci_backend_setup.sh start $late
+        bash .github/scripts/ci_backend_setup.sh wait $late postgres redis ${{ inputs.console == 'true' && 'console' || '' }}
