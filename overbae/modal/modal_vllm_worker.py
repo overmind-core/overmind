@@ -189,6 +189,19 @@ def _vllm_control(path: str):
         return json.loads(body) if body else None
 
 
+def _engine_log_tail(proc: subprocess.Popen | None) -> str:
+    handle = getattr(proc, "_overmind_log", None) if proc is not None else None
+    if handle is None:
+        return ""
+    handle.flush()
+    path = getattr(handle, "name", "")
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return ""
+    return text[-4000:]
+
+
 def _wait_for_vllm(
     timeout: int = 30 * MINUTES, *, proc: subprocess.Popen | None = None, journal=None
 ) -> None:
@@ -204,8 +217,10 @@ def _wait_for_vllm(
     reported_at = started - 15
     while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
+            tail = _engine_log_tail(proc)
+            detail = f"\n{tail}" if tail else ""
             raise RuntimeError(
-                f"engine exited before becoming healthy (exit_code={proc.returncode})"
+                f"engine exited before becoming healthy (exit_code={proc.returncode}){detail}"
             )
         now = time.monotonic()
         if journal and now - reported_at >= 15:
@@ -217,6 +232,12 @@ def _wait_for_vllm(
             with urllib.request.urlopen(url, timeout=5) as r:
                 if r.status == 200:
                     return
+        except urllib.error.HTTPError as exc:
+            # 503 is vLLM's not-ready response while the engine is still loading.
+            if exc.code != 503:
+                detail = exc.read().decode(errors="replace")[:800]
+                tail = _engine_log_tail(proc)
+                raise RuntimeError(f"engine health {exc.code}: {detail}\n{tail[-1500:]}") from exc
         except (urllib.error.URLError, OSError):
             pass
         time.sleep(3)
@@ -310,12 +331,15 @@ def _make_worker(
     enable_lora: bool = False,
     max_lora_rank: int = 16,
     base_identity: str = "",
+    adapter_path: str = "",
 ):
     cls_name = worker_cls_name(gpu_type, serve_image, enable_lora=enable_lora)
     worker_cls = modal.Cls.from_name(APP_NAME, cls_name)
     identity = {}
     if enable_lora:
         identity["base_identity"] = base_identity or _base_identity(model_path)
+    if adapter_path:
+        identity["adapter_path"] = adapter_path
     return worker_cls(
         model_path=model_path,
         model_name=model_name,
@@ -463,6 +487,21 @@ class _BaseVLLMWorker:
                 f"weights missing at {full_path} (model_name={self.model_name!r}); "
                 "refusing to start — re-register the deployment"
             )
+        from modal_shared.serving.fp8_names import rewrite_unsloth_fp8
+
+        source = Path(full_path)
+        source_repo = ""
+        manifest_path = source / BASE_MANIFEST
+        if manifest_path.is_file():
+            source_repo = _json.loads(manifest_path.read_text()).get("repo") or ""
+        rewritten = rewrite_unsloth_fp8(source)
+        if rewritten != Path(full_path):
+            print(f"[vLLM] renamed Unsloth FP8 scales in {rewritten}")
+            weights_vol.commit()
+            # Commit publishes the shards. The mount still has the writable
+            # copy until reload, and publication rejects that copy.
+            weights_vol.reload()
+            full_path = str(rewritten)
 
         adapter_rel = getattr(self, "adapter_path", "") or ""
         # The staged dir has no .meta.json repo, so the draft map would miss.
@@ -544,7 +583,10 @@ class _BaseVLLMWorker:
         # instead of booting its own container.
         if self.enable_lora and not getattr(self, "_kev_checkpoint", ""):
             _os.environ["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "1"
-            base_model = read_base_manifest(Path(full_path))["repo"]
+            manifest = Path(full_path) / BASE_MANIFEST
+            base_model = (
+                read_base_manifest(Path(full_path))["repo"] if manifest.is_file() else source_repo
+            )
 
         from modal_shared.modelfam import resolve
         from modal_shared.serving.args import (
@@ -667,6 +709,7 @@ class _BaseVLLMWorker:
                     mtp_tokens=VLLM_MTP_TOKENS if mtp else 0,
                 ),
                 spec,
+                stream_weights=".fp8-scales" not in full_path,
             )
             if self.snapshot_weights:
                 if not self.enable_lora:
@@ -683,19 +726,14 @@ class _BaseVLLMWorker:
             if "--chat-template" in cmd:
                 print(f"[vLLM] Using checkpoint chat template: {full_path}/chat_template.jinja")
 
-            if _is_text_only_finetune_of_multimodal_base(
+            text_only = _is_text_only_finetune_of_multimodal_base(
                 base_model,
                 full_path,
                 self.model_name,
                 folding=bool(_os.environ.get("OVERMIND_FOLD_ADAPTER")),
-            ):
-                # Skip vLLM's multimodal init entirely, or it looks for the
-                # preprocessor_config.json this checkpoint does not have.
-                print(
-                    f"[vLLM] {base_model!r}/{self.model_name!r} is natively multimodal "
-                    "but checkpoint has no preprocessor/processor_config.json — "
-                    "serving language-model-only"
-                )
+            )
+            if text_only:
+                print(f"[vLLM] {base_model!r}/{self.model_name!r} serving language-model-only")
                 cmd += multimodal_text_only_args()
 
         print(f"Starting {engine}:", " ".join(cmd))
@@ -712,7 +750,11 @@ class _BaseVLLMWorker:
 
             launch_env = fold_process_env(launch_env)
         self._sglang_admin_key = (launch_env or {}).get("SGLANG_ADMIN_API_KEY", "")
-        self._proc = subprocess.Popen(cmd, env=launch_env)  # noqa: S603
+        engine_log = open("/tmp/overmind-engine.log", "wb")  # noqa: SIM115
+        self._proc = subprocess.Popen(  # noqa: S603
+            cmd, env=launch_env, stdout=engine_log, stderr=subprocess.STDOUT
+        )
+        self._proc._overmind_log = engine_log  # type: ignore[attr-defined]
         _wait_for_vllm(proc=self._proc, journal=self._journal)
         if getattr(self, "snapshot_engine", False):
             # Level 1 copies weights into CPU memory so the snapshot keeps them.
@@ -825,8 +867,12 @@ class _BaseVLLMWorker:
             else:
                 load_url = f"http://localhost:{VLLM_PORT}/v1/load_lora_adapter"
                 payload = lora_load_request(name, str(staged))
-            async with httpx.AsyncClient(timeout=300) as client:
-                resp = await client.post(load_url, json=payload, headers=headers)
+            try:
+                async with httpx.AsyncClient(timeout=300) as client:
+                    resp = await client.post(load_url, json=payload, headers=headers)
+            except httpx.ConnectError as exc:
+                tail = _engine_log_tail(getattr(self, "_proc", None))
+                raise RuntimeError(f"engine is not listening: {exc}\n{tail[-1500:]}") from exc
             text = resp.text or ""
             # vLLM answers 400 "has already been loaded" when another container in this pool
             # got there first, which is success as far as the caller is concerned.
@@ -1001,9 +1047,13 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
             headers={"content-type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
-            body = response.read()
-            return json.loads(body) if body else None
+        try:
+            with urllib.request.urlopen(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
+                body = response.read()
+                return json.loads(body) if body else None
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")[:800]
+            raise RuntimeError(f"{path} returned {exc.code}: {detail}") from exc
 
     def _base_rpc(self, method, *args):
         response = self._control("/collective_rpc", {"method": method, "args": list(args)})
@@ -1026,16 +1076,24 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
             self._start()
             if self._startup_error:
                 return
-            artifacts_vol.reload()
-            self._journal.emit("preparing_snapshot_artifact", base_identity=self.base_identity)
-            self._artifact = self._base_rpc(
-                "prepare_shared_base", ARTIFACTS_MOUNT, self.base_identity, self._serve_command
-            )
-            artifacts_vol.commit()
-            self._journal.emit(
-                "snapshot_artifact_ready", artifact_identity=self._artifact.get("identity")
-            )
-            self._control("/sleep?level=2")
+            try:
+                artifacts_vol.reload()
+                self._journal.emit("preparing_snapshot_artifact", base_identity=self.base_identity)
+                self._artifact = self._base_rpc(
+                    "prepare_shared_base", ARTIFACTS_MOUNT, self.base_identity, self._serve_command
+                )
+                artifacts_vol.commit()
+                self._journal.emit(
+                    "snapshot_artifact_ready", artifact_identity=self._artifact.get("identity")
+                )
+                self._control("/sleep?level=2")
+            except Exception as error:
+                # FP8 bases are rejected by the snapshot ("quantized serving") and
+                # /sleep then returns 500. The engine is already serving; keep it.
+                print(f"[vLLM] shared-base snapshot skipped: {error}")
+                self._live_engine = True
+                self._journal.emit("snapshot_skipped")
+                return
             print(
                 json.dumps(
                     {
@@ -1058,7 +1116,9 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
         self._adapter_lock = None
         started = time.monotonic()
         self._restore_metrics = {}
-        if self._startup_error:
+        if self._startup_error or getattr(self, "_live_engine", False):
+            if getattr(self, "_live_engine", False):
+                _wait_for_vllm(proc=getattr(self, "_proc", None))
             return
         try:
             weights_vol.reload()

@@ -11,9 +11,16 @@ import pytest
 # other by bare name and only resolve with the directory itself on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overbae" / "services" / "sft_assets"))
 
-from pretok import normalize_messages_for_model, normalize_openai_wire  # noqa: E402
+from pretok import normalize_messages_for_model, normalize_openai_wire, normalize_role  # noqa: E402
 
 pytestmark = pytest.mark.covers("model-runtime")
+
+
+def test_cohere_turn_tokens_are_chat_roles():
+    assert normalize_role("USER_TOKEN") == "user"
+    assert normalize_role("CHATBOT_TOKEN") == "assistant"
+    assert normalize_role("SYSTEM_TOKEN") == "system"
+
 
 CALL = {
     "id": "call_1",

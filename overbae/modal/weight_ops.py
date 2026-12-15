@@ -505,6 +505,12 @@ def merge_lora_weights(
             for key in future.result():
                 lora_weights.pop(key, None)
 
+    # PEFT's base_layer wrapper is not a checkpoint tensor. Leaving it in the
+    # fallback makes merge_and_unload reject expert adapters whose rank does
+    # not match the fused module.
+    for key in [key for key in lora_weights if ".base_layer." in key]:
+        lora_weights.pop(key, None)
+
     if lora_weights:
         # A hybrid architecture's linear-attention layers hold a fused in_proj_qkv weight
         # while PEFT exposes separate q/k/v virtual sub-modules, so the shard-level key
@@ -516,7 +522,7 @@ def merge_lora_weights(
         )
         shutil.rmtree(output)
         output.mkdir(parents=True, exist_ok=True)
-        _merge_lora_weights_peft(base, adapter, output)
+        _merge_lora_weights_peft(base, _adapter_without_base_layer(adapter), output)
         return output
 
     for path in base.iterdir():
@@ -606,6 +612,35 @@ def _gemma4_clippable_peft_patch():
         yield
     finally:
         LoraModel._create_and_replace = original
+
+
+def _adapter_without_base_layer(adapter: Path) -> Path:
+    """PEFT writes a base_layer copy of every LoRA. Expert ranks there disagree with the fused module."""
+    weight_path = adapter / "adapter_model.safetensors"
+    if not weight_path.is_file():
+        return adapter
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    dropped = 0
+    kept = {}
+    with safe_open(weight_path, framework="torch") as handle:
+        for key in handle.keys():  # noqa: SIM118
+            if ".base_layer." in key:
+                dropped += 1
+                continue
+            kept[key] = handle.get_tensor(key)
+    if not dropped:
+        return adapter
+    dest = Path(tempfile.mkdtemp(prefix="weight_ops_adapter_"))
+    for path in adapter.iterdir():
+        target = dest / path.name
+        if path.is_dir():
+            shutil.copytree(path, target)
+        elif path.name != "adapter_model.safetensors":
+            shutil.copy2(path, target)
+    save_file(kept, dest / "adapter_model.safetensors")
+    return dest
 
 
 def _merge_lora_weights_peft(

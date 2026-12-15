@@ -82,18 +82,24 @@ _ROLE_NORMALIZE = {
     "assistant": "assistant",
     "Assistant": "assistant",
     "model": "assistant",
+    "chatbot": "assistant",
     "tool": "tool",
     "ipython": "ipython",
     "developer": "system",
 }
 
 
-def _normalize_role(raw_role: str) -> str:
+def normalize_role(raw_role: str) -> str:
     if raw_role in _ROLE_NORMALIZE:
         return _ROLE_NORMALIZE[raw_role]
     if raw_role.startswith("functions."):
         return "tool"
-    return raw_role.lower()
+    # Cohere writes <|USER_TOKEN|> / <|CHATBOT_TOKEN|>, so the header capture
+    # includes the _TOKEN suffix.
+    lowered = raw_role.lower().removesuffix("_token")
+    if lowered in _ROLE_NORMALIZE:
+        return _ROLE_NORMALIZE[lowered]
+    return lowered
 
 
 # Tool-result spans that sit inside assistant turns without a role header.
@@ -217,7 +223,7 @@ def _headers_spans_in_text(text: str) -> list[tuple[str, int, int]]:
             elif cre.pattern == r"\[/INST\]":
                 role = "assistant"
             else:
-                role = _normalize_role(m.group(1))
+                role = normalize_role(m.group(1))
             found.append((role, m.start(), m.end()))
     seen: set[tuple[int, int]] = set()
     out: list[tuple[str, int, int]] = []

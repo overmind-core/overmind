@@ -250,6 +250,8 @@ MINICPM5 = FamilySpec(
     # Pinned 2026.10.7 (transformers 5.17) has no minicpm5_moe. The Qwen4 image does.
     train_image=TRAIN_QWEN4,
     serve_image="vllm_minicpm",
+    hooks_module="families.minicpm5",
+    mixed_moe_lora_format=True,
     pretok_headers=(r"<\|im_start\|>(\w+)\n",),
     notes="MiniCPM5 MoE. ChatML headers. enable_thinking=false still writes an empty think block.",
 )
@@ -270,6 +272,9 @@ MELLUM = FamilySpec(
     key="mellum",
     patterns=("mellum",),
     train_image=TRAIN_U2026_10_7,
+    # SGLang's Mellum loader accepts these leaves. Expert and base_layer LoRA
+    # names are not in that set, and the server exits when it sees one.
+    lora_target_modules="o_proj,qkv_proj,gate_up_proj,down_proj",
     pretok_headers=(r"<\|im_start\|>(\w+)\n",),
     notes="Mellum MoE coder. Hermes JSON tool calls. The template does not open a think block.",
 )

@@ -62,6 +62,12 @@ def lora_load_request(name: str, path: str) -> dict:
     parameters = config.get("target_parameters") or []
     modules = config.get("target_modules") or ""
     expert = any("experts" in str(item) for item in (*parameters, modules))
+    weight = Path(path) / "adapter_model.safetensors"
+    if not expert and weight.is_file():
+        from safetensors import safe_open
+
+        with safe_open(weight, framework="pt") as handle:
+            expert = any("experts" in key for key in handle.keys())  # noqa: SIM118
     return {
         "lora_name": name,
         "lora_path": path,
@@ -75,7 +81,7 @@ def kv_cache_dtype(gpu_type: str, spec: FamilySpec) -> str:
     Triton on Ampere (A100, SM80) raises unless the cache is bf16. These two
     families select Triton; FlashInfer families on the same GPU keep FP8.
     """
-    if gpu_type.startswith("A100") and spec.key in {"gpt_oss", "gemma4"}:
+    if gpu_type.startswith("A100") and spec.key in {"gpt_oss", "gemma4", "glm"}:
         return "bfloat16"
     return "fp8"
 
@@ -132,7 +138,9 @@ def _serve_chat_template_path(model_path: str) -> str | None:
     return str(out)
 
 
-def build_vllm_args(ctx: VllmServeContext, spec: FamilySpec | None = None) -> list[str]:
+def build_vllm_args(
+    ctx: VllmServeContext, spec: FamilySpec | None = None, *, stream_weights: bool = True
+) -> list[str]:
     """Return the full ``vllm serve …`` command list (no shell)."""
     if spec is None:
         spec = resolve(ctx.base_model or ctx.model_name)
@@ -213,13 +221,19 @@ def build_vllm_args(ctx: VllmServeContext, spec: FamilySpec | None = None) -> li
 
     # Concurrent tensor reads off the Volume into GPU. Default mmap is sequential and
     # random-IO on FUSE; streamer is the vLLM path for network filesystems. `distributed`
-    # is CUDA-only and is what the docs quote for fileshares.
-    cmd += [
-        "--load-format",
-        "runai_streamer",
-        "--model-loader-extra-config",
-        json.dumps({"distributed": True}, separators=(",", ":")),
-    ]
+    # is CUDA-only and is what the docs quote for fileshares. A rewritten local
+    # checkpoint is a mutable file, which the streamer rejects.
+    if stream_weights:
+        cmd += [
+            "--load-format",
+            "runai_streamer",
+            "--model-loader-extra-config",
+            json.dumps({"distributed": True}, separators=(",", ":")),
+        ]
+    else:
+        # auto picks runai when that package is installed, and runai rejects
+        # a file this process just wrote.
+        cmd += ["--load-format", "safetensors"]
     # The short capture list drops DFlash acceptance to about 5%, and the draft
     # overhead then makes the server slower than the base. vLLM's own list does not.
     if not ctx.draft_model and not ctx.mtp_tokens:

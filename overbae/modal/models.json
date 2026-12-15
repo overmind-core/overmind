@@ -48,7 +48,7 @@
         "serverless_engine": "vllm_minicpm",
         "gpu_type": "L40S",
         "max_model_len": 8192,
-        "lora_supported": false
+        "lora_supported": true
       },
       "finetuning": {
         "context_length": 524288,
@@ -176,7 +176,7 @@
       "inference": {
         "gpu_type": "H100",
         "max_model_len": 8192,
-        "lora_supported": true
+        "lora_supported": false
       },
       "finetuning": {
         "context_length": 500000,

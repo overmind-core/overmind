@@ -10,6 +10,24 @@ pytestmark = pytest.mark.covers("model-runtime")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overbae" / "services" / "sft_assets"))
 
 
+def test_minicpm5_aliases_routed_experts_and_disables_aux_loss():
+    from families.minicpm5 import hooks
+
+    class Config:
+        n_routed_experts = 160
+        output_router_logits = True
+
+        def __getattr__(self, name):
+            raise AttributeError(name)
+
+    model = type("Model", (), {"config": Config()})()
+    hooks.post_load(model, None, use_lora=True)
+    assert model.config.num_experts == 160
+    assert model.config.output_router_logits is False
+    assert model.config.router_aux_loss_coef == 0.0
+    assert hooks.sft_config_overrides(use_lora=True)["router_aux_loss_coef"] == 0.0
+
+
 def test_bolt_lora_leaves_checkpointing_off(monkeypatch):
     monkeypatch.setenv("MODEL_ID", "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16")
     from families.bolt import hooks

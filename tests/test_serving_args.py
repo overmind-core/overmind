@@ -88,6 +88,17 @@ def test_runai_streamer_loads_from_the_volume(tmp_path: Path) -> None:
     assert cmd[cmd.index("--load-format") + 1] == "runai_streamer"
     extra = json.loads(cmd[cmd.index("--model-loader-extra-config") + 1])
     assert extra == {"distributed": True}
+    local = build_vllm_args(
+        VllmServeContext(
+            model_path="/tmp/overmind-fp8-names",
+            model_name="deploy-1",
+            max_model_len=8192,
+            port=8000,
+        ),
+        resolve("mistralai/Devstral-Small-2-24B-Instruct-2512"),
+        stream_weights=False,
+    )
+    assert local[local.index("--load-format") + 1] == "safetensors"
 
 
 def test_graphs_captured_when_serving_an_adapter(tmp_path: Path) -> None:
@@ -156,6 +167,14 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
         gpu_type="L4",
     )
     assert ada[ada.index("--attention-backend") + 1] == "flashinfer"
+    inkling = build_sglang_args(
+        model_path="/tmp/folded",
+        served_name="dedicated/ft",
+        port=8000,
+        gpu_type="B200",
+        model="thinkingmachines/Inkling-2-Mini",
+    )
+    assert inkling[inkling.index("--attention-backend") + 1] == "fa4"
     oss = build_sglang_args(
         model_path="/tmp/folded",
         served_name="dedicated/ft",
@@ -612,3 +631,41 @@ def test_fold_hook_stops_the_child_when_install_fails(tmp_path: Path) -> None:
         "os._exit(1)"
         in Path(hooked["PYTHONPATH"].split(os.pathsep)[0], "sitecustomize.py").read_text()
     )
+
+
+def test_unsloth_fp8_scale_names_match_vllm(tmp_path):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import save_file
+
+    from modal_shared.serving.fp8_names import renamed_key, rewrite_unsloth_fp8
+
+    assert renamed_key("language_model.model.layers.0.mlp.down_proj.weight_scale_inv") == (
+        "language_model.model.layers.0.mlp.down_proj.weight_scale"
+    )
+    source = tmp_path / "src"
+    source.mkdir()
+    save_file(
+        {
+            "model.layers.0.mlp.down_proj.weight": torch.zeros(2, 2),
+            "model.layers.0.mlp.down_proj.weight_scale_inv": torch.ones(1),
+            "model.layers.0.mlp.down_proj.activation_scale": torch.ones(1),
+        },
+        source / "model-00001-of-00001.safetensors",
+    )
+    (source / "config.json").write_text("{}")
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "model.layers.0.mlp.down_proj.weight": "model-00001-of-00001.safetensors",
+                    "model.layers.0.mlp.down_proj.weight_scale_inv": "model-00001-of-00001.safetensors",
+                    "model.layers.0.mlp.down_proj.activation_scale": "model-00001-of-00001.safetensors",
+                }
+            }
+        )
+    )
+    dest = rewrite_unsloth_fp8(source, tmp_path / "out")
+    mapped = json.loads((dest / "model.safetensors.index.json").read_text())["weight_map"]
+    assert "model.layers.0.mlp.down_proj.weight_scale" in mapped
+    assert "model.layers.0.mlp.down_proj.input_scale" in mapped
+    assert "model.layers.0.mlp.down_proj.weight_scale_inv" not in mapped

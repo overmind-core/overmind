@@ -52,6 +52,9 @@ def _position_limit(model_path: str) -> int | None:
 def attention_backend(gpu_type: str, *, model: str = "") -> str:
     # fa3 is the Hopper kernel. On Ada and Ampere it dies during graph capture.
     lowered = model.lower()
+    # The Inkling server asserts FA4. flashinfer dies in its autotune.
+    if "inkling" in lowered:
+        return "fa4"
     if "lfm3" in lowered:
         # The LFM3 server picks flashinfer itself. fa3 mismatches the conv blocks.
         return ""
@@ -201,6 +204,7 @@ def normalize_sglang_adapter(adapter_dir, *, keep_targets: str = "") -> None:
         cfg["target_modules"] = wanted
         path.write_text(json.dumps(cfg))
         _keep_lora_leaves(Path(adapter_dir), set(wanted))
+        _drop_peft_base_layer(Path(adapter_dir))
         return
     if not isinstance(targets, str) or targets in {"all", "all-linear"}:
         _drop_peft_base_layer(Path(adapter_dir))
@@ -216,8 +220,6 @@ def _drop_peft_base_layer(adapter_dir) -> None:
 
 
 def _keep_lora_leaves_unless(adapter_dir, *, drop_leaf: str) -> None:
-    from pathlib import Path
-
     weight_path = Path(adapter_dir) / "adapter_model.safetensors"
     if not weight_path.is_file():
         return
@@ -246,8 +248,6 @@ def _keep_lora_leaves_unless(adapter_dir, *, drop_leaf: str) -> None:
 
 
 def _keep_lora_leaves(adapter_dir, leaves: set[str]) -> None:
-    from pathlib import Path
-
     weight_path = Path(adapter_dir) / "adapter_model.safetensors"
     if not weight_path.is_file():
         return
