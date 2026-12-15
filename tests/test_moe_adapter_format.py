@@ -22,6 +22,21 @@ def test_adapter_request_declares_expert_format(tmp_path, fused):
     }
 
 
+def test_expert_keys_in_the_header_mark_a_3d_adapter(tmp_path):
+    header = json.dumps(
+        {
+            "model.layers.0.mlp.experts.lora_A.weight": {
+                "dtype": "F32",
+                "shape": [1],
+                "data_offsets": [0, 4],
+            }
+        }
+    ).encode()
+    (tmp_path / "adapter_config.json").write_text("{}")
+    (tmp_path / "adapter_model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
+    assert lora_load_request("adapter", str(tmp_path))["is_3d_lora_weight"] is True
+
+
 @pytest.mark.parametrize(
     ("base", "lora", "expected"),
     [

@@ -57,17 +57,27 @@ def snap_lora_rank(rank: int) -> int:
     return LORA_RANK_STEPS[-1]
 
 
+def _safetensors_header_has(path: Path, needle: bytes) -> bool:
+    """Key names are in the header, so this does not import safetensors."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return False
+    if len(raw) < 8:
+        return False
+    length = int.from_bytes(raw[:8], "little")
+    if length <= 0 or 8 + length > len(raw):
+        return False
+    return needle in raw[8 : 8 + length]
+
+
 def lora_load_request(name: str, path: str) -> dict:
     config = json.loads((Path(path) / "adapter_config.json").read_text())
     parameters = config.get("target_parameters") or []
     modules = config.get("target_modules") or ""
     expert = any("experts" in str(item) for item in (*parameters, modules))
-    weight = Path(path) / "adapter_model.safetensors"
-    if not expert and weight.is_file():
-        from safetensors import safe_open
-
-        with safe_open(weight, framework="pt") as handle:
-            expert = any("experts" in key for key in handle.keys())  # noqa: SIM118
+    if not expert and _safetensors_header_has(Path(path) / "adapter_model.safetensors", b"experts"):
+        expert = True
     return {
         "lora_name": name,
         "lora_path": path,

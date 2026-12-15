@@ -584,9 +584,14 @@ class _BaseVLLMWorker:
         if self.enable_lora and not getattr(self, "_kev_checkpoint", ""):
             _os.environ["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "1"
             manifest = Path(full_path) / BASE_MANIFEST
-            base_model = (
-                read_base_manifest(Path(full_path))["repo"] if manifest.is_file() else source_repo
-            )
+            # A rewritten FP8 dir has no manifest. The sealed base still does,
+            # and tests stub read_base_manifest without writing the file.
+            if manifest.is_file():
+                base_model = read_base_manifest(Path(full_path))["repo"]
+            elif source_repo:
+                base_model = source_repo
+            else:
+                base_model = read_base_manifest(Path(full_path))["repo"]
 
         from modal_shared.modelfam import resolve
         from modal_shared.serving.args import (
