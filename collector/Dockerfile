@@ -24,15 +24,26 @@ RUN case "$TARGETARCH" in \
     && cp /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so \
     && ldconfig
 WORKDIR /app
-COPY Cargo.toml Cargo.lock buf.yaml buf.lock ./
+ENV DUCKDB_LIB_DIR=/opt/duckdb \
+    DUCKDB_INCLUDE_DIR=/opt/duckdb
+# Third-party crates are most of the build and change only with the lockfile, so they compile
+# in their own layer, against empty workspace crates.
+COPY Cargo.toml Cargo.lock ./
+COPY --parents packages/*/Cargo.toml ./
+RUN for package in packages/*/; do \
+      mkdir "$package/src" && touch "$package/src/lib.rs" \
+      && echo 'fn main() {}' > "$package/build.rs" || exit 1; \
+    done \
+    && echo 'fn main() {}' > packages/server/src/main.rs \
+    && echo 'fn main() {}' > packages/otel/src/main.rs \
+    && cargo build --release --locked --no-default-features -p server \
+    && cargo clean --release $(for package in packages/*/; do echo "-p $(basename "$package")"; done) \
+    && rm -r packages
+COPY buf.yaml buf.lock ./
 COPY api/ ./api/
 COPY scripts/connect_rust.rs ./scripts/connect_rust.rs
 COPY packages/ ./packages/
-ENV DUCKDB_LIB_DIR=/opt/duckdb \
-    DUCKDB_INCLUDE_DIR=/opt/duckdb
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/app/target \
-    cargo build --release --no-default-features -p server \
+RUN cargo build --release --no-default-features -p server \
     && cp /app/target/release/server /app/server-bin
 
 # Official Caddy release binaries are static, so the alpine image's binary runs on glibc.

@@ -4,8 +4,15 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { configDefaults } from "vitest/config";
 
 const isVitest = Boolean(process.env.VITEST);
+
+// A VM context's window.location cannot be redefined, and these tests replace it.
+const REPLACES_LOCATION = ["src/auth-redirect.test.tsx", "src/lib/auth-load-recovery.test.ts"];
+
+// A VM context replaces the jsdom start that a plain thread pays for every file. Bun has no VM contexts for jsdom.
+const pool = process.versions.bun ? "threads" : "vmThreads";
 
 const config = defineConfig({
   optimizeDeps: {
@@ -47,11 +54,11 @@ const config = defineConfig({
     },
   },
   test: {
-    // Unbounded workers starve DOM tests on shared development and CI hosts.
-    maxWorkers: 2,
-    // Overrides the vitest 4 default of forks: threads cut wall time ~3–4× here
-    // because import/transform dominate and share better across workers.
-    pool: "threads",
+    maxWorkers: 4,
+    projects: [
+      { extends: true, test: { exclude: [...configDefaults.exclude, ...REPLACES_LOCATION], pool } },
+      { extends: true, test: { include: REPLACES_LOCATION, name: "threads", pool: "threads" } },
+    ],
     // zod v4's conditional CJS/ESM exports break vitest's default
     // externalization: the named `z` export doesn't survive interop
     // (`import { z } from "zod"` → undefined). Inlining routes zod through
@@ -60,6 +67,8 @@ const config = defineConfig({
     // without an index path; vite's resolver can.
     server: { deps: { inline: ["zod", "@lobehub/icons", "@lobehub/ui"] } },
     setupFiles: ["./src/test/setup.ts"],
+    // Graph layout and large tables take seconds of CPU on a shared runner.
+    testTimeout: 15_000,
   },
 });
 

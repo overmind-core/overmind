@@ -408,11 +408,9 @@ def test_capability_must_belong_to_the_dataset_project(dataset):
         get_recommendation(str(dataset.id), str(capability.id))
 
 
-def test_dataset_recommendation_never_calls_an_llm_inline(dataset):
-    with mock.patch("overbae.core.llms.call_llm", side_effect=AssertionError("LLM call")):
-        analysis = _recommend(dataset)
-
-    assert analysis["candidates"]
+def test_dataset_recommendation_never_calls_an_llm_inline(dataset, fake_llm):
+    assert _recommend(dataset)["candidates"]
+    assert fake_llm.requests == []
 
 
 def test_the_payload_matches_the_published_contract(dataset):

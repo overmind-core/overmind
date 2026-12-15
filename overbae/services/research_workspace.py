@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import UUID
 
 import modal
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -38,7 +39,6 @@ APP = "overmind-research-workspace"
 ROOT = "/workspace"
 MAX_FILE = 10 * 1024 * 1024
 MAX_INPUT = 256 * 1024 * 1024
-SETTLE_SECONDS = 45
 # A directory snapshot takes seconds; routine writes share one instead of each paying for it.
 CHECKPOINT_SECONDS = 120
 REQUIREMENTS = Path(__file__).resolve().parents[2] / "docker/workshop/requirements.txt"
@@ -631,7 +631,9 @@ def execute(action, request, *, sandbox=None):
         )
         # Most programs finish in seconds: return their output with the call instead of
         # spending a model turn on polling. A longer one keeps running under its receipt.
-        deadline = time.monotonic() + min(request.timeout, SETTLE_SECONDS)
+        deadline = time.monotonic() + min(
+            request.timeout, settings.RESEARCH_WORKSPACE_SETTLE_SECONDS
+        )
         while result.get("state") in {"accepted", "running"} and time.monotonic() < deadline:
             time.sleep(0.5)
             result = checked_rpc(

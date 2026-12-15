@@ -154,8 +154,6 @@ def show_upload_bytes_until_publication(console, workshop, rest, project, worker
     dataset = workshop.call(
         "start_dataset", {"name": "Live upload", "brief": "Inspect uploaded rows"}
     )["dataset"]["id"]
-    console.goto(f"/datasets?projectId={project}")
-    console.sees("Live upload")
     data = b'[{"value":1},{"value":2}]'
     receipt = rest.request(
         "POST",
@@ -169,6 +167,9 @@ def show_upload_bytes_until_publication(console, workshop, rest, project, worker
             "sha256": hashlib.sha256(data).hexdigest(),
         },
     )
+    # Opened after the transfer exists: an idle list looks for new work every 15 s.
+    console.goto(f"/datasets?projectId={project}")
+    console.sees("Live upload")
     console.sees("Uploading", exact=False)
     rest.request(
         "PUT",

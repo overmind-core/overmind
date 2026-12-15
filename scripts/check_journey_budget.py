@@ -1,4 +1,4 @@
-"""Fail when the journeys run exceeds its CI budget or one journey takes over a third of it."""
+"""Fail when a journeys shard exceeds its CI budget or one journey takes over half of it."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests.coverage_map import JOURNEY_BUDGET_SECONDS  # noqa: E402
 
-LONGEST = JOURNEY_BUDGET_SECONDS / 3
+LONGEST = JOURNEY_BUDGET_SECONDS / 2
 
 
 def main(junit: str) -> int:

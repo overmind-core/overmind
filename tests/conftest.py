@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import ipaddress
 import os
 import secrets
@@ -29,6 +30,48 @@ os.environ.setdefault(
 )
 
 
+def pytest_addoption(parser):
+    parser.addoption("--shard", metavar="N/TOTAL", help="run the Nth of TOTAL parts of the suite")
+
+
+# A smaller test file goes to one shard whole, so the other shards need not import it. A larger
+# one is dealt out test by test: neighbours cost about the same, which evens the shards.
+WHOLE_FILE_BYTES = 20_000
+
+
+def _shard(config):
+    if option := config.getoption("--shard"):
+        number, total = map(int, option.split("/"))
+        return number - 1, total
+    return None
+
+
+@functools.cache
+def _whole_files(folder):
+    files = sorted(p for p in folder.glob("test_*.py") if p.stat().st_size < WHOLE_FILE_BYTES)
+    return {path: position for position, path in enumerate(files)}
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    # A module first imported while a test patches what it imports keeps the patched function for
+    # every later test. Lazy: the journeys' conftest puts the in-repo SDK on the path first.
+    import overbae.urls  # noqa: F401
+
+    # Outermost, so the coverage guard compares all journeys before a shard takes its part.
+    yield
+    if shard := _shard(config):
+        number, total = shard
+        mine, dealt = [], []
+        for item in items:
+            position = _whole_files(item.path.parent).get(item.path)
+            if position is None:
+                dealt.append(item)
+            elif position % total == number:
+                mine.append(item)
+        items[:] = mine + dealt[number::total]
+
+
 def pytest_sessionstart(session):
     for name in ("cl100k_base", "o200k_base"):
         tiktoken.get_encoding(name)
@@ -44,6 +87,11 @@ async def _start_workflow_test_server():
 
 
 def pytest_ignore_collect(collection_path, config):
+    if (shard := _shard(config)) and collection_path.parent == Path(__file__).parent:
+        number, total = shard
+        position = _whole_files(collection_path.parent).get(collection_path)
+        if position is not None and position % total != number:
+            return True
     if collection_path.name != "journeys" or collection_path.parent != Path(__file__).parent:
         return None
     # `make test` is xdist over the whole suite and must not collect journeys.
