@@ -25,6 +25,17 @@ def renamed_key(key: str) -> str:
     return key
 
 
+def _source_identity(source: Path) -> str:
+    path = source / ".base-manifest.json"
+    if not path.is_file():
+        return ""
+    try:
+        identity = json.loads(path.read_text()).get("identity")
+    except (OSError, ValueError):
+        return ""
+    return identity if isinstance(identity, str) else ""
+
+
 def rewrite_unsloth_fp8(source: Path, dest: Path | None = None) -> Path:
     index_path = source / "model.safetensors.index.json"
     if not index_path.is_file():
@@ -37,7 +48,9 @@ def rewrite_unsloth_fp8(source: Path, dest: Path | None = None) -> Path:
         return source
     dest = dest or (source.parents[1] / ".fp8-scales" / source.name)
     ready = dest / "model.safetensors.index.json"
-    if ready.is_file():
+    identity = _source_identity(source)
+    stamp = dest / ".source-identity"
+    if identity and ready.is_file() and stamp.is_file() and stamp.read_text() == identity:
         cached = json.loads(ready.read_text()).get("weight_map") or {}
         if cached and not any(key != renamed_key(key) for key in cached):
             return dest
@@ -73,4 +86,6 @@ def rewrite_unsloth_fp8(source: Path, dest: Path | None = None) -> Path:
     index["weight_map"] = new_map
     ready.write_text(json.dumps(index))
     os.chmod(ready, 0o444)
+    if identity:
+        stamp.write_text(identity)
     return dest

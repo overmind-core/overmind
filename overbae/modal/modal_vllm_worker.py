@@ -1124,13 +1124,22 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
                 self._journal.emit(
                     "snapshot_artifact_ready", artifact_identity=self._artifact.get("identity")
                 )
-                self._control("/sleep?level=2")
             except Exception as error:
-                # FP8 bases are rejected by the snapshot ("quantized serving") and
-                # /sleep then returns 500. The engine is already serving; keep it.
                 print(f"[vLLM] shared-base snapshot skipped: {error}")
                 self._live_engine = True
                 self._journal.emit("snapshot_skipped")
+                return
+            try:
+                self._control("/sleep?level=2")
+            except RuntimeError as error:
+                # An HTTP error means the server refused sleep and is still serving.
+                print(f"[vLLM] shared-base snapshot skipped: {error}")
+                self._live_engine = True
+                self._journal.emit("snapshot_skipped")
+                return
+            except Exception as error:
+                # The request may have landed. Do not admit an engine that dropped its weights.
+                self._fail_startup(error)
                 return
             print(
                 json.dumps(
@@ -1156,7 +1165,10 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
         self._restore_metrics = {}
         if self._startup_error or getattr(self, "_live_engine", False):
             if getattr(self, "_live_engine", False):
-                _wait_for_vllm(proc=getattr(self, "_proc", None))
+                try:
+                    _wait_for_vllm(proc=getattr(self, "_proc", None))
+                except Exception as error:
+                    self._fail_startup(error)
             return
         try:
             weights_vol.reload()

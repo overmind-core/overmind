@@ -669,6 +669,15 @@ def test_unsloth_fp8_scale_names_match_vllm(tmp_path):
     assert "model.layers.0.mlp.down_proj.weight_scale" in mapped
     assert "model.layers.0.mlp.down_proj.input_scale" in mapped
     assert "model.layers.0.mlp.down_proj.weight_scale_inv" not in mapped
+    (source / ".base-manifest.json").write_text(json.dumps({"identity": "rev-a"}))
+    (dest / "marker").write_text("stale")
+    again = rewrite_unsloth_fp8(source, dest)
+    assert not (again / "marker").exists()
+    assert (again / ".source-identity").read_text() == "rev-a"
+    kept = rewrite_unsloth_fp8(source, dest)
+    assert (kept / "marker").exists() is False
+    (kept / "marker").write_text("current")
+    assert (rewrite_unsloth_fp8(source, dest) / "marker").read_text() == "current"
 
 
 def test_inkling_server_requires_an_admin_key_and_a_rank_of_16() -> None:
