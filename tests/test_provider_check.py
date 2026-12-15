@@ -22,9 +22,9 @@ def charge(project, usd, resource, when):
 
 
 def test_the_daily_check_alerts_only_when_ledger_and_bills_differ_by_more_than_two_percent(
-    fake_modal, fake_llm, settings, caplog
+    fake_modal, fake_llm, monkeypatch, caplog
 ):
-    settings.MODAL_ENVIRONMENT = "main"
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "main")
     project = make_project(member=make_user())
     yesterday = datetime.now(UTC) - timedelta(days=1)
     charge(project, 10, "modal H100 x1, 8 CPU, 64 GiB", yesterday)
