@@ -70,9 +70,14 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
+        # The API lists every ref's caches, but a run can restore only these refs' caches.
+        READABLE_REFS: >-
+          ["${{ github.ref }}", "refs/heads/${{ github.base_ref }}",
+          "refs/heads/${{ github.event.repository.default_branch }}"]
       run: |
         for _ in {1..120}; do
-          found=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$COLLECTOR_KEY" --jq '.total_count')
+          found=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$COLLECTOR_KEY&per_page=100" \
+            --jq '[.actions_caches[] | select(.ref | IN(env.READABLE_REFS | fromjson | .[]))] | length')
           if ((found)); then exit 0; fi
           sleep 5
         done
