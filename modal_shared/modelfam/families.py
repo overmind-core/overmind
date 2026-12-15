@@ -469,12 +469,16 @@ INKLING = FamilySpec(
     multimodal_id_tokens=("inkling",),
     string_content_as_parts=True,
     emit_thinking_kwargs=False,
-    default_reasoning_effort="none",
-    default_chat_template_kwargs=(("reasoning_effort", "none"),),
+    # NVIDIA: none is accepted and still reasons, often longer than minimal.
+    default_reasoning_effort="minimal",
+    default_chat_template_kwargs=(("reasoning_effort", "minimal"),),
     lora_target_modules="gate_up_proj,down_proj",
+    sglang_args_module="modal_shared.serving.inkling",
+    sglang_process_env="modal_shared.serving.inkling",
+    sglang_runtime_lora=True,
     hooks_module="families.inkling",
     pretok_headers=(r"<\|message_(user|model|system|tool)\|>",),
-    notes="Looped MoE. Expert LoRA stays on the released NVFP4 stacks. Thinking effort defaults to 0.9; none is the off switch.",
+    notes="Looped MoE. Expert LoRA stays on the released NVFP4 stacks. Thinking cannot fully turn off; minimal is the shortest effort.",
 )
 
 GLM = FamilySpec(

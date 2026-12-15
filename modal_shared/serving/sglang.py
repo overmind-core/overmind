@@ -194,6 +194,9 @@ def normalize_sglang_adapter(adapter_dir, *, keep_targets: str = "") -> None:
     import json
     from pathlib import Path
 
+    from modal_shared.serving.inkling import rewrite_fused_expert_adapter
+
+    rewrite_fused_expert_adapter(Path(adapter_dir))
     path = Path(adapter_dir) / "adapter_config.json"
     if not path.is_file():
         return

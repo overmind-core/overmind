@@ -85,15 +85,36 @@ MAX_CONTAINERS_PER_MODEL = 1  # queue excess; raise if sustained load needs fan-
 VLLM_PORT = 8000
 
 
+def _load_boot_lora(*, name: str, path: str, admin_key: str) -> None:
+    import urllib.error
+    import urllib.request
+
+    payload = json.dumps({"lora_name": name, "lora_path": path}).encode()
+    headers = {"Content-Type": "application/json"}
+    if admin_key:
+        headers["Authorization"] = f"Bearer {admin_key}"
+    request = urllib.request.Request(
+        f"http://localhost:{VLLM_PORT}/load_lora_adapter",
+        data=payload,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:  # noqa: S310
+            text = response.read().decode()
+    except urllib.error.HTTPError as exc:
+        text = exc.read().decode()
+        raise RuntimeError(f"loading adapter {name!r} failed: {exc.code} {text[:500]}") from exc
+    print(f"[serve] adapter {name!r} ready from {path}: {text[:200]}")
+
+
 def _request_body(worker, path: str, body: bytes, adapter) -> bytes:
     prepared = completion_body(path, body)
     engine = str(getattr(worker, "engine", "vllm"))
-    if (
-        adapter
-        and engine.startswith("sglang")
-        and path in {"/v1/chat/completions", "/v1/completions"}
-    ):
-        return select_sglang_adapter(prepared, adapter[0])
+    if engine.startswith("sglang") and path in {"/v1/chat/completions", "/v1/completions"}:
+        name = adapter[0] if adapter else getattr(worker, "_boot_lora_name", "")
+        if name:
+            return select_sglang_adapter(prepared, name)
     return prepared
 
 
@@ -556,7 +577,6 @@ class _BaseVLLMWorker:
                 from modal_shared.serving.merge import write_folded_checkpoint
                 from modal_shared.serving.sglang import normalize_sglang_adapter
 
-                # Unmatched LoRA leaves make the fold raise, and this server cannot load them.
                 spec = resolve(base_model or folded_repo)
                 staged_adapter = Path("/tmp/overmind-fold-adapter")
                 if staged_adapter.exists():
@@ -565,10 +585,16 @@ class _BaseVLLMWorker:
                 keep = spec.sglang_adapter_targets or spec.lora_target_modules or ""
                 if keep:
                     normalize_sglang_adapter(staged_adapter, keep_targets=keep)
-                folded = Path("/tmp/overmind-folded")
-                write_folded_checkpoint(base_path, staged_adapter, folded)
-                full_path = str(folded)
-                print(f"[serve] folded {adapter_dir} into {folded}")
+                if spec.sglang_runtime_lora:
+                    # Packed experts have no bf16 base tensor. The server loads this file.
+                    self.enable_lora = True
+                    self._boot_lora_name = "ft"
+                    self._boot_lora_path = str(staged_adapter)
+                else:
+                    folded = Path("/tmp/overmind-folded")
+                    write_folded_checkpoint(base_path, staged_adapter, folded)
+                    full_path = str(folded)
+                    print(f"[serve] folded {adapter_dir} into {folded}")
             else:
                 if (adapter_dir / "joint_head.safetensors").is_file():
                     raise RuntimeError("A Clef fine-tune serves its merged checkpoint on SGLang")
@@ -761,6 +787,13 @@ class _BaseVLLMWorker:
         )
         self._proc._overmind_log = engine_log  # type: ignore[attr-defined]
         _wait_for_vllm(proc=self._proc, journal=self._journal)
+        boot_lora = getattr(self, "_boot_lora_path", "")
+        if boot_lora:
+            _load_boot_lora(
+                name=self._boot_lora_name,
+                path=boot_lora,
+                admin_key=self._sglang_admin_key,
+            )
         if getattr(self, "snapshot_engine", False):
             # Level 1 copies weights into CPU memory so the snapshot keeps them.
             # Level 2 discards the weights, and the next container has nothing to wake.

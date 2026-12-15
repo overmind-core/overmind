@@ -2204,7 +2204,8 @@
       "inference": {
         "gpu_type": "B200",
         "min_vram_gb": 192,
-        "max_model_len": 2048
+        "max_model_len": 2048,
+        "lora_supported": true
       },
       "finetuning": {
         "context_length": 8192,
