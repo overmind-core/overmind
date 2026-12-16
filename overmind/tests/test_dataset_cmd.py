@@ -97,7 +97,6 @@ def test_upload_file_rejects_a_bad_split_before_network(tmp_path: Path):
         {"split": 0},
         {"split": 100},
         {"split": 20, "split_position": "middle"},
-        {"split": 20, "intent": "train"},
     ):
         with pytest.raises(DatasetUploadError):
             upload_file(path, **base, **bad)
@@ -105,21 +104,10 @@ def test_upload_file_rejects_a_bad_split_before_network(tmp_path: Path):
 
 
 @pytest.mark.covers("cli-contract")
-def test_upload_file_rejects_ft_intent_before_network(tmp_path: Path):
-    path = tmp_path / "rows.jsonl"
-    path.write_bytes(b"{}\n")
-    session = ExportSession(FakeResponse({}))
-
-    with pytest.raises(DatasetUploadError, match="train or eval"):
-        upload_file(
-            path,
-            project_id="project-1",
-            api_key="key-1",
-            api_url="https://api.example",
-            intent="ft",
-            session=session,
-        )
-    assert session.calls == []
+def test_dataset_upload_help_lists_split_without_requiring_purpose():
+    result = CliRunner().invoke(app, ["dataset", "upload", "--help"])
+    assert result.exit_code == 0
+    assert "--split" in result.output and "--intent" not in result.output
 
 
 @pytest.mark.covers("cli-contract")

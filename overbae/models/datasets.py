@@ -9,19 +9,13 @@ from .leases import Leased
 
 class Dataset(models.Model):
     """A source and a linear chain of cells. Every cell is a version of the
-    table; rows live only as Parquet under the media volume. The intent and
-    the capability are fixed by the first use."""
+    table; rows live only as Parquet under the media volume. The capability is fixed by the first use."""
 
     class SourceKind(models.TextChoices):
         PENDING = "pending"
         FILE = "file"
         TRACES = "traces"
         LLM_CALLS = "llm_calls"
-
-    class Intent(models.TextChoices):
-        TRAIN = "train"
-        EVAL = "eval"
-        PENDING = "pending"
 
     class TrainFormat(models.TextChoices):
         SFT = "sft"
@@ -54,7 +48,6 @@ class Dataset(models.Model):
     )
     # [{capability_id, name, score, reason}] best first, computed at landing.
     capability_rank = models.JSONField(default=list, blank=True)
-    intent = models.CharField(max_length=8, choices=Intent.choices, default=Intent.PENDING)
     # Which training a train dataset is for; blank until a person or a consumer decides.
     train_format = models.CharField(max_length=8, choices=TrainFormat.choices, blank=True)
     preparation_pipeline = models.ForeignKey(
@@ -196,6 +189,8 @@ class DataPartitionMember(models.Model):
         "overbae.Cell", on_delete=models.PROTECT, related_name="partition_memberships"
     )
 
+    lineage_indexed = models.BooleanField(default=False)
+
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["plan", "role"], name="unique_partition_role")
@@ -278,14 +273,22 @@ class Cell(models.Model):
 
     def fits(self, intent: str) -> tuple[bool, str]:
         """Whether a consumer can read this version; quality findings are advisory."""
-        if intent not in (Dataset.Intent.TRAIN, Dataset.Intent.EVAL):
-            return False, "The intent is still pending. Choose train or eval."
+        if intent not in ("train", "eval"):
+            return False, "Unknown consumer contract."
         if not self.ran:
             return False, "This cell has not run."
         shape = (self.intent_report or {}).get(intent) or {}
         if not shape.get("ok"):
             return False, str(shape.get("reason") or f"the table is not a {intent} table")
         return True, ""
+
+    def readable(self) -> tuple[bool, str]:
+        checks = [self.fits(consumer) for consumer in ("train", "eval")]
+        return (
+            (True, "")
+            if any(ok for ok, _ in checks)
+            else (False, "; ".join(dict.fromkeys(reason for _, reason in checks)))
+        )
 
     def fit(self) -> dict[str, dict]:
         """For each use, whether this version's rows fit it and why not."""
@@ -308,7 +311,7 @@ class Cell(models.Model):
                 train.get("ok") and decision,
                 train.get("reason") or "The rows have no decision.",
             ),
-            Dataset.Intent.EVAL: use(evaluation.get("ok"), evaluation.get("reason")),
+            "eval": use(evaluation.get("ok"), evaluation.get("reason")),
         }
 
 
@@ -364,4 +367,14 @@ class DatasetImport(models.Model):
             models.Index(fields=["state", "queued_at"], name="dataset_import_queue"),
             models.Index(fields=["state", "lease_until"], name="dataset_import_lease"),
             GinIndex(fields=["source_manifest"], name="dataset_import_sources"),
+        ]
+
+
+class PartitionLineageKey(models.Model):
+    member = models.ForeignKey(DataPartitionMember, on_delete=models.CASCADE)
+    digest = models.CharField(max_length=64, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["member", "digest"], name="unique_member_lineage_key")
         ]

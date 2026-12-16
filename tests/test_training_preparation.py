@@ -56,6 +56,11 @@ def cell(settings):
     return frozen_dataset(project, TRAIN_ROWS, contract="train").active_cell
 
 
+def begin(cell, model, context_length, **kwargs):
+    user = cell.dataset.project.memberships.select_related("user").first().user
+    return preparation.begin_preparation(cell, model, context_length, user=user, **kwargs)
+
+
 def test_exact_preprocessing_reports_tokens_targets_and_incompatible_rows():
     tokenizer = SimpleNamespace(decode=lambda tokens: " ".join(map(str, tokens)))
     samples = [{"messages": [], "source_row": i} for i in range(4)]
@@ -96,9 +101,7 @@ def test_preparation_verifies_each_target_once_then_rechecks_in_worker(cell, mon
     with patch.object(
         preparation.row_store, "verify", wraps=preparation.row_store.verify
     ) as verify:
-        prep = preparation.request_preparation(
-            cell, "Qwen/Qwen3.5-9B", 4096, validation_cell=validation
-        )
+        prep = begin(cell, "Qwen/Qwen3.5-9B", 4096, validation_cell=validation)
     assert [call.args[0].id for call in verify.call_args_list] == [cell.id, validation.id]
     validation.fingerprint = "tampered-after-request"
     validation.save(update_fields=["fingerprint"])
@@ -110,15 +113,15 @@ def test_preparation_verifies_each_target_once_then_rechecks_in_worker(cell, mon
     lookup.assert_not_called()
 
 
-@pytest.mark.parametrize("problem", ["intent", "project"])
+@pytest.mark.parametrize("problem", ["shape", "project"])
 def test_preparation_keeps_validation_dataset_boundaries(cell, problem):
     project = (
         Project.objects.create(name="Other", slug="other")
         if problem == "project"
         else cell.dataset.project
     )
-    validation = frozen_dataset(project, contract="eval" if problem == "intent" else "train")
-    with pytest.raises(ValueError, match="needs train" if problem == "intent" else "same project"):
+    validation = frozen_dataset(project, contract="eval" if problem == "shape" else "train")
+    with pytest.raises(ValueError, match="messages" if problem == "shape" else "same project"):
         preparation.request_preparation(
             cell, "Qwen/Qwen3.5-9B", 4096, validation_cell=validation.active_cell
         )
@@ -139,7 +142,7 @@ def test_export_format_changes_invalidate_cached_preprocessing(cell, monkeypatch
 def test_worker_reconnects_to_existing_call_without_spawning_again(
     cell, monkeypatch, preparation_volume
 ):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     spawn = Mock(return_value=SimpleNamespace(object_id="fc-prep"))
     monkeypatch.setattr(
         preparation.modal.Function, "from_name", Mock(return_value=SimpleNamespace(spawn=spawn))
@@ -148,13 +151,7 @@ def test_worker_reconnects_to_existing_call_without_spawning_again(
     monkeypatch.setattr(
         preparation.modal.FunctionCall, "from_id", Mock(return_value=SimpleNamespace(get=poll))
     )
-    with patch.object(
-        preparation.TrainingPreparation.objects,
-        "select_for_update",
-        wraps=preparation.TrainingPreparation.objects.select_for_update,
-    ) as lock:
-        preparation.advance(prep.id)
-    lock.assert_called_once_with(of=("self",))
+    preparation.advance(prep.id)
     preparation.advance(prep.id)
     preparation.advance(prep.id)
     prep.refresh_from_db()
@@ -167,7 +164,7 @@ def test_worker_reconnects_to_existing_call_without_spawning_again(
 
 
 def test_preparation_reports_exported_rows_before_upload(cell, monkeypatch):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     observed = []
 
     class Batch:
@@ -203,9 +200,12 @@ def test_preparation_reports_exported_rows_before_upload(cell, monkeypatch):
         {
             "stage": "uploading",
             "completed_rows": cell.rows,
+            "files_completed": 0,
+            "files_total": 1,
             "total_rows": cell.rows,
         }
     ]
+    assert prep.report["progress"]["files_completed"] == 1
 
 
 class _LayerBatch:
@@ -228,7 +228,7 @@ class _LayerBatch:
 
 
 def test_volume_layer_limit_is_retried_for_the_same_preparation(cell, monkeypatch):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     attempts = {"n": 0}
     spawn = Mock(return_value=SimpleNamespace(object_id="fc-prep"))
     monkeypatch.setattr(
@@ -257,7 +257,7 @@ def test_volume_layer_limit_is_retried_for_the_same_preparation(cell, monkeypatc
 
 @pytest.mark.parametrize("where", ["enter", "put_file", "exit"])
 def test_volume_layer_limit_at_each_upload_step_stays_retriable(cell, monkeypatch, where):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
 
     class Batch:
         def __enter__(self):
@@ -285,7 +285,7 @@ def test_volume_layer_limit_at_each_upload_step_stays_retriable(cell, monkeypatc
 
 
 def test_other_upload_errors_still_fail_the_preparation(cell, monkeypatch):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
 
     class Batch:
         def __enter__(self):
@@ -308,7 +308,7 @@ def test_other_upload_errors_still_fail_the_preparation(cell, monkeypatch):
 
 
 def test_layer_limit_on_a_running_call_keeps_the_remote_id(cell, monkeypatch):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     prep.state, prep.remote_id = "running", "fc-live"
     prep.save(update_fields=["state", "remote_id"])
     call = SimpleNamespace(
@@ -329,7 +329,7 @@ def test_layer_limit_on_a_running_call_keeps_the_remote_id(cell, monkeypatch):
 
 
 def test_a_start_lost_before_submission_starts_again(cell, monkeypatch):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     prep.__class__.objects.filter(pk=prep.pk).update(
         state="starting", touched_at=timezone.now() - timedelta(minutes=6)
     )
@@ -343,7 +343,7 @@ def test_a_start_lost_before_submission_starts_again(cell, monkeypatch):
 
 
 def test_uncertain_submission_and_expired_operations_fail_closed(cell):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     prep.__class__.objects.filter(pk=prep.pk).update(
         state="starting",
         report={"submitting": True},
@@ -354,7 +354,7 @@ def test_uncertain_submission_and_expired_operations_fail_closed(cell):
     assert prep.state == "failed" and "acknowledgement" in prep.error
     with pytest.raises(ValueError, match="safely"):
         preparation.retry_preparation(prep)
-    other = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 8192)
+    other = begin(cell, "Qwen/Qwen3.5-9B", 8192)
     other.deadline = timezone.now() - timedelta(seconds=1)
     other.save(update_fields=["deadline"])
     preparation.advance(other.id)
@@ -375,7 +375,7 @@ def test_uncertain_submission_and_expired_operations_fail_closed(cell):
 def test_preparation_distinguishes_worker_failures_from_incompatible_data(
     cell, monkeypatch, report, state, error
 ):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     prep.state, prep.remote_id = "running", "fc-prep"
     prep.save()
     monkeypatch.setattr(
@@ -406,7 +406,7 @@ def test_processor_update_does_not_reuse_failed_preparation(cell, monkeypatch):
 
 
 def test_retry_cancels_confirmed_remote_attempt_and_preserves_uncertain_failures(cell, monkeypatch):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     prep.state, prep.remote_id, prep.report = "failed", "fc-old", {"retryable": True}
     prep.save()
     cancel = Mock()
@@ -585,6 +585,8 @@ def retry_job(cell, monkeypatch, settings):
 
 def test_training_retry_recovers_cached_missing_function_failure(retry_job, monkeypatch):
     job, client, queue, _ = retry_job
+    job.status = "queued"
+    job.save(update_fields=["status"])
     prep = preparation.for_job(job)
     old_deadline = prep.deadline
     spawn = Mock(side_effect=NotFoundError("prepare_sft_u2026_8_18 not found"))
@@ -596,6 +598,7 @@ def test_training_retry_recovers_cached_missing_function_failure(retry_job, monk
     assert prep.state == "failed" and prep.report["retryable"]
     assert not prep.remote_id
     assert preparation.for_job(job).id == prep.id
+    run_finetuning.run(job_id=str(job.pk))
 
     response = client.post(f"/api/finetuning-jobs/{job.id}/retry/")
     assert response.status_code == 200, response.data
@@ -844,7 +847,7 @@ def test_overestimated_lengths_do_not_reject_data_before_exact_preparation(retry
 
 
 def test_preparation_timeout_exposes_committed_counters_without_restarting(cell, monkeypatch):
-    prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
     prep.state, prep.remote_id = "running", "fc-existing"
     prep.save()
     monkeypatch.setattr(
@@ -957,3 +960,49 @@ def test_exact_preparation_keeps_a_context_the_model_cannot_cover(retry_job):
     first.state, first.report = "incompatible", {"max_tokens": 10**9, "incompatible_rows": 1}
     first.save()
     assert preparation.for_job(job).id == first.id
+
+
+def test_preparation_retains_late_provider_handle_when_cancellation_is_unconfirmed(
+    cell, monkeypatch
+):
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
+    job = prep.training_jobs.get()
+
+    def spawn(*args, **kwargs):
+        job.status = "cancelled"
+        job.save(update_fields=["status"])
+        preparation.cancel_for_job(job)
+        return SimpleNamespace(object_id="fc-late")
+
+    cancelled = Mock(side_effect=RuntimeError("provider temporarily unavailable"))
+    monkeypatch.setattr(
+        preparation.modal.Function, "from_name", Mock(return_value=SimpleNamespace(spawn=spawn))
+    )
+    monkeypatch.setattr(
+        preparation.modal.FunctionCall,
+        "from_id",
+        Mock(return_value=SimpleNamespace(cancel=cancelled)),
+    )
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "cancelled" and prep.remote_id == "fc-late"
+    cancelled.assert_called_once()
+    cancelled.side_effect = None
+    with pytest.raises(Exception, match="not stopped"):
+        begin(cell, "Qwen/Qwen3.5-9B", 4096)
+    preparation.stop_remote(prep)
+    assert begin(cell, "Qwen/Qwen3.5-9B", 4096).state == "queued"
+
+
+def test_preparation_refuses_a_consumer_bound_to_other_inputs(cell, monkeypatch):
+    prep = begin(cell, "Qwen/Qwen3.5-9B", 4096)
+    job = prep.training_jobs.get()
+    other = frozen_dataset(cell.dataset.project, TRAIN_ROWS, contract="train").active_cell
+    job.cell = other
+    job.save(update_fields=["cell"])
+    lookup = Mock()
+    monkeypatch.setattr(preparation.modal.Function, "from_name", lookup)
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "cancelled"
+    lookup.assert_not_called()

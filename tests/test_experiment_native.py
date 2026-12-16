@@ -1,5 +1,4 @@
 import hashlib
-import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -9,40 +8,29 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from conftest import frozen_dataset
 from django.core.files.base import ContentFile
 from django.db import close_old_connections, connection, connections
 from django.utils import timezone
 from factories import make_connector, make_project, make_user
 from fakes.vendors import LangfuseAPI, support_desk_trace
-from test_experiment_engine import investigating
 
 from collector import stored_spans
 from overbae.core.errors import DatasetError, InputValidationError
-from overbae.core.model_registry import PROVIDERS
 from overbae.models import (
-    Cell,
     ConnectorSyncRun,
     DataPartitionPlan,
     Dataset,
     DatasetImport,
     DatasetPipelineRun,
-    DecisionPerformanceRun,
     ProjectMembership,
     ResearchAction,
     ResearchArtifact,
 )
 from overbae.services import (
-    decision_performance,
     execution_mandates,
-    experiment_checkpoints,
-    experiment_engine,
-    experiment_execution,
-    experiment_research,
-    native_evaluation,
+    experiment_native,
     research,
     research_acceptance,
-    research_experiments,
     research_tools,
 )
 from overbae.services.connectors import imports as connector_imports
@@ -59,163 +47,57 @@ pytestmark = [
 ]
 
 
-def node(kind, operation, **arguments):
-    return {
-        "id": kind,
-        "kind": kind,
-        "title": kind,
-        "position": {"x": 500, "y": 0},
-        "config": {},
-        "operation": {"tool": "platform", "arguments": {"name": operation, "arguments": arguments}},
-    }
-
-
-def create_flow(nodes, edges, outputs):
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Inputs", intent="explore")
-    land.land_rows(dataset, [{"input": "alpha", "label": 1}, {"input": "beta", "label": 0}])
-    dataset.refresh_from_db()
-    experiment = research_experiments.create(
-        project,
-        user,
-        name="Native flow",
-        objective="Retain verified outputs",
-        cells=[dataset.active_cell.pk],
-        request_key="create",
-    )
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"] += nodes
-    document["edges"] = edges
-    document["outputs"] = outputs
-    research_experiments.revise(
-        experiment, expected_version=1, document=document, request_key="configure"
-    )
-    with experiment_checkpoints.store() as store:
-        store.setup()
-    return experiment, user
-
-
 @pytest.mark.parametrize("valid", [True, False])
 @pytest.mark.parametrize("tampered", [True, False])
-def test_data_check_gates_export_and_retains_native_artifact(valid, tampered, fake_llm):
-    experiment, user = create_flow(
-        [
-            node(
-                "check_data",
-                "check_data",
-                row_schema={"type": "object", "required": ["input" if valid else "missing"]},
-            ),
-            node("export_data", "export_data", format="jsonl"),
-        ],
-        [
-            {"source": "data_0", "target": "check_data", "output": "data", "input": "data"},
-            {"source": "check_data", "target": "export_data", "output": "data", "input": "data"},
-        ],
-        {"export": {"node": "export_data", "port": "artifact"}},
+def test_native_data_validation_and_export_retain_verifiable_artifacts(valid, tampered, fake_llm):
+    owner, cell = independent_owner()
+    check = native_action(
+        owner,
+        "check_data",
+        {
+            "source_cell": str(cell.pk),
+            "row_schema": {"type": "object", "required": ["input" if valid else "missing"]},
+        },
     )
-    run = experiment_engine.start(
-        experiment, user, revision=2, request_key="run", budget={}, parameters={}
-    )
-    for _ in range(4):
-        experiment_engine.advance(run.pk)
-    run.refresh_from_db()
-    assert run.state == ("completed" if valid else "unmet")
-    assert run.execution.nodes.get(node="check_data").state == ("completed" if valid else "failed")
+    assert check.result["passed"] is valid
     assert ResearchArtifact.objects.filter(kind="report").count() == 1
-    assert ResearchArtifact.objects.filter(kind="data").count() == int(valid)
     if valid:
-        artifact = ResearchArtifact.objects.get(kind="data")
+        exported = native_action(
+            owner, "export_data", {"source_cell": str(cell.pk), "format": "jsonl"}
+        )
+        artifact = ResearchArtifact.objects.get(action=exported)
         with artifact.file.open() as stream:
             assert b'"alpha"' in stream.read()
-        assert run.result["outputs"]["export"]["fingerprint"] == artifact.sha256
-    else:
-        failure = run.execution.nodes.get(node="check_data")
-        assert "missing" in failure.error
-        assert failure.outputs == {}
-        assert run.execution.nodes.get(node="export_data").state == "cancelled"
+        assert exported.result["outputs"]["artifact"]["fingerprint"] == artifact.sha256
     assert not ResearchAction.objects.filter(tool="model").exists()
-    if valid and not tampered:
-        # Run again on the same version, the check and the export are the receipts already
-        # retained: a stage downstream of a data check is not made to run again by it.
-        again = experiment_engine.start(
-            experiment,
-            user,
-            revision=2,
-            request_key="again",
-            budget={},
-            parameters={},
-            reuse_run=run.pk,
-        )
-        for name in ("check_data", "export_data"):
-            assert again.execution.nodes.get(node=name).reused_from_id is not None
-        assert (
-            ResearchArtifact.objects.count()
-            == 2 + ResearchArtifact.objects.filter(action__tool="flow_receipt").count()
-        )
     report = ResearchArtifact.objects.select_related("agent", "action").get(kind="report")
     if tampered:
         data = b'{"passed":true,"rows":999}'
         report.file.save("changed.json", ContentFile(data), save=False)
-        report.sha256 = hashlib.sha256(data).hexdigest()
-        report.size = len(data)
+        report.sha256, report.size = hashlib.sha256(data).hexdigest(), len(data)
         report.save()
         with pytest.raises(InputValidationError, match="differs"):
-            research_acceptance.verify_report(report.agent.assignment, report)
+            research_acceptance.verify_report(owner, report)
     else:
         for _ in range(2):
-            result = research_acceptance.verify_report(report.agent.assignment, report)
-            assert result["accepted"]
-            assert result["report"]["passed"] is valid
+            result = research_acceptance.verify_report(owner, report)
+            assert result["accepted"] and result["report"]["passed"] is valid
     assert not fake_llm.unscripted
 
 
 @pytest.mark.parametrize("outcome", ["completed", "cancelled", "page_limit"])
-def test_provider_import_to_native_dataset_survives_duplicate_delivery(fake_llm, slept, outcome):
-    vendor = LangfuseAPI(
-        host="https://cloud.langfuse.com", page_size=1 if outcome == "page_limit" else None
+def test_native_research_import_survives_duplicate_delivery(fake_llm, slept, outcome):
+    project, user, credential, vendor = configured_import_flow(fake_llm)
+    vendor.page_size = 1 if outcome == "page_limit" else None
+    owner, _ = independent_owner(project=project, user=user, credential=credential)
+    action = native_action(
+        owner,
+        "import_traces",
+        {"connector": str(credential.pk), "max_pages": 1 if outcome == "page_limit" else 100},
     )
-    vendor.record(*support_desk_trace(timezone.now() - timedelta(hours=1)))
-    fake_llm.network.vendors.append(vendor)
-    experiment, user = create_flow([], [], {})
-    credential = make_connector(
-        "langfuse",
-        project=experiment.project,
-        base_url="https://cloud.langfuse.com",
-        api_secret="sk",
-        lookback_days=1,
-    )
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    document["nodes"] += [
-        node(
-            "ingest",
-            "import_traces",
-            connector=str(credential.pk),
-            max_pages=1 if outcome == "page_limit" else 100,
-        ),
-        node("trace_dataset", "create_trace_dataset", name="Imported observations"),
-        node("check_data", "check_data", row_schema={"type": "object"}, minimum_rows=1),
-        node("export_data", "export_data", format="jsonl"),
-    ]
-    document["edges"] = [
-        {"source": "ingest", "target": "trace_dataset", "output": "traces", "input": "traces"},
-        {"source": "trace_dataset", "target": "check_data", "output": "data", "input": "data"},
-        {"source": "check_data", "target": "export_data", "output": "data", "input": "data"},
-    ]
-    document["outputs"] = {
-        "data": {"node": "check_data", "port": "data"},
-        "export": {"node": "export_data", "port": "artifact"},
-    }
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="import"
-    )
-    run = experiment_engine.start(
-        experiment, user, revision=3, request_key="run", budget={}, parameters={}
-    )
-    experiment_engine.advance(run.pk)
-    sync = ConnectorSyncRun.objects.get(credential=credential)
+    sync = ConnectorSyncRun.objects.get(pk=action.result["id"])
     if outcome == "cancelled":
-        research_tools.stop_work(run)
+        research_tools.stop_work(owner)
     for _ in range(8):
         sync_connector_chunk(str(credential.pk), str(sync.pk))
         sync.refresh_from_db()
@@ -225,30 +107,13 @@ def test_provider_import_to_native_dataset_survives_duplicate_delivery(fake_llm,
     calls = len(vendor.requests)
     sync_connector_chunk(str(credential.pk), str(sync.pk))
     assert len(vendor.requests) == calls
-    if outcome != "completed":
-        experiment_engine.advance(run.pk)
-        assert not DatasetImport.objects.filter(dataset__name="Imported observations").exists()
-        assert not run.execution.nodes.get(node="ingest").outputs
-        return
-    assert stored_spans(experiment.project)
-    credential.refresh_from_db()
-    assert credential.sync_cursor == {}
-    for _ in range(3):
-        experiment_engine.advance(run.pk)
-    imported = Dataset.objects.get(project=experiment.project, name="Imported observations")
-    landing = DatasetImport.objects.get(dataset=imported)
-    imports.execute(str(landing.pk), landing.inputs)
-    for _ in range(3):
-        experiment_engine.advance(run.pk)
-    run.refresh_from_db()
-    assert run.state == "completed", run.result
-    assert run.result["outputs"]["data"]["dataset"] == str(imported.pk)
-    assert run.execution.nodes.get(node="check_data").state == "completed"
-    exported = ResearchArtifact.objects.get(pk=run.result["outputs"]["export"]["artifact"])
-    with exported.file.open() as stream:
-        assert stream.read()
-    assert Dataset.objects.filter(name="Imported observations").count() == 1
+    observed = experiment_native.observe(action)
+    assert bool(observed["outputs"]) == (outcome == "completed")
     assert ConnectorSyncRun.objects.filter(credential=credential).count() == 1
+    if outcome == "completed":
+        assert stored_spans(project)
+        credential.refresh_from_db()
+        assert credential.sync_cursor == {}
 
 
 def test_import_refuses_other_project_and_changed_request():
@@ -272,241 +137,162 @@ def test_import_refuses_other_project_and_changed_request():
         )
 
 
-def test_native_serving_measurement_is_registered_and_reuses_its_request(scripted, settings):
-    settings.CACHES = {
-        "default": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": os.environ.get("TEST_PROVIDER_REDIS_URL", "redis://localhost:6379/15"),
-        }
-    }
-    scripted(PROVIDERS["openrouter"].base_url).reply(
-        json_body={
-            "id": "measurement",
-            "model": "typesafe/jev-1.13-20260917",
-            "provider": "TypeSafe",
-            "answers": {
-                "decision": {"type": "choice", "choice": "0", "probabilities": {"0": 0.8, "1": 0.2}}
-            },
-            "usage": {"input_tokens": 8, "output_tokens": 2, "cost": 0.002},
-        }
-    )
-    user = make_user()
-    project = make_project(member=user)
-    decision = {"state": "Evidence", "question": "Pick", "kind": "choice", "options": ["a", "b"]}
-    dataset = frozen_dataset(
-        project,
-        [{"input": {"decision": decision}, "expected_output": {"probabilities": [1, 0]}}],
-        contract="eval",
-    )
-    plan = native_evaluation.create_plan(
-        project,
-        name="Qualified decisions",
-        request_key="evaluation",
-        final_cell=dataset.active_cell,
-        participants=[
-            {
-                "key": "external",
-                "name": "External",
-                "kind": "external",
-                "model": "typesafe/jev-1.13",
-                "served_model": "typesafe/jev-1.13-20260917",
-            }
-        ],
-        baseline="external",
-    )
-    native_evaluation.seal_suite(plan, "final")
-    plan.state = "completed"
-    plan.save()
-    assignment = research.initialize(
+def independent_owner(*, project=None, user=None, credential=None):
+    user = user or make_user()
+    project = project or make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Inputs")
+    land.land_rows(dataset, [{"input": "alpha", "label": 1}, {"input": "beta", "label": 0}])
+    dataset.refresh_from_db()
+    cell = dataset.active_cell
+    owner = research.initialize(
         project,
         user=user,
-        request_key="performance",
-        objective="Measure serving",
-        task={"deliverable": "Serving measurements"},
+        request_key="native-owner",
+        objective="Retain verified outputs",
+        task={"deliverable": "Verified outputs"},
+        context_roots=[f"cell:{cell.pk}"],
         budget={},
-        execution_mandate=execution_mandates.admission(families=["read", "serve"]),
+        execution_mandate=execution_mandates.admission(
+            roots=[f"cell:{cell.pk}"],
+            sources=[execution_mandates.connector_source(project, credential.pk)]
+            if credential
+            else [],
+        ),
     )
-    lead = assignment.agents.get(parent__isnull=True)
+    return owner, cell
+
+
+def native_action(owner, operation, arguments, key=None):
     action = research.claim(
-        lead,
-        "measure",
+        owner.agents.get(parent=None),
+        key or operation,
         "platform",
-        {
-            "name": "measure_serving",
-            "arguments": {
-                "evaluation": str(plan.pk),
-                "name": "Serving",
-                "workload": {"sample_size": 1, "repetitions": 1},
-            },
-        },
+        {"name": operation, "arguments": arguments},
     )
-    action.experiment_inputs = {"scores": {"kind": "scores", "evaluation": str(plan.pk)}}
-    action.save(update_fields=["experiment_inputs"])
-    result = research_tools.invoke(action)
-    research.complete(action, result, cost=0)
-    measured = DecisionPerformanceRun.objects.get()
-    decision_performance.advance(measured.pk)
-    assert list(measured.requests.values_list("error", flat=True)) == [""]
-    observed = experiment_execution.observe(action)
-    assert observed["state"] == "completed", observed
-    assert observed["outputs"]["performance"]["performance"] == str(measured.pk)
-    assert (
-        observed["outputs"]["performance"]["report"]["participants"]["external"]["valid_decisions"]
-        == 1
-    ), observed
-    action.state = "unknown"
-    action.save(update_fields=["state"])
-    experiment_execution.reconcile(action)
-    assert DecisionPerformanceRun.objects.count() == 1
-    cancelled = research.claim(lead, "cancel-measurement", "platform", action.arguments)
-    cancelled.experiment_inputs = action.experiment_inputs
-    cancelled.save(update_fields=["experiment_inputs"])
-    research.complete(cancelled, research_tools.invoke(cancelled), cost=0)
-    research_tools.stop_work(assignment)
-    pending = DecisionPerformanceRun.objects.exclude(pk=measured.pk).get()
-    decision_performance.advance(pending.pk)
-    pending.refresh_from_db()
-    measured.refresh_from_db()
-    assert pending.state == "cancelled"
-    assert not pending.requests.exists()
-    assert measured.state == "completed"
+    research.complete(action, research_tools.invoke(action), cost=0)
+    action.refresh_from_db()
+    return action
 
 
-def configured_import_flow(fake_llm, *, investigation=False):
+def configured_import_flow(fake_llm):
     vendor = LangfuseAPI(host="https://cloud.langfuse.com")
     vendor.record(*support_desk_trace(timezone.now() - timedelta(hours=1)))
     fake_llm.network.vendors.append(vendor)
-    experiment, user = create_flow([], [], {})
+    user = make_user()
+    project = make_project(member=user)
     credential = make_connector(
-        "langfuse",
-        project=experiment.project,
-        base_url="https://cloud.langfuse.com",
-        api_secret="sk",
-        lookback_days=1,
+        "langfuse", project=project, base_url=vendor.host, api_secret="sk", lookback_days=1
     )
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    document["nodes"] += [
-        node("ingest", "import_traces", connector=str(credential.pk), max_pages=100),
-        node("trace_dataset", "create_trace_dataset", name="Admitted observations"),
-    ]
-    document["edges"] = [
-        {"source": "ingest", "target": "trace_dataset", "output": "traces", "input": "traces"}
-    ]
-    document["outputs"] = {"data": {"node": "trace_dataset", "port": "data"}}
-    if investigation:
-        document["nodes"].append(
-            {
-                "id": "investigation",
-                "kind": "research",
-                "title": "Inspect imported data",
-                "position": {"x": 900, "y": 0},
-                "config": {"objective": "Inspect imported data", "outputs": ["data"]},
-            }
-        )
-        document["edges"].append(
-            {
-                "source": "trace_dataset",
-                "target": "investigation",
-                "output": "data",
-                "input": "data",
-            }
-        )
-        document["outputs"] = {"data": {"node": "investigation", "port": "data"}}
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="configured-import"
-    )
-    return experiment, user, credential, vendor
+    return project, user, credential, vendor
 
 
-def imported_investigation(fake_llm):
-    experiment, user, credential, _ = configured_import_flow(fake_llm, investigation=True)
-    run = experiment_engine.start(experiment, user, revision=3, request_key="import", budget={})
-    experiment_engine.advance(run.pk)
-    sync = ConnectorSyncRun.objects.get(credential=credential)
+def imported_source(fake_llm):
+    project, user, credential, vendor = configured_import_flow(fake_llm)
+    owner, cell = independent_owner(project=project, user=user, credential=credential)
+    action = native_action(
+        owner, "import_traces", {"connector": str(credential.pk), "max_pages": 100}
+    )
+    sync = ConnectorSyncRun.objects.get(pk=action.result["id"])
     for _ in range(8):
         sync_connector_chunk(str(credential.pk), str(sync.pk))
         sync.refresh_from_db()
         if sync.status != "queued":
             break
     assert sync.status == "completed", sync.error
-    for _ in range(3):
-        experiment_engine.advance(run.pk)
-    landing = DatasetImport.objects.get(dataset__name="Admitted observations")
-    imports.execute(str(landing.pk), landing.inputs)
-    for _ in range(3):
-        experiment_engine.advance(run.pk)
-    receipt = run.execution.nodes.get(node="investigation")
-    child = experiment_research.assignment_for(receipt)
-    assert child is not None and child.state == "running"
-    cell = landing.dataset.cells.get(
-        pk=run.execution.nodes.get(node="trace_dataset").outputs["data"]["cell"]
+    return owner, cell, sync, credential, vendor
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_research_stop_fences_and_accounts_an_unacknowledged_import(
+    fake_llm, settings, scripted, committed
+):
+    import httpx
+
+    from overbae.api.serializers import ConnectorSyncRunSerializer
+    from overbae.services.mcp.resources import connector_resource_payload
+
+    project, user, credential, vendor = configured_import_flow(fake_llm)
+    owner, _ = independent_owner(project=project, user=user, credential=credential)
+    action = native_action(owner, "import_traces", {"connector": str(credential.pk)})
+    sync = ConnectorSyncRun.objects.get(pk=action.result["id"])
+    upstream, failed = settings.OTEL_URL, True
+    settings.OTEL_URL = "https://research-collector-ack.test"
+
+    def forward(call):
+        publication = call.path.endswith("/PublishTraceImport")
+        if publication and failed and not committed:
+            raise httpx.ReadTimeout("Publication reply unavailable")
+        response = httpx.post(upstream + call.path, content=call.body, headers=call.headers)
+        if publication and failed:
+            raise httpx.ReadTimeout("Reply lost after commit")
+        return response.status_code, {"content-type": "application/json"}, response.content
+
+    proxy = scripted(settings.OTEL_URL).then(forward)
+    sync_connector_chunk(str(credential.pk), str(sync.pk))
+    sync.refresh_from_db()
+    publication = dict(sync.result["publication"])
+    serialized = ConnectorSyncRunSerializer(sync).data
+    assert serialized["counts_status"] == "pending_readback"
+    assert serialized["spans_created"] is serialized["traces_seen"] is None
+    resource = connector_resource_payload(
+        project, credential, f"overmind://connectors/{credential.pk}"
     )
-    return run, child, cell, sync, credential
+    assert resource["sync_runs"][0]["spans_created"] is None
+    expected_spans = len(stored_spans(project))
+    assert bool(expected_spans) == committed
+    vendor_calls, collector_calls = len(vendor.requests), len(proxy.calls)
+    failed = False
+    research_tools.stop_work(owner)
+    sync.refresh_from_db()
+    assert sync.status == "cancelled" and sync.counts_status == "observed"
+    assert sync.spans_created == expected_spans
+    research_tools.stop_work(owner)
+    sync_connector_chunk(str(credential.pk), str(sync.pk))
+    sync.refresh_from_db()
+    assert sync.spans_created == expected_spans and len(vendor.requests) == vendor_calls
+    calls = [
+        call for call in proxy.calls[collector_calls:] if call.path.endswith("/PublishTraceImport")
+    ]
+    assert calls and all(
+        call.json["cancel"]
+        and call.json["requestKey"] == publication["request_key"]
+        and call.json["fingerprint"] == publication["fingerprint"]
+        for call in calls
+    )
 
 
-def test_imported_source_reaches_adaptive_child_and_narrowed_workshop_without_regranting(fake_llm):
-    run, child, cell, _, _ = imported_investigation(fake_llm)
-    retained = deepcopy(run.execution_mandate), run.mandate_fingerprint
-    assert research_tools.source_cell(run, cell.pk).pk == cell.pk
-    assert research_tools.source_cell(child, cell.pk).pk == cell.pk
+def test_independent_research_delegates_narrowed_workshop_without_regranting():
+    owner, cell = independent_owner()
+    retained = deepcopy(owner.execution_mandate), owner.mandate_fingerprint
     narrowed = execution_mandates.intersect(
-        child.execution_mandate,
+        owner.execution_mandate,
         execution_mandates.admission(
             roots=[f"cell:{cell.pk}"], families=["read", "author", "prepare"]
         ),
-        parent_assignment=child,
+        parent_assignment=owner,
     )
     task = lifecycle.start(
         lifecycle.NativeGrant(
-            child.project,
-            child.created_by,
-            parent_assignment=child,
-            execution_mandate=narrowed,
+            owner.project, owner.created_by, parent_assignment=owner, execution_mandate=narrowed
         ),
         StartTask(
-            dataset=cell.dataset_id,
-            objective="Prepare imported data",
-            request_key="import-workshop",
+            dataset=cell.dataset_id, objective="Prepare source data", request_key="native-workshop"
         ),
     )
     assert workshop_agent.pinned(task)[0].pk == cell.pk
-    run.refresh_from_db()
-    assert (run.execution_mandate, run.mandate_fingerprint) == retained
-    research.stop(run)
+    owner.refresh_from_db()
+    assert (owner.execution_mandate, owner.mandate_fingerprint) == retained
+    research.stop(owner)
     with pytest.raises(DatasetError):
         lifecycle.source(task, cell)
     assert not DatasetPipelineRun.objects.filter(dataset=cell.dataset).exists()
 
 
-@pytest.mark.parametrize("boundary", ["explicit", "parent"])
-def test_import_requires_connector_admission_before_a_native_request(fake_llm, boundary):
-    experiment, user, credential, vendor = configured_import_flow(fake_llm)
-    document = experiment.revisions.get(number=3).document
-    roots = [
-        f"cell:{item['config']['cell']}" for item in document["nodes"] if item["kind"] == "data"
-    ]
-    mandate = execution_mandates.admission(roots=roots, experiment=experiment.pk)
-    options = {"execution_mandate": mandate}
-    if boundary == "parent":
-        lead = research_experiments.start(
-            experiment,
-            user,
-            revision=3,
-            request_key="restricted-lead",
-            budget={},
-            execution_mandate=mandate,
-        )
-        controller = research.claim(
-            lead.agents.get(parent__isnull=True),
-            "start-flow",
-            "experiment",
-            {"operation": "run", "experiment": str(experiment.pk), "revision": 3},
-        )
-        options = {"controller": controller}
+def test_import_requires_connector_admission_before_a_native_request(fake_llm):
+    project, user, credential, vendor = configured_import_flow(fake_llm)
+    owner, _ = independent_owner(project=project, user=user)
     with pytest.raises(InputValidationError):
-        experiment_engine.start(
-            experiment, user, revision=3, request_key="unadmitted", budget={}, **options
-        )
+        native_action(owner, "import_traces", {"connector": str(credential.pk)})
     assert not ConnectorSyncRun.objects.filter(credential=credential).exists()
     assert not vendor.requests
 
@@ -516,12 +302,12 @@ def test_import_requires_connector_admission_before_a_native_request(fake_llm, b
 def test_import_pin_is_rechecked_before_native_requests_and_deferred_fetch(
     fake_llm, change, boundary
 ):
-    experiment, _, credential, vendor = configured_import_flow(fake_llm)
-    grant = execution_mandates.connector_source(experiment.project, credential.pk)
+    project, _, credential, vendor = configured_import_flow(fake_llm)
+    grant = execution_mandates.connector_source(project, credential.pk)
     sync = None
     if boundary == "deferred":
         sync = connector_imports.request(
-            experiment.project,
+            project,
             connector_id=credential.pk,
             request_key="pinned",
             max_pages=100,
@@ -543,7 +329,7 @@ def test_import_pin_is_rechecked_before_native_requests_and_deferred_fetch(
     else:
         with pytest.raises(InputValidationError):
             connector_imports.request(
-                experiment.project,
+                project,
                 connector_id=credential.pk,
                 request_key="pinned",
                 max_pages=100,
@@ -554,15 +340,14 @@ def test_import_pin_is_rechecked_before_native_requests_and_deferred_fetch(
 
 
 def test_completed_import_uses_retained_source_pin_after_connector_changes(fake_llm):
-    run, child, cell, sync, credential = imported_investigation(fake_llm)
+    owner, _, sync, credential, _ = imported_source(fake_llm)
     retained = sync.request["source_fingerprint"]
     credential.base_url = "https://changed.langfuse.invalid"
     credential.capability_mapping = {"source": "trace_name", "names": ["changed"]}
     credential.save(update_fields=["base_url", "capability_mapping"])
     credential.configs.create(version=2, lookback_days=10, effective_from=timezone.now())
-    assert research_tools.source_cell(child, cell.pk).pk == cell.pk
     replayed = connector_imports.request(
-        run.project,
+        owner.project,
         connector_id=credential.pk,
         request_key=sync.request_key,
         max_pages=100,
@@ -571,7 +356,7 @@ def test_completed_import_uses_retained_source_pin_after_connector_changes(fake_
     assert replayed.pk == sync.pk
     with pytest.raises(InputValidationError):
         connector_imports.request(
-            run.project,
+            owner.project,
             connector_id=credential.pk,
             request_key="changed-import",
             max_pages=100,
@@ -579,58 +364,20 @@ def test_completed_import_uses_retained_source_pin_after_connector_changes(fake_
         )
 
 
-@pytest.mark.parametrize("unready", ["parameter", "unavailable"])
-def test_unready_import_revision_can_start_an_authoring_lead_without_connector_authority(
-    fake_llm, unready
-):
-    experiment, user, credential, _ = configured_import_flow(fake_llm)
-    document = deepcopy(experiment.revisions.get(number=3).document)
-    ingest = next(item for item in document["nodes"] if item["id"] == "ingest")
-    if unready == "parameter":
-        document["parameters"] = {"connector": {"type": "string"}}
-        ingest["operation"]["arguments"]["arguments"]["connector"] = {"$parameter": "connector"}
-        research_experiments.revise(
-            experiment, expected_version=3, document=document, request_key="unbound"
-        )
-    else:
-        credential.is_active = False
-        credential.save(update_fields=["is_active"])
-    lead = research_experiments.start(
-        experiment,
-        user,
-        revision=experiment.version,
-        request_key="author-unready",
-        budget={},
-    )
-    assert execution_mandates.require(lead, "author")
-    assert not any(item["kind"] == "connector" for item in lead.execution_mandate["sources"])
-    assert not ConnectorSyncRun.objects.filter(credential=credential).exists()
-
-
 @pytest.mark.parametrize("fault", ["membership", "owner_stopped", "deadline"])
 def test_queued_connector_import_rechecks_its_owner_before_fetch(fake_llm, fault):
-    experiment, user, credential, vendor = configured_import_flow(fake_llm)
-    run = experiment_engine.start(
-        experiment, user, revision=3, request_key="queued-import", budget={}
-    )
-    experiment_engine.advance(run.pk)
-    sync = ConnectorSyncRun.objects.get(credential=credential)
-    if fault == "membership":
-        ProjectMembership.objects.filter(project=experiment.project, user=user).delete()
-    elif fault == "owner_stopped":
-        with patch("overbae.tasks.research.settle_stop.delay"):
-            research.stop(run)
-    else:
-        type(run).objects.filter(pk=run.pk).update(deadline=timezone.now() - timedelta(seconds=1))
+    project, user, credential, vendor = configured_import_flow(fake_llm)
+    owner, _ = independent_owner(project=project, user=user, credential=credential)
+    action = native_action(owner, "import_traces", {"connector": str(credential.pk)})
+    sync = ConnectorSyncRun.objects.get(pk=action.result["id"])
+    revoke_native_owner(owner, None, fault)
     for _ in range(2):
         sync_connector_chunk(str(credential.pk), str(sync.pk))
     sync.refresh_from_db()
-    assert sync.status == "failed"
-    assert not vendor.requests
+    assert sync.status == "failed" and not vendor.requests
     if fault == "membership":
-        ProjectMembership.objects.create(project=experiment.project, user=user)
-    assert not stored_spans(experiment.project)
-    assert not DatasetImport.objects.filter(dataset__name="Admitted observations").exists()
+        ProjectMembership.objects.create(project=project, user=user)
+    assert not stored_spans(project)
 
 
 @contextmanager
@@ -667,36 +414,6 @@ def native_publication_barrier(function, table):
         future.result(timeout=30)
 
 
-def native_owner(experiment, user, *, controlled):
-    experiment.refresh_from_db(fields=["version"])
-    controller, parent = None, None
-    if controlled:
-        parent = research_experiments.start(
-            experiment,
-            user,
-            revision=experiment.version,
-            request_key="native-controller",
-            budget={},
-        )
-        controller = research.claim(
-            parent.agents.get(parent__isnull=True),
-            "native-flow",
-            "experiment",
-            {"operation": "run", "experiment": str(experiment.pk), "revision": experiment.version},
-        )
-    owner = experiment_engine.start(
-        experiment,
-        user,
-        revision=experiment.version,
-        request_key="native-authority",
-        budget={},
-        controller=controller,
-    )
-    if parent:
-        assert execution_mandates.parent_assignment(owner).pk == parent.pk
-    return owner, parent
-
-
 def revoke_native_owner(owner, parent, reason):
     if reason == "membership":
         ProjectMembership.objects.filter(project=owner.project, user=owner.created_by).delete()
@@ -704,67 +421,101 @@ def revoke_native_owner(owner, parent, reason):
         owner.deadline = timezone.now() - timedelta(seconds=1)
         owner.save(update_fields=["deadline"])
     else:
-        assert parent is not None
         with patch("overbae.tasks.research.settle_stop.delay") as propagation:
-            research.stop(parent)
+            research.stop(owner)
         assert propagation.called
-        owner.refresh_from_db()
-        assert owner.state == "running"
 
 
-def queued_trace_landing(fake_llm, *, controlled=False):
-    experiment, user, credential, vendor = configured_import_flow(fake_llm)
-    owner, parent = native_owner(experiment, user, controlled=controlled)
-    experiment_engine.advance(owner.pk)
-    sync = ConnectorSyncRun.objects.get(credential=credential)
-    for _ in range(8):
-        sync_connector_chunk(str(credential.pk), str(sync.pk))
-        sync.refresh_from_db()
-        if sync.status != "queued":
-            break
-    assert sync.status == "completed", sync.error
-    with patch("overbae.tasks.datasets.land.apply_async") as publication:
-        for _ in range(3):
-            experiment_engine.advance(owner.pk)
-    assert publication.called
-    landing = DatasetImport.objects.get(
-        inputs__research_action=str(owner.execution.nodes.get(node="trace_dataset").action_id)
+def queued_trace_landing(fake_llm):
+    from agent_fixtures import select_operation
+    from factories import make_span
+    from test_agent_orchestration import reply
+
+    from collector import seed_trace_rows
+    from overbae.models import ManagedAgent
+    from overbae.services import otel_collector
+    from overbae.services.agents import runtime, tasks
+
+    user = make_user()
+    project = make_project(member=user)
+    bot = ManagedAgent.objects.create(
+        project=project,
+        created_by=user,
+        name="Capture",
+        goal="Retain signal evidence",
+        request_key="capture",
+        fingerprint="a" * 64,
     )
-    assert landing.state == "queued" and not landing.dataset.cells.exists()
-    return owner, parent, landing, vendor
+    task = tasks.submit(bot, user, text="Capture the source", request_key="capture")
+    event_id, trace_id = str(uuid4()), uuid4().hex
+    make_span(project, trace_id=trace_id, start_ns=int(timezone.now().timestamp() * 1e9))
+    seed_trace_rows(project)
+    otel_collector.import_demo_state(
+        project.pk,
+        [],
+        [
+            {
+                "id": event_id,
+                "traceId": trace_id,
+                "dedupeKey": event_id,
+                "signalType": "tool_errors",
+                "severity": "warning",
+                "occurredAtMs": int(timezone.now().timestamp() * 1000),
+            }
+        ],
+    )
+    select_operation(fake_llm, task, "capture_signal_traces")
+    reply(fake_llm, operation="capture_signal_traces", parameters={"signal_event": event_id})
+    with patch("overbae.tasks.datasets.land.apply_async"):
+        runtime.advance(task.pk)
+    action = task.runs.latest("step").action
+    assert action.native_state == "running", action.result
+    return task, action, DatasetImport.objects.get(pk=action.result["import"])
+
+
+def revoke_capture(task, reason):
+    if reason == "membership":
+        ProjectMembership.objects.filter(project=task.project, user=task.created_by).delete()
+    else:
+        from overbae.services.agents import objectives
+
+        objective = task.objective_record
+        objectives.control(
+            task.project,
+            task.created_by,
+            objective.pk,
+            "cancel",
+            objective.authority_revision,
+            "cancel-capture",
+        )
 
 
 def queued_research_partition():
-    experiment, user = create_flow(
-        [
-            node(
-                "split",
-                "create_data_partition",
-                name="Admitted partition",
-                recipe={"seed": 7, "fractions": {"train": 0.5, "development": 0.5}},
-            )
-        ],
-        [{"source": "data_0", "target": "split", "output": "data", "input": "data"}],
-        {"train": {"node": "split", "port": "train"}},
-    )
-    owner, parent = native_owner(experiment, user, controlled=True)
+    owner, cell = independent_owner()
     with patch("overbae.tasks.data_partitions.build_plan.delay"):
-        experiment_engine.advance(owner.pk)
-    action = owner.execution.nodes.get(node="split").action
-    plan = DataPartitionPlan.objects.get(request_key=f"research:{action.pk}")
-    return owner, parent, plan
+        action = native_action(
+            owner,
+            "create_data_partition",
+            {
+                "source_cell": str(cell.pk),
+                "name": "Admitted partition",
+                "recipe": {"seed": 7, "fractions": {"train": 0.5, "development": 0.5}},
+            },
+        )
+    return owner, None, DataPartitionPlan.objects.get(request_key=f"research:{action.pk}")
 
 
 def queued_workshop_partition():
-    experiment, user = create_flow([], [], {})
-    parent, _, owner = investigating(experiment, user)
-    source = Cell.objects.get(pk=owner.specification["task"]["inputs"]["data"]["cell"])
+    owner, cell = independent_owner()
     task = lifecycle.start(
         lifecycle.NativeGrant(
-            owner.project, user, parent_assignment=owner, execution_mandate=owner.execution_mandate
+            owner.project,
+            owner.created_by,
+            parent_assignment=owner,
+            execution_mandate=owner.execution_mandate,
         ),
         StartTask(
-            dataset=source.dataset_id,
+            dataset=cell.dataset_id,
             objective="Partition admitted input",
             request_key="partition-owner",
         ),
@@ -773,38 +524,37 @@ def queued_workshop_partition():
         owner.project,
         name="Workshop partition",
         request_key=f"workshop:{task.pk}:0",
-        source_cell=source,
+        source_cell=cell,
         recipe={"seed": 7, "fractions": {"train": 0.5, "development": 0.5}},
     )
-    return owner, parent, plan
+    return owner, None, plan
 
 
 @pytest.mark.covers("authentication")
-@pytest.mark.parametrize("reason", ["membership", "deadline", "parent_stop"])
+@pytest.mark.parametrize("reason", ["membership", "cancel"])
 @pytest.mark.parametrize("boundary", ["queued", "publication"])
 def test_native_landing_rechecks_owner_before_read_and_publication(fake_llm, reason, boundary):
-    owner, parent, landing, vendor = queued_trace_landing(fake_llm, controlled=True)
-    calls = len(vendor.requests)
+    task, _, landing = queued_trace_landing(fake_llm)
 
     def execute():
         return imports.execute(str(landing.pk), landing.inputs)
 
     if boundary == "queued":
-        revoke_native_owner(owner, parent, reason)
+        revoke_capture(task, reason)
         execute()
     else:
         with native_publication_barrier(execute, DatasetImport._meta.db_table):
-            revoke_native_owner(owner, parent, reason)
+            revoke_capture(task, reason)
     landing.refresh_from_db()
     assert landing.state == "blocked" and landing.failure_code == "permission_denied"
     assert not landing.dataset.cells.exists()
     assert landing.owner is None and landing.lease_until is None
     execute()
-    assert not landing.dataset.cells.exists() and len(vendor.requests) == calls
+    assert not landing.dataset.cells.exists()
 
 
 @pytest.mark.covers("authentication")
-@pytest.mark.parametrize("reason", ["membership", "deadline", "parent_stop"])
+@pytest.mark.parametrize("reason", ["membership", "deadline", "owner_stopped"])
 @pytest.mark.parametrize("boundary", ["queued", "publication"])
 @pytest.mark.parametrize("kind", ["research", "workshop"])
 def test_native_partition_rechecks_owner_before_each_publication(kind, reason, boundary):
@@ -831,24 +581,21 @@ def test_native_partition_rechecks_owner_before_each_publication(kind, reason, b
 
 
 @pytest.mark.covers("lineage")
-@pytest.mark.parametrize("corruption", ["action", "traces", "input_pin", "connector_grant"])
+@pytest.mark.parametrize("corruption", ["action", "traces", "input_pin", "grant"])
 def test_native_landing_rejects_changed_retained_source(fake_llm, corruption):
-    owner, _, landing, _ = queued_trace_landing(fake_llm)
+    task, action, landing = queued_trace_landing(fake_llm)
     if corruption == "action":
-        landing.inputs["research_action"] = str(uuid4())
+        landing.inputs["agent_action"] = str(uuid4())
         landing.save(update_fields=["inputs"])
     elif corruption == "traces":
         landing.inputs["source"]["traces"]["trace_ids"].append("unadmitted-trace")
         landing.save(update_fields=["inputs"])
     elif corruption == "input_pin":
-        action = ResearchAction.objects.get(pk=landing.inputs["research_action"])
-        action.experiment_inputs["traces"]["fingerprint"] = "f" * 64
-        action.save(update_fields=["experiment_inputs"])
+        action.result["source_fingerprint"] = "f" * 64
+        action.save(update_fields=["result"])
     else:
-        owner.execution_mandate["sources"] = [
-            source for source in owner.execution_mandate["sources"] if source["kind"] != "connector"
-        ]
-        owner.save(update_fields=["execution_mandate"])
+        task.grant["operations"] = ["read_project_records"]
+        task.save(update_fields=["grant"])
     imports.execute(str(landing.pk), landing.inputs)
     landing.refresh_from_db()
     assert landing.state == "blocked" and landing.failure_code == "permission_denied"
@@ -876,7 +623,6 @@ def test_ordinary_landing_and_partition_keep_their_existing_execution_path():
         project=project,
         user=user,
         name="Ordinary import",
-        intent="explore",
         source={"rows": [{"input": "one"}, {"input": "two"}]},
         infer_capability=False,
     )

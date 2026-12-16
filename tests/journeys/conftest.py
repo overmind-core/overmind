@@ -19,6 +19,7 @@ from factories import make_user  # noqa: E402
 
 import overmind  # noqa: E402
 from overbae.models import APIToken  # noqa: E402
+from overbae.services.overwatch_privacy import redact_credentials  # noqa: E402
 from overbae.tasks.research import advance  # noqa: E402
 
 from .browser import (  # noqa: E402
@@ -116,11 +117,16 @@ def sample_agent(tmp_path) -> SampleAgent:
     return SampleAgent.copy("support_desk", tmp_path)
 
 
+class FixtureBearer(str):
+    def __repr__(self):
+        return "<test credential>"
+
+
 @pytest.fixture
 def account():
     user = make_user()
     raw, _ = APIToken.create_for_user(user)
-    return user, raw
+    return user, FixtureBearer(raw)
 
 
 @pytest.fixture
@@ -223,7 +229,9 @@ def pytest_runtest_makereport(item, call):
         }
         RUNS.mkdir(parents=True, exist_ok=True)
         name = re.sub(r"[^\w.-]+", "_", item.nodeid)
-        (RUNS / f"{name}.json").write_text(json.dumps(record, indent=2, default=str))
+        (RUNS / f"{name}.json").write_text(
+            redact_credentials(json.dumps(record, indent=2, default=str))
+        )
     return report
 
 
@@ -314,6 +322,14 @@ def console(browser, console_url, account, settings, request, trace_collector) -
         console.fill("#local-email", user.email)
         console.fill("#local-password", PASSWORD)
         console.press("Continue")
+        console.sees("Connect your integrations")
+        console.press("Skip")
+        console.sees("Set up tracing")
+        console.press("Skip")
+        console.sees("Connect your coding agent")
+        console.press("Skip")
+        console.wait_until("() => location.pathname === '/'")
+        console.goto("/agent")
         console._browser.call(
             lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
         )

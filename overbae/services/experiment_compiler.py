@@ -6,7 +6,7 @@ from jsonschema.exceptions import SchemaError
 from pydantic import ValidationError
 
 from overbae.core.errors import InputValidationError
-from overbae.services import experiment_artifacts, experiment_interfaces
+from overbae.services import experiment_artifacts, experiment_interfaces, experiment_native_contract
 from overbae.services.experiment_asset_contract import ComponentPorts, component_authoring_contract
 from overbae.services.experiment_catalog import catalogue, resolved
 from overbae.services.experiment_contract import Document
@@ -36,7 +36,21 @@ def allow_connected_inputs(schema, paths):
 
 @cache
 def operation_schema(tool, name):
-    schema = TOOLS[tool].schema(operation=name)
+    if tool == "platform" and name in experiment_native_contract.ARCHIVED:
+        arguments = experiment_native_contract.archived_schema(name)
+        schema = {
+            "type": "object",
+            "required": ["name", "arguments"],
+            "properties": {
+                "name": {"const": name},
+                "describe": {"const": False},
+                "arguments": {key: value for key, value in arguments.items() if key != "$defs"},
+            },
+            "$defs": arguments["$defs"],
+            "additionalProperties": False,
+        }
+    else:
+        schema = TOOLS[tool].schema(operation=name)
     selector = "name" if tool == "platform" else "operation"
     schema["properties"][selector] = {"const": name}
     if "describe" in schema["properties"]:

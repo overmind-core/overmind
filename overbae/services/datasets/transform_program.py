@@ -7,19 +7,20 @@ import hashlib
 import json
 import math
 import sys
+import tempfile
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
-import duckdb
-import pyarrow
+# The DB-API wrapper opens a default connection at import, before the sandbox thread limit applies.
+import _duckdb as duckdb
 
 TYPES = {
-    "string": pyarrow.string(),
-    "integer": pyarrow.int64(),
-    "number": pyarrow.float64(),
-    "boolean": pyarrow.bool_(),
-    "json": pyarrow.string(),
+    "string": "VARCHAR",
+    "integer": "BIGINT",
+    "number": "DOUBLE",
+    "boolean": "BOOLEAN",
+    "json": "VARCHAR",
 }
 TARGET = "__target"
 
@@ -45,23 +46,26 @@ def kept(row, sample):
     return int.from_bytes(digest[:8], "big") / 2**64 < sample["fraction"]
 
 
-def load(path, columns):
-    values = {name: [] for name in ("source_row", *columns)}
-    with open(path) as rows:
-        for line in rows:
-            row = json.loads(line)
-            values["source_row"].append(row["source_row"])
-            for name, kind in columns.items():
-                value = row.get(name)
-                if kind == "json" and value is not None:
-                    value = json.dumps(value, ensure_ascii=False, sort_keys=True)
-                values[name].append(value)
-    return pyarrow.table(
-        {
-            "source_row": pyarrow.array(values["source_row"], pyarrow.int64()),
-            **{name: pyarrow.array(values[name], TYPES[kind]) for name, kind in columns.items()},
-        }
-    )
+def load(connection, path, columns):
+    types = {"source_row": "BIGINT", **{name: TYPES[kind] for name, kind in columns.items()}}
+    json_columns = [name for name, kind in columns.items() if kind == "json"]
+    with tempfile.NamedTemporaryFile(suffix=".jsonl") as normalized:
+        max_bytes = 16 * 1024 * 1024
+        with open(path) as rows:
+            for line in rows:
+                row = json.loads(line)
+                for name in json_columns:
+                    if row.get(name) is not None:
+                        row[name] = json.dumps(row[name], ensure_ascii=False, sort_keys=True)
+                record = json.dumps({name: row.get(name) for name in types}, ensure_ascii=False)
+                encoded = record.encode("utf-8") + b"\n"
+                max_bytes = max(max_bytes, len(encoded))
+                normalized.write(encoded)
+        normalized.flush()
+        connection.execute(
+            "CREATE TEMP TABLE source AS SELECT * FROM read_json(?, format='newline_delimited', columns=?, maximum_object_size=?)",
+            [normalized.name, types, max_bytes],
+        )
 
 
 def transform(source, plan):
@@ -81,9 +85,9 @@ def transform(source, plan):
     )
     inputs = [item["name"] for item in spec["inputs"]]
     keys = [item["name"] for item in spec["group_keys"]]
-    with duckdb.connect() as connection:
-        connection.register("source", source)
-        # The plan's expressions read the registered rows and nothing else.
+    # Materialize the typed source before locking file access for authored expressions.
+    with duckdb.connect(config={"threads": 1}) as connection:
+        load(connection, source, plan["columns"])
         connection.execute("SET enable_external_access = false")
         connection.execute("SET lock_configuration = true")
         cursor = connection.execute(plan["select"])
@@ -131,9 +135,9 @@ def main(source, output):
     plan = json.loads((Path(__file__).parent / "plan.json").read_text())
     try:
         with open(output, "w") as lines:
-            for row in transform(load(source, plan["columns"]), plan):
+            for row in transform(source, plan):
                 lines.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-    except (RefusedError, duckdb.Error, pyarrow.ArrowException) as error:
+    except (RefusedError, duckdb.Error) as error:
         sys.exit(str(error))
 
 

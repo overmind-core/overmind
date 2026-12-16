@@ -1,15 +1,23 @@
 import pytest
 from mcp_fixtures import call_tool
 
+from overbae.core.errors import DatasetError
 from overbae.models import DatasetPipelineRun
 from overbae.services import operational_progress
 from overbae.services.datasets import (
     attachments,
     exploration,
+    export,
     land,
+    lineage,
     partition_plans,
     pipeline_runner,
+    store,
+    use,
     workbench,
+)
+from overbae.services.datasets import (
+    rows as dataset_rows,
 )
 from overbae.services.mcp.catalog import CATALOG
 from tests.test_reusable_workshop_journey import call, execute, source, workspace
@@ -41,7 +49,7 @@ def test_partition_canvas_replaces_corrected_process_and_preserves_pinned_inputs
     project, client, context = workspace()
     dataset = source(client, project, "Decision source", [{"value": i} for i in range(40)])
     original = dataset.active_cell
-    package = retained_package(project, context.user, [decision_step()])
+    package = retained_package(project, context.user, [decision_step(consumer="decision_train")])
     recipe = call(
         context, "save_dataset_pipeline", name="Decisions", request_key="recipe", package=package
     )["pipeline"]
@@ -66,6 +74,35 @@ def test_partition_canvas_replaces_corrected_process_and_preserves_pinned_inputs
     plan.refresh_from_db()
     assert plan.state == "completed", plan.error
     member = plan.members.select_related("cell__dataset").get(role="train")
+    use.require_training_partition(member.cell)
+    inspected = call(
+        context,
+        "read_project_operation",
+        operation="inspect_dataset_contract",
+        parameters={"cell": str(selected.pk), "consumer": "decision_train"},
+    )["result"]["training_partition"]
+    assert inspected["eligible"] is False and [
+        v["cell"] for v in inspected["training_versions"]
+    ] == [str(member.cell_id)]
+    assert inspected["train_instead"]["cell"] == str(member.cell_id)
+    assert str(member.cell_id) in inspected["reason"]
+    assert inspected["training_versions"][0]["overlap"]["content_and_declared_groups"] == 0
+    publication = inspected["training_versions"][0]["publication"]
+    assert publication["run"] == final["id"]
+    assert publication["consumer_check"] == {"consumer": "decision_train", "passed": True}
+    fit = inspected["model_context_fit"]
+    assert fit["matching_foundations"] >= 1
+    assert all(
+        length >= fit["required_estimated_tokens"]
+        for candidate in fit["candidates"]
+        for length in candidate["methods"].values()
+    )
+    for reserved in [
+        selected,
+        *[m.cell for m in plan.members.select_related("cell").exclude(role="train")],
+    ]:
+        with pytest.raises(DatasetError, match="reserved evaluation data"):
+            use.require_training_partition(reserved)
     response = client.get(f"/api/datasets/{member.cell.dataset_id}/preparation/")
     assert response.status_code == 200, response.data
     process = response.data
@@ -94,6 +131,109 @@ def test_partition_canvas_replaces_corrected_process_and_preserves_pinned_inputs
         ]
     )
     assert final["details"]["output_cell"] == str(selected.pk)
+
+
+def test_transforming_a_partition_preserves_its_training_restriction():
+    project, client, context = workspace()
+    data = source(
+        client,
+        project,
+        "Partitioned values",
+        [{"value": i, "conversation_id": f"case-{i}"} for i in range(40)],
+    )
+    plan = partition_plans.request_plan(
+        project,
+        name="Independent holdouts",
+        request_key="role-lineage",
+        source_cell=data.active_cell,
+        recipe={"seed": 1, "fractions": {"train": 0.7, "development": 0.15, "final": 0.15}},
+    )
+    partition_plans.build(plan.pk)
+    recipe = call(
+        context,
+        "save_dataset_pipeline",
+        name="Decision representation",
+        request_key="derive-partition",
+        package=retained_package(project, context.user, [decision_step()]),
+    )["pipeline"]
+    members = list(
+        plan.members.filter(role__in=["train", "development"]).select_related("cell__dataset")
+    )
+    assert {member.role for member in members} == {"train", "development"}
+    for member in members:
+        job = execute(
+            context, member.cell.dataset, recipe, "derive-" + member.role, source_cell=member.cell
+        )
+        output = member.cell.dataset.cells.get(pk=job["details"]["output_cell"])
+        assert output.fingerprint != member.cell.fingerprint
+        contract = call(
+            context,
+            "read_project_operation",
+            operation="inspect_dataset_contract",
+            parameters={"consumer": "decision_train", "cell": str(output.pk)},
+        )["result"]["training_partition"]
+        assert contract["source_partitions"] == [
+            {
+                "cell": str(output.pk),
+                "role": member.role,
+                "partition": str(plan.pk),
+                "source_cell": str(member.cell_id),
+            }
+        ]
+        conversation = next(store.iter_rows(dataset_rows.frame_path(member.cell)))[
+            "conversation_id"
+        ]
+        reimport = source(
+            client,
+            project,
+            "Relanded " + member.role,
+            [{"value": "changed representation", "conversation_id": conversation}],
+        )
+        if member.role == "train":
+            use.require_training_partition(reimport.active_cell)
+            use.require_training_partition(output)
+        else:
+            with pytest.raises(DatasetError, match="reserved evaluation data"):
+                use.require_training_partition(output)
+            use.require_training_partition(reimport.active_cell)
+
+
+def test_a_later_split_trains_despite_an_earlier_holdout():
+    project, client, _context = workspace()
+    data = source(
+        client,
+        project,
+        "Repeated passengers",
+        [{"value": i, "conversation_id": f"case-{i}"} for i in range(40)],
+    )
+    earlier = partition_plans.request_plan(
+        project,
+        name="Earlier holdout",
+        request_key="earlier-holdout",
+        source_cell=data.active_cell,
+        recipe={"seed": 1, "fractions": {"train": 0.5, "development": 0.5}},
+    )
+    later = partition_plans.request_plan(
+        project,
+        name="Later split",
+        request_key="later-split",
+        source_cell=data.active_cell,
+        recipe={"seed": 2, "fractions": {"train": 0.8, "development": 0.2}},
+    )
+    partition_plans.build(earlier.pk)
+    partition_plans.build(later.pk)
+    held = earlier.members.select_related("cell__dataset").get(role="development")
+    train = later.members.select_related("cell__dataset").get(role="train")
+
+    def identities(cell):
+        return {row["conversation_id"] for row in store.iter_rows(dataset_rows.frame_path(cell))}
+
+    assert identities(held.cell) & identities(train.cell)
+    use.require_training_partition(train.cell)
+    earlier_train = earlier.members.get(role="train")
+    with pytest.raises(DatasetError, match="reserved evaluation data") as caught:
+        use.require_training_partition(held.cell)
+    assert str(earlier_train.cell_id) in str(caught.value)
 
 
 def test_worker_redelivery_never_replays_claimed_work_and_expiry_preserves_source():
@@ -455,3 +595,42 @@ def test_a_running_script_holds_a_lease_a_lost_worker_lets_lapse_within_minutes(
     assert left
     assert all(timedelta(0) < lease <= timedelta(seconds=heartbeat.STALE_SECONDS) for lease in left)
     assert DatasetPipelineRun.objects.get(pk=receipt["run"]["id"]).state == "completed"
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_workshop_public_schema_preserves_user_identity_and_private_lineage(empty):
+    project, client, context = workspace()
+    dataset = source(client, project, "Projection", [{"source_row": "upstream-id", "value": 17}])
+    original = dataset.active_cell
+    assert (
+        list(store.iter_rows(dataset_rows.frame_path(original)))[0]["source_row"] == "upstream-id"
+    )
+    step = script_step(
+        "def transform(rows, parameters):\n"
+        + (
+            "    return []\n"
+            if empty
+            else "    for row in rows:\n        yield {'value':row['value'], 'source_row':row['source_row'], '_overmind_parent_rows':[row['_overmind_row_id']]}\n"
+        ),
+        output_schema={"source_row": "string", "value": "integer"},
+        public_columns=["value", "source_row"],
+    )
+    recipe = call(
+        context,
+        "save_dataset_pipeline",
+        name="Projection",
+        request_key="projection",
+        package=retained_package(project, context.user, [step]),
+    )["pipeline"]
+    result = execute(context, dataset, recipe, "publish-projection")
+    assert result["status"] == "completed", result
+    cell = dataset.cells.get(pk=result["details"]["output_cell"])
+    assert [c["name"] for c in cell.columns] == ["value", "source_row"]
+    assert list(export.iter_csv(dataset_rows.frame_path(cell))) == (
+        ["value,source_row\r\n"] if empty else ["value,source_row\r\n", "17,upstream-id\r\n"]
+    )
+    assert list(store.iter_rows(dataset_rows.frame_path(cell))) == (
+        [] if empty else [{"value": 17, "source_row": "upstream-id"}]
+    )
+    if not empty:
+        assert lineage.read(original)[0][1] <= lineage.read(cell)[0][1]

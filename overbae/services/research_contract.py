@@ -23,7 +23,16 @@ from overbae.services.experiment_asset_contract import (
     ScoreRequest,
     SuiteDefinition,
 )
-from overbae.services.experiment_contract import StageKind
+from overbae.services.experiment_contract import Parameter, StageKind
+
+
+class ResearchCall(Contract):
+    tool: str = Field(min_length=1, max_length=128)
+    arguments: dict
+
+
+class ResearchCalls(Contract):
+    calls: list[ResearchCall] = Field(min_length=1, max_length=24)
 
 
 class ResearchBudget(Contract):
@@ -508,7 +517,7 @@ class EvalCriterion(Contract):
     source: str = Field(
         min_length=1,
         max_length=20000,
-        description="deterministic: a Python script defining evaluate(span). llm: one question the output must meet, at most 1000 characters.",
+        description="Deterministic: define evaluate(span) and return a score from 0 to 1. span.input and span.output are text; parse structured values with the provided json.loads(span.output). span.expected holds reference text when available. Imports and type() are disabled. LLM: one grading question of at most 1000 characters.",
     )
     output: Literal["yes_no", "multiple_choice"] | None = Field(
         default=None, description="Required for llm. yes_no takes the options Yes and No."
@@ -683,6 +692,11 @@ class Experiment(Contract):
     plan_fingerprint: str | None = Field(default=None, min_length=64, max_length=64)
     files: dict[str, str] | None = Field(default=None, max_length=100)
     manifest: dict | None = None
+    parameter_definitions: dict[str, Parameter] | None = Field(
+        default=None,
+        max_length=50,
+        description='For define: the complete set of runtime input declarations. Reference a declared input in a stage setting with {"$parameter":"name"}. Omit to preserve current declarations.',
+    )
     expected_version: int | None = Field(default=None, ge=1)
     step: str | None = Field(default=None, max_length=64)
     preview_rows: int = Field(default=100, ge=1, le=1000)
@@ -741,6 +755,8 @@ class Experiment(Contract):
 
     @model_validator(mode="after")
     def addressed(self):
+        if self.parameter_definitions is not None and self.operation != "define":
+            raise ValueError("Declare runtime inputs when defining the flow")
         if self.operation in {"source", "save_source", "preview"} and not self.id:
             raise ValueError("Name the node whose retained source to inspect or execute")
         if self.operation == "save_source" and (
@@ -829,11 +845,6 @@ def platform_effect(arguments):
 
 
 TOOLS = {
-    "experiment_decision": ToolDefinition(
-        request=ExperimentDecision,
-        description="Retain a scientific decision before an adaptive follow-up flow. Cite settled development run, evaluation or measurement action references. Final results cannot guide continuation.",
-        returns="Decision receipt, exact evidence identities and proposed outcome. This does not execute a flow.",
-    ),
     "asset": ToolDefinition(
         request=AssetRequest,
         description="Publish and discover immutable candidate, component and benchmark-suite assets. Use list to find an existing asset, inspect for its exact definition, and publish to retain a new revision.",
@@ -893,22 +904,6 @@ TOOLS = {
             "stop": Operation(required=("evaluation",)),
         },
     ),
-    "experiment": ToolDefinition(
-        request=Experiment,
-        description="Edit or execute this experiment's flow. To edit an existing node, inspect the flow and call stage with its existing id and only the requested fields. Settings objects merge, lists replace, and omitted inputs stay connected. Read readiness issues separately from whether the edit was saved. To add a node, stage takes its kind, inputs and settings. define saves several stages together, in order, as one revision. Use run or define with run=true only for a request to execute. remove deletes named stages. inspect returns the flow with its readiness and runs. plan resolves exact inputs, work, reuse and costs without execution; pass its plan_fingerprint to run to reject stale admission. source reads retained preparation or training files; save_source creates a revision using expected_version; preview runs the selected preparation step and dependencies without publication. Read an unfamiliar kind's settings with explore_context(operation=contracts, kind=<kind>).",
-        returns="For define, stage and remove: the saved revision, the flow's stages, and ready or the issues that keep it from running; define with run=true adds the flow run it started. For run: the flow run's identity and state, or started=false with the issues when the flow is not ready. For inspect: stages, declared outputs, readiness and runs.",
-        operations={
-            "inspect": Operation(effect="read"),
-            "plan": Operation(effect="read"),
-            "define": Operation(required=("flow",), effect="submission"),
-            "source": Operation(required=("id",), effect="read"),
-            "save_source": Operation(required=("id", "files", "manifest", "expected_version")),
-            "preview": Operation(required=("id", "step"), effect="submission"),
-            "stage": Operation(),
-            "remove": Operation(required=("stages",)),
-            "run": Operation(effect="submission"),
-        },
-    ),
     "review_handoff": ToolDefinition(
         request=HandoffReview,
         description="The research lead accepts, requests revision or rejects a specialist's exact handoff. Inspect the artifacts/evidence first; cite your checks. Accepted handoffs release dependent work. Acceptance records integration, not independent model qualification.",
@@ -966,7 +961,7 @@ TOOLS = {
     ),
     "explore_context": ToolDefinition(
         request=Explore,
-        description="Query durable project knowledge without loading it into the prompt. catalog lists valid kinds, supported search ordering and directed source/relationship/target routes; search returns identities; traverse follows typed relationships in either direction (campaign train/development inputs link to their cells); search with kind and order=newest uses recorded creation time where available; read pages exact facts with fingerprint-checked continuation. contracts with kind=tools searches native tools; kind=tool:<name> returns operation schemas, return contracts and current availability. Other kinds return compact component interfaces and exact read requests for configuration/argument schemas, objective-specific monitoring, binding formats and dataset consumers (select kind); partitions returns permitted retained input partitions. Follow returned continuation payloads for read/contracts; only search/traverse use opaque cursors. Reads refresh native records. All published project data is readable, including final splits; attachments are starting points, not a read allowlist. Available before planning.",
+        description="Query durable project knowledge without loading it into the prompt. catalog lists valid kinds, supported search ordering and directed source/relationship/target routes; search returns identities; traverse follows typed relationships in either direction (campaign train/development inputs link to their cells); search with kind and order=newest uses recorded creation time where available; read pages exact facts with fingerprint-checked continuation. contracts with kind=tools searches native tools; kind=tool:<name> returns operation schemas, return contracts and current availability. Other kinds return compact component interfaces and exact read requests for configuration/argument schemas, objective-specific monitoring, binding formats and dataset consumers (select kind); partitions returns permitted retained input partitions. Follow returned continuation payloads for read/contracts; only search/traverse use opaque cursors. Reads refresh native records. Project records are discoverable; sealed final-split contents remain inaccessible to authoring and training. Attachments are starting points, not a read allowlist. Available before planning.",
         returns="Project identities, relationships or facts with exact continuation instructions. Graph references are not interchangeable with cell or job UUIDs.",
         operations={
             "catalog": Operation(required=(), effect="read"),
@@ -1053,7 +1048,7 @@ TOOLS = {
     ),
     "training": ToolDefinition(
         request=Campaign,
-        description="Train models in a training campaign. For a saved experiment, configure a train stage with experiment(operation=stage); experiment(operation=run) owns launch. Outside a saved flow, create starts a campaign of one to five runs on one dataset version: the training agent plans each later run and the campaign keeps the run with the lowest development loss. get_model_catalog discovers supported models; inspect reads a campaign's runs, checks and kept checkpoint; stop cancels it.",
+        description="Train models in a training campaign. Create starts a campaign of one to five runs on one dataset version: the training agent plans each later run and the campaign keeps the run with the lowest development loss. get_model_catalog discovers supported models; inspect reads a campaign's runs, checks and kept checkpoint; stop cancels it.",
         returns="The campaign, its runs with their development checks and checkpoints, and the kept run. inspect and describe are read-only; create admits asynchronous training.",
         operations={
             "create": Operation(payload=TrainingRequest, effect="submission"),
@@ -1085,16 +1080,6 @@ TOOLS = {
         request=ImportDataset,
         description="Land one Parquet, JSONL or CSV file from the workspace as a new project dataset, so platform tools, training and evaluation can use it. Landing is asynchronous: call again with the same path and name to read its state. Use a new name to import a changed file.",
         returns="The dataset identity and landing state. Once state is landed, cell is the readable source cell for inspect_source and platform tools.",
-    ),
-    "supervise": ToolDefinition(
-        request=Supervise,
-        description="An experiment operator's view of the flow runs it supervises and its journal. inspect returns the recent supervised runs with every stage's state, error and failure report; with run it adds that run's events in order; with run and node it returns that stage's definition, bound inputs, outputs and the full result of its operation. note records an observation, a mistake or a suggested amendment in the experiment's journal; it changes nothing. retry runs the failed and cancelled stages of an unmet run again, unchanged, and is refused under suggest.",
-        returns="For inspect: the run or stage record. For note: the recorded entry. For retry: the run's identity and state.",
-        operations={
-            "inspect": Operation(effect="read"),
-            "note": Operation(required=("kind", "summary")),
-            "retry": Operation(required=("run",), effect="submission"),
-        },
     ),
     "wait": ToolDefinition(
         request=Wait,

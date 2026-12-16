@@ -120,14 +120,16 @@ class EvalMatrix(models.Model):
     def __str__(self) -> str:
         return f"{self.name} ({self.type})"
 
+    definition_fields = ("name", "type", "source", "span_type", "span_name")
+
+    @classmethod
+    def enabled_for_suite(cls, suite_id, project_id):
+        return cls.objects.filter(eval_sets=suite_id, project_id=project_id, enabled=True).order_by(
+            "name"
+        )
+
     def snapshot(self) -> dict:
-        return {
-            "name": self.name,
-            "type": self.type,
-            "source": self.source,
-            "span_type": self.span_type,
-            "span_name": self.span_name,
-        }
+        return {field: getattr(self, field) for field in self.definition_fields}
 
     @classmethod
     def from_snapshot(cls, data: dict) -> EvalMatrix:
@@ -191,7 +193,11 @@ class EvalSet(models.Model):
     def matrix_snapshot(self) -> list[dict]:
         if self.criteria is not None:
             return deepcopy(self.criteria)
-        return [row.snapshot() for row in self.rows.filter(enabled=True).order_by("name")]
+        return list(
+            EvalMatrix.enabled_for_suite(self.pk, self.project_id).values(
+                *EvalMatrix.definition_fields
+            )
+        )
 
 
 class EvalRun(models.Model):
@@ -265,6 +271,11 @@ class EvalRun(models.Model):
     model_name = models.CharField(max_length=255, blank=True, default="")
     # system_prompt, generation_strategy, reasoning_effort, max_steps, label.
     params = models.JSONField(default=dict, blank=True)
+    repair_source = models.ForeignKey(
+        "self", on_delete=models.PROTECT, null=True, related_name="repairs"
+    )
+    repair_row = models.PositiveIntegerField(null=True)
+    selected_indices = models.JSONField(null=True)
     group = models.UUIDField(default=uuid.uuid4, db_index=True)
     is_baseline = models.BooleanField(default=False)
     # Shared by every run of the group the keyed request created; the fingerprint is what
@@ -296,6 +307,11 @@ class EvalRun(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["repair_source", "repair_row"], name="one_repair_per_source_row"
+            ),
+        ]
         indexes = [
             models.Index(fields=["project", "-created_at"]),
             models.Index(

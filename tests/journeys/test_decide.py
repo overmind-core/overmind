@@ -82,12 +82,8 @@ def test_decide(
         cli,
         sample_agent,
         _rows(tmp_path / "train.jsonl", 40, evaluation=False),
-        "--intent",
-        "train",
     )
-    evals = upload(
-        cli, sample_agent, _rows(tmp_path / "eval.jsonl", 12, evaluation=True), "--intent", "eval"
-    )
+    evals = upload(cli, sample_agent, _rows(tmp_path / "eval.jsonl", 12, evaluation=True))
     drain(worker)
     readiness = workshop.call("check_finetune_readiness", {"dataset": train})
     assert readiness["dataset"]["validation"]["valid"] is True

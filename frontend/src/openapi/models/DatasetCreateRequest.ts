@@ -13,13 +13,6 @@
  */
 
 import { mapValues } from '../runtime';
-import type { IntentEnum } from './IntentEnum';
-import {
-    IntentEnumFromJSON,
-    IntentEnumFromJSONTyped,
-    IntentEnumToJSON,
-    IntentEnumToJSONTyped,
-} from './IntentEnum';
 import type { SourceRequest } from './SourceRequest';
 import {
     SourceRequestFromJSON,
@@ -60,12 +53,6 @@ export interface DatasetCreateRequest {
     capability?: string | null;
     /**
      *
-     * @type {IntentEnum}
-     * @memberof DatasetCreateRequest
-     */
-    intent?: IntentEnum;
-    /**
-     *
      * @type {SourceRequest}
      * @memberof DatasetCreateRequest
      */
@@ -77,8 +64,6 @@ export interface DatasetCreateRequest {
      */
     prepare?: boolean;
 }
-
-
 
 /**
  * Check if a given object implements the DatasetCreateRequest interface.
@@ -102,7 +87,6 @@ export function DatasetCreateRequestFromJSONTyped(json: any, ignoreDiscriminator
         'brief': json['brief'] == null ? undefined : json['brief'],
         'project': json['project'],
         'capability': json['capability'] == null ? undefined : json['capability'],
-        'intent': json['intent'] == null ? undefined : IntentEnumFromJSON(json['intent']),
         'source': json['source'] == null ? undefined : SourceRequestFromJSON(json['source']),
         'prepare': json['prepare'] == null ? undefined : json['prepare'],
     };
@@ -123,7 +107,6 @@ export function DatasetCreateRequestToJSONTyped(value?: DatasetCreateRequest | n
         'brief': value['brief'],
         'project': value['project'],
         'capability': value['capability'],
-        'intent': IntentEnumToJSON(value['intent']),
         'source': SourceRequestToJSON(value['source']),
         'prepare': value['prepare'],
     };

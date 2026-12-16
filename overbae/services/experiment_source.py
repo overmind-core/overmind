@@ -148,6 +148,13 @@ def package_bytes(files, manifest):
 
 @transaction.atomic
 def save(experiment, user, *, expected_version, node, files, manifest, request_key, agent=None):
+    workflow = getattr(experiment, "agent_workflow", None)
+    if workflow:
+        from overbae.services.agents import (
+            bindings,  # Publication validates source-backed definitions.
+        )
+
+        bindings.authorize_owner(workflow, user)
     experiment = (
         ResearchExperiment.objects.select_for_update(of=("self",))
         .select_related("project")

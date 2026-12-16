@@ -121,6 +121,28 @@ def test_decision_rest_and_mcp_share_typed_durable_inference(serving, fake_modal
     assert response.data["status"] == "succeeded"
     assert response.data["result"]["predictions"] == predictions
     assert InferenceCall.objects.filter(pk=receipt.pk).count() == 1
+
+    def verified():
+        result = rpc(
+            serving,
+            "tools/call",
+            {
+                "name": "read_project_operation",
+                "arguments": {
+                    "operation": "inspect_deployments",
+                    "parameters": {"checkpoint": model.checkpoint_hash},
+                },
+            },
+        )["result"]
+        assert not result.get("isError"), result
+        return result["structuredContent"]["result"]["deployments"][0][
+            "verified_decision_inference"
+        ]
+
+    assert verified()["request"] == str(receipt.pk)
+    model.deployment_generation = uuid.uuid4()
+    model.save(update_fields=["deployment_generation"])
+    assert verified() is None
     bad = api.post(
         f"/api/deployed-models/{model.pk}/inference/",
         {**payload, "decisions": [{**decision, "target_probabilities": [0, 1]}]},

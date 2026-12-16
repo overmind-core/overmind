@@ -14,6 +14,12 @@ const brandLogo = (name: string, className: string) => {
   if (segments.has("huggingface") || (segments.has("hugging") && segments.has("face"))) {
     return <img alt="" className={cn(className, "object-contain")} src={HUGGING_FACE_LOGO} />;
   }
+  if (segments.has("python")) {
+    return <Icon.python aria-hidden className={className} />;
+  }
+  if (segments.has("github") || segments.has("git")) {
+    return <Icon.gitBranch aria-hidden className={className} />;
+  }
   for (const segment of segments) {
     const logo = integrationLogo(segment, className);
     if (logo) return logo;
@@ -25,15 +31,19 @@ export function ToolMark({
   name,
   className = "size-3.5",
   generic = "code",
+  preferOvermind = false,
 }: {
   name?: string;
   className?: string;
   generic?: IconName;
+  /** Use the Overmind favicon for native platform tools that do not belong to an external integration. */
+  preferOvermind?: boolean;
 }) {
   const key = (name ?? "")
     .trim()
     .toLowerCase()
     .replaceAll(/[\s-]+/g, "_");
+  const integration = brandLogo(key, "size-full");
   const mapped = activityIcon(key);
   const Glyph = Icon[mapped === "code" ? generic : mapped];
   return (
@@ -45,7 +55,12 @@ export function ToolMark({
       data-slot="tool-mark"
       data-tool={key || undefined}
     >
-      {brandLogo(key, "size-full") ?? <Glyph aria-hidden className="size-full" />}
+      {integration ??
+        (preferOvermind ? (
+          <img alt="" className="size-full object-contain" src="/favicon.png" />
+        ) : (
+          <Glyph aria-hidden className="size-full" />
+        ))}
     </span>
   );
 }

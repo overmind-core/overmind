@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import Field
 
+from overbae.services.graph_statements import GraphStatement
 from overbae.services.mcp.contracts.common import MCPModel, ResourceLinkContract
 
 
@@ -37,6 +38,11 @@ class ContextSummary(MCPModel):
     edges: int
 
 
+class ContextSource(MCPModel):
+    model: str
+    id: str
+
+
 class ContextEntity(MCPModel):
     reference: str
     label: str
@@ -44,6 +50,8 @@ class ContextEntity(MCPModel):
     exposure: str
     facts: dict
     observed_at: datetime
+    source: ContextSource
+    authority: Literal["recorded", "agent_report"]
 
 
 class ContextRelationship(MCPModel):
@@ -69,3 +77,12 @@ class ContextReceipt(MCPModel):
     roots: list[str]
     created_at: datetime
     resource: ResourceLinkContract
+
+
+class GraphInterpretation(GraphStatement, MCPModel):
+    request_key: str = Field(min_length=1, max_length=128)
+
+
+class GraphInterpretationReceipt(MCPModel):
+    id: UUID
+    subject: str

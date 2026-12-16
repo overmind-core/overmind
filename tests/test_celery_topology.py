@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 from django.conf import settings
+from watchdog.utils.patterns import match_any_paths
 
 pytestmark = pytest.mark.covers("topology")
 
@@ -84,6 +85,18 @@ def test_docker_compose_drains_every_routed_queue():
         f"docker-compose worker drains them — tasks sent there will silently never run. "
         f"Workers found: { {k: sorted(v) for k, v in workers.items()} }"
     )
+
+
+@pytest.mark.django_db
+def test_database_scheduler_expires_obsolete_research_ticks():
+    from django_celery_beat.schedulers import ModelEntry
+
+    from overbae.celery import app
+
+    entry = ModelEntry.from_entry(
+        "research-assignments", app=app, **settings.CELERY_BEAT_SCHEDULE["research-assignments"]
+    )
+    assert 0 < entry.options["expires"] <= entry.schedule.run_every.total_seconds()
 
 
 def test_packages_use_independently_scalable_interactive_capacity():
@@ -307,3 +320,17 @@ def _sandbox(settings):
     # These tests never call the parser sandbox; outbound requests remain guarded.
     settings.SANDBOX_URL = "http://sandbox.test"
     settings.SANDBOX_TOKEN = "analytics-test"
+
+
+def test_development_watchers_match_nested_python_modules():
+    services = yaml.safe_load((REPO_ROOT / "docker-compose.local.yml").read_text())["services"]
+    for name, service in services.items():
+        command = service.get("command", "")
+        if "watchmedo auto-restart" in command:
+            patterns = re.search(r"--pattern=([^ ]+)", command).group(1).split(";")
+            for directory in re.findall(r"--directory=([^ ]+)", command):
+                assert match_any_paths(
+                    [f"{directory}/services/agents/runtime.py"],
+                    included_patterns=patterns,
+                    base_path=directory,
+                ), name

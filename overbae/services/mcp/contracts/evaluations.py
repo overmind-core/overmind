@@ -267,7 +267,6 @@ class CreditReadinessContract(MCPModel):
 class EvaluationDatasetContract(MCPModel):
     id: str
     name: str
-    intent: Literal["eval"]
     cell: DatasetCellContract | None = None
 
 

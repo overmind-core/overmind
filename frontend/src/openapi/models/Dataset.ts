@@ -34,13 +34,6 @@ import {
     DatasetSourceKindEnumToJSON,
     DatasetSourceKindEnumToJSONTyped,
 } from './DatasetSourceKindEnum';
-import type { IntentEnum } from './IntentEnum';
-import {
-    IntentEnumFromJSON,
-    IntentEnumFromJSONTyped,
-    IntentEnumToJSON,
-    IntentEnumToJSONTyped,
-} from './IntentEnum';
 import type { DatasetStateEnum } from './DatasetStateEnum';
 import {
     DatasetStateEnumFromJSON,
@@ -140,12 +133,6 @@ export interface Dataset {
      * @memberof Dataset
      */
     readonly capabilityRank: any | null;
-    /**
-     *
-     * @type {IntentEnum}
-     * @memberof Dataset
-     */
-    intent?: IntentEnum;
     /**
      *
      * @type {string}
@@ -283,7 +270,6 @@ export function DatasetFromJSONTyped(json: any, ignoreDiscriminator: boolean): D
         'capability': json['capability'] == null ? undefined : json['capability'],
         'capabilityName': json['capability_name'],
         'capabilityRank': json['capability_rank'],
-        'intent': json['intent'] == null ? undefined : IntentEnumFromJSON(json['intent']),
         'trainFormat': json['train_format'] == null ? undefined : json['train_format'],
         'active': json['active'] == null ? undefined : json['active'],
         'activeVersion': json['active_version'],
@@ -313,7 +299,6 @@ export function DatasetToJSONTyped(value?: Omit<Dataset, 'work'|'roles'|'workspa
         'name': value['name'],
         'ocr_languages': value['ocrLanguages'],
         'capability': value['capability'],
-        'intent': IntentEnumToJSON(value['intent']),
         'train_format': value['trainFormat'],
         'active': value['active'],
     };

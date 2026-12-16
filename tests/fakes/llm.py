@@ -210,7 +210,7 @@ class FakeLLM:
         self,
         match: Callable[[LLMRequest], bool],
         status: int = 500,
-        message: str = "fake outage",
+        message: str | dict = "fake outage",
         headers: dict[str, str] | None = None,
     ) -> None:
         self._failures.append((match, status, message, headers or {}))
@@ -237,6 +237,7 @@ class FakeLLM:
 
     def completion(self, request: LLMRequest) -> dict[str, Any]:
         message = self._message(request)
+        response_model = message.pop("response_model", request.model)
         usage = message.pop("usage", {})
         finish = message.pop("finish_reason", None)
         tokens = message.pop("tokens", None)
@@ -254,7 +255,7 @@ class FakeLLM:
             "id": f"fake-{len(self.requests)}",
             "object": "chat.completion",
             "created": 0,
-            "model": request.model,
+            "model": response_model,
             "choices": [
                 {
                     "index": 0,
@@ -361,7 +362,9 @@ class FakeLLM:
             return (
                 failure,
                 {"content-type": "application/json", **extra},
-                json.dumps({"error": {"message": message}}).encode(),
+                json.dumps(
+                    {"error": message if isinstance(message, dict) else {"message": message}}
+                ).encode(),
             )
         if method == "POST" and url.rstrip("/").endswith("/chat/completions"):
             body = json.loads(raw or b"{}")

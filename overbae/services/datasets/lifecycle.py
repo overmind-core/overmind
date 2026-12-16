@@ -36,27 +36,14 @@ def set_active(dataset: Dataset, cell: Cell | None) -> Dataset:
     return dataset
 
 
-def set_intent(dataset: Dataset, intent: str, train_format: str = "") -> Dataset:
+def set_train_format(dataset: Dataset, train_format: str):
     _refuse_while_busy(dataset)
-    if intent not in (Dataset.Intent.TRAIN, Dataset.Intent.EVAL):
-        raise DatasetError("Choose training or evaluation.", code="intent")
-    if train_format not in ("", *Dataset.TrainFormat.values) or (
-        train_format and intent != Dataset.Intent.TRAIN
-    ):
-        raise DatasetError(
-            "A training format is sft or decision, for training only.", code="intent"
-        )
-    # No consumer reads a pending dataset: a version pinned as a source freezes its bytes
-    # before the first intent is chosen.
-    undeclared = dataset.intent in ("", Dataset.Intent.PENDING)
-    if not undeclared and dataset.frozen_before >= 0:
-        raise DatasetError("A version was used; the intent is fixed.", code="frozen")
-    if (intent, train_format) != (dataset.intent, dataset.train_format):
-        changed = intent != dataset.intent
-        _touch(dataset, intent=intent, train_format=train_format)
-        if changed:
-            measure.capability_only(dataset)
-    return dataset
+    if train_format not in ("", *Dataset.TrainFormat.values):
+        raise DatasetError("Choose sft or decision.", code="train_format")
+    if dataset.train_format != train_format:
+        if dataset.frozen_before >= 0:
+            raise DatasetError("A version was used; the training format is fixed.", code="frozen")
+        _touch(dataset, train_format=train_format)
 
 
 def refuse_deleted_capability(capability):

@@ -5,9 +5,48 @@ from __future__ import annotations
 import json
 import uuid
 
+from django.db import transaction
+
 from overbae.core.errors import InputValidationError
+from overbae.models import ConnectorCredential, ConnectorSyncRun, Project
 from overbae.services import otel_collector
+from overbae.services.connectors.registry import capabilities_for
 from overbae.services.connectors.schema import CONNECTOR_CREDENTIAL_ID_ATTR
+
+
+def needs_mapping_approval(connector: ConnectorCredential) -> bool:
+    return bool(connector.pending_capability_mapping) or not connector.capability_mapping_confirmed
+
+
+def needs_credentials(connector: ConnectorCredential) -> bool:
+    if not connector.is_active or not connector.api_key:
+        return True
+    capabilities = capabilities_for(connector.connector_type)
+    return bool(capabilities and capabilities.needs_secret and not connector.api_secret)
+
+
+def needs_source_project(connector: ConnectorCredential) -> bool:
+    capabilities = capabilities_for(connector.connector_type)
+    if not capabilities or not capabilities.needs_source_project:
+        return False
+    config = connector.active_config()
+    return config is None or not (config.source_project_id or "").strip()
+
+
+def require_ready(credential):
+    if needs_credentials(credential):
+        raise InputValidationError("Connector credentials are unavailable")
+    if credential.active_config() is None or needs_source_project(credential):
+        raise InputValidationError("The connector source is not configured")
+    if needs_mapping_approval(credential):
+        raise InputValidationError("The connector mapping has not been approved")
+    if credential.connector_type == "langsmith":
+        try:
+            uuid.UUID(credential.active_config().source_project_id)
+        except ValueError as error:
+            raise InputValidationError(
+                "Select the canonical LangSmith source project ID"
+            ) from error
 
 
 def boundary_import_key(mapping: dict | None) -> str:
@@ -48,11 +87,21 @@ def connector_imported_spans(credential):
     ]
 
 
+@transaction.atomic
 def reset_connector_import(credential) -> int:
     """Delete this credential's imported spans and rewind its sync cursor. Only the running
     chunk calls this, so ``next_poll_at``, its lease, stays as it is."""
     from overbae.models import ConnectorCredential
 
+    projects = sorted(import_projects(credential), key=str)
+    for project_id in projects:
+        Project.objects.lock(project_id)
+    if ConnectorSyncRun.objects.filter(
+        credential=credential, request_key__isnull=False, status__in=("queued", "running")
+    ).exists():
+        raise InputValidationError(
+            "The retained connector import must settle before its source is reset"
+        )
     count = sum(
         otel_collector.delete_connector_spans(project_id, str(credential.pk))
         for project_id in import_projects(credential)

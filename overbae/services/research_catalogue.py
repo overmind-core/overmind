@@ -1,41 +1,17 @@
-from django.conf import settings
-
 from agent_runtime.tool_contract import ToolResponse
-from modal_shared.decisions import DECISION_OBJECTIVES, TEXT_OBJECTIVE
 from overbae.services import (
     agent_mcp,
     context_graph,
     context_query,
     experiment_operator,
-    experiment_stages,
     research_requests,
     research_services,
     research_team,
-    training_monitoring,
 )
 from overbae.services.datasets.context import CONSUMERS
 from overbae.services.experiment_asset_contract import component_authoring_contract
-from overbae.services.experiment_catalog import COMPONENTS, catalogue
-from overbae.services.experiment_compiler import authoring_contract
 from overbae.services.experiment_interfaces import BINDINGS
 from overbae.services.research_contract import TOOLS
-
-
-def flow_contracts(tool, operation):
-    return [
-        {
-            "kind": component["kind"],
-            "inputs": component["inputs"],
-            "outputs": component["outputs"],
-            "interface": selected["interface"],
-            "bound_arguments": selected["bound_arguments"],
-            "read": {"operation": "contracts", "kind": component["kind"]},
-        }
-        for component in authoring_contract()
-        for selected in component["operations"]
-        if selected["tool"] == tool and selected["operation"] == operation
-    ]
-
 
 REPLY = (
     "The reply the user reads, in Markdown. The outcome first; then the value of each result "
@@ -50,9 +26,14 @@ def definitions(agent):
     """Tool schemas for one agent. They depend only on its role: the provider caches tools
     first, so a per-turn change would discard the whole cached transcript."""
     bound = research_requests.flow_bound(agent.assignment)
+    from overbae.services import managed_agent_tasks  # Task dispatch uses native contracts.
+
+    managed = managed_agent_tasks.owns(agent.assignment)
     operating = experiment_operator.is_operator(agent.assignment)
     definitions = []
     for name, tool in TOOLS.items():
+        if managed and name not in managed_agent_tasks.TOOLS:
+            continue
         if bound and not research_requests.permits(agent, name, {}):
             continue
         if name == "supervise" and not operating:
@@ -83,11 +64,6 @@ def definitions(agent):
                 **schema["properties"]["summary"],
                 "description": REPLY,
             }
-        if name == "experiment":
-            # A model is selected on the stage that consumes it, not as a stage of its own.
-            for option in schema["properties"]["kind"]["anyOf"]:
-                if "enum" in option:
-                    option["enum"] = [kind for kind in option["enum"] if kind != "model"]
         if agent.parent_id and name in research_team.HELPER_CONSTRAINTS:
             schema.setdefault("allOf", []).append(research_team.HELPER_CONSTRAINTS[name])
         definitions.append(
@@ -100,7 +76,8 @@ def definitions(agent):
                 },
             }
         )
-    definitions.extend(agent_mcp.catalogue(agent.assignment.project_id))
+    if not managed:
+        definitions.extend(agent_mcp.catalogue(agent.assignment.project_id))
     return definitions
 
 
@@ -113,7 +90,6 @@ def platform_operation(name):
         "call": {"name": name, "arguments": "an object matching input_schema"},
         "input_schema": research_services.input_schema(name),
         "effect": TOOLS["platform"].execution_effect({"name": name}),
-        "flow": flow_contracts("platform", name),
     }
 
 
@@ -122,7 +98,6 @@ def unknown(kind):
     return {
         "found": False,
         "kind": kind,
-        "stage_kinds": sorted(set(COMPONENTS) - {"model"}),
         "tools": sorted(TOOLS),
         "platform_operations": sorted(research_services.OPERATIONS),
         "binding_formats": sorted(BINDINGS),
@@ -132,8 +107,7 @@ def unknown(kind):
 
 def has_contract(name):
     return (
-        name in COMPONENTS
-        or name in TOOLS
+        name in TOOLS
         or name in research_services.OPERATIONS
         or name in BINDINGS
         or name in CONSUMERS
@@ -158,20 +132,7 @@ def contracts(agent, request):
                 "tool_response": {"operation": "contracts", "kind": "tool_response"},
             },
         )
-    # Agents name a contract several ways; each resolves to the one thing it can mean.
     kind = request.kind
-    for prefix in ("component:", "kind:", "node:", "stage:"):
-        kind = kind.removeprefix(prefix)
-    if kind in COMPONENTS:
-        contract = experiment_stages.contract(kind, request.query or None)
-        if kind == "component":
-            contract["authoring"] = component_authoring_contract()
-        if kind == "train":
-            contract["monitoring"] = {
-                objective: training_monitoring.capabilities(settings.FINETUNING_BACKEND, objective)
-                for objective in sorted({*DECISION_OBJECTIVES, TEXT_OBJECTIVE})
-            }
-        return contract
     if kind == "tool_response":
         return context_query.content_page(ToolResponse.model_json_schema(), request)
     if kind in BINDINGS or kind in CONSUMERS:
@@ -210,7 +171,6 @@ def contracts(agent, request):
                         "matching_operations": [
                             {
                                 "name": operation,
-                                "flow": flow_contracts(name, operation),
                                 "read": {
                                     "operation": "contracts",
                                     "kind": f"tool:{name}",
@@ -246,17 +206,13 @@ def contracts(agent, request):
                 "effect": tool.execution_effect(
                     {"name" if name == "platform" else "operation": operation}
                 ),
-                "flow": flow_contracts(name, operation),
             }
             for operation in operations
         },
-        "flow_components": [
-            item["kind"]
-            for item in catalogue()
-            if any(operation["tool"] == name for operation in item["operations"])
-        ],
         "response_schema": {"operation": "contracts", "kind": "tool_response"},
     }
+    if name == "component":
+        value["authoring"] = component_authoring_contract()
     fingerprint = context_graph.fingerprint(value)
     if not request.path:
 

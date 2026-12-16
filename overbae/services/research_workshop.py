@@ -1,5 +1,4 @@
 import json
-from copy import deepcopy
 
 from django.db import transaction
 
@@ -138,6 +137,13 @@ def published(result, held=()):
             for member in members
         ],
         "pipeline": result.get("pipeline"),
+        "run": result.get("run"),
+        "checks": result.get("checks"),
+        **{
+            k: result[k]
+            for k in ("check_results", "consumer_check", "model_context_fit")
+            if k in result
+        },
     }
 
 
@@ -248,83 +254,6 @@ def supersede(assignment, dataset):
             preparation_workflow.update(task.dataset, task.preparation_id, "cancelled", [])
 
 
-def record(agent):
-    """Put data the Workshop published for this assignment on its experiment's flow.
-
-    The dataset input moves to its prepared version, and a partition adds the stage that
-    yields its members: a later run reuses that retained partition instead of cutting a new
-    one. Applies once per publication, and only while nothing consumes the input yet.
-    """
-    # The document service dispatches native tools, which delegate here.
-    from overbae.services import research_experiments
-
-    assignment = agent.assignment
-    if not assignment.experiment_revision_id or hasattr(assignment, "execution"):
-        return None
-    task, result = settled(assignment)
-    if task is None:
-        return None
-    experiment = assignment.experiment_revision.experiment
-    key = f"workshop:{task.pk}"
-    saved = experiment.revisions.filter(request_key=key).first()
-    if saved:
-        return saved
-    revision = research_experiments.current_revision(assignment)
-    document = deepcopy(revision.document)
-    source = next(
-        (
-            node
-            for node in document["nodes"]
-            if node["kind"] == "data" and node["config"].get("dataset") == str(task.dataset_id)
-        ),
-        None,
-    )
-    if source is None or any(edge["source"] == source["id"] for edge in document["edges"]):
-        return None
-    source["config"] = {"cell": result["cell"]}
-    partition = result.get("partition")
-    if partition:
-        taken = {node["id"] for node in document["nodes"]}
-        identifier = next(f"split_{i}" for i in range(len(taken) + 1) if f"split_{i}" not in taken)
-        roles = {member["role"] for member in partition["members"]}
-        document["nodes"].append(
-            {
-                "id": identifier,
-                "kind": "split",
-                "title": "Partition",
-                "position": {
-                    "x": source["position"]["x"] + 340,
-                    "y": source["position"]["y"],
-                },
-                "config": {},
-                "operation": {
-                    "tool": "platform",
-                    "arguments": {
-                        "name": "create_data_partition",
-                        "arguments": {"name": partition["name"], "recipe": partition["recipe"]},
-                    },
-                },
-                "notes": "",
-            }
-        )
-        document["edges"].append(
-            {"source": source["id"], "output": "data", "target": identifier, "input": "data"}
-        )
-        document["outputs"] = document.get("outputs", {}) | {
-            f"{role}_data": {"node": identifier, "port": role}
-            for role in ("train", "development", "final")
-            if role in roles
-        }
-    return research_experiments.revise(
-        experiment,
-        expected_version=revision.number,
-        document=document,
-        request_key=key,
-        note="Data prepared by the Workshop",
-        agent=agent,
-    )
-
-
 @transaction.atomic
 def invoke(action, request):
     # Source admission owns the research holdout boundary; delegation cannot bypass it.
@@ -403,7 +332,7 @@ def invoke(action, request):
         )
     bootstrap, created = lifecycle.claim(task.pk, 0, "prepare_workshop_environment", {})
     if created:
-        bootstrap.receipt = {"source_cell": str(source.pk)}
+        bootstrap.receipt = {**bootstrap.receipt, "source_cell": str(source.pk)}
         bootstrap.save(update_fields=["receipt"])
     elif bootstrap.receipt.get("source_cell") != str(source.pk):
         raise InputValidationError("The retained Workshop source differs from this request")

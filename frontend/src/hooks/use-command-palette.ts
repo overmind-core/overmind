@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 
+import { isCommand } from "@/lib/keyboard-shortcuts";
+
 export function useCommandPalette() {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
+      if (isCommand(e, "k")) {
         e.preventDefault();
         setOpen((prev) => !prev);
       }

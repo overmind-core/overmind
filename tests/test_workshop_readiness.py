@@ -53,7 +53,9 @@ def capability():
 
 def make_dataset(capability, *, intent="eval", evidence=True, case_id="case1"):
     ds = Dataset.objects.create(
-        project=capability.project, capability=capability, name="Cases", intent=intent
+        project=capability.project,
+        capability=capability,
+        name="Cases",
     )
     inp = {"onboarding_id": case_id}
     if evidence:

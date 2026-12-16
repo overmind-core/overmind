@@ -28,7 +28,7 @@ def test_data(
     worker,
     tmp_path,
 ):
-    hand_uploaded_data_to_the_coding_agent(console, tmp_path)
+    hand_uploaded_data_to_the_coding_agent(console, worker, tmp_path)
 
     project = workshop.project()["id"]
     rest = rest_for(workshop.api_key)
@@ -50,7 +50,7 @@ def test_data(
     )
 
 
-def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
+def hand_uploaded_data_to_the_coding_agent(console, worker, tmp_path):
     console.goto("/projects")
     console._browser.call(
         lambda: console._page.evaluate("""() => {
@@ -93,14 +93,22 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
             console._page.get_by_role("dialog").get_by_role("link", name="Open in Codex").wait_for()
         )
     )
+    drain(worker)
     dataset = Dataset.objects.get(name="Data first")
-    assert dataset.intent == "train"
+    cell = dataset.active_cell
+    assert cell and cell.rows == 3 and cell.fits("eval")[0]
     assert dataset.brief == (
         "Explore the uploaded data and determine how best to prepare it for training."
     )
     assert dataset.capability_id is None
     console.wait_until(f"() => location.pathname.includes('/datasets/{dataset.id}')")
-    console.press("Copy prompt")
+    console._browser.call(
+        lambda: (
+            console._page.get_by_role("dialog")
+            .get_by_role("button", name="Copy prompt", exact=True)
+            .click()
+        )
+    )
     console.wait_until(f"() => window.copiedOnboardingPrompt.includes('{dataset.id}')")
     prompt = console._browser.call(lambda: console._page.evaluate("window.copiedOnboardingPrompt"))
     assert prompt.startswith(
@@ -120,11 +128,10 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
 
 
 def use_freezes_an_uploaded_eval_source(workshop, cli, sample_agent, worker, tmp_path):
-    dataset = upload(cli, sample_agent, tickets(tmp_path), "--intent", "eval")
+    dataset = upload(cli, sample_agent, tickets(tmp_path))
     drain(worker)
     inspected = workshop.call("inspect_dataset", {"dataset": dataset})
     assert inspected["active"]["rows"] == 3
-    assert inspected["intent"] == "eval"
     assert inspected["active"]["fits"]["ok"] is True
 
     ready = workshop.call("check_evaluation_readiness", {"dataset": dataset})
@@ -200,7 +207,6 @@ def keep_the_brief_when_the_cli_attaches_data(
     after = workshop.call("inspect_dataset", {"dataset": dataset})
     assert after["brief"] == brief
     assert after["active"]["rows"] == 3
-    assert after["intent"] == before["intent"]
     console.goto(f"/datasets/{dataset}?projectId={project}")
     console.sees("Brief before data")
     console.sees("Refund order 0 please", exact=False)
@@ -292,7 +298,6 @@ def land_selected_traces_as_rows(workshop, fake_llm, worker):
         "create_dataset_from_traces",
         {
             "name": "triage",
-            "intent": "eval",
             "capability": triage["id"],
             "trace_ids": [execution["trace_id"]],
         },
@@ -352,7 +357,6 @@ def open_traces_selected_in_the_console(console, workshop, project, live_api, wo
     dataset = settle(worker, landed)
     assert dataset["active"]["rows"] == 1
     assert dataset["source_kind"] == "traces"
-    assert dataset["intent"] == "pending"
     assert dataset["capability"] is None
     console.wait_until(
         f"() => location.pathname === '/datasets/{dataset['id']}' "
@@ -440,7 +444,7 @@ def publish_version_bound_analytics(workshop, cli, sample_agent, rest, worker, t
     source_file.write_text(
         "".join(json.dumps({"amount": i, "fraud": int(i == 1000)}) + "\n" for i in range(1001))
     )
-    dataset = upload(cli, sample_agent, source_file, "--intent", "train")
+    dataset = upload(cli, sample_agent, source_file)
     drain(worker)
     source = workshop.call("inspect_dataset", {"dataset": dataset})["active"]
     result = workshop.call(
@@ -495,7 +499,7 @@ def a_failed_preparation_is_repaired_from_the_console(
 ):
     dataset = workshop.call(
         "start_dataset",
-        {"name": "Continuous preparation", "brief": "Prepare support rows", "intent": "train"},
+        {"name": "Continuous preparation", "brief": "Prepare support rows"},
     )["dataset"]["id"]
     console.goto(f"/datasets?projectId={project}")
     console.sees("Continuous preparation")

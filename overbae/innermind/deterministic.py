@@ -344,6 +344,26 @@ main()
 """
 
 
+def _invalid_literal_returns(function):
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Return):
+            value = node.value
+            if isinstance(value, (ast.Dict, ast.DictComp, ast.Set, ast.SetComp)) or (
+                isinstance(value, ast.Constant)
+                and value.value is not None
+                and not isinstance(value.value, (bool, float, int))
+            ):
+                yield (
+                    f"line {node.lineno}: evaluate must return a boolean, a score in [0, 1], "
+                    "a (score, reason) pair, or None"
+                )
+        pending.extend(ast.iter_child_nodes(node))
+
+
 def audit(source: str) -> str | None:
     """Return a short violation summary, or None when the source is allowed."""
     violations: list[str] = []
@@ -365,6 +385,7 @@ def audit(source: str) -> str | None:
         fn = evaluate_defs[0]
         if isinstance(fn, ast.AsyncFunctionDef):
             violations.append("evaluate must be a plain def, not async")
+        violations.extend(_invalid_literal_returns(fn))
         args = fn.args
         positional = len(args.posonlyargs) + len(args.args)
         if (

@@ -10,6 +10,7 @@ from django.db import transaction
 
 from overbae.api.serializers import FinetuningJobSerializer
 from overbae.models import Capability, Dataset, EvalSet, FinetuningJob
+from overbae.services import training_plans
 
 
 class FineTuneDispatchError(RuntimeError):
@@ -22,6 +23,8 @@ def launch_finetune(
     admit_new_training: Callable[[], None],
     request_key=None,
     accepted_findings=None,
+    training_plan=None,
+    stage="exploratory",
     project,
     dataset: Dataset,
     capability: Capability | None,
@@ -82,12 +85,26 @@ def launch_finetune(
     if validation_cell is not None:
         payload["validation_cell"] = str(validation_cell.id)
 
+    binding = training_plans.bind_recipe(
+        project,
+        training_plan,
+        stage,
+        {
+            "cell": str(cell.pk) if cell else None,
+            "development_cell": str(validation_cell.pk)
+            if validation_enabled and validation_cell
+            else None,
+            "base_model": base_model,
+            "hyperparameters": hyperparameters,
+        },
+    )
     serializer = FinetuningJobSerializer(
         data=payload,
         context={
             "request": SimpleNamespace(user=user),
             "admit_new_training": admit_new_training,
             "create_decision_job": decision_job,
+            "training_plan": binding,
         },
     )
     serializer.is_valid(raise_exception=True)

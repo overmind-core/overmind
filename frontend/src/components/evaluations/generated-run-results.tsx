@@ -3,16 +3,14 @@ import { useMemo, useRef, useState } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 
-import { EntityRef } from "@/components/entity-ref";
 import { DatapointInspector } from "@/components/evaluations/datapoint-inspector";
 import { MetricBars } from "@/components/evaluations/metric-bars";
-import { MetricList } from "@/components/evaluations/metric-list";
-import { formatPayload, renderPayload } from "@/components/evaluations/payload-format";
-import { asRunSummary, RunComparison, ScoreChip } from "@/components/evaluations/run-comparison";
+import { formatPayload } from "@/components/evaluations/payload-format";
+import { asRunSummary, ScoreChip } from "@/components/evaluations/run-comparison";
 import { ModelOptionLabel } from "@/components/model-option-label";
 import { ModelProviderChip } from "@/components/model-provider-chip";
+import { TracePayload } from "@/components/traces/SpanDetailView";
 import { DataTable } from "@/components/ui/data-table";
-import { DateTime } from "@/components/ui/datetime";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
@@ -25,14 +23,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import {
   evalRowsPollingInterval,
   fetchEvalRunRows,
@@ -112,19 +102,6 @@ export function matchesDatapoint(
   );
 }
 
-function Payload({ title, value }: { title: string; value: unknown }) {
-  return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h3 className="text-xs text-muted-foreground">{title}</h3>
-      <pre className="whitespace-pre-wrap break-words text-sm">
-        {value == null
-          ? "Not captured"
-          : renderPayload(typeof value === "string" ? value : JSON.stringify(value), "formatted")}
-      </pre>
-    </section>
-  );
-}
-
 export function GeneratedRunResults({ runs }: { runs: EvalRun[] }) {
   const datapointsRef = useRef<HTMLElement>(null);
   const queryClient = useQueryClient();
@@ -162,6 +139,7 @@ export function GeneratedRunResults({ runs }: { runs: EvalRun[] }) {
   };
   const currentPage = Math.min(page, Math.max(1, Math.ceil(visible.length / pageSize)));
   const point = points.find((item) => item.key === selected);
+  const sharedSample = point && Object.values(point.samples)[0];
   const metrics = [
     ...new Set(runs.flatMap((run) => Object.keys(asRunSummary(run.summary).metrics ?? {}))),
   ].sort();
@@ -226,71 +204,16 @@ export function GeneratedRunResults({ runs }: { runs: EvalRun[] }) {
             emptyHint="No scored results yet."
             key={metric}
             percentage
-            rows={runs.flatMap((run, colorIndex) => {
-              const value = asRunSummary(run.summary).metrics?.[metric]?.mean;
-              return value == null ? [] : [{ colorIndex, key: run.id, name: label(run), value }];
-            })}
+            rows={runs.map((run, colorIndex) => ({
+              colorIndex,
+              key: run.id,
+              name: label(run),
+              value: asRunSummary(run.summary).metrics?.[metric]?.mean ?? null,
+            }))}
             title={metric}
           />
         ))}
       </section>
-      {metrics.length > 0 && (
-        <details className="rounded-md border border-border p-4">
-          <summary className="cursor-pointer text-sm">Evaluator details</summary>
-          <div className="overflow-auto pt-3">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Model</TableHead>
-                  <TableHead>Evaluator</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Score</TableHead>
-                  <TableHead>Scored</TableHead>
-                  <TableHead>Failed</TableHead>
-                  <TableHead>Errors</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {runs.flatMap((run) => {
-                  const summary = asRunSummary(run.summary);
-                  return Object.entries(summary.metrics ?? {}).map(([name, metric]) => (
-                    <TableRow key={`${run.id}:${name}`}>
-                      <TableCell>{label(run)}</TableCell>
-                      <TableCell>{name}</TableCell>
-                      <TableCell>
-                        {metric.type === "llm"
-                          ? "Model judge"
-                          : metric.type === "deterministic"
-                            ? "Code check"
-                            : "Historical"}
-                      </TableCell>
-                      <TableCell>
-                        <ScoreChip value={metric.mean} />
-                      </TableCell>
-                      <TableCell>{metric.n}</TableCell>
-                      <TableCell>{metric.failed ?? (summary.migrated ? "—" : 0)}</TableCell>
-                      <TableCell>{metric.errors ?? (summary.migrated ? "—" : 0)}</TableCell>
-                    </TableRow>
-                  ));
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        </details>
-      )}
-      {runs.some((run) => run.isBaseline) &&
-        runs
-          .filter((run) => !run.isBaseline)
-          .map((run) => (
-            <details className="rounded-md border border-border p-4" key={run.id}>
-              <summary className="cursor-pointer text-sm">
-                {label(run)} · Baseline comparison
-              </summary>
-              <div className="pt-4">
-                <RunComparison active={isActiveRunStatus(run.status)} hasBaseline runId={run.id} />
-              </div>
-            </details>
-          ))}
       <section aria-label="Datapoints" className="flex min-h-96 flex-col gap-3" ref={datapointsRef}>
         <DataTable
           columns={columns}
@@ -425,13 +348,10 @@ export function GeneratedRunResults({ runs }: { runs: EvalRun[] }) {
           </DialogHeader>
           <DatapointInspector
             input={
-              <div className="px-5 py-4">
-                <Payload
-                  title="Dataset input"
-                  value={point ? Object.values(point.samples)[0]?.input : null}
-                />
-                {point && Object.values(point.samples)[0]?.metadata?.legacy_sample && (
-                  <p className="mt-3 text-xs text-muted-foreground">
+              <div className="space-y-4 px-5 py-4">
+                <TracePayload framed={false} title="Dataset input" value={sharedSample?.input} />
+                {sharedSample?.metadata?.legacy_sample && (
+                  <p className="text-xs text-muted-foreground">
                     Historical dataset input; the exact model request was not captured.
                   </p>
                 )}
@@ -440,49 +360,38 @@ export function GeneratedRunResults({ runs }: { runs: EvalRun[] }) {
           >
             {runs.map((run) => {
               const sample = point?.samples[run.id];
+              const model = run.resolvedModel || run.modelName || label(run);
               return (
-                <section className="flex flex-col gap-4 px-5 py-4" key={run.id}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <ModelProviderChip
-                      model={run.resolvedModel || run.modelName || label(run)}
-                      showModelId={false}
-                    >
-                      <span className="min-w-0 truncate">{label(run)}</span>
+                <section aria-label={label(run)} className="flex min-w-0 flex-col" key={run.id}>
+                  <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card px-5 py-3 lg:sticky lg:top-0">
+                    <ModelProviderChip model={model} showModelId={false}>
+                      <span className="min-w-0 truncate">{model}</span>
                     </ModelProviderChip>
-                    {sample && <ScoreChip value={sample.score} />}
+                    {sample && (
+                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        Score <ScoreChip value={sample.score} />
+                      </div>
+                    )}
                   </div>
-                  {sample ? (
-                    <>
-                      {sample.error && (
-                        <p className="text-sm text-muted-foreground">{sample.error}</p>
-                      )}
-                      {sample.degraded && (
-                        <p className="text-sm text-warning">
-                          {sample.degradedReason || "Degraded result"}
-                        </p>
-                      )}
-                      <Payload title="Output" value={sample.output} />
-                      <Payload title="Grading reference" value={sample.reference} />
-                      <MetricList metrics={sample.metrics} />
-                      {sample.sourceTraceId && (
-                        <EntityRef
-                          id={sample.sourceTraceId}
-                          kind="trace"
-                          name={sample.sourceTraceId.slice(0, 12)}
-                          projectId={run.project}
-                        />
-                      )}
-                      {sample.finishedAt && (
-                        <span className="text-xs text-muted-foreground">
-                          <DateTime value={sample.finishedAt} />
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      No result recorded for this model on this datapoint.
-                    </p>
-                  )}
+                  <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
+                    {sample ? (
+                      <>
+                        {sample.error && (
+                          <p className="text-sm text-muted-foreground">{sample.error}</p>
+                        )}
+                        {sample.degraded && (
+                          <p className="text-sm text-warning">
+                            {sample.degradedReason || "Degraded result"}
+                          </p>
+                        )}
+                        <TracePayload framed={false} title="Output" value={sample.output} />
+                      </>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        No result recorded for this model on this datapoint.
+                      </p>
+                    )}
+                  </div>
                 </section>
               );
             })}

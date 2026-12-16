@@ -29,7 +29,7 @@ _MAX_CHAT_CANDIDATES = 8
 
 def default_eval_dataset(project, capability: Capability | None) -> Dataset | None:
     """Wizard seeding: capability-owned eval dataset with a version that fits, else any in the project."""
-    qs = Dataset.objects.filter(project=project, intent=Dataset.Intent.EVAL).order_by("-updated_at")
+    qs = Dataset.objects.filter(project=project).order_by("-updated_at")
     if capability is not None:
         for own in qs.filter(capability=capability)[:10]:
             cell = own.active_cell

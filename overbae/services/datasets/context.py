@@ -18,10 +18,12 @@ CONSUMERS = {
         "target": "Assistant turns in each conversation; coverage columns are not model input.",
         "instructions": "Preserve task-specific system/developer prompts. Binding a capability does not authorise replacing them.",
         "wire": "messages and tools are arrays, tool schemas are objects; tool-call arguments are JSON strings. JSON-encoded arrays are normalised at the shared handoff.",
+        "observed_actions": "For tool-call supervision, match an observed call ID to its declared schema and execution receipt. When training recovery, preserve the request as it stood after the failure, and validate that the successful action serves the same intent. The failed action and its repair have different input contexts. Record the selection rule and excluded rows. A reproducible narrow pilot can measure a behavior even when coverage is too small for a product-wide conclusion.",
         "model_specific": "Training applies the selected model's chat template, tokenization, loss masks and context checks. The workshop neither selects a model nor repairs data during training.",
     },
     "model_evaluation": {
         "reads": ["input.messages", "input.tools (optional)"],
+        "reference_free_generation": "evaluate accepts unlabelled pre-response messages with optional tools for grading_reference=criteria_only, generation_strategy=single_completion and frozen criteria answerable from the request and generated output.",
         "target": "expected_output is the grading reference; model_expected_output separates a model response from an application-level reference when both exist.",
         "execution": "Calls the model, not the application. It cannot resolve record IDs or fetch documents. Include all evidence before the target; never copy the target into the request.",
         "tools": "Tool schemas advertise callable interfaces, not implementations. Tool replay needs recorded calls and results; it does not execute application tools. Missing replay evidence must be reported, never invented.",

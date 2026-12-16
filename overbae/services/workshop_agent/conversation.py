@@ -39,11 +39,16 @@ def page(project, dataset, after=0):
 
 
 def history_tasks(task):
+    if task.owner_action_id:
+        return []
     # Prior prose can contain any source its author could read, without cell links.
     return [
         previous
         for previous in WorkshopTask.objects.filter(
-            project_id=task.project_id, dataset_id=task.dataset_id, created_at__lt=task.created_at
+            project_id=task.project_id,
+            dataset_id=task.dataset_id,
+            created_at__lt=task.created_at,
+            owner_action__isnull=True,
         )
         if previous.execution_mandate
         and execution_mandates.includes_sources(task.execution_mandate, previous.execution_mandate)
@@ -342,6 +347,7 @@ def send(grant, payload):
                 dispatched_at=None,
                 dispatch_generation=F("dispatch_generation") + 1,
             )
+            lifecycle.trace_changed(task)
     else:
         task = lifecycle.start(
             grant,

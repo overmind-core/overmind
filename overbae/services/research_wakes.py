@@ -5,6 +5,7 @@ from django.db.models import F
 
 from overbae.models import (
     EvalRun,
+    PredictionEvaluation,
     ResearchAction,
     ResearchAgent,
     ResearchAssignment,
@@ -15,7 +16,7 @@ from overbae.models import (
 def request(assignment_id):
     # Recorded after commit: a business transaction that held another assignment's wake row
     # deadlocked against that assignment's own writers. A crash before the callback is
-    # recovered by periodic reconciliation, which re-drives every runnable agent and flow.
+    # recovered by periodic reconciliation, which re-drives every runnable agent.
     transaction.on_commit(lambda: record(assignment_id), robust=True)
 
 
@@ -24,7 +25,11 @@ def record(assignment_id):
     # Task delivery imports the native executors, which produce these notifications.
     from overbae.tasks.research import dispatch_wakes
 
-    if not ResearchAssignment.objects.filter(pk=assignment_id, state="running").exists():
+    if (
+        not ResearchAssignment.objects.independent()
+        .filter(pk=assignment_id, state="running")
+        .exists()
+    ):
         return
     ResearchWake.objects.get_or_create(assignment_id=assignment_id)
     ResearchWake.objects.filter(assignment_id=assignment_id).update(generation=F("generation") + 1)
@@ -32,7 +37,7 @@ def record(assignment_id):
 
 
 def deliver(assignments=None):
-    from overbae.tasks.research import advance, advance_flow
+    from overbae.tasks.research import advance
 
     pending = ResearchWake.objects.all()
     if assignments is not None:
@@ -47,15 +52,12 @@ def deliver(assignments=None):
             )
             if wake is None:
                 return
-            assignment = ResearchAssignment.objects.get(pk=wake.assignment_id)
-            if assignment.state == "running":
-                if hasattr(assignment, "execution"):
-                    advance_flow.delay(str(assignment.pk))
-                else:
-                    for identifier in ResearchAgent.objects.filter(
-                        assignment=assignment, state__in=["ready", "waiting"]
-                    ).values_list("pk", flat=True):
-                        advance.delay(str(identifier))
+            for identifier in ResearchAgent.objects.filter(
+                assignment_id=wake.assignment_id,
+                assignment__in=ResearchAssignment.objects.independent().filter(state="running"),
+                state__in=["ready", "waiting"],
+            ).values_list("pk", flat=True):
+                advance.delay(str(identifier))
             # A failed broker acknowledgement leaves this generation pending. A
             # duplicate delivery uses the executor lease and existing effect IDs.
             wake.delivered_generation = wake.generation
@@ -80,6 +82,16 @@ def evaluation(plan):
         request(identifier)
 
 
+def evaluation_finished(run):
+    owner = (
+        PredictionEvaluation.objects.filter(run=run, assignment__project_id=run.project_id)
+        .values_list("assignment_id", flat=True)
+        .first()
+    )
+    if owner:
+        request(owner)
+
+
 def benchmark_eval_run(run_id):
     owner = (
         EvalRun.objects.filter(pk=run_id, status__in=EvalRun.TERMINAL)
@@ -92,12 +104,6 @@ def benchmark_eval_run(run_id):
 
 def notify(assignment):
     request(assignment.pk)
-    if assignment.state in {"completed", "unmet", "blocked", "cancelled", "exhausted"}:
-        from overbae.services import research_triggers  # Trigger admission writes wake records.
-
-        experiment = assignment.execution_mandate.get("experiment")
-        if experiment:
-            transaction.on_commit(lambda: research_triggers.wake_pending(experiment), robust=True)
     task = assignment.specification.get("task", {})
     for identifier in {task.get("flow_run"), task.get("controller_assignment")} - {None}:
         if ResearchAssignment.objects.filter(

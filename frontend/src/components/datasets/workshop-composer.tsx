@@ -147,7 +147,6 @@ export function WorkshopComposer({
           ? await create.mutateAsync({
               brief: objective.trim(),
               capabilityId: null,
-              intent: "pending",
               name: attachmentCount > 1 ? `${first} +${attachmentCount - 1}` : first,
               projectId,
               source: {

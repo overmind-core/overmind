@@ -21,7 +21,6 @@ from overbae.models import (
     Span,
 )
 from overbae.services import (
-    experiment_checkpoints,
     experiment_engine,
     research,
     research_triggers,
@@ -182,8 +181,6 @@ def finish_source_flow(assignment_id):
 @pytest.mark.covers("capacity")
 def test_run_burst_serializes_distinct_fires_with_a_racing_human():
     experiment, user, _ = setup_experiment()
-    with experiment_checkpoints.store() as checkpointer:
-        checkpointer.setup()
     settings = settings_for(experiment, kind="api", target="run", authority="act")
     settings["configuration"]["revision"] = experiment.version
     settings["max_sends"] = None
@@ -377,8 +374,6 @@ def test_sustained_trigger_arrivals_keep_bounded_sweeps_truthful_backlog_and_col
     time_machine.move_to(timezone.now(), tick=False)
     hot, hot_user, _ = setup_experiment()
     cold, cold_user, _ = setup_experiment()
-    with experiment_checkpoints.store() as checkpointer:
-        checkpointer.setup()
 
     def subscribe(experiment, user):
         values = settings_for(experiment, kind="api", target="run", authority="act")

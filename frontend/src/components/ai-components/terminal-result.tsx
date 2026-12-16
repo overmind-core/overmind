@@ -185,22 +185,26 @@ const TerminalBody = ({
   status,
   tailLines,
   truncated,
+  scrollable = false,
+  label = "Execution output",
 }: {
   lines: readonly string[];
   status: TerminalResultStatus;
   tailLines: number;
   truncated: boolean;
+  scrollable?: boolean;
+  label?: string;
 }) => {
   const [expanded, setExpanded] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const shown = terminalWindow(lines.length, tailLines, expanded);
+  const shown = terminalWindow(lines.length, tailLines, expanded || scrollable);
   // The newest line stays in view while output arrives, unless the reader scrolled up.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-pin when lines arrive or the fold changes.
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element && pinned.current) element.scrollTop = element.scrollHeight;
-  }, [expanded, lines.length]);
+  }, [expanded, lines]);
   const visible: TerminalSpan[][] = [];
   let style = PLAIN;
   for (const line of lines.slice(shown.start)) {
@@ -211,10 +215,12 @@ const TerminalBody = ({
   const unshown = shown.dropped > 0 || (truncated && shown.folded === 0);
   return (
     <div
+      aria-label={label}
       className="w-full min-w-0 overflow-hidden rounded-sm border border-border bg-background font-mono text-xs leading-4 text-foreground/80"
       data-slot="terminal-result-body"
+      role="log"
     >
-      {shown.foldable && (
+      {!scrollable && shown.foldable && (
         <button
           aria-expanded={expanded}
           className={cn(
@@ -232,9 +238,14 @@ const TerminalBody = ({
       )}
       <div
         className={cn(
-          "overflow-x-auto pb-1",
-          shown.foldable ? "pt-px" : "pt-1",
-          expanded ? "max-h-80 overflow-y-auto" : "overflow-y-hidden"
+          "overflow-x-auto",
+          scrollable
+            ? "max-h-64 space-y-1 overflow-y-auto py-2 leading-6"
+            : cn(
+                "pb-1",
+                shown.foldable ? "pt-px" : "pt-1",
+                expanded ? "max-h-80 overflow-y-auto" : "overflow-y-hidden"
+              )
         )}
         onScroll={(event) => {
           const element = event.currentTarget;
@@ -279,6 +290,27 @@ const TerminalBody = ({
   );
 };
 
+export const TerminalOutput = ({
+  label,
+  output,
+  status,
+  truncated = false,
+}: {
+  output?: string;
+  label?: string;
+  status: TerminalResultStatus;
+  truncated?: boolean;
+}) => (
+  <TerminalBody
+    label={label}
+    lines={terminalLines(output)}
+    scrollable
+    status={status}
+    tailLines={10}
+    truncated={truncated}
+  />
+);
+
 export const TerminalResult = ({
   command,
   output,
@@ -291,7 +323,7 @@ export const TerminalResult = ({
   tailLines = 10,
 }: TerminalResultProps) => {
   const running = status === "running";
-  const hasBody = status !== "pending";
+  const hasBody = Boolean(output) || status !== "pending";
   const [chosenOpen, setChosenOpen] = useState<boolean | undefined>();
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);

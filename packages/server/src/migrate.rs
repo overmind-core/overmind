@@ -13,9 +13,7 @@ use controlplane::{
 use graph::{GraphBuilder, GraphStore};
 use otel::{PgMigrationState, SpanRecord, SpanUsage, Store, semconv};
 use serde_json::{Map, Value, json};
-use signals::{
-    SignalDetails, SignalEvent, SignalSeverity, SignalStore, SignalSubscription, rules,
-};
+use signals::{SignalDetails, SignalEvent, SignalSeverity, SignalStore, SignalSubscription, rules};
 
 use crate::project_pool::{DEFAULT_GRAPH_SPAN_LIMIT, DEFAULT_GRAPH_WINDOW_DAYS};
 
@@ -143,9 +141,7 @@ where
             "--skip-signals" => include_signals = false,
             "--build-graph" => build_graph = true,
             "--database-url" => {
-                let value = iter
-                    .next()
-                    .context("--database-url requires a value")?;
+                let value = iter.next().context("--database-url requires a value")?;
                 database_url = Some(value);
             }
             "--data-dir" => {
@@ -296,8 +292,8 @@ async fn migrate_project(
     summary: &PgProjectSummary,
 ) -> Result<ProjectMigrationReport> {
     let project_id = summary.project_id.to_string();
-    let db_path = project_db_path(&config.data_dir, &project_id)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db_path =
+        project_db_path(&config.data_dir, &project_id).map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating projects directory {}", parent.display()))?;
@@ -511,10 +507,7 @@ async fn migrate_project(
                     let mut inserted = 0usize;
                     let mut skipped = 0usize;
                     for row in events {
-                        let service_name = services
-                            .get(&row.trace_id)
-                            .cloned()
-                            .unwrap_or_default();
+                        let service_name = services.get(&row.trace_id).cloned().unwrap_or_default();
                         let model = pg_signal_event_to_model(row, service_name);
                         if sig_store.insert_event(&model)? {
                             inserted += 1;
@@ -535,12 +528,9 @@ async fn migrate_project(
         let trace_arc = Arc::new(trace_store.clone());
         let graph_store_clone = graph_store.clone();
         let amended = tokio::task::spawn_blocking(move || -> Result<usize> {
-            let builder = GraphBuilder::new(
-                trace_arc,
-                graph_store_clone,
-                DEFAULT_GRAPH_WINDOW_DAYS,
-            )
-            .with_span_limit(DEFAULT_GRAPH_SPAN_LIMIT);
+            let builder =
+                GraphBuilder::new(trace_arc, graph_store_clone, DEFAULT_GRAPH_WINDOW_DAYS)
+                    .with_span_limit(DEFAULT_GRAPH_SPAN_LIMIT);
             let report = builder.amend_once()?;
             Ok(report.amended_traces)
         })
@@ -687,7 +677,12 @@ pub fn pg_span_to_record(row: PgSpanRow) -> SpanRecord {
     } else {
         row.start_time_ns
     };
-    let events = build_events(row.events, &row.eval_attributes, legacy_trace_score, event_time_ns);
+    let events = build_events(
+        row.events,
+        &row.eval_attributes,
+        legacy_trace_score,
+        event_time_ns,
+    );
     let links = match row.links {
         Value::Array(items) => Value::Array(items),
         _ => Value::Array(Vec::new()),
@@ -890,7 +885,10 @@ fn build_events(
                     .filter(|s| !s.trim().is_empty())
                 {
                     attrs.insert("reason".to_string(), Value::String(reason.to_string()));
-                    attrs.insert("score.reason".to_string(), Value::String(reason.to_string()));
+                    attrs.insert(
+                        "score.reason".to_string(),
+                        Value::String(reason.to_string()),
+                    );
                 }
                 if let Some(kind) = entry_obj
                     .get("type")
@@ -927,9 +925,7 @@ fn build_events(
         }
     }
 
-    if !has_auto_quality
-        && let Some(score) = legacy_trace_score
-    {
+    if !has_auto_quality && let Some(score) = legacy_trace_score {
         events.push(json!({
             "name": "overmind.score",
             "time_unix_nano": event_time_ns,
@@ -1088,12 +1084,8 @@ mod tests {
                 }
             ]),
             links: json!([]),
-            capability_id: Some(
-                normalize_uuid("68c39e19-930c-438b-b6f7-6dcfdda8938c").unwrap(),
-            ),
-            conversation_id: Some(
-                normalize_uuid("149c08ff-6363-4d1f-932f-0eb1c06c1808").unwrap(),
-            ),
+            capability_id: Some(normalize_uuid("68c39e19-930c-438b-b6f7-6dcfdda8938c").unwrap()),
+            conversation_id: Some(normalize_uuid("149c08ff-6363-4d1f-932f-0eb1c06c1808").unwrap()),
             conversation_external_id: Some("ses_42".into()),
             eval_attributes: json!({
                 "score": 0.92,
@@ -1121,7 +1113,10 @@ mod tests {
         assert_eq!(rec.received_at_ms, 1_700_000_001_000);
         assert_eq!(rec.service_name, "support-copilot");
         assert_eq!(rec.resource_attrs["service.name"], json!("support-copilot"));
-        assert_eq!(rec.resource_attrs["deployment.environment.name"], json!("prod"));
+        assert_eq!(
+            rec.resource_attrs["deployment.environment.name"],
+            json!("prod")
+        );
 
         // Usage seeded from Postgres `usage` and normalized into DuckDB columns
         assert_eq!(rec.usage.total_tokens, Some(150));
@@ -1274,12 +1269,30 @@ mod tests {
     #[test]
     fn packs_span_batches_by_count_and_byte_budget() {
         let items = vec![
-            PgSpanIdSize { span_id: "s1".into(), est_bytes: 100 },
-            PgSpanIdSize { span_id: "s2".into(), est_bytes: 100 },
-            PgSpanIdSize { span_id: "s3".into(), est_bytes: 500 }, // exceeds budget alone -> own batch
-            PgSpanIdSize { span_id: "s4".into(), est_bytes: 50 },
-            PgSpanIdSize { span_id: "s5".into(), est_bytes: 50 },
-            PgSpanIdSize { span_id: "s6".into(), est_bytes: 50 },
+            PgSpanIdSize {
+                span_id: "s1".into(),
+                est_bytes: 100,
+            },
+            PgSpanIdSize {
+                span_id: "s2".into(),
+                est_bytes: 100,
+            },
+            PgSpanIdSize {
+                span_id: "s3".into(),
+                est_bytes: 500,
+            }, // exceeds budget alone -> own batch
+            PgSpanIdSize {
+                span_id: "s4".into(),
+                est_bytes: 50,
+            },
+            PgSpanIdSize {
+                span_id: "s5".into(),
+                est_bytes: 50,
+            },
+            PgSpanIdSize {
+                span_id: "s6".into(),
+                est_bytes: 50,
+            },
         ];
         let batches = pack_span_batches(items, 2, 250);
         assert_eq!(

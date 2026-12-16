@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import type { TraceRow } from "@/hooks/use-traces";
 import { TONE_CHIP } from "@/lib/colors";
 import { formatCost, formatDuration, formatNumber } from "@/lib/formatters";
+import { SpanTypeChip } from "./span-type-chip";
 
 export const tracesColumns: ColumnDef<TraceRow>[] = [
   {
@@ -217,11 +218,7 @@ export const tracesColumns: ColumnDef<TraceRow>[] = [
     cell: ({ row }) => {
       const { spanType } = row.original;
       if (!spanType) return <span className="text-muted-foreground">—</span>;
-      return (
-        <span className="chip-label inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-muted-foreground/50 bg-wash-raised px-2 text-xs font-medium">
-          {spanType}
-        </span>
-      );
+      return <SpanTypeChip type={spanType} />;
     },
     header: "Type",
     id: "span_type",

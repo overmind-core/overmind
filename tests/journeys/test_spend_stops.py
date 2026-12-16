@@ -16,14 +16,10 @@ def training(workshop, cli, sample_agent, worker, sft, fake_modal, beat, tmp_pat
         cli,
         sample_agent,
         training_rows(tmp_path),
-        "--intent",
-        "train",
         "--capability",
         answer["id"],
     )
-    evals = upload(
-        cli, sample_agent, tickets(tmp_path), "--intent", "eval", "--capability", answer["id"]
-    )
+    evals = upload(cli, sample_agent, tickets(tmp_path), "--capability", answer["id"])
     drain(worker)
     job = workshop.call(
         "start_finetune",

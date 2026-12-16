@@ -21,6 +21,7 @@ from overbae.services import (
     research_science,
     research_workspace,
 )
+from overbae.services.agents import workspaces
 from overbae.services.datasets import rows
 from overbae.services.research_contract import Artifact
 
@@ -282,7 +283,7 @@ def execute(action_id):
         action.result = {
             "creation_started": False,
             "sandbox_name": f"research-qualification-{action.pk}",
-            "environment": research_workspace.environment(),
+            "environment": workspaces.environment(),
         }
         action.save(update_fields=["state", "started_at", "result"])
     sandbox = None

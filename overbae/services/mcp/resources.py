@@ -13,6 +13,7 @@ from uuid import UUID
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db.models import Q
+from django.utils import timezone
 from mcp import types
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.shared.exceptions import McpError
@@ -221,6 +222,7 @@ def pipeline_package_guide() -> dict:
                 }
             ],
         },
+        "public_columns": "On the final step, list the output columns in public order to publish and export that exact table. Supply _overmind_parent_rows for each derived row. Runtime row ordinals and provenance are retained separately.",
         "column_types": sorted(pipeline_packages.TYPES),
         "analytics": "Published cells carry fingerprint-bound server analytics from a full-row scan. inspect_dataset and REST expose the same counts, baselines, warnings and not_checked risks. Read the exact selected consumer/partition cell before training handoff. Historical or stale reports are unmeasured: use explore_dataset to refresh without changing rows. Class imbalance and rare-class thresholds are advisory; soft targets are not converted to labels and a majority baseline is not model performance.",
         "consumer": {
@@ -233,7 +235,7 @@ def pipeline_package_guide() -> dict:
         "script_arguments": ["input.jsonl", "output.jsonl", "parameters.json"],
         "io": "Optional per-step jsonl (default) or parquet. With parquet the script reads input.parquet and writes output.parquet instead (for pandas, pyarrow or DuckDB scripts); nested values are JSON text in the input; output columns may be any Arrow type except binary, which is stored as UTF-8 text. Output values must be finite.",
         "inspectability": "Keep each step's meaningful logic in its entrypoint; reserve helpers for reusable functions. Cell transformation metadata binds exact run/revision/package/entrypoint and distinguishes platform execution from external imports. Inspect every retained file via the package resource (file, offset, limit in characters; next_offset until exhausted). Source reads verify the package and file checksums without executing code.",
-        "starter_script": "import json, sys\n\nwith open(sys.argv[1], encoding='utf-8') as source, open(sys.argv[2], 'w', encoding='utf-8') as output:\n    for line in source:\n        row = json.loads(line)\n        # Author the requested transformation here; retain source_row.\n        output.write(json.dumps(row, ensure_ascii=False) + '\\n')\n",
+        "starter_script": pipeline_packages.STARTER_SCRIPT,
         "checks": "preserve_rows and lineage apply in preview and publish. min_rows/max_rows are full-population assertions: preview records them as deferred, publication enforces them. Do not hardcode the first source's size in a reusable recipe unless that size is a real requirement.",
         "lineage": "Retain source_row or declare all contributing _overmind_parent_rows. Preserve duplicate observations and unknown meaning. Use input=source/earlier step or inputs=[distinct earlier IDs] to concatenate disjoint branches in declared order. Overlapping source_row identities fail rather than being deduplicated. Omitted input means the previous step.",
         "flow": "Declare stable step IDs. Script conditions cite expression and entrypoint line; scripts implement selection. Every step executes, including empty outputs. Flow exposes nodes, edges, terminal_steps and unconsumed_steps. Converge training branches into the last step's trainable output, retaining unresolved review metadata. A retained script with inputs consumes combined branches. Cycles, overlapping identities and job-level conditional skipping are unsupported.",
@@ -284,7 +286,7 @@ def _dataset_upload_resource(uri: str) -> dict:
         "readiness": "Run overmind connection check --project-id PROJECT --json from the actual coding environment. It verifies MCP, project access, transfer protocol and read/write access with the same resolved connection. A connected MCP client alone does not establish local transfer readiness.",
         "recovery": "Re-run the identical CLI command to recover its stable transfer key and resume bytes or the existing publication. Use --request-key for an explicitly new upload or a caller-owned identity. Changed content or recipe under the same explicit key conflicts. get_job(kind=dataset_transfer) inspects the receipt without probing or dispatching; dataset_run reports subsequent extraction. Unknown connection errors do not prove sandbox denial. For confirmed network_permission_denied, request the host's supported scoped permission for the same command; do not change sandbox policy, ask for the file again or open a browser.",
         "json_selection": "For a JSON object containing a row array under a nonstandard field, pass --json-rows-field FIELD explicitly. The selected top-level field is recorded in extraction metadata; original file bytes and wrapper metadata remain downloadable. No target meaning is inferred.",
-        "written_intent": "Use start_dataset with a brief and the user's explicit intent and capability. Its upload.argv carries exact project/dataset identities; replace FILE with the inspected local path. For a new upload, --brief records the original request.",
+        "written_intent": "Use start_dataset with a brief and an optional capability. Its upload.argv carries exact project/dataset identities; replace FILE with the inspected local path. For a new upload, --brief records the original request.",
         "existing_dataset": "Use overmind dataset upload FILE --project-id PROJECT --dataset DATASET --json to add files to an existing workshop. Each upload appends a recorded import cell after the current chain, preserving earlier versions and source evidence. Inspect the dataset and poll get_job(kind=dataset_run) for completion. REST source accepts uploads; landing does not start preparation.",
         "documents": "PDF, DOCX, Markdown, UTF-8 text and PNG/JPEG/WebP images are extracted by the batch worker (100 MiB per document, 2000 pages per PDF). Upload reservations return the file-type byte limit. Original bytes and element/page evidence are retained. PDF extraction preserves native text and automatically runs local English Tesseract OCR on scanned pages and embedded images. Direct images are capped at 64 megapixels; animated images are rejected. OCR engine/version, page regions, upright image coordinates and recognition confidence are retained. Reading order and visual table structure are not reconstructed. A document with no text lands with rows=0 and extraction.status=no_text; only a source with no text at all fails. Upload inspection returns rows=null until extraction. get_job(kind=dataset_run) exposes file/stage and measured OCR-page progress under progress.landing.",
         "pdf_text_recovery": {
@@ -576,9 +578,8 @@ def connector_resource_payload(project, connector, uri: str) -> dict:
                 "mode": run.mode,
                 "status": run.status,
                 "config_version": run.config_version,
-                "traces_seen": run.traces_seen,
-                "spans_created": run.spans_created,
-                "spans_skipped": run.spans_skipped,
+                **run.measured_counts,
+                "counts_status": run.counts_status,
                 "started_at": run.started_at,
                 "finished_at": run.finished_at,
                 "has_error": bool(run.error),
@@ -1323,7 +1324,7 @@ def interface_resource():
             "gate": "Paid work a person or agent starts needs the owner's balance above zero; the balance can go negative while work runs. With billing enabled, at zero background_paused is true: scoring, signals and scheduled work wait until a top-up. Without billing nothing pauses.",
         },
         "training_measurements": {
-            "planning": "save_training_plan retains immutable source/task, prepared versions, partition and attributed audit/baseline/sanity evidence. Full training requires no pilot; bind create_training_experiment with stage full directly. Stage pilot and measured pilot selection are optional. Primary metric is a JSON Pointer into check metrics; optional pilot selection requires finite task metrics and a verified checkpoint from matching data, and limits full recipes to declared budget-field changes. Hardware profiles are not quality pilots. New upstream identities require new matching evidence; old snapshots stay reproducible.",
+            "planning": "save_training_plan retains immutable source/task, prepared versions, partition and attributed audit/baseline/sanity evidence. Launch authorized training jobs with start_finetune. Stage pilot and measured pilot selection are optional. Primary metric is a JSON Pointer into check metrics; optional pilot selection requires finite task metrics and a verified checkpoint from matching data, and limits full recipes to declared budget-field changes. Hardware profiles are not quality pilots. New upstream identities require new matching evidence; old snapshots stay reproducible.",
             "monitoring": "A frozen monitoring policy controls bounded development checks, generation scoring, checkpoint selection and optional early stopping. inspect_training_progress pages durable checks and exact evidence without invoking workers. cancel_finetune preserves completed evidence and records remote acknowledgement separately. Development metrics are not final benchmarks. Native target distributions and mean-only denominators remain distinct.",
             "billing": "Training, preparation and publication containers are charged by their reported container seconds at Modal's rates for GPU, CPU and memory, also when the job fails or is cancelled. Read them with get_credit_usage(cause_kind='finetune_job').",
             "forecast": "Matching duration evidence comes from worker usage receipts, excluding collector delay; estimates and recorded charges are not all-in invoices or spend caps.",
@@ -1373,7 +1374,7 @@ def interface_resource():
             "cost": "No implicit spend limit. User constraints bind a reviewed quote; missing cost components stay explicit.",
             "pause": "Pausing a comparison prevents future submissions. It neither cancels in-flight provider work nor configures an external notification monitor.",
         },
-        "training_runtime": "Pinned per experiment and job; local catalog identity does not certify deployed GPU code",
+        "training_runtime": "Pinned to each training job. Verify its deployed worker release.",
         "installed_guidance": "Connected tool schemas are authoritative when installed skills differ",
         "discovery": "Compare this endpoint and catalog hash with the connection you intend to use. Refresh tools/list when the cached inventory differs; do not silently switch environments.",
     }
@@ -1395,6 +1396,32 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
         raise _not_found("resource", raw_uri)
     segments = [unquote(part) for part in parsed.path.split("/") if part]
     host = parsed.netloc
+    if host in {"agent-artifacts", "agent-workspaces"} and len(segments) == 1:
+        from overbae.services.platform_operations import (
+            workspaces,  # Native schemas use MCP contracts.
+        )
+        from overbae.services.platform_operations.contracts import Caller
+
+        params = parse_qs(parsed.query)
+        caller = Caller(project, timezone.now())
+        try:
+            if host == "agent-artifacts":
+                args = workspaces.Artifact(
+                    artifact=uuid_reference(segments[0]),
+                    offset=int(params.get("offset", [0])[0]),
+                    limit=int(params.get("limit", [12000])[0]),
+                )
+                return workspaces.inspect_artifact(caller, args)
+            return workspaces.inspect(
+                caller,
+                workspaces.ExecutionPage(
+                    action=uuid_reference(segments[0]),
+                    offset=int(params.get("offset", [0])[0]),
+                    limit=int(params.get("limit", [12000])[0]),
+                ),
+            )
+        except (InputValidationError, ValueError) as error:
+            raise MCPError("invalid_input", str(error)) from error
     if host == "experiments" and len(segments) == 2 and segments[1] == "automation":
         experiment = ResearchExperiment.objects.filter(
             pk=uuid_reference(segments[0]), project=project, deleted_at__isnull=True
@@ -1421,12 +1448,14 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
         ).first()
         if snapshot is None:
             raise _not_found("context snapshot", segments[1])
+        manifest = context_graph.snapshot_view(snapshot)
         return {
             **context_graph.snapshot_receipt(snapshot),
+            "roots": manifest["roots"],
             "observation_window": snapshot.manifest["observation_window"],
-            "node_count": len(snapshot.manifest["nodes"]),
-            "edge_count": len(snapshot.manifest["edges"]),
-            "manifest": snapshot.manifest,
+            "node_count": len(manifest["nodes"]),
+            "edge_count": len(manifest["edges"]),
+            "manifest": manifest,
         }
     if host == "deployments" and len(segments) == 2 and segments[0] == "dedicated":
         return _deployment_resource(project, "/".join(segments), raw_uri)
@@ -1766,9 +1795,14 @@ def resource_list() -> list[types.Resource]:
 def resource_templates() -> list[types.ResourceTemplate]:
     templates = [
         (
-            "experiment-automation",
-            "overmind://experiments/{id}/automation",
-            "Trigger configuration and firings; cursor and limit page retained receipts",
+            "agent-artifact",
+            "overmind://agent-artifacts/{id}",
+            "Retained artifact bytes; optional offset and limit",
+        ),
+        (
+            "agent-workspace",
+            "overmind://agent-workspaces/{id}",
+            "Owned workspace execution and artifact receipts",
         ),
         ("context-snapshot", "overmind://context/snapshots/{id}", "Retained context identity"),
         ("capability", "overmind://capabilities/{capability}", "Capability details"),

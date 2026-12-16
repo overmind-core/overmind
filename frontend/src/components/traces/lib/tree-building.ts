@@ -4,6 +4,7 @@ export interface SpanTreeNode {
   id: string;
   span: SpanRow;
   children: SpanTreeNode[];
+  parentSource?: "delegation";
 }
 
 export function buildSpanTree(spans: SpanRow[]): SpanTreeNode[] {
@@ -17,12 +18,45 @@ export function buildSpanTree(spans: SpanRow[]): SpanTreeNode[] {
     idMap.set(id, { children: [], id, span });
   }
 
+  const delegations = new Map<string, SpanTreeNode[]>();
+  const delegationKey = (span: SpanRow) => {
+    const action = span.spanAttributes["research.action.id"];
+    const assignment = span.spanAttributes["research.assignment.id"];
+    return typeof action === "string" && action && typeof assignment === "string" && assignment
+      ? JSON.stringify([span.traceId, assignment, action])
+      : null;
+  };
+  for (const node of idMap.values()) {
+    if (
+      node.span.name !== "research.action" ||
+      node.span.spanAttributes["research.action.tool"] !== "workshop"
+    )
+      continue;
+    const key = delegationKey(node.span);
+    if (key) delegations.set(key, [...(delegations.get(key) ?? []), node]);
+  }
+
   const roots: SpanTreeNode[] = [];
   for (const span of spans) {
     const id = span.spanId;
     if (!id) continue;
     const node = idMap.get(id)!;
-    const parentId = span.parentSpanId;
+    let parentId = span.parentSpanId;
+    const recordedParent = parentId ? idMap.get(parentId) : undefined;
+    // Async Workshop calls were attached to the assignment; the delegation ID
+    // records their owning action without guessing ancestry from time overlap.
+    if (
+      span.name?.startsWith("research.workshop.") &&
+      recordedParent?.span.name === "research.assignment"
+    ) {
+      const key = delegationKey(span);
+      const candidates = key ? delegations.get(key) : undefined;
+      const delegation = candidates?.length === 1 ? candidates[0] : undefined;
+      if (delegation && delegation.span.parentSpanId === parentId && delegation.id !== node.id) {
+        parentId = delegation.id;
+        node.parentSource = "delegation";
+      }
+    }
     if (!parentId || !idMap.has(parentId)) {
       roots.push(node);
     } else {

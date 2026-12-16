@@ -994,7 +994,11 @@ def revision_packet_sources(revision, value):
             continue
         exposed = None
         if path[:2] == ("document", "parameters") and path[-1] == "default":
-            exposed = ("parameters", path[2])
+            exposed = (
+                ("parameter_definitions", path[2], "default")
+                if "parameter_definitions" in value
+                else ("parameters", path[2])
+            )
         elif path[:2] == ("document", "nodes"):
             suffix = path[3:]
             if suffix[:1] in {("title",), ("notes",)}:
@@ -1100,7 +1104,7 @@ def identity_sources(project, value):
             .first()
         )
         return revision_packet_sources(revision, value) if revision else UNRESOLVED
-    if value.get("run") and "parameters" in value:
+    if isinstance(value.get("run"), str) and "parameters" in value:
         execution = ExperimentExecution.objects.filter(
             assignment_id=value["run"], assignment__project=project
         ).first()
@@ -1137,7 +1141,7 @@ def project_packets(assignment, value, permitted_sources):
         asset = resolve(assignment.project, f"experiment_asset:{value['id']}")
         if asset and asset.fingerprint == value["fingerprint"]:
             result = project_asset(assignment, asset, result)
-    elif value.get("run") and "parameters" in value:
+    elif isinstance(value.get("run"), str) and "parameters" in value:
         execution = ExperimentExecution.objects.filter(
             assignment_id=value["run"], assignment__project=assignment.project
         ).first()
@@ -1174,9 +1178,22 @@ def project_action(assignment, action, value, *, base=None):
     if revision is None:
         return redact(
             result,
-            [(field,) for field in ("stages", "files", "file", "content", "manifest", "inventory")],
+            [
+                (field,)
+                for field in (
+                    "stages",
+                    "files",
+                    "file",
+                    "content",
+                    "manifest",
+                    "inventory",
+                    "parameter_definitions",
+                )
+            ],
         )
     projected = project_document(assignment, revision, base=base)
+    if "parameter_definitions" in result:
+        result["parameter_definitions"] = projected.get("parameters", {})
     if result.get("changed"):
         # Mutation replies retain both old and new values from their exact revisions.
         from overbae.services import experiment_stages

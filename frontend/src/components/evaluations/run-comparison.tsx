@@ -71,6 +71,7 @@ const STATUS_LABEL: Record<string, string> = {
   regressed: "Regressed",
   removed: "Lost coverage",
   unchanged: "Unchanged",
+  unmeasured: "Not scored",
 };
 
 function StatusPill({ status }: { status: string }) {

@@ -5,7 +5,7 @@ from django.db import IntegrityError, transaction
 from django.utils.dateparse import parse_datetime
 
 from overbae.api.eval_serializers import EvalSetSerializer
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import InputValidationError, InvalidFieldError
 from overbae.models import EvalSet
 
 
@@ -39,7 +39,10 @@ def serializer(project, user, existing, definition):
         context={"request": SimpleNamespace(user=user)},
     )
     if not checked.is_valid():
-        raise InputValidationError(f"The eval set failed validation: {json.dumps(checked.errors)}")
+        message = f"The eval set failed validation: {json.dumps(checked.errors)}"
+        if "criteria" in checked.errors:
+            raise InvalidFieldError(message, field="criteria", code="invalid_criteria")
+        raise InputValidationError(message)
     taken = EvalSet.objects.filter(
         project=project,
         capability=existing.capability_id if existing else None,

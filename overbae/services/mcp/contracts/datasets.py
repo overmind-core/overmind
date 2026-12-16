@@ -16,7 +16,6 @@ from overbae.models import Cell, Dataset
 from overbae.services.datasets import analytics, imports, transformation
 from overbae.services.datasets.admission import status as landing_admission_status
 from overbae.services.datasets.context import workshop_context
-from overbae.services.datasets.contract import public_intent
 from overbae.services.mcp.contracts.common import (
     JobReceipt,
     MCPModel,
@@ -151,7 +150,6 @@ class ActiveVersion(MCPModel):
 class DatasetListItem(MCPModel):
     id: str
     name: str = Field(default="", max_length=255)
-    intent: Literal["train", "eval", "pending"]
     train_format: Literal["sft", "decision", ""] = ""
     source_kind: Literal["file", "traces", "llm_calls", "pending"]
     state: Literal["landing", "idle", "running", "error"]
@@ -285,7 +283,6 @@ class DatasetMutationOutput(MCPModel):
 
 class ListDatasetsInput(MCPModel):
     capability: str | None = Field(default=None, min_length=1, max_length=255)
-    intent: Literal["train", "eval", "pending"] | None = None
     state: Literal["landing", "idle", "running", "error"] | None = None
     search: str | None = Field(default=None, min_length=1, max_length=255)
     limit: int = Field(default=20, ge=1, le=_LIST_CAP)
@@ -383,10 +380,6 @@ class CreateDatasetFromTracesInput(MCPModel):
         le=1_000_000,
         description="Take at most this many matching traces, newest first.",
     )
-    intent: Literal["train", "eval"] | None = Field(
-        default=None,
-        description="Omit to explore before choosing training or evaluation. Landing leaves purpose pending.",
-    )
     capability: str | None = Field(
         default=None,
         min_length=1,
@@ -402,7 +395,7 @@ class CreateDatasetFromTracesInput(MCPModel):
         default=None,
         description=(
             "Land the selection as two datasets, `<name> train` and `<name> eval`, "
-            "with disjoint rows. Cannot be combined with intent."
+            "with disjoint rows."
         ),
     )
 
@@ -412,8 +405,6 @@ class CreateDatasetFromTracesInput(MCPModel):
             raise ValueError("provide trace_ids, or filters and/or search")
         if self.trace_ids and (self.filters or self.search):
             raise ValueError("give either trace_ids or a filter selection, not both")
-        if self.split is not None and self.intent is not None:
-            raise ValueError("split fixes the intents; omit intent")
         return self
 
     @field_validator("filters")
@@ -434,7 +425,6 @@ class CreateDatasetFromLlmCallsInput(MCPModel):
     until: str | None = Field(default=None, max_length=64)
     model: str | None = Field(default=None, max_length=255)
     limit: int = Field(default=200, ge=1, le=10_000)
-    intent: Literal["train", "eval"] = "eval"
     split: bool = False
     eval_percent: int = Field(default=20, ge=1, le=99)
 
@@ -503,7 +493,6 @@ def mutation_output(
 class StartDatasetInput(MCPModel):
     brief: str = Field(min_length=1, max_length=8000)
     name: str = Field(default="Untitled dataset", min_length=1, max_length=255)
-    intent: Literal["train", "eval", "pending"] = "pending"
     capability: str | None = Field(default=None, max_length=255)
 
 
@@ -521,8 +510,8 @@ def _frozen_before(chain: list[Cell]) -> int:
     return max(used, default=-1)
 
 
-def _fit(cell: Cell, intent: str) -> FitReport:
-    ok, reason = cell.fits(intent)
+def _fit(cell: Cell) -> FitReport:
+    ok, reason = cell.readable()
     return FitReport(ok=ok, reason=sanitize_error(reason, 500))
 
 
@@ -547,7 +536,7 @@ def _active_version(dataset, chain: list[Cell], versions: dict) -> ActiveVersion
         title=cell.title.strip() or "Cell",
         rows=int(cell.rows or 0),
         fingerprint=cell.fingerprint or "",
-        fits=_fit(cell, public_intent(dataset.intent)),
+        fits=_fit(cell),
     )
 
 
@@ -556,7 +545,6 @@ def _list_fields(dataset, chain: list[Cell]) -> dict[str, Any]:
     return {
         "id": str(dataset.id),
         "name": dataset.name or "",
-        "intent": public_intent(dataset.intent),
         "train_format": dataset.train_format,
         "source_kind": dataset.source_kind,
         "state": dataset.state,
@@ -600,7 +588,7 @@ def _cell_summary(
         capability_report=_jsonable(cell.capability_report or {}),
         review=_bounded(cell.review),
         analytics=analytics.describe(cell),
-        fits=_fit(cell, public_intent(dataset.intent)),
+        fits=_fit(cell),
         fit=cell.fit(),
         seconds=float(cell.seconds or 0),
         used_at=cell.used_at,
@@ -718,33 +706,23 @@ def next_actions(dataset, chain: list[Cell], active: Cell | None) -> list[NextAc
                 },
             )
         ]
-    if active is None or dataset.intent == Dataset.Intent.PENDING:
-        return [
-            NextAction(
-                tool="inspect_dataset_workbench",
-                reason="Attach source data and explicitly set the requested intent with update_dataset.",
-                arguments={**scoped, "dataset": ds_id},
-            )
-        ]
-    ok, reason = active.fits(public_intent(dataset.intent))
-    if not ok:
-        return [
-            NextAction(
-                tool="inspect_dataset_workbench",
-                reason=sanitize_error(reason) or "Inspect available transformation operations.",
-                arguments={**scoped, "dataset": ds_id},
-            )
-        ]
-    tool = (
-        "check_finetune_readiness"
-        if dataset.intent == Dataset.Intent.TRAIN
-        else "check_evaluation_readiness"
-    )
-    return [
+    options = [
         NextAction(
             tool=tool,
-            reason="Check the selected version for the intended consumer.",
-            arguments={**scoped, "dataset": ds_id, "cell": str(active.id)},
+            reason="Check this version against the consumer contract.",
+            arguments={**scoped, "dataset": ds_id, "cell": str(active.pk)},
+        )
+        for consumer, tool in (
+            ("train", "check_finetune_readiness"),
+            ("eval", "check_evaluation_readiness"),
+        )
+        if active and active.fits(consumer)[0]
+    ]
+    return options or [
+        NextAction(
+            tool="inspect_dataset_workbench",
+            reason="Inspect the source rows and available transformations.",
+            arguments={**scoped, "dataset": ds_id},
         )
     ]
 

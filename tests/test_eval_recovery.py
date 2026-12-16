@@ -17,7 +17,10 @@ from overbae.tasks import innermind as tasks
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("recovery")]
 
-ROWS = [{"input": f"q{index}", "expected_output": f"a{index}"} for index in range(3)]
+ROWS = [
+    {"input": f"q{index}", "output": f"observed{index}", "expected_output": f"a{index}"}
+    for index in range(3)
+]
 
 
 def scored_run():
@@ -36,6 +39,34 @@ def scored_run():
     )
     assert runs.start(run.pk) == "score"
     return EvalRun.objects.get(pk=run.pk)
+
+
+def test_recorded_run_grades_only_observed_outputs():
+    project = make_project()
+    cell = frozen_dataset(
+        project,
+        [
+            {"input": "control", "output": {"size": 299}},
+            {"input": "failure", "output": {"error": "missing"}},
+            {"input": "unobserved"},
+        ],
+    ).active_cell
+    check = make_matrix_row(
+        project,
+        type="deterministic",
+        source="def evaluate(span):\n    return 'size' in json.loads(span.output)",
+    )
+    run = runs.create_run(
+        project=project,
+        name="Recorded control",
+        cell=cell,
+        mode=EvalRun.Mode.RECORDED,
+        matrix=[check.snapshot()],
+    )
+    assert runs.start(run.pk) == "score"
+    assert runs.score(run.pk, handed(run))
+    assert runs.row_scores(run) == {0: 1.0, 1: 0.0}
+    assert run.rows.get(row_index=2).degraded
 
 
 def handed(run):

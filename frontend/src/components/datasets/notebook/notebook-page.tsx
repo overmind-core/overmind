@@ -26,7 +26,6 @@ import {
   type DatasetEvent,
   datasetDisplayName,
   downloadExport,
-  intentOf,
   invalidateDataset,
   isBusy,
   rankOf,
@@ -138,7 +137,6 @@ export function DatasetNotebook({
     [loadingSource, datasetId, dataset?.sourceSpec]
   );
   const editable = !!dataset && !busy;
-  const intent = intentOf(dataset);
 
   const scrollTo = useCallback((id: string, offset = 0) => {
     setSelectedId(id);
@@ -258,7 +256,6 @@ export function DatasetNotebook({
                 fmt,
                 `${datasetDisplayName(dataset)}-${cell.version || "source"}`
               ).catch((e) => notify.error(e, "Export failed")),
-            onIntent: guard((next: "train" | "eval") => patch.mutate({ intent: next })),
             onUse: guard((purpose) => handOff(purpose, owner)),
           }}
           active={outputs.some((output) => output.cell.id === cell.id)}
@@ -267,7 +264,6 @@ export function DatasetNotebook({
           cell={cell}
           datasetId={owner}
           editable={editable && local}
-          intent={node?.intent ?? intent}
           key={cell.id}
           onSelect={() => setSelectedId(cell.id)}
           preparationActions={cell.id === actionCellId ? preparationControls(cell) : undefined}

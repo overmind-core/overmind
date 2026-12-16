@@ -27,7 +27,10 @@ def request_context(db, monkeypatch):
     user = User.objects.create_user(email="errors@test.com", password="pw", clerk_user_id="errors")
     project = Project.objects.create(name="Errors", slug="errors", owner=user)
     ProjectMembership.objects.create(user=user, project=project)
-    dataset = Dataset.objects.create(project=project, name="Training", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Training",
+    )
     cell = Cell.objects.create(dataset=dataset, position=0, state="ok", fingerprint="fixture")
     dataset.active = cell
     dataset.save(update_fields=["active"])
@@ -93,7 +96,7 @@ def test_api_only_exposes_authored_validation_messages(
     assert job.status == ("succeeded" if surface in {"deploy", "retry_deployment"} else "failed")
 
 
-def test_connector_discovery_keeps_transport_diagnostics_out_of_the_response(scripted, caplog):
+def test_connector_discovery_keeps_transport_diagnostics_out_of_the_response(db, scripted, caplog):
     user = make_user()
     project = make_project(member=user)
     credential = make_connector(

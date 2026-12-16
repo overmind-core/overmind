@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from django.db import close_old_connections, transaction
-from factories import make_project, make_user
+from factories import archive_assignment, make_project, make_user
 
 from overbae.models import ResearchAgent, ResearchAssignment, ResearchWake
 from overbae.services import (
@@ -29,6 +29,26 @@ def assignment():
         task={"deliverable": "A retained report"},
         budget={},
     )
+
+
+@pytest.mark.covers("recovery")
+def test_finished_cleanup_leaves_the_scan_and_resuming_reopens_it():
+    run = assignment()
+    with patch("overbae.tasks.research.settle_stop.delay"):
+        research.stop(run)
+    research_agent.reconcile(run)
+    run.refresh_from_db()
+    assert run.state == "cancelled" and run.cleanup_completed_at is not None
+    completed = run.cleanup_completed_at
+    research_agent.reconcile(run)
+    run.refresh_from_db()
+    assert run.cleanup_completed_at == completed
+
+    resumed = research.resume(run, request_key="continue-cleaned-run", instructions="Continue")
+    assert resumed.state == "running" and resumed.cleanup_completed_at is None
+    with patch("overbae.tasks.research.advance.delay") as sent:
+        reconcile()
+    assert sent.called
 
 
 def test_benchmark_progress_waits_for_a_result_or_failure():
@@ -65,6 +85,39 @@ def test_notifications_coalesce_and_a_later_event_is_delivered():
         research.event(run, "measurement", {"step": 3})
         research_wakes.deliver()
         assert sent.call_count == 2 * len(expected)
+
+
+@pytest.mark.parametrize("binding", ["revision", "mandate", "operator", "child"])
+def test_pending_archived_wake_drains_without_dispatching_work_for_its_assignment(binding):
+    archive = assignment()
+    if binding == "revision":
+        archive_assignment(archive)
+    elif binding == "mandate":
+        archive.execution_mandate["experiment"] = str(archive.pk)
+        archive.save(update_fields=["execution_mandate"])
+    else:
+        archive.specification["task"] = (
+            {"operator": True, "experiment": str(archive.pk)}
+            if binding == "operator"
+            else {"flow_run": str(archive.pk)}
+        )
+        archive.save(update_fields=["specification"])
+    advance(str(archive.agents.get(parent__isnull=True).pk))
+    live = assignment()
+    pending = ResearchWake.objects.get(assignment=archive)
+    assert pending.generation > pending.delivered_generation
+    research_wakes.record(archive.pk)
+    with (
+        patch("overbae.tasks.research.advance.delay") as agents,
+        patch("overbae.tasks.research.advance_flow.delay") as flows,
+    ):
+        research_wakes.deliver()
+    assert {item.args[0] for item in agents.call_args_list} == {
+        str(identifier) for identifier in live.agents.values_list("pk", flat=True)
+    }
+    flows.assert_not_called()
+    settled = ResearchWake.objects.get(pk=pending.pk)
+    assert settled.generation == settled.delivered_generation == pending.generation
 
 
 def test_broker_failure_leaves_a_durable_pending_wake():
@@ -227,6 +280,7 @@ def test_workspace_lookup_failure_does_not_starve_unrelated_recovery(fake_modal,
             stopped.refresh_from_db()
             lead.refresh_from_db()
             assert stopped.state == "stopping"
+            assert stopped.cleanup_completed_at is None
             assert lead.workspace == original
             assert len(fake_modal.sandboxes) == 1 and sandbox.exit_code is None
         failures = [
@@ -245,6 +299,7 @@ def test_workspace_lookup_failure_does_not_starve_unrelated_recovery(fake_modal,
             stopped.refresh_from_db()
             lead.refresh_from_db()
             assert stopped.state == "cancelled"
+            assert stopped.cleanup_completed_at is not None
             assert lead.workspace["sandbox"] == sandbox.object_id
             assert lead.workspace["stopped_at"] and sandbox.exit_code == 137
             assert {

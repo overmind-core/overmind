@@ -55,9 +55,13 @@ _HOME = re.compile(r"(?:~/|/home/|/Users/|[A-Za-z]:\\Users\\)\S+")
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
+def redact_credentials(text: str) -> str:
+    return _CREDENTIAL.sub("[credential removed]", text)
+
+
 def report_text(text: str) -> str:
     """Keep what a coding agent says about the platform; drop what identifies the customer."""
-    text = _CREDENTIAL.sub("[credential removed]", text)
+    text = redact_credentials(text)
     text = EMAIL.sub("[email]", text)
     text = _URL.sub("[link]", text)
     text = _HOME.sub("[path]", text)

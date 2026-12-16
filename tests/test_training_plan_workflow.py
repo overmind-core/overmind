@@ -6,16 +6,15 @@ from starlette.testclient import TestClient
 
 from overbae.models import (
     APIToken,
+    Cell,
     Dataset,
     FinetuningJob,
     Project,
     ProjectMembership,
     TrainingCheckpoint,
-    TrainingExperiment,
     TrainingValidationRun,
     User,
 )
-from overbae.services import training_experiments
 from overbae.services.datasets import land
 from overbae.services.datasets.partition_plans import build
 from overbae.services.mcp.server import create_mcp_application
@@ -148,17 +147,39 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
                 "monitoring": {"selection": "development_loss", "initial": True, "final": True},
             },
         }
-        experiment = {
-            "name": "Pilot",
-            "purpose": "Test learnability",
-            "request_key": "pilot",
-            "training_plan": prepared,
-            "stage": "pilot",
-            "variants": [variant],
-        }
-        invoke(
-            client, key, "create_training_experiment", {**experiment, "stage": "full"}, error=True
-        )
+
+        def launch(plan, stage, recipe, request_key, *, error=False):
+            source_cell = Cell.objects.get(pk=recipe["cell"])
+            development_cell = Cell.objects.get(pk=recipe["development_cell"])
+            with patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch:
+                dispatch.return_value.id = "test-dispatch"
+                receipt = invoke(
+                    client,
+                    key,
+                    "start_finetune",
+                    {
+                        "training_plan": plan,
+                        "stage": stage,
+                        "request_key": request_key,
+                        "base_model": recipe["base_model"],
+                        "dataset": str(source_cell.dataset_id),
+                        "cell": str(source_cell.pk),
+                        "validation_enabled": True,
+                        "validation_dataset": str(development_cell.dataset_id),
+                        "validation_cell": str(development_cell.pk),
+                        "hyperparameters": recipe["hyperparameters"],
+                        "eval_model_before": False,
+                        "eval_model_after": False,
+                        "eval_incumbent_before": False,
+                        "eval_incumbent_after": False,
+                    },
+                    error=error,
+                )
+            if error:
+                return receipt
+            return FinetuningJob.objects.get(pk=receipt["job"]["id"])
+
+        launch(prepared, "full", variant, "no-evidence", error=True)
         evidence = [
             {
                 "kind": kind,
@@ -190,36 +211,13 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
         assert ready_details["selection"] is None
         assert not FinetuningJob.objects.filter(project=project).exists()
         full_hp = {k: v for k, v in variant["hyperparameters"].items() if k != "max_steps"}
-        direct_full = invoke(
-            client,
-            key,
-            "create_training_experiment",
-            {
-                **experiment,
-                "name": "Full run without a pilot",
-                "request_key": "full-without-pilot",
-                "training_plan": ready,
-                "stage": "full",
-                "variants": [{**variant, "hyperparameters": full_hp}],
-            },
-        )["workflow"]["id"]
-        training_experiments.prepare(TrainingExperiment.objects.get(pk=direct_full))
-        with patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch:
-            dispatch.return_value.id = "direct-full-fixture-dispatch"
-            invoke(client, key, "launch_training_experiment", {"experiment": direct_full})
-            invoke(client, key, "launch_training_experiment", {"experiment": direct_full})
-        assert dispatch.call_count == 1
-        direct_job = FinetuningJob.objects.get(group_id=direct_full)
+        direct_job = launch(
+            ready, "full", {**variant, "hyperparameters": full_hp}, "full-without-pilot"
+        )
         assert direct_job.requested_configuration["training_plan"]["selection"] is None
         assert direct_job.requested_configuration["training_plan"]["stage"] == "full"
         FinetuningJob.objects.filter(pk=direct_job.pk).update(status="succeeded")
-        pilot = invoke(client, key, "create_training_experiment", experiment)["workflow"]["id"]
-        saved = TrainingExperiment.objects.get(pk=pilot)
-        training_experiments.prepare(saved)
-        with patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch:
-            dispatch.return_value.id = "fixture-dispatch"
-            invoke(client, key, "launch_training_experiment", {"experiment": pilot})
-        job = FinetuningJob.objects.get(group_id=pilot)
+        job = launch(prepared, "pilot", variant, "pilot")
         FinetuningJob.objects.filter(pk=job.pk).update(status="succeeded")
         check = TrainingValidationRun.objects.create(
             job=job,
@@ -268,45 +266,15 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
         assert snapshot["state"] == "selected"
         assert snapshot["selection"]["measurement"]["metrics"]["eval_loss"] == 0.2
         assert snapshot["selection"]["measurement"]["job"] == str(job.pk)
-        full = {
-            **experiment,
-            "request_key": "full",
-            "training_plan": selected,
-            "stage": "full",
-            "variants": [
-                {**variant, "hyperparameters": {**variant["hyperparameters"], "max_steps": 64}}
-            ],
-        }
-        accepted = invoke(client, key, "create_training_experiment", full)["workflow"]["id"]
-        assert invoke(client, key, "create_training_experiment", full)["workflow"]["id"] == accepted
-        training_experiments.prepare(TrainingExperiment.objects.get(pk=accepted))
-        with patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch:
-            dispatch.return_value.id = "full-fixture-dispatch"
-            invoke(client, key, "launch_training_experiment", {"experiment": accepted})
-            invoke(client, key, "launch_training_experiment", {"experiment": accepted})
-        assert dispatch.call_count == 1
-        full_job = FinetuningJob.objects.get(group_id=accepted)
-        assert full_job.requested_configuration["training_plan"]["id"] == selected
+        full_job = launch(selected, "full", {**variant, "hyperparameters": full_hp}, "full")
         assert full_job.requested_configuration["training_plan"]["selection"]["measurement"][
             "job"
         ] == str(job.pk)
-        invoke(
-            client,
-            key,
-            "create_training_experiment",
-            {
-                **full,
-                "request_key": "changed-lr",
-                "variants": [
-                    {
-                        **full["variants"][0],
-                        "hyperparameters": {
-                            **full["variants"][0]["hyperparameters"],
-                            "learning_rate": 0.1,
-                        },
-                    }
-                ],
-            },
+        launch(
+            selected,
+            "full",
+            {**variant, "hyperparameters": {**full_hp, "learning_rate": 0.1}},
+            "changed-lr",
             error=True,
         )
         invoke(
@@ -320,17 +288,11 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
             },
             error=True,
         )
-        invoke(
-            client,
-            key,
-            "create_training_experiment",
-            {
-                **experiment,
-                "request_key": "final-leak",
-                "variants": [
-                    {**variant, "development_cell": details["bindings"]["roles"]["final"]["cell"]}
-                ],
-            },
+        launch(
+            selected,
+            "full",
+            {**variant, "development_cell": details["bindings"]["roles"]["final"]["cell"]},
+            "final-leak",
             error=True,
         )
         invoke(

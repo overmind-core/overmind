@@ -15,7 +15,10 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
 def corpus(settings, tmp_path, intent, records):
     settings.MEDIA_ROOT = tmp_path / "media"
     project = Project.objects.create(name="Decision workshop", slug="decision-workshop")
-    ds = Dataset.objects.create(project=project, name="Decisions", intent=intent)
+    ds = Dataset.objects.create(
+        project=project,
+        name="Decisions",
+    )
     land.land_rows(ds, records)
     ds.refresh_from_db()
     return ds

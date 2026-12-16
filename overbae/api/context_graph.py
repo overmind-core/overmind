@@ -66,6 +66,11 @@ class ContextCaptureSerializer(serializers.Serializer):
 
 
 class ContextSnapshotSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        manifest = context_graph.snapshot_view(instance)
+        return {**result, "manifest": manifest, "roots": manifest["roots"]}
+
     class Meta:
         model = ContextSnapshot
         fields = ["id", "project", "purpose", "roots", "manifest", "fingerprint", "created_at"]

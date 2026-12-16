@@ -50,7 +50,7 @@ impl GraphServer {
 impl GraphService for GraphServer {
     async fn get_graph(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetGraphRequest>,
     ) -> ServiceResult<GetGraphResponse> {
         let req = request.to_owned_message();
@@ -61,8 +61,10 @@ impl GraphService for GraphServer {
         let response = self
             .graph_cache
             .get_or_load(&self.read_semaphore, key, move || async move {
-                let graph =
-                    blocking(move || store.get_graph(service_name.as_deref(), limit)).await?;
+                let graph = blocking(&ctx, move || {
+                    store.get_graph(service_name.as_deref(), limit)
+                })
+                .await?;
                 Ok::<_, ConnectError>(GetGraphResponse {
                     nodes: graph.nodes.into_iter().map(node_to_pb).collect(),
                     edges: graph.edges.into_iter().map(edge_to_pb).collect(),
@@ -77,7 +79,7 @@ impl GraphService for GraphServer {
 
     async fn list_paths(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListPathsRequest>,
     ) -> ServiceResult<ListPathsResponse> {
         let req = request.to_owned_message();
@@ -85,9 +87,10 @@ impl GraphService for GraphServer {
         let node_id = non_empty(req.node_id);
         let limit = clamp_limit(req.limit, DEFAULT_PATH_LIMIT, MAX_PATH_LIMIT);
         let store = self.store.clone();
-        let paths =
-            blocking(move || store.list_paths(service_name.as_deref(), node_id.as_deref(), limit))
-                .await?;
+        let paths = blocking(&ctx, move || {
+            store.list_paths(service_name.as_deref(), node_id.as_deref(), limit)
+        })
+        .await?;
         Response::ok(ListPathsResponse {
             paths: paths.into_iter().map(path_to_pb).collect(),
             ..Default::default()
@@ -96,7 +99,7 @@ impl GraphService for GraphServer {
 
     async fn get_path_detail(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetPathDetailRequest>,
     ) -> ServiceResult<GetPathDetailResponse> {
         let req = request.to_owned_message();
@@ -110,7 +113,7 @@ impl GraphService for GraphServer {
         let trace_limit = clamp_limit(req.trace_limit, DEFAULT_TRACE_LIMIT, MAX_TRACE_LIMIT);
         let store = self.store.clone();
         let lookup_id = path_id.clone();
-        let detail = blocking(move || store.get_path_detail(&lookup_id, trace_limit)).await?;
+        let detail = blocking(&ctx, move || store.get_path_detail(&lookup_id, trace_limit)).await?;
         let Some(detail) = detail else {
             return Err(ConnectError::new(
                 ErrorCode::NotFound,
@@ -131,11 +134,11 @@ impl GraphService for GraphServer {
 
     async fn rebuild_graph(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         _request: ServiceRequest<'_, RebuildGraphRequest>,
     ) -> ServiceResult<RebuildGraphResponse> {
         let builder = Arc::clone(&self.builder);
-        let report = blocking(move || builder.amend_once()).await?;
+        let report = blocking(&ctx, move || builder.amend_once()).await?;
         self.graph_cache.clear();
         Response::ok(RebuildGraphResponse {
             scanned_traces: report.scanned_traces as u64,
@@ -164,9 +167,16 @@ fn clamp_limit(requested: u32, default: usize, max: usize) -> usize {
 }
 
 async fn blocking<T: Send + 'static>(
+    context: &RequestContext,
     work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, ConnectError> {
-    match tokio::task::spawn_blocking(work).await {
+    let context = context.clone();
+    match tokio::task::spawn_blocking(move || {
+        let _context = context;
+        work()
+    })
+    .await
+    {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => {
             tracing::error!(?error, "graph rpc failed");

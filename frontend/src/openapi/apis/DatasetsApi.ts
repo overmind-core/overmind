@@ -102,7 +102,6 @@ export interface DatasetsExportRetrieveRequest {
 
 export interface DatasetsListRequest {
     capability?: string;
-    intent?: string;
     ordering?: string;
     page?: number;
     pageSize?: number;
@@ -563,10 +562,6 @@ export class DatasetsApi extends runtime.BaseAPI {
             queryParameters['capability'] = requestParameters['capability'];
         }
 
-        if (requestParameters['intent'] != null) {
-            queryParameters['intent'] = requestParameters['intent'];
-        }
-
         if (requestParameters['ordering'] != null) {
             queryParameters['ordering'] = requestParameters['ordering'];
         }
@@ -631,7 +626,7 @@ export class DatasetsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Rename a dataset, set its capability or intent (until a version is used), or its active cell
+     * Rename a dataset, set its capability (until a version is used), or its active cell
      */
     async datasetsPartialUpdateRaw(requestParameters: DatasetsPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Dataset>> {
         if (requestParameters['id'] == null) {
@@ -683,7 +678,7 @@ export class DatasetsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Rename a dataset, set its capability or intent (until a version is used), or its active cell
+     * Rename a dataset, set its capability (until a version is used), or its active cell
      */
     async datasetsPartialUpdate(requestParameters: DatasetsPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Dataset> {
         const response = await this.datasetsPartialUpdateRaw(requestParameters, initOverrides);

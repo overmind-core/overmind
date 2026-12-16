@@ -121,13 +121,20 @@ def test_usage_sums_every_span_under_the_attribute_names_as_sent():
             "gen_ai.usage.output_tokens": 10,
             "gen_ai.usage.cost": 0.0005,
             "gen_ai.request.model": "openai/gpt-5",
+            "gen_ai.response.model": "returned-snapshot",
         },
     )
     _, df = _land(project, {"trace_ids": [trace]})
     row = df.iloc[0]
     assert (row["prompt_tokens"], row["completion_tokens"]) == (150, 30)
     assert row["cost_usd"] == pytest.approx(0.0015)
-    assert row["model"] == "openai/gpt-5"
+    assert row["model"] == "returned-snapshot"
+    calls = row["model_calls"]
+    assert [(c["requested_model"], c["served_model"]) for c in calls] == [
+        ("openai/gpt-5-mini", None),
+        ("openai/gpt-5", "returned-snapshot"),
+    ]
+    assert all(c["parent_span_id"] == root.span_id for c in calls)
 
 
 def test_usage_no_span_reported_lands_unknown_not_zero():
@@ -212,6 +219,27 @@ def test_an_interrupted_trace_lands_from_the_span_whose_parent_is_missing():
     assert df["trace_id"].tolist() == [trace]
     assert df.iloc[0]["messages"][-1]["content"] == "partial"
     assert df.iloc[0]["duration_ms"] == 1000
+
+
+def test_sibling_spans_with_missing_parent_keep_model_evidence_without_a_request_outcome():
+    project = make_project()
+    trace, missing = uuid.uuid4().hex, uuid.uuid4().hex[:16]
+    _span(
+        project,
+        trace,
+        parent=missing,
+        span_type="entry_point",
+        attrs={"outputs": '{"result": "internal"}'},
+        eval_attributes={"trajectory": {"score": 0.8}},
+    )
+    call = _span(project, trace, parent=missing, attrs={"gen_ai.response.model": "returned-model"})
+
+    _, table = _land(project, {"trace_ids": [trace]})
+    row = table.iloc[0]
+    assert all(pd.isna(row[key]) for key in ("boundary_span_id", "duration_ms", "score", "output"))
+    assert [(c["span_id"], c["parent_span_id"], c["served_model"]) for c in row["model_calls"]] == [
+        (call.span_id, missing, "returned-model")
+    ]
 
 
 def _agent_trace(project, router, answer, *, answers=1):

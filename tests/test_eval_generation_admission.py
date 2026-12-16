@@ -88,6 +88,29 @@ def test_admission_is_bounded_globally_and_per_run(limits):
     assert published.tick()["admitted"] == 0
 
 
+def test_finishing_a_claim_requires_a_recorded_generation_result(limits):
+    run = make_run(count=2)
+    published = Published()
+    published.tick()
+    for row_id, token in published.rows:
+        assert generation.claim(row_id, token)
+    empty, reported = published.rows
+    generation.owned(*reported).update(metadata={"truncated": True}, degraded=True)
+    generation.finish(*empty)
+    generation.finish(*reported)
+    assert run.rows.get(pk=reported[0]).state == EvalRunRow.State.DONE
+    assert published.tick()["admitted"] == 1
+    replacement = published.rows[-1]
+    assert replacement[0] == empty[0] and replacement[1] != empty[1]
+    assert generation.claim(*replacement)
+    assert generation.finish(*empty) == 0
+    generation.finish(*replacement)
+    published.tick()
+    missing = run.rows.get(pk=empty[0])
+    assert missing.state == EvalRunRow.State.UNKNOWN and missing.error
+    assert published.tick()["admitted"] == 0
+
+
 def test_one_project_with_many_runs_does_not_starve_another(limits):
     busy = Project.objects.create(name="busy", slug=uuid.uuid4().hex)
     for _ in range(3):
@@ -179,6 +202,7 @@ def test_last_completion_hands_the_run_to_scoring_exactly_once(limits):
     published.tick()
     row_id, task_id = published.rows[0]
     generation.claim(row_id, task_id)
+    generation.owned(row_id, task_id).update(output="answer")
     generation.finish(row_id, task_id)
 
     published.tick()

@@ -21,8 +21,9 @@ export type ThinkingStepStatus = "pending" | "active" | "done" | "error";
 export interface ThinkingStep {
   id: string;
   label: string;
+  labelNode?: ReactNode;
   status?: ThinkingStepStatus;
-  detail?: string;
+  detail?: ReactNode;
   icon?: ReactNode;
   tool?: string;
   content?: ReactNode;
@@ -45,6 +46,10 @@ export interface ThinkingStateProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   classNames?: ThinkingStateClassNames;
+  /** `run` keeps the blinking eye while working and a tick when the run is finished. */
+  mark?: "tool" | "run";
+  /** Step rail uses a tick, a red mark, or a blue running mark. */
+  statusMarks?: boolean;
 }
 
 const EASE = [0.4, 0, 0.2, 1] as const;
@@ -63,10 +68,21 @@ const DashedRing = ({ spinning }: { spinning: boolean }) =>
 const activeTool = (steps: readonly ThinkingStep[]): string | undefined =>
   [...steps].reverse().find((step) => stepStatus(step) === "active" && step.tool)?.tool;
 
-const HeaderMark = ({ blinking, tool }: { blinking: boolean; tool?: string }) =>
-  tool ? <ToolMark className="size-4" name={tool} /> : <ThinkingEye blinking={blinking} />;
+const HeaderMark = ({
+  blinking,
+  finished,
+  tool,
+}: {
+  blinking: boolean;
+  finished: boolean;
+  tool?: string;
+}) => {
+  if (finished) return <AppIcon.success aria-hidden className="size-4 text-success" />;
+  if (tool) return <ToolMark className="size-4" name={tool} />;
+  return <ThinkingEye blinking={blinking} />;
+};
 
-const ThinkingEye = ({ blinking }: { blinking: boolean }) => (
+export const ThinkingEye = ({ blinking }: { blinking: boolean }) => (
   <img
     alt=""
     className="thinking-eye size-4 object-contain"
@@ -160,15 +176,39 @@ const STEP_LABEL_TONE: Record<ThinkingStepStatus, string> = {
   pending: "text-muted-foreground",
 };
 
+const StatusRail = ({ status }: { status: ThinkingStepStatus }) => {
+  if (status === "done")
+    return (
+      <span className="inline-flex size-4.5 items-center justify-center rounded-xs bg-success/10 text-success">
+        <Tick02Icon aria-hidden className="size-3" />
+      </span>
+    );
+  if (status === "error")
+    return (
+      <span className="inline-flex size-4.5 items-center justify-center rounded-xs bg-destructive/10 text-destructive">
+        <AppIcon.failed aria-hidden className="size-3" />
+      </span>
+    );
+  if (status === "active")
+    return (
+      <span className="inline-flex size-4.5 items-center justify-center rounded-xs bg-info/10 text-info">
+        <Spinner size="sm" />
+      </span>
+    );
+  return <DashedRing spinning={false} />;
+};
+
 const ThinkingStepRow = ({
   classNames,
   isFirst,
   isLast,
+  statusMarks = false,
   step,
 }: {
   classNames?: ThinkingStateClassNames;
   isFirst: boolean;
   isLast: boolean;
+  statusMarks?: boolean;
   step: ThinkingStep;
 }) => {
   const reduce = useReducedMotion();
@@ -176,7 +216,7 @@ const ThinkingStepRow = ({
   const title = (
     <>
       <span className={cn("min-w-0 flex-1", status === "active" && "status-shimmer")}>
-        {step.label}
+        {step.labelNode ?? step.label}
       </span>
       {step.stateLabel && <span className="shrink-0 text-muted-foreground">{step.stateLabel}</span>}
     </>
@@ -208,7 +248,9 @@ const ThinkingStepRow = ({
             aria-hidden
             className={cn("h-[3px] w-px shrink-0 bg-foreground/12", isFirst && "invisible")}
           />
-          {step.tool || step.icon ? (
+          {statusMarks ? (
+            <StatusRail status={status} />
+          ) : step.tool || step.icon ? (
             <span className="relative flex size-5 items-center justify-center rounded-sm bg-wash-raised text-muted-foreground">
               {step.tool ? <ToolMark name={step.tool} /> : step.icon}
               {(status === "active" || status === "error") && (
@@ -269,12 +311,20 @@ export const ThinkingState = ({
   open,
   onOpenChange,
   classNames,
+  mark = "tool",
+  statusMarks = false,
 }: ThinkingStateProps) => {
   const reduce = useReducedMotion();
   const working = status === "working";
   const blinking = working && !reduce;
-  const tool = working ? activeTool(steps) : undefined;
+  const tool = mark === "run" || !working ? undefined : activeTool(steps);
+  const finished = mark === "run" && (status === "done" || status === "settled");
   const hasSteps = steps.length > 0;
+  const liveWork =
+    mark === "run" && !open && working
+      ? [...steps].reverse().find((step) => stepStatus(step) === "active")?.label
+      : undefined;
+  const headerLabel = liveWork || label;
   return (
     <section
       aria-label="Assistant activity"
@@ -302,14 +352,18 @@ export const ThinkingState = ({
         onClick={() => onOpenChange(!open)}
         type="button"
       >
-        <span className="inline-flex size-6 flex-none items-center justify-center rounded-md bg-muted ">
-          <HeaderMark blinking={blinking} tool={tool} />
+        <span
+          className="inline-flex size-6 flex-none items-center justify-center rounded-md bg-muted"
+          data-slot="thinking-state-mark"
+          data-status={working ? "working" : finished ? "done" : status}
+        >
+          <HeaderMark blinking={blinking} finished={finished} tool={tool} />
         </span>
         <output
           aria-live="polite"
           className={cn("flex min-w-0 flex-1 text-xs leading-5 font-medium ", classNames?.label)}
         >
-          <RollingLabel label={label} shimmer={working} />
+          <RollingLabel label={headerLabel} shimmer={working} />
         </output>
         {hasSteps ? (
           <ComponentIcon
@@ -343,6 +397,7 @@ export const ThinkingState = ({
                   isFirst={index === 0}
                   isLast={index === steps.length - 1}
                   key={step.id}
+                  statusMarks={statusMarks}
                   step={step}
                 />
               ))}

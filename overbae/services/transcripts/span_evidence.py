@@ -38,6 +38,8 @@ def unwrap_payload(value: Any, *, _depth: int = 0) -> Any:
         return unwrap_payload(parsed, _depth=_depth + 1)
     if not isinstance(parsed, dict):
         return parsed
+    if "tool_calls" in parsed:
+        return parsed
     if "value" in parsed and ("status" in parsed or "isError" in parsed):
         return unwrap_payload(parsed.get("value"), _depth=_depth + 1)
     content = parsed.get("content")

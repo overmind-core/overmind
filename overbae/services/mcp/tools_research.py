@@ -4,7 +4,6 @@ from django.db import transaction
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAssignment
 from overbae.services import (
-    experiment_conversation,
     research,
     research_qualification,
     research_questions,
@@ -43,11 +42,8 @@ def invoke(name, payload, context):
                 with transaction.atomic():
                     values = payload.model_dump(exclude={"assignment"})
                     if assignment.experiment_revision_id:
-                        experiment_conversation.send(
-                            assignment.experiment_revision.experiment, context.user, **values
-                        )
-                    else:
-                        research_questions.answer(assignment, **values)
+                        raise InputValidationError("This assignment is archived")
+                    research_questions.answer(assignment, **values)
                     owner = assignment.agents.get(parent__isnull=True)
                     transaction.on_commit(lambda: advance.delay(str(owner.pk)), robust=True)
             elif name == "stop_research_assignment":
@@ -82,37 +78,37 @@ def register_research_tools(catalog):
         (
             "start_research_assignment",
             StartResearch,
-            "Delegate a capability or modelling task to the autonomous research engineer. One bounded budget covers code, helpers, data work, experiments and qualification. External research and data are not required.",
+            "Delegate research under one shared budget for code, helpers, data, experiments and qualification.",
             False,
         ),
         (
             "inspect_research_assignment",
             InspectResearch,
-            "Read research progress, specialist responsibilities, handoff reviews and dependencies, measured receipts, retained artifacts and remaining shared budget.",
+            "Read research progress, team, reviews, dependencies, receipts, artifacts and remaining budget.",
             True,
         ),
         (
             "answer_research_question",
             AnswerResearchQuestion,
-            "Answer a pending user_question from inspect_research_assignment events with its exact question ID and the user's response. Wakes the waiting lead within the existing run's authority and deadline. A question carrying internet_access is an approval: pass approved=true only when the user approved opening the workspace network. Never invent the user's answer.",
+            "Answer a pending question. internet_access needs explicit user approval. Authority/deadline remain.",
             False,
         ),
         (
             "resume_research_assignment",
             ResumeResearch,
-            "Continue a stopped investigation or explicitly follow up a completed result. The previous result remains in the continuation receipt. An explicit max_model_calls can extend a reached call ceiling. All calls, artifacts, spend, selection locks and the monetary budget and deadline remain retained.",
+            "Resume an investigation; max_model_calls extends only the call ceiling. Evidence, spend, locks, budget and deadline remain.",
             False,
         ),
         (
             "qualify_research_model",
             QualifyResearch,
-            "Independently reload a locked binary-probability model artifact on this assignment's sealed cell. Predictions execute without labels in isolated compute; costs share the assignment budget.",
+            "Qualify a locked binary-probability artifact on sealed data without labels, under the shared budget.",
             False,
         ),
         (
             "stop_research_assignment",
             StopResearch,
-            "Stop the assignment and its owned helpers, workspaces and training. Poll until provider exit is confirmed; evidence is retained.",
+            "Stop owned work; poll until provider exit. Retains evidence.",
             False,
         ),
     ):

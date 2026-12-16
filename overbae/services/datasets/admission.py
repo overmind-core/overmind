@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetImport, DatasetLandingWork, Project
-from overbae.services.datasets.imports import MAX_ATTEMPTS, validate_sources
+from overbae.services.datasets.imports import MAX_ATTEMPTS, block_locked, validate_sources
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("admitted", "running")
@@ -310,7 +310,20 @@ def reconcile(publish):
         if queue_seconds is not None
         else []
     )
-    for task_id, dataset_id, evaluation_id in list(expired) + list(queued):
+    # A worker may fail between claiming admission and claiming the import.
+    unclaimed = DatasetLandingWork.objects.filter(
+        Exists(
+            DatasetImport.objects.filter(
+                pk=OuterRef("pk"),
+                state="queued",
+                published_at__isnull=False,
+                queued_at__lte=OuterRef("finished_at"),
+            )
+        ),
+        state="failed",
+        dataset__state="landing",
+    ).values_list("pk", "dataset_id", "inputs__split__eval_dataset_id")[:100]
+    for task_id, dataset_id, evaluation_id in [*expired, *queued, *unclaimed]:
         with transaction.atomic():
             source = (
                 DatasetImport.objects.select_for_update(skip_locked=True).filter(pk=task_id).first()
@@ -333,7 +346,16 @@ def reconcile(publish):
                 .filter(pk=task_id)
                 .first()
             )
-            if work is None or work.state not in ("running", "waiting"):
+            if work is None or work.state not in ("running", "waiting", "failed"):
+                continue
+            if work.state == "failed" and (
+                source is None
+                or source.state != "queued"
+                or source.published_at is None
+                or not work.finished_at
+                or source.queued_at > work.finished_at
+                or any(target.state != "landing" for target in targets)
+            ):
                 continue
             if work.state == "running" and work.lease_until >= now:
                 continue
@@ -351,12 +373,16 @@ def reconcile(publish):
                     updated_at=now,
                 )
                 continue
-            if work.state == "running" and _retry(work, source, targets, now):
+            worker_failed = work.state in ("running", "failed")
+            if worker_failed and source and source.state == "queued":
+                source.attempts += 1
+                source.save(update_fields=["attempts"])
+            if worker_failed and _retry(work, source, targets, now):
                 continue
-            if work.state == "running" and source and source.attempts >= MAX_ATTEMPTS:
+            if worker_failed and source and source.attempts >= MAX_ATTEMPTS:
                 error = f"The import stopped {source.attempts} times. Its source is retained."
                 code = "attempts_exhausted"
-            elif work.state == "running":
+            elif worker_failed:
                 error = "The landing worker stopped; retry explicitly from the retained source."
                 code = "worker_timeout"
             else:
@@ -382,14 +408,8 @@ def reconcile(publish):
                         "finished_at": now.isoformat(),
                     },
                 )
-            DatasetImport.objects.filter(pk=task_id, state__in=("queued", "running")).update(
-                state="blocked",
-                failure_code=code,
-                error=error,
-                owner=None,
-                lease_until=None,
-                updated_at=now,
-            )
+            if source and source.state in ("queued", "running"):
+                block_locked(source, code, error)
     DatasetLandingWork.objects.filter(state="waiting").exclude(dataset__state="landing").update(
         state="cancelled", finished_at=now, updated_at=now
     )
@@ -413,6 +433,7 @@ def _retry(work, source, targets, now):
         owner=None,
         queued_at=now,
         started_at=None,
+        finished_at=None,
         lease_until=None,
         published_at=None,
         error="",

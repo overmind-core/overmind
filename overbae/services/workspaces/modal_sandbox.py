@@ -11,7 +11,6 @@ serves them directly.
 """
 
 import contextlib
-import hashlib
 import json
 import logging
 import os
@@ -19,7 +18,6 @@ import shlex
 import tempfile
 import threading
 import time
-import tomllib
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -34,6 +32,7 @@ from django.utils import timezone
 from modal.exception import AlreadyExistsError, NotFoundError
 from modal.volume import FileEntryType
 
+from overbae.core.errors import InputValidationError
 from overbae.models import BillingService, Project, WorkspaceSandbox
 from overbae.services.billing_ledger import Cause, charge
 from overbae.services.workspaces import (
@@ -43,49 +42,16 @@ from overbae.services.workspaces import (
     WorkspaceUnavailableError,
 )
 from sandbox import execute
-from sandbox.kernel import __file__ as kernel_file
 from sandbox.workspaces import ID, NAME, RESTARTED
+from workshop_runtime.environment import LIB, PYTHON
+from workshop_runtime.image import image as runtime_image
+from workshop_runtime.image import inspect_runtime, recipe_id
 
 logger = logging.getLogger(__name__)
 
 APP = "overmind-workspaces"
 PREFIX = "overmind-ws-"
-# The libraries a kernel imports, at the versions the app locks.
-LIBRARIES = (
-    "beautifulsoup4",
-    "datasketch",
-    "duckdb",
-    "emoji",
-    "ftfy",
-    "jellyfish",
-    "jsonschema",
-    "langcodes",
-    "langdetect",
-    "levenshtein",
-    "lxml",
-    "markdownify",
-    "matplotlib",
-    "numpy",
-    "pandas",
-    "pillow",
-    "pyarrow",
-    "python-dateutil",
-    "pytz",
-    "pyyaml",
-    "rapidfuzz",
-    "regex",
-    "scikit-learn",
-    "scipy",
-    "simhash",
-    "tiktoken",
-    "unidecode",
-    "wordfreq",
-)
-PYTHON = "3.13"
-TOKENIZER_ENCODINGS = ("cl100k_base", "o200k_base")
-TOKENIZERS = "/opt/overmind/tiktoken"
-KERNEL = Path(kernel_file)
-KERNEL_PATH = "/opt/overmind/kernel.py"
+KERNEL_PATH = str(LIB / "sandbox/kernel.py")
 WORKSPACE = "/workspace"
 DATA = f"{WORKSPACE}/data"
 CONVERSATIONS = f"{WORKSPACE}/conversations"
@@ -122,24 +88,7 @@ UNKNOWN = (
 
 @cache
 def image() -> tuple[modal.Image, str]:
-    """The sandbox image, and a digest of everything a kernel runs on: a sandbox of another
-    digest is replaced at its next use."""
-    lock = tomllib.loads((KERNEL.parent.parent / "uv.lock").read_text())
-    versions = {package["name"]: package["version"] for package in lock["package"]}
-    requirements = [f"{name}=={versions[name]}" for name in LIBRARIES]
-    cache_tokenizers = (
-        'python -c "import tiktoken; [tiktoken.get_encoding(name) for name in '
-        f'{TOKENIZER_ENCODINGS!r}]"'
-    )
-    built = (
-        modal.Image.debian_slim(PYTHON)
-        .uv_pip_install(*requirements)
-        .env({"TIKTOKEN_CACHE_DIR": TOKENIZERS})
-        .run_commands(cache_tokenizers)
-        .add_local_file(KERNEL, KERNEL_PATH)
-    )
-    recipe = "\n".join((PYTHON, *requirements, cache_tokenizers)).encode()
-    return built, hashlib.sha256(recipe + KERNEL.read_bytes()).hexdigest()[:12]
+    return runtime_image(), recipe_id()
 
 
 def _environment() -> str:
@@ -210,6 +159,8 @@ class ModalProvider:
             # Started by an earlier release: its kernels restart in a new one, with the files.
             sandbox.terminate(wait=True)
             sandbox = None
+        if sandbox is not None and not sandbox.get_tags().get("runtime"):
+            self._qualify(sandbox)
         self._remember(project, sandbox)
         return sandbox
 
@@ -224,6 +175,13 @@ class ModalProvider:
             logger.warning("Modal workspace for %s is not available: %s", project, exc)
             raise WorkspaceUnavailableError(f"The workspace did not start: {exc}") from exc
         return sandbox
+
+    def _qualify(self, sandbox):
+        try:
+            runtime = inspect_runtime(sandbox)
+        except InputValidationError as exc:
+            raise WorkspaceUnavailableError(str(exc)) from exc
+        sandbox.set_tags({**sandbox.get_tags(), "runtime": runtime})
 
     def _create(self, project: str) -> modal.Sandbox:
         built, digest = image()
@@ -255,7 +213,9 @@ class ModalProvider:
             sandbox = modal.Sandbox.create(**options)
         except AlreadyExistsError:
             # Another worker started it first.
-            return modal.Sandbox.from_name(APP, options["name"], environment_name=_environment())
+            sandbox = modal.Sandbox.from_name(APP, options["name"], environment_name=_environment())
+            self._qualify(sandbox)
+            return sandbox
         if wait:
             try:
                 sandbox.wait_until_ready(timeout=REGION_SECONDS)
@@ -270,6 +230,7 @@ class ModalProvider:
                 user_id=owner,
                 billed_until=timezone.now(),
             )
+            self._qualify(sandbox)
             code, _, err = _exec(
                 sandbox, f"chmod 755 {DATA} && chmod 711 {CONVERSATIONS}", timeout=60
             )
@@ -413,7 +374,7 @@ class ModalProvider:
             raise ValueError("Invalid conversation.")
         sandbox = self._sandbox(project)
         work = f"{CONVERSATIONS}/{conversation}"
-        command = ["python", "-I", "-S", KERNEL_PATH, "cell", work, DATA, json.dumps(LIMITS)]
+        command = [str(PYTHON), "-I", "-S", KERNEL_PATH, "cell", work, DATA, json.dumps(LIMITS)]
         try:
             status, out, err = _exec(
                 sandbox,
@@ -455,7 +416,7 @@ class ModalProvider:
                 status, _, _ = _exec(
                     sandbox,
                     [
-                        "python",
+                        str(PYTHON),
                         "-I",
                         "-S",
                         KERNEL_PATH,
@@ -502,7 +463,7 @@ class ModalProvider:
         with contextlib.suppress(modal.exception.Error):
             _exec(
                 sandbox,
-                ["python", "-I", "-S", KERNEL_PATH, "stop", f"{CONVERSATIONS}/{conversation}"],
+                [str(PYTHON), "-I", "-S", KERNEL_PATH, "stop", f"{CONVERSATIONS}/{conversation}"],
                 timeout=30,
             )
 

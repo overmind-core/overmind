@@ -335,7 +335,7 @@ def _launch(work: str, data: str, limits: dict) -> bool:
             group=uid,
             extra_groups=[],
             env={
-                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "PATH": f"{os.path.dirname(sys.executable)}:/usr/local/bin:/usr/bin:/bin",
                 "HOME": work,
                 "TMPDIR": work,
                 "MPLCONFIGDIR": work,

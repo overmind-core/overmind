@@ -42,7 +42,7 @@ export function CapabilityNextStepNudge({
     staleTime: 30_000,
   });
   const datasets = (datasetsQuery.data?.results ?? []).map((d) => ({
-    contract: d.activeVersion ? (d.intent ?? null) : null,
+    contract: d.cells?.some((cell) => cell.id === d.activeCell && (cell.fit?.sft.ok || cell.fit?.decision.ok)) ? "train" : null,
   }));
   const nudge = pickCapabilityNudge({
     datasets,

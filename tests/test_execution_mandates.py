@@ -1,20 +1,14 @@
 from copy import deepcopy
-from datetime import timedelta
-from unittest.mock import patch
-from uuid import uuid4
 
 import pytest
-from django.utils import timezone
-from test_experiment_engine import checkpoint_schema as checkpoint_schema
-from test_experiment_engine import flow, investigating
-from test_research_experiments import setup_experiment
+from conftest import frozen_dataset
+from factories import archive_assignment, make_project, make_user
 
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, Dataset, DatasetPipelineRun, Project, User
 from overbae.services import (
     execution_mandates,
     research,
-    research_experiments,
     research_tools,
 )
 from overbae.services.datasets import land, measure, paths, store
@@ -25,15 +19,21 @@ from overbae.services.workshop_agent.contracts import StartTask
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
-def admitted(experiment, user, source, *, authority="act", key="admitted"):
-    mandate = execution_mandates.admission(
-        roots=[f"cell:{source.pk}"], experiment=experiment.pk, authority=authority
-    )
+def setup_project_inputs():
+    user = make_user()
+    project = make_project(member=user)
+    return project, user, frozen_dataset(project, contract="eval")
+
+
+def admitted(project, user, source, *, authority="act", key="admitted"):
+    mandate = execution_mandates.admission(roots=[f"cell:{source.pk}"], authority=authority)
     mandate["sources"][0]["fingerprint"] = source.fingerprint
-    return research_experiments.start(
-        experiment,
-        user,
-        revision=experiment.version,
+    return research.create(
+        project,
+        user=user,
+        objective="Inspect the selected data",
+        task={"deliverable": "Report"},
+        context_roots=[f"cell:{source.pk}"],
         request_key=key,
         budget={},
         execution_mandate=mandate,
@@ -41,8 +41,8 @@ def admitted(experiment, user, source, *, authority="act", key="admitted"):
 
 
 def test_child_inherits_a_fingerprint_pin_but_cannot_replace_it():
-    experiment, user, dataset = setup_experiment()
-    assignment = admitted(experiment, user, dataset.active_cell)
+    project, user, dataset = setup_project_inputs()
+    assignment = admitted(project, user, dataset.active_cell)
     child = execution_mandates.admission(roots=[f"cell:{dataset.active_cell.pk}"])
     inherited = execution_mandates.intersect(assignment.execution_mandate, child)
     assert inherited["sources"][0]["fingerprint"] == dataset.active_cell.fingerprint
@@ -52,9 +52,9 @@ def test_child_inherits_a_fingerprint_pin_but_cannot_replace_it():
 
 
 def test_an_empty_source_grant_does_not_allow_other_project_data():
-    experiment, user, dataset = setup_experiment()
+    project, user, dataset = setup_project_inputs()
     assignment = research.create(
-        experiment.project,
+        project,
         user=user,
         request_key="no-sources",
         objective="Inspect the request",
@@ -64,7 +64,7 @@ def test_an_empty_source_grant_does_not_allow_other_project_data():
     assert (
         research_tools.source_cell(assignment, dataset.active_cell.pk).pk == dataset.active_cell.pk
     )
-    _, _, foreign = setup_experiment()
+    _, _, foreign = setup_project_inputs()
     with pytest.raises(InputValidationError):
         execution_mandates.require_cell(
             assignment.execution_mandate, foreign.active_cell, assignment=assignment
@@ -72,21 +72,23 @@ def test_an_empty_source_grant_does_not_allow_other_project_data():
 
 
 def test_omitting_a_mandate_on_retry_recovers_its_retained_observation_authority():
-    experiment, user, dataset = setup_experiment()
-    assignment = admitted(experiment, user, dataset.active_cell, authority="observe")
+    project, user, dataset = setup_project_inputs()
+    assignment = admitted(project, user, dataset.active_cell, authority="observe")
     original = deepcopy(assignment.execution_mandate)
-    replayed = research_experiments.start(
-        experiment, user, revision=experiment.version, request_key="admitted", budget={}
+    request = dict(
+        user=user,
+        objective="Inspect the selected data",
+        task={"deliverable": "Report"},
+        context_roots=[f"cell:{dataset.active_cell.pk}"],
+        request_key="admitted",
+        budget={},
     )
-    assert replayed.pk == assignment.pk
-    assert replayed.execution_mandate == original
+    replayed = research.create(project, **request)
+    assert replayed.pk == assignment.pk and replayed.execution_mandate == original
     with pytest.raises(InputValidationError):
-        research_experiments.start(
-            experiment,
-            user,
-            revision=experiment.version,
-            request_key="admitted",
-            budget={},
+        research.create(
+            project,
+            **request,
             execution_mandate=execution_mandates.admission(
                 roots=[f"cell:{dataset.active_cell.pk}"]
             ),
@@ -94,12 +96,12 @@ def test_omitting_a_mandate_on_retry_recovers_its_retained_observation_authority
 
 
 def test_observation_blocks_delegated_preparation_at_the_actual_task_admission():
-    experiment, user, dataset = setup_experiment()
-    assignment = admitted(experiment, user, dataset.active_cell, authority="observe")
+    project, user, dataset = setup_project_inputs()
+    assignment = admitted(project, user, dataset.active_cell, authority="observe")
     with pytest.raises(DatasetError) as refused:
         lifecycle.start(
             lifecycle.NativeGrant(
-                experiment.project,
+                project,
                 user,
                 parent_assignment=assignment,
                 execution_mandate=assignment.execution_mandate,
@@ -111,12 +113,12 @@ def test_observation_blocks_delegated_preparation_at_the_actual_task_admission()
 
 
 def test_parent_cancellation_blocks_workshop_effects_after_delegation():
-    experiment, user, dataset = setup_experiment()
+    project, user, dataset = setup_project_inputs()
     source = dataset.active_cell
-    assignment = admitted(experiment, user, source)
+    assignment = admitted(project, user, source)
     task = lifecycle.start(
         lifecycle.NativeGrant(
-            experiment.project,
+            project,
             user,
             parent_assignment=assignment,
             execution_mandate=assignment.execution_mandate,
@@ -133,12 +135,12 @@ def test_parent_cancellation_blocks_workshop_effects_after_delegation():
 
 
 def test_workshop_reads_new_published_versions_but_rejects_changed_pinned_content():
-    experiment, user, dataset = setup_experiment()
+    project, user, dataset = setup_project_inputs()
     pinned = dataset.active_cell
-    assignment = admitted(experiment, user, pinned)
+    assignment = admitted(project, user, pinned)
     task = lifecycle.start(
         lifecycle.NativeGrant(
-            experiment.project,
+            project,
             user,
             parent_assignment=assignment,
             execution_mandate=assignment.execution_mandate,
@@ -156,11 +158,11 @@ def test_workshop_reads_new_published_versions_but_rejects_changed_pinned_conten
 
 
 def test_delegated_workshop_history_cannot_import_another_tasks_source_scope():
-    experiment, user, dataset = setup_experiment()
-    context = Dataset.objects.create(project=experiment.project, name="Restricted reference")
+    project, user, dataset = setup_project_inputs()
+    context = Dataset.objects.create(project=project, name="Restricted reference")
     land.land_rows(context, [{"input": "private reference", "expected_output": "secret answer"}])
     prior = lifecycle.start(
-        lifecycle.NativeGrant(experiment.project, user),
+        lifecycle.NativeGrant(project, user),
         StartTask(
             dataset=dataset.pk,
             objective="Compare both inputs",
@@ -171,10 +173,10 @@ def test_delegated_workshop_history_cannot_import_another_tasks_source_scope():
     workshop_agent.settle(
         prior, workshop_agent.load(prior), "completed", "The reference says secret answer"
     )
-    assignment = admitted(experiment, user, dataset.active_cell)
+    assignment = admitted(project, user, dataset.active_cell)
     task = lifecycle.start(
         lifecycle.NativeGrant(
-            experiment.project,
+            project,
             user,
             parent_assignment=assignment,
             execution_mandate=assignment.execution_mandate,
@@ -192,57 +194,45 @@ def test_delegated_workshop_history_cannot_import_another_tasks_source_scope():
 
 
 def test_child_source_selection_requires_project_authority_and_preserves_pins():
-    _, _, dataset = setup_experiment()
+    _, _, dataset = setup_project_inputs()
     parent = execution_mandates.admission(roots=[f"dataset:{dataset.pk}"])
     child = execution_mandates.admission(roots=[f"cell:{dataset.active_cell.pk}"])
     with pytest.raises(InputValidationError, match="project authority"):
         execution_mandates.intersect(parent, child)
     inherited = execution_mandates.intersect(parent, child, project=dataset.project)
     assert inherited["sources"][0]["fingerprint"] == dataset.active_cell.fingerprint
-    _, _, foreign = setup_experiment()
+    _, _, foreign = setup_project_inputs()
     child = execution_mandates.admission(roots=[f"cell:{foreign.active_cell.pk}"])
     with pytest.raises(InputValidationError, match="project"):
         execution_mandates.intersect(parent, child, project=dataset.project)
 
 
-@pytest.mark.parametrize(
-    "changed", ["stop", "deadline", "missing", "malformed", "request_key", "contradictory"]
-)
-def test_adaptive_child_checks_its_retained_parent_before_workshop_admission(changed):
-    experiment, user = flow()
-    parent, receipt, child = investigating(experiment, user)
-    assert execution_mandates.require(child, "prepare")["authority"] == "act"
-    if changed == "stop":
-        with patch("overbae.tasks.research.settle_stop.delay"):
-            research.stop(parent)
-    elif changed == "deadline":
-        parent.deadline = timezone.now() - timedelta(seconds=1)
-        parent.save(update_fields=["deadline"])
-    elif changed == "request_key":
-        child.request_key = "unrelated-child"
-        child.save(update_fields=["request_key"])
-    else:
-        task = child.specification["task"]
-        if changed == "contradictory":
-            task["controller_action"] = str(receipt.action_id)
-        else:
-            task["flow_run"] = str(uuid4()) if changed == "missing" else "not-a-uuid"
-        child.save(update_fields=["specification"])
-    child.refresh_from_db()
-    assert child.state == "running"
-    source = child.specification["task"]["inputs"]["data"]
-    with pytest.raises(InputValidationError):
+def test_retained_parent_receipt_cannot_authorize_new_workshop_work():
+    project, user, dataset = setup_project_inputs()
+    parent = admitted(project, user, dataset.active_cell)
+    execution = archive_assignment(parent)
+    scope = execution.scopes.create(document=execution.document)
+    receipt = execution.nodes.create(scope=scope, node="inspect", identity="c" * 64)
+    child = admitted(project, user, dataset.active_cell, key=f"flow-research:{receipt.pk}")
+    child.specification["task"].update(flow_run=str(parent.pk), node=receipt.node)
+    child.save(update_fields=["specification"])
+    action = parent.agents.get(parent__isnull=True).actions.create(
+        request_key="delegate",
+        fingerprint="d" * 64,
+        tool="adaptive_research",
+        state="completed",
+        result={"assignment": str(child.pk)},
+    )
+    receipt.action = action
+    receipt.save(update_fields=["action"])
+    assert execution_mandates.parent_assignment(child).pk == parent.pk
+    with pytest.raises(InputValidationError, match="authority"):
         lifecycle.start(
             lifecycle.NativeGrant(
-                child.project,
-                user,
-                parent_assignment=child,
-                execution_mandate=child.execution_mandate,
+                project, user, parent_assignment=child, execution_mandate=child.execution_mandate
             ),
             StartTask(
-                dataset=Cell.objects.get(pk=source["cell"]).dataset_id,
-                objective="Prepare development data",
-                request_key="after-parent-change",
+                dataset=dataset.pk, objective="Prepare development data", request_key="delayed"
             ),
         )
     assert not child.workshop_tasks.exists()
@@ -250,9 +240,9 @@ def test_adaptive_child_checks_its_retained_parent_before_workshop_admission(cha
 
 @pytest.mark.parametrize("revocation", ["user", "project"])
 def test_retained_related_objects_do_not_preserve_revoked_execution_authority(revocation):
-    experiment, user, _ = setup_experiment()
+    project, user, _ = setup_project_inputs()
     owner = research.create(
-        experiment.project,
+        project,
         user=user,
         request_key="cached-principal",
         objective="Inspect retained evidence",

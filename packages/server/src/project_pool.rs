@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -190,7 +190,8 @@ impl ProjectContext {
 pub struct ProjectStorePool {
     config: ProjectPoolConfig,
     open: RwLock<HashMap<String, Arc<ProjectContext>>>,
-    open_gate: Mutex<()>,
+    open_gate: tokio::sync::Mutex<()>,
+    closed: AtomicBool,
 }
 
 impl ProjectStorePool {
@@ -199,7 +200,8 @@ impl ProjectStorePool {
         Self {
             config,
             open: RwLock::new(HashMap::new()),
-            open_gate: Mutex::new(()),
+            open_gate: tokio::sync::Mutex::new(()),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -215,23 +217,8 @@ impl ProjectStorePool {
         Some(ctx)
     }
 
-    /// Opens or retrieves the unified single-DuckDB context for `project_id`.
-    /// All telemetry (`spans`, `metrics`, `logs`), `signals`, and `graph` tables share
-    /// `<data_dir>/projects/<PROJECT_ULID>.duckdb` via cloned DuckDB connections.
-    pub fn get_or_open(&self, project_id: &str) -> anyhow::Result<Arc<ProjectContext>> {
-        let id = controlplane::normalize_uuid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .to_string();
-
-        if let Some(ctx) = self.get_cached(&id) {
-            return Ok(ctx);
-        }
-
-        let _gate = self.open_gate.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(ctx) = self.get_cached(&id) {
-            return Ok(ctx);
-        }
-
+    fn open_context(&self, id: &str) -> anyhow::Result<Arc<ProjectContext>> {
+        let id = id.to_string();
         let db_path = controlplane::project_db_path(&self.config.data_dir, &id)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         if let Some(parent) = db_path.parent() {
@@ -295,6 +282,12 @@ impl ProjectStorePool {
                 graph_store.clone(),
                 Arc::clone(&graph_builder),
             )))
+            .with_route_limits(
+                "/api.v1.TraceService/PublishTraceImport",
+                connectrpc::Limits::default()
+                    .with_max_request_body_size(32 * 1024 * 1024)
+                    .with_max_message_size(32 * 1024 * 1024),
+            )
             .into_axum_service();
         let rpc_service = Router::new().fallback_service(connect_svc);
 
@@ -322,22 +315,10 @@ impl ProjectStorePool {
             last_graph_seq: AtomicU64::new(0),
         });
 
-        let evicted = {
-            let mut map = self.open.write().unwrap_or_else(|p| p.into_inner());
-            map.insert(id.clone(), Arc::clone(&ctx));
-            self.evict_lru_locked(&mut map, &id)
-        };
-
-        for victim in evicted {
-            tracing::info!(project_id = %victim.project_id, "evicted lru project db from pool");
-            if let Some(flusher) = victim.take_flusher()
-                && let Ok(handle) = tokio::runtime::Handle::try_current()
-            {
-                handle.spawn(async move {
-                    flusher.shutdown().await;
-                });
-            }
-        }
+        self.open
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.clone(), Arc::clone(&ctx));
 
         tracing::info!(
             project_id = %id,
@@ -354,6 +335,9 @@ impl ProjectStorePool {
         self: &Arc<Self>,
         project_id: &str,
     ) -> anyhow::Result<Arc<ProjectContext>> {
+        if self.closed.load(Ordering::Acquire) {
+            anyhow::bail!("Project database pool is shutting down");
+        }
         let id = controlplane::normalize_uuid(project_id)
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .to_string();
@@ -361,9 +345,35 @@ impl ProjectStorePool {
             return Ok(ctx);
         }
         let pool = Arc::clone(self);
-        tokio::task::spawn_blocking(move || pool.get_or_open(&id))
-            .await
-            .context("project db open task panicked")?
+        // The lifecycle owner outlives cancellation of the requesting HTTP future.
+        tokio::spawn(async move {
+            let _gate = pool.open_gate.lock().await;
+            if pool.closed.load(Ordering::Acquire) {
+                anyhow::bail!("Project database pool is shutting down");
+            }
+            if let Some(ctx) = pool.get_cached(&id) {
+                return Ok(ctx);
+            }
+            let retired = {
+                let mut map = pool.open.write().unwrap_or_else(|p| p.into_inner());
+                pool.evict_lru_locked(&mut map, &id)
+            };
+            for victim in retired {
+                if let Some(flusher) = victim.take_flusher() {
+                    flusher.shutdown().await;
+                }
+                drop(victim);
+            }
+            if pool.open.read().unwrap_or_else(|p| p.into_inner()).len() >= pool.config.max_open {
+                anyhow::bail!("All project database slots are active; retry admission");
+            }
+            let owner = Arc::clone(&pool);
+            tokio::task::spawn_blocking(move || owner.open_context(&id))
+                .await
+                .context("project db open task panicked")?
+        })
+        .await
+        .context("project db lifecycle task panicked")?
     }
 
     fn evict_lru_locked(
@@ -372,14 +382,12 @@ impl ProjectStorePool {
         keep_id: &str,
     ) -> Vec<Arc<ProjectContext>> {
         let mut evicted = Vec::new();
-        while map.len() > self.config.max_open {
+        while map.len() >= self.config.max_open {
             let victim_key = map
                 .iter()
-                .filter(|(id, _)| id.as_str() != keep_id)
-                .min_by_key(|(_, ctx)| {
-                    let active_penalty = u8::from(Arc::strong_count(ctx) > 1);
-                    (active_penalty, ctx.last_used_ms())
-                })
+                // An active context owns this project's sole writer and must not be reopened.
+                .filter(|(id, ctx)| id.as_str() != keep_id && Arc::strong_count(ctx) == 1)
+                .min_by_key(|(_, ctx)| ctx.last_used_ms())
                 .map(|(id, _)| id.clone());
 
             let Some(key) = victim_key else {
@@ -392,59 +400,10 @@ impl ProjectStorePool {
         evicted
     }
 
-    /// Evicts a project from the pool, drains its ingest flusher, closes DuckDB handles,
-    /// and deletes `<data_dir>/projects/<project_id>.duckdb*` from disk.
-    pub async fn evict_and_delete(&self, project_id: &str) -> anyhow::Result<()> {
-        let id = controlplane::normalize_uuid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .to_string();
-        let db_path = controlplane::project_db_path(&self.config.data_dir, &id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-        let removed = {
-            let mut map = self.open.write().unwrap_or_else(|p| p.into_inner());
-            map.remove(&id)
-        };
-
-        if let Some(ctx) = removed {
-            if let Some(flusher) = ctx.take_flusher() {
-                flusher.shutdown().await;
-            }
-            drop(ctx);
-        }
-
-        // Remove the database file and any DuckDB sidecar files (.wal, .tmp).
-        let projects_dir = self.config.data_dir.join("projects");
-        let prefix = format!("{id}.duckdb");
-        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            if projects_dir.is_dir() {
-                for entry in std::fs::read_dir(&projects_dir)? {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if name_str == prefix || name_str.starts_with(&format!("{prefix}.")) {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let _ = std::fs::remove_dir_all(&path);
-                        } else {
-                            let _ = std::fs::remove_file(&path);
-                        }
-                    }
-                }
-            } else if db_path.exists() {
-                let _ = std::fs::remove_file(&db_path);
-            }
-            Ok(())
-        })
-        .await
-        .context("project db delete task panicked")??;
-
-        tracing::info!(project_id = %id, "evicted and deleted project duckdb files");
-        Ok(())
-    }
-
     /// Gracefully drains all open project ingest queues on shutdown.
     pub async fn shutdown_all(&self) {
+        self.closed.store(true, Ordering::Release);
+        let _gate = self.open_gate.lock().await;
         let all: Vec<Arc<ProjectContext>> = {
             let mut map = self.open.write().unwrap_or_else(|p| p.into_inner());
             map.drain().map(|(_, v)| v).collect()
@@ -460,6 +419,15 @@ impl ProjectStorePool {
     pub fn open_projects(&self) -> Vec<Arc<ProjectContext>> {
         let guard = self.open.read().unwrap_or_else(|p| p.into_inner());
         guard.values().cloned().collect()
+    }
+
+    pub fn open_project_ids(&self) -> Vec<String> {
+        self.open
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .keys()
+            .cloned()
+            .collect()
     }
 
     /// Probes all currently open project DuckDB instances. Returns an error if any

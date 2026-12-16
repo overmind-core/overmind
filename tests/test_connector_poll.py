@@ -89,7 +89,7 @@ def test_backfill_imports_every_trace_once(credential, langfuse):
 
 
 def test_generations_carry_a_cost_reported_or_priced(credential, langfuse):
-    for second, cost in ((0, None), (1, 0.42)):
+    for second, cost in ((0, None), (1, 0.42), (2, 0.0)):
         start = _DAY_ONE + timedelta(seconds=second)
         end = start + timedelta(seconds=1)
         step = Step(
@@ -101,7 +101,7 @@ def test_generations_carry_a_cost_reported_or_priced(credential, langfuse):
 
     costs = sorted(span.usage["genai.cost"] for span in stored_spans(credential.project))
     # gpt-4.1-mini: 1000 in x $0.40/M + 500 out x $1.60/M
-    assert costs == [pytest.approx(0.0012), 0.42]
+    assert costs == [0.0, pytest.approx(0.0012), 0.42]
 
 
 def test_live_polling_pulls_only_what_arrived_since_the_watermark(credential, langfuse):
@@ -634,3 +634,311 @@ def test_a_mapping_to_a_capability_the_project_does_not_have_is_refused(credenti
     assert response.status_code == 400
     credential.refresh_from_db()
     assert credential.capability_mapping == {}
+
+
+def requested_import(credential, *, pages=100):
+    from overbae.services.connectors import imports
+
+    return imports.request(
+        credential.project, connector_id=credential.pk, request_key="retained-page", max_pages=pages
+    )
+
+
+@pytest.mark.parametrize("recovery", ["resume", "cancel"])
+def test_requested_import_recovers_published_page_after_database_rollback(
+    credential, langfuse, recovery
+):
+    from overbae.models import ConnectorSyncRun
+    from overbae.services.connectors import imports
+
+    _traces(langfuse, 3)
+    run = requested_import(credential)
+
+    class WorkerExit(BaseException):
+        pass
+
+    def crash_after_ingestion(execute, sql, params, many, context):
+        if sql.startswith('UPDATE "overbae_connectorsyncrun"') and stored_spans(credential.project):
+            raise WorkerExit()
+        return execute(sql, params, many, context)
+
+    with pytest.raises(WorkerExit), connection.execute_wrapper(crash_after_ingestion):
+        connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.result["pages"] == 0 and run.result["publication"]["sha256"]
+    assert run.spans_created == 0 and len(stored_spans(credential.project)) == 3
+    assert run.result["counts_status"] == "pending_readback"
+    provider_calls = len(langfuse.requests)
+    if recovery == "resume":
+        ConnectorSyncRun.objects.filter(pk=run.pk).update(
+            lease_until=timezone.now() - timedelta(seconds=1)
+        )
+        connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    else:
+        imports.cancel(run)
+    run.refresh_from_db()
+    assert len(langfuse.requests) == provider_calls
+    assert run.status == ("completed" if recovery == "resume" else "cancelled")
+    assert run.spans_created == 3 and run.traces_seen == 3
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.spans_created == 3
+    assert imports.retained_fingerprint(run) == run.request["source_fingerprint"]
+
+
+def test_requested_import_live_claim_and_cancel_never_fetch(credential, langfuse):
+    from overbae.services.connectors import imports
+
+    run = requested_import(credential)
+    run.status, run.attempt, run.lease_until = "running", uuid.uuid4(), heartbeat.lease_end()
+    run.save()
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    assert not langfuse.requests
+    imports.cancel(run)
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.status == "cancelled" and not langfuse.requests
+
+
+def test_requested_import_rechecks_changed_credentials_before_fetch(credential, langfuse):
+    run = requested_import(credential)
+    credential.api_key = "different-provider-project-key"
+    credential.save(update_fields=["api_key"])
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.status == "failed" and not langfuse.requests
+    assert run.traces_seen == run.spans_created == 0
+
+
+def test_requested_import_rejects_trace_overflow_before_publication(credential, langfuse):
+    _traces(langfuse, 1)
+    run = requested_import(credential)
+    run.result["trace_ids"] = [uuid.uuid4().hex for _ in range(10000)]
+    run.save(update_fields=["result"])
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.status == "failed" and not stored_spans(credential.project)
+    assert run.spans_created == 0 and run.result["pages"] == 0
+
+
+def test_requested_import_recovery_redelivers_same_run(
+    credential, continuations, django_capture_on_commit_callbacks
+):
+    from overbae.services.connectors import imports
+
+    with django_capture_on_commit_callbacks(execute=True):
+        run = requested_import(credential)
+        retry = requested_import(credential)
+        imports.recover(run)
+    assert retry.pk == run.pk and credential.runs.count() == 1
+    assert continuations == [str(credential.pk)] * 3
+
+
+def test_adapter_uses_its_config_snapshot_after_a_new_version(credential, langfuse):
+    from overbae.models import ConnectorSyncConfig
+    from overbae.services.connectors import get_adapter
+
+    config = credential.active_config()
+    config.backfill_from, config.backfill_to = _DAY_ONE, _DAY_ONE + timedelta(days=1)
+    config.save(update_fields=["backfill_from", "backfill_to"])
+    _traces(langfuse, 1)
+    adapter = get_adapter(credential, config=config)
+    ConnectorSyncConfig.objects.create(
+        credential=credential,
+        version=2,
+        effective_from=timezone.now(),
+        backfill_from=_DAY_ONE + timedelta(days=5),
+        backfill_to=_DAY_ONE + timedelta(days=6),
+    )
+    page = adapter.fetch_page({"mode": "backfill", "import_run": True})
+    assert page.units
+    assert page.window_from == _DAY_ONE and page.window_to == _DAY_ONE + timedelta(days=1)
+
+
+@pytest.mark.parametrize("missing_file", [False, True])
+def test_cancelled_import_fences_prepared_and_delayed_publication(
+    credential, langfuse, missing_file
+):
+    import base64
+
+    from django.core.files.storage import default_storage
+
+    from overbae.services import otel_collector
+    from overbae.services.connectors import imports
+
+    _traces(langfuse, 2)
+    run = requested_import(credential)
+    locks = 0
+
+    class WorkerExit(BaseException):
+        pass
+
+    def crash_before_publication(execute, sql, params, many, context):
+        nonlocal locks
+        if "FOR UPDATE" in sql and "overbae_connectorsyncrun" in sql:
+            locks += 1
+            if locks == 4:
+                raise WorkerExit()
+        return execute(sql, params, many, context)
+
+    with pytest.raises(WorkerExit), connection.execute_wrapper(crash_before_publication):
+        connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    publication = run.result["publication"]
+    payload = imports.page_bytes(run)
+    assert not stored_spans(credential.project)
+    if missing_file:
+        default_storage.delete(publication["file"])
+    imports.cancel(run)
+    run.refresh_from_db()
+    assert run.status == "cancelled" and run.result["counts_status"] == "observed"
+    assert run.spans_created == run.traces_seen == 0
+    receipt = otel_collector.publish_trace_import(
+        credential.project_id,
+        request_key=publication["request_key"],
+        fingerprint=publication["fingerprint"],
+        otlp_json=base64.b64decode(payload["otlp_json"]),
+    )
+    assert receipt["state"] == "cancelled" and not stored_spans(credential.project)
+
+
+@pytest.mark.parametrize("fault", ["before", "after", "malformed", "missing_traces", "overflow"])
+@pytest.mark.parametrize("recovery", ["resume", "cancel"])
+def test_requested_import_reconciles_uncertain_http_acknowledgements(
+    credential, langfuse, settings, scripted, fault, recovery
+):
+    import httpx
+
+    from overbae.services.connectors import imports
+
+    _traces(langfuse, 2)
+    upstream = settings.OTEL_URL
+    settings.OTEL_URL = "https://collector-ack.test"
+    failed = True
+
+    def forward(call):
+        publication = call.path.endswith("/PublishTraceImport")
+        if publication and failed and fault == "before":
+            raise httpx.ReadTimeout("Reply unavailable")
+        response = httpx.post(upstream + call.path, content=call.body, headers=call.headers)
+        if publication and failed:
+            if fault == "after":
+                raise httpx.ReadTimeout("Reply lost after commit")
+            if fault in {"missing_traces", "overflow"}:
+                receipt = response.json()
+                if fault == "missing_traces":
+                    receipt["traceIds"] = []
+                else:
+                    receipt["observedSpans"] = str(2**63)
+                return (
+                    200,
+                    {"content-type": "application/json"},
+                    httpx.Response(200, json=receipt).content,
+                )
+            return 200, {"content-type": "application/json"}, b'{"state":"published"}'
+        return response.status_code, {"content-type": "application/json"}, response.content
+
+    proxy = scripted(settings.OTEL_URL).then(forward)
+    run = requested_import(credential)
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.status == "running" and run.spans_created == 0
+    assert run.result["counts_status"] == "pending_readback"
+    retained = dict(run.result["publication"])
+    vendor_calls = len(langfuse.requests)
+    failed = False
+    if recovery == "cancel":
+        imports.cancel(run)
+    else:
+        connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.status == ("completed" if recovery == "resume" else "cancelled")
+    assert run.spans_created == (0 if recovery == "cancel" and fault == "before" else 2)
+    assert len(langfuse.requests) == vendor_calls
+    publications = [call for call in proxy.calls if call.path.endswith("/PublishTraceImport")]
+    assert publications
+    assert all(call.json["requestKey"] == retained["request_key"] for call in publications)
+    assert all(call.json["fingerprint"] == retained["fingerprint"] for call in publications)
+
+
+def test_requested_import_retains_scalar_capability_mapping(credential, langfuse):
+    from factories import make_capability
+
+    capability = make_capability(credential.project, "Imported operation")
+    credential.capability_mapping = {
+        "source": "observation_name",
+        "names": ["t0"],
+        "assignments": {"t0": str(capability.pk)},
+    }
+    credential.save(update_fields=["capability_mapping"])
+    _traces(langfuse, 1)
+    run = requested_import(credential)
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.status == "completed", run.error
+    assert run.spans_created == 1
+    assert stored_spans(credential.project)[0].attributes["overmind.capability.id"] == str(
+        capability.pk
+    )
+
+
+@pytest.mark.parametrize("recovery", ["cancel", "resume"])
+def test_legacy_unacknowledged_page_is_not_reissued_or_reported_as_cancelled(
+    credential, langfuse, recovery
+):
+    from overbae.services.connectors import imports
+
+    run = requested_import(credential)
+    run.result["publication"] = {"file": "legacy-page.json", "dispatched": True}
+    run.save(update_fields=["result"])
+    if recovery == "cancel":
+        imports.cancel(run)
+    else:
+        connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.status == "failed" and run.result["counts_status"] == "unavailable"
+    assert not langfuse.requests and not stored_spans(credential.project)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 409, 503])
+def test_import_cancellation_distinguishes_rejection_from_unknown_acknowledgement(
+    credential, langfuse, settings, scripted, status
+):
+    import httpx
+
+    from overbae.services.connectors import imports
+
+    _traces(langfuse, 1)
+    upstream = settings.OTEL_URL
+    settings.OTEL_URL = "https://collector-cancel.test"
+    cancelling, restored = False, False
+
+    def forward(call):
+        if call.path.endswith("/PublishTraceImport") and not restored:
+            if cancelling:
+                return status, {}, b"{}"
+            raise httpx.ReadTimeout("Publication acknowledgement unavailable")
+        response = httpx.post(upstream + call.path, content=call.body, headers=call.headers)
+        return response.status_code, {"content-type": "application/json"}, response.content
+
+    proxy = scripted(settings.OTEL_URL).then(forward)
+    run = requested_import(credential)
+    connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+    run.refresh_from_db()
+    assert run.result["publication"] and run.status == "running"
+    cancelling = True
+    imports.cancel(run)
+    run.refresh_from_db()
+    assert str(status) in run.error
+    if status == 503:
+        assert run.status == "running" and run.result["counts_status"] == "pending_readback"
+        restored = True
+        connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+        run.refresh_from_db()
+        assert run.status == "cancelled" and run.result["counts_status"] == "observed"
+    else:
+        assert run.status == "failed" and run.result["counts_status"] == "unavailable"
+        calls = len(proxy.calls)
+        connector_sync.sync_connector_chunk(str(credential.pk), str(run.pk))
+        assert len(proxy.calls) == calls
+    assert not stored_spans(credential.project)

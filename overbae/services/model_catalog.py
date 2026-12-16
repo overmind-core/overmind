@@ -23,7 +23,7 @@ from overbae.modal.model_registry import get_model_config_any_backend
 logger = logging.getLogger(__name__)
 
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
-_CACHE_KEY = "openrouter_model_capabilities"
+_CACHE_KEY = "openrouter_chat_output_models"
 _CACHE_TTL_S = 3600
 _FAILURE_CACHE_KEY = "openrouter_model_catalog_unavailable"
 _FAILURE_TTL_S = 60
@@ -53,12 +53,14 @@ def _is_text_generation(entry: dict) -> bool:
     missing the field predate it and are all chat LLMs.
     """
     arch = entry.get("architecture") or {}
+    if isinstance(arch.get("output_modalities"), list):
+        return set(arch["output_modalities"]) == {"text"}
     modality = arch.get("modality")
     if isinstance(modality, dict):
         output = modality.get("output")
-        return bool(output) and "text" in output
+        return output == "text" or output == ["text"]
     elif isinstance(modality, str):
-        return "text" in modality.rsplit("->", 1)[-1].split("+")
+        return modality.rsplit("->", 1)[-1] == "text" if "->" in modality else "text" in modality.split("+")
     return "text" in (entry.get("modality") or "text").rsplit("->", 1)[-1].split("+")
 
 
@@ -73,6 +75,7 @@ def _trim_entry(entry: dict) -> dict | None:
     pricing = entry.get("pricing") or {}
     return {
         "id": slug,
+        "created": entry.get("created"),
         "hugging_face_id": entry.get("hugging_face_id") or "",
         "name": entry.get("name") or slug,
         "provider": slug.split("/", 1)[0],

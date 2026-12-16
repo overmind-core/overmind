@@ -37,11 +37,12 @@ Read the one that matches the task:
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | [references/celery.md](references/celery.md)                           | Workers, queues, routing, admission, deployment order                               |
 | [references/tracing-and-scoring.md](references/tracing-and-scoring.md) | Span model, OTLP ingest, span cost, live scoring, signals, Jev                      |
+| [Platform graph](../../../docs/platform-graph.md)                      | Project inventory, source journal, collector relationships and cited memory         |
 | [references/evaluation.md](references/evaluation.md)                   | Evaluation runs, comparison, judges, context estimates, benchmark selection         |
 | [references/capabilities.md](references/capabilities.md)               | The agent graph, scans, toml sync, Default eval set, provenance                     |
 | [references/auth-and-billing.md](references/auth-and-billing.md)       | Clerk and local auth, guests, API keys, billing, Overwatch internal endpoints       |
 | [references/training.md](references/training.md)                       | Preparation, launch, monitoring, transfer, native decision training                 |
 | [references/serving.md](references/serving.md)                         | Deployments, shared-base LoRA, activation, inference requests, operational receipts |
-| [references/data-first.md](references/data-first.md)                   | Training plans, partitions, native evaluation, experiments, performance runs        |
+| [references/data-first.md](references/data-first.md)                   | Training plans, partitions, native evaluation and performance runs                  |
 | [references/assistant.md](references/assistant.md)                     | The Console assistant's turn and tools, project workspaces, the dataset stream      |
-| [references/experiments.md](references/experiments.md)                 | Research experiments, flows, research and Workshop agents, triggers, admission      |
+| [references/experiments.md](references/experiments.md)                 | Objectives, assignments, native permits, specialist roles and archived runs              |

@@ -13,7 +13,7 @@ The agent's tools: `prepare` (a transform spec; the platform compiles, runs and 
 
 Every publication is a retained package run by the interactive worker in the platform sandbox, the same path REST and MCP pipelines take: the agent waits for the queued run. There is no in-workspace replay and no second copy of the output to compare.
 
-Experiment chat delegates requested data editing through `workshop` and wires verified published cells into its flow; it cannot retain, save or run transformation pipelines directly. Follow-on delegations from published partitions or views stay in the original Workshop. Its canvas retains linked publications and downstream iterations; the experiment shows only consumed cells. Its active delegation opens that Workshop tab once so the activity is visible. Package publication for a consumer with a different intent uses a separate dataset and preserves the source dataset's intent and active version. External coding agents retain their native pipeline-authoring tools. Adaptive Research delegates through its `workshop` tool what a transform spec cannot state; a flow's `transform` stage takes a spec directly (`prepare_dataset`). The handoff pins an approved source cell and carries the request and downstream consumer context. Follow-up attachments are checked against that retained grant before they are frozen or written to the conversation. Research can delegate any published source in its project, including final splits. Retries reuse the task; publications join research evidence and downstream source admission, and stopping the assignment cancels its Workshop tasks. Workshop state changes wake the owning assignment. Public MCP exposes the same tasks through its inspect and control tools.
+Managed Data specialists delegate semantic preparation through `assemble_dataset`; independent Research uses `workshop`. The handoff pins authorized source versions and consumer requirements. The owning action retains the Workshop task and published outputs. Follow-ups recheck the retained scope; settlement records evidence and notifies its current owner. Use `prepare_dataset` when the transformation is already specified.
 
 ## Preparation lifecycle
 
@@ -42,7 +42,7 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 
 ## Sources and landing
 
-- A dataset may start from a written `brief` with no source or capability. Intent is explicit (`train` with `train_format` `sft` or `decision`, or `eval`) and otherwise stays pending; when no capability is given, REST and MCP landing assign the top-ranked capability if its score is above zero; CLI transfers never infer one.
+- A dataset may start from a written `brief` with no source or capability. Training and evaluation can consume the same version. When no capability is given, REST and MCP landing assign the top-ranked capability if its score is above zero; CLI transfers never infer one.
 - The first source attaches to the draft; later uploads append versions. Original bytes, extraction metadata and row evidence are retained.
 - CLI uploads use `DatasetTransfer`: a project request key binds SHA-256, byte count and destination. Up to 100 ordered files and 2 GiB per transfer; file order is part of identity; one transfer has one receipt, each dataset it lands gets one source cell, and an added batch becomes one version.
 - A new dataset from several files lands one dataset per set of column names (`land._group`: ignoring case and order; value types do not split a set), the first set in the named dataset and the others in datasets saved at publication (`imports._column_groups`). Every landed dataset's `source_spec.column_groups` lists them; the Home composer attaches each landed version to the request. A split or an added batch needs one set of columns.
@@ -70,7 +70,7 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 - Recovery is lease expiry: a heartbeat renews a running run's five-minute lease and its project slot while the worker lives, and the `reap_stuck_runs` beat task calls `workbench.expire_runs`, which hands a run past its lease back to the queue under a new attempt (`workbench.hand_off`; a sandbox lost mid-step does the same), at most twice, then fails it. Scripts change nothing outside the run and only the attempt holding the run publishes, so a run never publishes twice or partially.
 - Failure or cancellation leaves source and consumer versions unchanged. Cancellation prevents publication; it does not claim to stop a running calculation.
 - A step is one sandbox request. `batch_rows` (1–100,000) runs a row-independent script once per batch, each in a fresh process, one after another under one memory reservation (`sandbox/execute.py`); global sorting, grouping, splitting and deduplication must not batch. The worker streams the stored Parquet; the sandbox writes JSONL for the script unless the step declares `io: parquet`. A full sandbox makes the request wait inside the run lease.
-- `packages.runtime_id()` hashes only what a script observes (the I/O contract, the interpreter, `uv.lock`, `package_child.py`, `kernel.py`). Changing the sandbox server leaves saved packages runnable.
+- `packages.runtime_id()` identifies the selected installed execution manifest: interpreter/ABI, installed packages, execution files and tokenizer assets. Packages and kernels run under `/opt/overmind-runtime/venv/bin/python`; the API interpreter and development `uv.lock` do not define their identity. An unavailable pinned profile fails explicitly.
 - Bindings start paused, pin a revision, and rebuild full source snapshots; checkpoint and cells commit together.
 - Keep each step's logic in its visible entrypoint; helpers hold reusable utilities, not an opaque dispatcher. Change a recipe through a new revision and run; never rewrite historical scripts.
 - `save_dataset_pipeline(dataset=..., package=...)` associates the script with the dataset's preparation; retrying an older request never resets a newer association.
@@ -82,9 +82,9 @@ External results arrive inline (at most 2,000 rows or 4 MiB) or as a project-sco
 
 ## Storage and queries
 
-- Frames are Parquet at `MEDIA_ROOT/datasets/<dataset>/cells/<cell>.parquet`. Cell IDs bind versions; version labels are derived. Source identity is `source_row`, not display position.
+- Frames are Parquet at `MEDIA_ROOT/datasets/<dataset>/cells/<cell>.parquet`. Cell IDs bind versions; version labels are derived. Runtime lineage uses a stable row ordinal, exposed to scripts as `_overmind_row_id` for projected tables. `public_columns` on the last step defines the ordered stored and exported schema.
 - Lineage lives in a key file beside each frame (`<cell>.keys.parquet`, `lineage.py`): every row's `source_row` and its contamination keys, its own and its parents'. Leakage counts, partitions and validation splits read it; key strings must stay byte-identical across releases. Frames written before key files carry lineage in `_overmind_provenance`, and their key file is derived from it on first read. Document rows keep page regions and extraction method in `_overmind_evidence`.
-- A frame is measured once, in one pass (`measure.describe_frame`): format fit for SFT training, decision training and evaluation, the training stats, the analytics checks, column null rates and examples, and the key file. A dataset's intent is train (with `train_format` sft or decision), eval, or pending; publication sets it from a declared final consumer when it is pending.
+- A frame is measured once, in one pass (`measure.describe_frame`): format fit for SFT training, decision training and evaluation, the training stats, the analytics checks, column null rates and examples, and the key file.
 - A column becomes JSON when it mixes kinds, holds an integer outside signed 64-bit range, or mixes floats with an integer a float cannot represent exactly (`store.py`). Shared pandas readers must not coerce these values again.
 - `query_dataset` caps output at 100 rows and 32 KiB and returns `query_result_too_large` without clipping; a configurable ten-second deadline returns `query_timeout`. Redis admission bounds MCP SQL globally and per project; busy admission returns a retryable error with the cell and retry delay.
 - `overmind dataset export --source SHA256` downloads retained originals with byte verification.
@@ -103,17 +103,14 @@ External results arrive inline (at most 2,000 rows or 4 MiB) or as a project-sco
 
 ## Console canvas
 
-The landing page is the project dataset table; a row opens its cells on a flow canvas. Data comes in on Home, where files with no message land in a new experiment without an agent turn. Cells stay full-size at scale 1; zoom and Fit view change only the camera. Steps run downward and sibling branches share a horizontal layer. The layered layout owns every position and reruns when a cell's height changes, so cells are not draggable. The folder button opens project-scoped dataset navigation. A bar at the bottom of the canvas shows "Made by", "Used in" and "Work on this dataset" (`notebook/dataset-links.tsx`). A terminal version's Checks section shows warning and error chips, then the findings, the passed and the not-checked checks (`notebook/cell-checks.tsx`); the active version's footer holds Intent and the Capability switch, ranked by `capability_rank`. There is no funding control, cell search or cell-selector strip.
+The landing page is the project dataset table; a row opens its cells on a flow canvas. Cells stay full-size at scale 1; zoom and Fit view change only the camera. Steps run downward and sibling branches share a horizontal layer. The layered layout owns every position and reruns when a cell's height changes, so cells are not draggable. The folder button opens project-scoped dataset navigation. A bar at the bottom of the canvas shows "Made by", "Used in" and "Work on this dataset" (`notebook/dataset-links.tsx`). A terminal version's Checks section shows warning and error chips, then the findings, the passed and the not-checked checks (`notebook/cell-checks.tsx`); the active version's footer holds the Capability switch, ranked by `capability_rank`. There is no funding control, cell search or cell-selector strip.
 
 The inventory columns are Name, Role, Capability, Datapoints, Source and Updated
 (`components/datasets/datasets-table.tsx`); every value is one chip shape or an em dash.
 Current work (`list_activity.current_work`) shows beside the name only while busy or
 failed: upload bytes, landing rows written then measured, and a run's stage with the
 sandbox's counted batches or rows written and measured; anything else stays
-indeterminate. Role is the intent (Train · SFT, Train · Decision, Train, Eval); its tooltip
-names the uses that completed partitions or recorded consumers made (`roles`). With no
-intent, a used dataset (often a split's source) shows its uses, with the training
-member's format ("Train · SFT + Eval"). Datapoints are compact above 10,000. Source is one chip for
+indeterminate. Role lists the uses recorded by consumers and completed partitions (`roles`). Datapoints are compact above 10,000. Source is one chip for
 files (first name and `+N`), pasted rows, inline rows, traces, LLM calls, a derived version
 or a split.
 

@@ -13,14 +13,6 @@
  */
 
 import { mapValues } from '../runtime';
-import type { IntentEnum } from './IntentEnum';
-import {
-    IntentEnumFromJSON,
-    IntentEnumFromJSONTyped,
-    IntentEnumToJSON,
-    IntentEnumToJSONTyped,
-} from './IntentEnum';
-
 /**
  *
  * @export
@@ -45,12 +37,6 @@ export interface PatchedDatasetRequest {
      * @memberof PatchedDatasetRequest
      */
     capability?: string | null;
-    /**
-     *
-     * @type {IntentEnum}
-     * @memberof PatchedDatasetRequest
-     */
-    intent?: IntentEnum;
     /**
      *
      * @type {string}
@@ -97,7 +83,6 @@ export function PatchedDatasetRequestFromJSONTyped(json: any, ignoreDiscriminato
         'name': json['name'] == null ? undefined : json['name'],
         'ocrLanguages': json['ocr_languages'] == null ? undefined : json['ocr_languages'],
         'capability': json['capability'] == null ? undefined : json['capability'],
-        'intent': json['intent'] == null ? undefined : IntentEnumFromJSON(json['intent']),
         'trainFormat': json['train_format'] == null ? undefined : json['train_format'],
         'active': json['active'] == null ? undefined : json['active'],
     };
@@ -117,7 +102,6 @@ export function PatchedDatasetRequestToJSONTyped(value?: PatchedDatasetRequest |
         'name': value['name'],
         'ocr_languages': value['ocrLanguages'],
         'capability': value['capability'],
-        'intent': IntentEnumToJSON(value['intent']),
         'train_format': value['trainFormat'],
         'active': value['active'],
     };

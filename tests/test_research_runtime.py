@@ -8,26 +8,33 @@ import pytest
 from asgiref.sync import async_to_sync
 from django.test import Client
 from django.utils import timezone
+from factories import make_project, make_user
 from rest_framework.test import APIClient
-from test_research_experiments import setup_experiment, start
-from test_research_questions import question_run
+from test_research_experiments import case
+from test_research_request_edits import invoke
 from test_research_team import assignment
 
 from agent_runtime.research_disposition import TRANSPORT_UNAVAILABLE, execution_exit_code
 from agent_runtime.runtime_transport import RuntimeClient, RuntimeUnavailableError
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import openrouter_slug
-from overbae.models import BillingTelemetry, ResearchAction, ResearchEvent
+from overbae.models import (
+    BillingTelemetry,
+    Dataset,
+    ResearchAction,
+    ResearchEvent,
+    ResearchExperiment,
+)
 from overbae.services import (
-    experiment_conversation,
+    execution_mandates,
     research,
     research_agent,
     research_orchestration,
     research_questions,
     research_runtime,
     research_sdk,
-    research_tools,
 )
+from overbae.services.datasets import land
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -205,27 +212,25 @@ def test_historical_contract_restore_requires_idle_exact_session_and_preserves_p
     assert ResearchEvent.objects.filter(agent=agent, kind="runtime_contract_restored").count() == 1
 
 
-def test_console_shows_accepted_answer_once_and_preserves_later_messages():
-    client, agent, experiment, _, _ = session()
-    summary = "Measured candidate accuracy is 0.75 on four examples."
-    action = research.claim(agent, "accepted-answer", "finish", {})
-    research.complete(
-        action, {"summary": summary, "delivery": "answer", "outcome": "completed"}, cost=0
-    )
-    publish(client, agent, kind="message", role="assistant", text=summary)
-    first = experiment_conversation.conversation(experiment)
-    assert sum(item["text"] == summary for item in first) == 1
-    publish(client, agent, kind="message", role="user", text="Repeat the measured result")
-    publish(client, agent, kind="message", role="assistant", text=summary)
-    later = experiment_conversation.conversation(experiment)
-    assert sum(item["text"] == summary for item in later) == 2
-
-
 def test_sdk_wait_resumes_on_answer_or_changed_execution_evidence():
-    _, _, assignment, agent, action = question_run()
+    work, agent = assignment()
+    action, _ = invoke(
+        agent,
+        "ask_user",
+        {
+            "questions": [
+                {
+                    "id": "target",
+                    "question": "Which column is the target?",
+                    "options": ["outcome", "label"],
+                }
+            ]
+        },
+    )
+    agent.refresh_from_db()
     assert research_sdk.waiting(agent)
     research_questions.answer(
-        assignment, question=action.pk, text="Use outcome", request_key="sdk-answer"
+        work, question=action.pk, text="Use outcome", request_key="sdk-answer"
     )
     assert not research_sdk.waiting(agent)
     assert any(
@@ -238,7 +243,7 @@ def test_sdk_wait_resumes_on_answer_or_changed_execution_evidence():
     }
     assert research_sdk.waiting(agent)
     research.event(
-        assignment,
+        work,
         "agent_message",
         {"sender": "user", "recipient": str(agent.pk), "message": "Amended protocol"},
         agent,
@@ -246,10 +251,31 @@ def test_sdk_wait_resumes_on_answer_or_changed_execution_evidence():
     assert not research_sdk.waiting(agent)
 
 
-def session(*, experiment=None, user=None, dataset=None):
-    if experiment is None:
-        experiment, user, dataset = setup_experiment()
-    assignment = start(experiment, user)
+def session(*, project=None, user=None):
+    user = user or make_user()
+    project = project or make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Runtime input")
+    land.land_rows(dataset, [case(i) for i in range(40)])
+    dataset.refresh_from_db()
+    roots = [f"cell:{dataset.active_cell.pk}"]
+    assignment = research.create(
+        project,
+        user=user,
+        request_key="runtime",
+        objective="Inspect the source",
+        task={"deliverable": "Verified findings"},
+        context_roots=roots,
+        execution_mandate=execution_mandates.admission(roots=roots),
+        budget={},
+    )
+    experiment = ResearchExperiment.objects.create(
+        project=project,
+        created_by=user,
+        request_key="inbox-history",
+        fingerprint="a" * 64,
+        name="Archived inbox",
+        objective="Retained messages",
+    )
     agent = research_agent.lease(assignment.agents.get(parent__isnull=True).pk)
     agent.sdk_conversation_id = uuid4()
     agent.execution_epoch = 1
@@ -258,6 +284,17 @@ def session(*, experiment=None, user=None, dataset=None):
     client = APIClient()
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {research_runtime.token(agent)}")
     return client, agent, experiment, user, dataset
+
+
+def queue(agent, experiment, *, text, request_key):
+    return agent.assignment.user_messages.create(
+        experiment=experiment,
+        created_by=agent.assignment.created_by,
+        request_key=request_key,
+        fingerprint="a" * 64,
+        text=text,
+        position=agent.assignment.user_messages.count() + 1,
+    )
 
 
 def publish(client, agent, **payload):
@@ -353,9 +390,9 @@ def test_sdk_recovers_admitted_operation_without_resubmission(lost_state):
     action.result = {}
     action.completed_at = None
     action.save(update_fields=["state", "result", "completed_at"])
-    experiment_conversation.send(
+    queue(
+        agent,
         experiment,
-        user,
         text="Keep existing work; do not launch another job",
         request_key="recover-amendment",
     )
@@ -438,9 +475,9 @@ def test_unread_amendment_stops_new_action_but_preserves_completed_receipt():
     )
     first = dispatch(client, event)
     assert first.status_code == 200, first.data
-    experiment_conversation.send(
+    queue(
+        agent,
         experiment,
-        user,
         text="Only answer my question; do not change the workflow",
         request_key="amend",
     )
@@ -448,35 +485,22 @@ def test_unread_amendment_stops_new_action_but_preserves_completed_receipt():
         client,
         agent,
         kind="action",
-        tool="experiment",
-        arguments={"operation": "remove", "stages": ["train"]},
+        tool="explore_context",
+        arguments={"operation": "read", "reference": f"cell:{dataset.active_cell.pk}"},
     )
     result = dispatch(client, pending)
     assert result.status_code == 200, result.data
     assert result.data["status"] == "denied"
     assert result.data["data"]["reason"] == "unread_user_message"
-    (withheld,) = [
-        message
-        for message in experiment_conversation.conversation(experiment)
-        if message["id"] == f"{agent.assignment_id}:{result.data['receipt']}"
-    ]
-    assert withheld["status"] == "refused"
     assert dispatch(client, event).data == first.data
-    experiment.refresh_from_db()
-    assert experiment.version == 1
 
 
 def test_removed_followup_is_never_delivered_and_blocks_no_tool():
     client, agent, experiment, user, dataset = session()
-    experiment_conversation.send(experiment, user, text="Translate every row", request_key="queued")
+    queue(agent, experiment, text="Translate every row", request_key="queued")
     message = agent.assignment.user_messages.get()
-    experiment_conversation.control(
-        experiment,
-        message=str(message.pk),
-        command="remove",
-        revision=message.revision,
-        request_key="remove",
-    )
+    message.state = "removed"
+    message.save(update_fields=["state"])
     heartbeat = client.post("/api/internal/research/heartbeat/", {}, format="json")
     assert heartbeat.status_code == 200, heartbeat.data
     assert heartbeat.data["messages"] == []
@@ -495,18 +519,13 @@ def test_removed_followup_is_never_delivered_and_blocks_no_tool():
 @pytest.mark.parametrize("invalid", ["role", "order", "removed", "text"])
 def test_inbox_acknowledgement_requires_ordered_matching_user_event(invalid):
     client, agent, experiment, user, _ = session()
-    experiment_conversation.send(experiment, user, text="First amendment", request_key="first")
-    experiment_conversation.send(experiment, user, text="Second amendment", request_key="second")
+    queue(agent, experiment, text="First amendment", request_key="first")
+    queue(agent, experiment, text="Second amendment", request_key="second")
     messages = list(agent.assignment.user_messages.order_by("position", "created_at"))
     message = messages[1] if invalid == "order" else messages[0]
     if invalid == "removed":
-        experiment_conversation.control(
-            experiment,
-            message=str(message.pk),
-            command="remove",
-            revision=message.revision,
-            request_key="remove",
-        )
+        message.state = "removed"
+        message.save(update_fields=["state"])
     event = publish(
         client,
         agent,
@@ -528,50 +547,9 @@ def test_inbox_acknowledgement_requires_ordered_matching_user_event(invalid):
     ).exists()
 
 
-def test_amendment_at_revision_admission_blocks_new_edits_but_not_retained_replay():
-    client, agent, experiment, user, dataset = session()
-    arguments = {
-        "operation": "stage",
-        "id": "copy",
-        "kind": "data",
-        "settings": {"cell": str(dataset.active_cell.pk)},
-    }
-    admitted = research.claim(agent, f"sdk:{uuid4()}", "experiment", arguments)
-    first = research_tools.invoke(admitted)
-    experiment.refresh_from_db()
-    assert experiment.version == 2
-    pending = research.claim(
-        agent,
-        f"sdk:{uuid4()}",
-        "experiment",
-        {
-            "operation": "stage",
-            "id": "replacement",
-            "kind": "data",
-            "settings": {
-                "cell": str(
-                    experiment.revisions.get(number=1).document["nodes"][0]["config"]["cell"]
-                )
-            },
-        },
-    )
-    experiment_conversation.send(
-        experiment, user, text="Stop editing; answer only", request_key="racing-amendment"
-    )
-    with pytest.raises(InputValidationError, match="pending user message"):
-        research_tools.invoke(pending)
-    replay = research_tools.invoke(admitted)
-    assert replay["revision"] == first["revision"]
-    assert research_agent.settle_tool(agent, admitted, first, fence=agent.lease)
-    experiment.refresh_from_db()
-    assert experiment.version == 2
-
-
 def test_valid_inbox_acknowledgement_replays_without_duplicate_delivery():
     client, agent, experiment, user, _ = session()
-    experiment_conversation.send(
-        experiment, user, text="Keep the exact attached input", request_key="followup"
-    )
+    queue(agent, experiment, text="Keep the exact attached input", request_key="followup")
     message = agent.assignment.user_messages.get()
     event = publish(
         client, agent, kind="message", role="user", sender=str(message.pk), text=message.text

@@ -166,7 +166,6 @@ class InferenceActivitySerializer(serializers.Serializer):
 class DatasetActivitySerializer(serializers.Serializer):
     total = serializers.IntegerField()
     by_source = serializers.DictField(child=serializers.IntegerField())
-    by_intent = serializers.DictField(child=serializers.IntegerField())
     daily = DailyCountSerializer(many=True)
 
 

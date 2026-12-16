@@ -58,7 +58,7 @@ def checkpoint(job):
     found = available.filter(selected=True).first() or (
         available.order_by("-attempt", "-step", "-created_at").first()
     )
-    if found is None:
+    if found is None or not found.identity or found.verification.get("reload_verified") is not True:
         return None
     return {
         "identity": found.identity,
@@ -86,7 +86,7 @@ def handoff(job):
         return {"state": "waiting", "reason": f"The run is {job.status}"}
     found = checkpoint(job)
     if found is None:
-        return {"state": "unavailable", "reason": "The run retained no checkpoint"}
+        return {"state": "unavailable", "reason": "The run retained no verified checkpoint"}
     return {"state": "ready", "checkpoint": found}
 
 

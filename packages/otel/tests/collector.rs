@@ -1376,3 +1376,283 @@ fn recent_spans_returns_newest_spans_in_chronological_order_when_exceeding_limit
         "recent_spans must return the newest N spans in ascending chronological order"
     );
 }
+
+fn import_request(key: &str, export: &Value, cancel: bool) -> pb::PublishTraceImportRequest {
+    use sha2::{Digest, Sha256};
+    let data = serde_json::to_vec(export).unwrap();
+    pb::PublishTraceImportRequest {
+        request_key: key.into(),
+        fingerprint: hex::encode(Sha256::digest(&data)),
+        otlp_json: if cancel { Vec::new() } else { data }.into(),
+        cancel,
+        ..Default::default()
+    }
+}
+
+async fn publish_import(
+    app: &Router,
+    request: pb::PublishTraceImportRequest,
+) -> (StatusCode, Vec<u8>) {
+    post(
+        app,
+        "/api.v1.TraceService/PublishTraceImport",
+        "application/proto",
+        request.encode_to_vec(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn import_receipt_fences_delayed_writes_and_recovers_lost_replies() {
+    for cancel_first in [true, false] {
+        let store = Store::in_memory().unwrap();
+        let app = router(store.clone());
+        let export = otlp_json_export();
+        let (status, body) =
+            publish_import(&app, import_request("page", &export, cancel_first)).await;
+        assert_eq!(status, StatusCode::OK);
+        let receipt = pb::PublishTraceImportResponse::decode_from_slice(&body).unwrap();
+        for cancel in [false, true, false] {
+            let (status, repeated) =
+                publish_import(&app, import_request("page", &export, cancel)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                pb::PublishTraceImportResponse::decode_from_slice(&repeated).unwrap(),
+                receipt
+            );
+        }
+        assert_eq!(receipt.created_spans, if cancel_first { 0 } else { 5 });
+        assert_eq!(
+            store.trace_spans(TRACE_A).unwrap().len(),
+            if cancel_first { 0 } else { 3 }
+        );
+        let (status, _) = publish_import(&app, import_request("page", &json!({}), false)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+}
+
+#[tokio::test]
+async fn import_validation_rejects_changed_bytes_invalid_ids_and_conflicting_duplicates() {
+    let store = Store::in_memory().unwrap();
+    let app = router(store.clone());
+    let export = otlp_json_export();
+    let mut mismatch = import_request("page", &export, false);
+    mismatch.fingerprint = "0".repeat(64);
+    assert_eq!(
+        publish_import(&app, mismatch).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut invalid = export.clone();
+    invalid["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["spanId"] = json!("bad");
+    assert_eq!(
+        publish_import(&app, import_request("page", &invalid, false))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut duplicate = export.clone();
+    let rows = duplicate["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array_mut()
+        .unwrap();
+    let mut changed = rows[0].clone();
+    changed["name"] = json!("different");
+    rows.push(changed);
+    assert_eq!(
+        publish_import(&app, import_request("page", &duplicate, false))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(store.trace_spans(TRACE_A).unwrap().is_empty());
+    let (status, body) = publish_import(&app, import_request("page", &json!({}), false)).await;
+    assert_eq!(status, StatusCode::OK);
+    let receipt = pb::PublishTraceImportResponse::decode_from_slice(&body).unwrap();
+    assert_eq!((receipt.created_spans, receipt.observed_spans), (0, 0));
+}
+
+#[tokio::test]
+async fn import_counts_use_project_wide_span_identity_and_preserve_provenance() {
+    let store = Store::in_memory().unwrap();
+    let app = router(store.clone());
+    let mut export = otlp_json_export();
+    let rows = export["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array_mut()
+        .unwrap();
+    rows.truncate(1);
+    rows[0]["attributes"] = json!([{"key":"connector.version","value":{"intValue":"1"}}]);
+    assert_eq!(
+        publish_import(&app, import_request("first", &export, false))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    export["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["traceId"] = json!(TRACE_B);
+    let (_, older) = publish_import(&app, import_request("older", &export, false)).await;
+    let older = pb::PublishTraceImportResponse::decode_from_slice(&older).unwrap();
+    assert_eq!(older.created_spans, 0);
+    assert_eq!(older.trace_ids, [TRACE_A]);
+    export["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"][0]["value"]["intValue"] =
+        json!("2");
+    let (_, moved) = publish_import(&app, import_request("moved", &export, false)).await;
+    let moved = pb::PublishTraceImportResponse::decode_from_slice(&moved).unwrap();
+    assert_eq!((moved.created_spans, moved.observed_spans), (0, 1));
+    assert_eq!(moved.trace_ids, [TRACE_B]);
+    assert!(store.trace_spans(TRACE_A).unwrap().is_empty());
+    assert_eq!(
+        store.trace_spans(TRACE_B).unwrap()[0].attributes["overmind.connector.import_page"],
+        "first"
+    );
+}
+
+#[test]
+fn independent_imports_serialize_creation_counts() {
+    let store = Store::in_memory().unwrap();
+    let spans = otel::otlp::span_records(serde_json::from_value(otlp_json_export()).unwrap(), 1);
+    let workers: Vec<_> = (0..4)
+        .map(|n| {
+            let store = store.clone();
+            let spans = spans.clone();
+            std::thread::spawn(move || {
+                store
+                    .publish_trace_import(&format!("page-{n}"), &"a".repeat(64), spans, false)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let receipts: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    assert_eq!(receipts.iter().map(|r| r.created_spans).sum::<i64>(), 5);
+    assert!(receipts.iter().all(|r| r.observed_spans == 5));
+}
+
+#[test]
+fn receipt_and_spans_commit_together_and_cancel_fence_survives_reopen() {
+    let path = std::env::temp_dir().join(format!(
+        "receipt-{}-{}.duckdb",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let connection = duckdb::Connection::open(&path).unwrap();
+    connection.execute_batch("CREATE TABLE trace_import_receipts (request_key VARCHAR PRIMARY KEY, fingerprint VARCHAR, state VARCHAR CHECK (state = 'cancelled'), created_spans BIGINT, observed_spans BIGINT, trace_ids JSON)").unwrap();
+    drop(connection);
+    let store = Store::open(&path).unwrap();
+    let spans = otel::otlp::span_records(serde_json::from_value(otlp_json_export()).unwrap(), 1);
+    assert!(
+        store
+            .publish_trace_import("rollback", &"a".repeat(64), spans.clone(), false)
+            .is_err()
+    );
+    assert!(store.trace_spans(TRACE_A).unwrap().is_empty());
+    let cancelled = store
+        .publish_trace_import("cancel", &"b".repeat(64), vec![], true)
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store
+            .publish_trace_import("cancel", &"b".repeat(64), spans, false)
+            .unwrap(),
+        cancelled
+    );
+    assert!(store.trace_spans(TRACE_A).unwrap().is_empty());
+    drop(store);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn import_payload_limit_applies_to_decoded_bytes_in_json_and_proto() {
+    use sha2::{Digest, Sha256};
+    let app = router(Store::in_memory().unwrap());
+    let mut data = vec![b' '; 6 * 1024 * 1024];
+    data.extend_from_slice(b"{}");
+    let fingerprint = hex::encode(Sha256::digest(&data));
+    let request = pb::PublishTraceImportRequest {
+        request_key: "large-proto".into(),
+        fingerprint: fingerprint.clone(),
+        otlp_json: data.into(),
+        ..Default::default()
+    };
+    assert_eq!(publish_import(&app, request).await.0, StatusCode::OK);
+    let (status, _) = rpc(
+        &app,
+        "PublishTraceImport",
+        json!({
+            "requestKey": "large-json", "fingerprint": fingerprint,
+            "otlpJson": "ICAg".repeat(2 * 1024 * 1024) + "e30="
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let oversized = pb::PublishTraceImportRequest {
+        request_key: "oversized".into(),
+        fingerprint: "0".repeat(64),
+        otlp_json: vec![b' '; 16 * 1024 * 1024 + 1].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        publish_import(&app, oversized).await.0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[test]
+fn same_import_requests_share_one_receipt_and_deleted_data_stays_deleted() {
+    let store = Store::in_memory().unwrap();
+    let mut spans =
+        otel::otlp::span_records(serde_json::from_value(otlp_json_export()).unwrap(), 1);
+    for span in &mut spans {
+        span.resource_attrs["connector.credential_id"] = json!("source");
+    }
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let store = store.clone();
+            let spans = spans.clone();
+            std::thread::spawn(move || {
+                store
+                    .publish_trace_import("same-page", &"a".repeat(64), spans, false)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let receipts: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    assert!(receipts.iter().all(|receipt| receipt == &receipts[0]));
+    assert_eq!(receipts[0].created_spans, 5);
+    assert_eq!(store.delete_connector_spans("source").unwrap(), 5);
+    assert_eq!(
+        store
+            .publish_trace_import("same-page", &"a".repeat(64), spans, false)
+            .unwrap(),
+        receipts[0]
+    );
+    assert!(store.trace_spans(TRACE_A).unwrap().is_empty());
+}
+
+#[test]
+fn import_rejects_conflicting_stored_creation_provenance_without_mutation() {
+    let store = Store::in_memory().unwrap();
+    let spans = otel::otlp::span_records(serde_json::from_value(otlp_json_export()).unwrap(), 1);
+    store
+        .publish_trace_import("original", &"a".repeat(64), spans.clone(), false)
+        .unwrap();
+    let connection = store.try_clone_connection().unwrap();
+    connection
+        .execute_batch("INSERT INTO spans SELECT * FROM spans")
+        .unwrap();
+    connection.execute_batch("UPDATE spans SET attributes = json_merge_patch(attributes, '{\"overmind.connector.import_page\":\"conflicting\"}'::JSON) WHERE rowid = (SELECT max(rowid) FROM spans)").unwrap();
+    assert!(
+        store
+            .publish_trace_import("conflict", &"b".repeat(64), spans, false)
+            .is_err()
+    );
+    let count: i64 = connection
+        .query_row("SELECT count(*) FROM trace_import_receipts", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+}

@@ -5,7 +5,7 @@ import logging
 
 from django.conf import settings
 from django.db import connections, transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, prefetch_related_objects
 from django.http import FileResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -84,13 +84,12 @@ _CELL_PARAM = OpenApiParameter(
         parameters=[
             OpenApiParameter("project", OpenApiTypes.UUID, OpenApiParameter.QUERY),
             OpenApiParameter("capability", OpenApiTypes.UUID, OpenApiParameter.QUERY),
-            OpenApiParameter("intent", OpenApiTypes.STR, OpenApiParameter.QUERY),
             OpenApiParameter("search", OpenApiTypes.STR, OpenApiParameter.QUERY),
         ],
     ),
     retrieve=extend_schema(summary="Get a dataset with its cells and source evidence"),
     partial_update=extend_schema(
-        summary="Rename a dataset, set its capability or intent (until a version is used), or its active cell"
+        summary="Rename a dataset, set its capability (until a version is used), or its active cell"
     ),
     destroy=extend_schema(summary="Delete a dataset (refused while a version is used)"),
 )
@@ -117,8 +116,6 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
             qs = qs.filter(project_id=params["project"])
         if params.get("capability"):
             qs = qs.filter(capability_id=params["capability"])
-        if params.get("intent") in Dataset.Intent.values:
-            qs = qs.filter(intent=params["intent"])
         if params.get("search"):
             qs = qs.filter(name__icontains=params["search"])
         return qs.order_by("-updated_at")
@@ -159,15 +156,23 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                     name=data["name"].strip(),
                     source=source,
                     brief=data["brief"],
-                    intent=data.get("intent"),
                     capability=capability,
                     infer_capability="capability" not in data,
                 )
                 if data["prepare"] and source and request.user.is_authenticated:
                     threads.queue_first_pass(dataset, request.user)
+                # Before commit the new dataset cannot yet have derived workspaces or consumers.
+                prefetch_related_objects([dataset], "cells")
+                context = {
+                    "workspace_ids": {str(dataset.pk): dataset.pk},
+                    "dataset_roles": {},
+                }
+                if not data["prepare"]:
+                    context["current_work"] = {}
+                created = DatasetSerializer(dataset, context=context).data
         except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
-        return Response(DatasetSerializer(dataset).data, status=status.HTTP_201_CREATED)
+        return Response(created, status=status.HTTP_201_CREATED)
 
     @extend_schema(
         summary="Create a train dataset and an eval dataset from one source",

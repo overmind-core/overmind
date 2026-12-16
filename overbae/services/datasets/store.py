@@ -630,13 +630,30 @@ def connect_sandboxed(**tables: Path) -> duckdb.DuckDBPyConnection:
     return con
 
 
+def bounded_query_row(row, budget):
+    sizes = {
+        key: len(json.dumps(value, ensure_ascii=False, default=str).encode())
+        for key, value in row.items()
+    }
+    kept = dict(row)
+    omitted = {}
+    for key in sorted(sizes, key=sizes.get, reverse=True):
+        if len(json.dumps([kept, omitted], ensure_ascii=False, default=str).encode()) <= budget:
+            break
+        kept.pop(key)
+        omitted[key] = {"encoded_bytes": sizes[key], "type": type(row[key]).__name__}
+    return kept, omitted
+
+
 def query(
     sql: str,
     *,
     limit: int | None = 200,
     max_bytes: int | None = None,
     max_columns: int | None = None,
+    preview_large_results: bool = False,
     execution_check=None,
+    bindings=None,
     **tables: Path,
 ) -> dict[str, Any]:
     """Read-only SQL over registered tables. Returns decoded rows and columns."""
@@ -658,7 +675,9 @@ def query(
         statements = con.extract_statements(sql)
         if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
             raise StoreError("Only one read-only SELECT query is allowed.")
-        cur = con.execute(f"SELECT * FROM ({sql}) LIMIT {int(limit)}" if limit else sql)
+        cur = con.execute(
+            f"SELECT * FROM ({sql}) LIMIT {int(limit)}" if limit else sql, bindings or []
+        )
         cols = [d[0] for d in cur.description]
         if max_columns is not None and len(cols) > max_columns:
             raise QuerySizeError(
@@ -666,6 +685,8 @@ def query(
             )
         json_columns = {d[0] for d in cur.description if str(d[1]) == "JSON"}
         rows, size = [], 0
+        omitted = []
+        overflow = False
         for batch in cur.to_arrow_reader(batch_size=1):
             if expired.is_set():
                 raise QueryTimeoutError(
@@ -678,12 +699,34 @@ def query(
                         for key, value in value.items()
                     }
                 )
-                size += len(json.dumps(row, default=str, ensure_ascii=False).encode())
-                if max_bytes is not None and size > max_bytes:
-                    raise QuerySizeError(
-                        "The query exceeds its byte budget. Select fewer columns, aggregate or export the cell."
-                    )
+                row_size = len(json.dumps(row, default=str, ensure_ascii=False).encode())
+                if max_bytes is not None and size + row_size > max_bytes:
+                    if not preview_large_results:
+                        raise QuerySizeError(
+                            "The query exceeds its byte budget. Select fewer columns, aggregate or export the cell."
+                        )
+                    if rows:
+                        overflow = True
+                        break
+                    row, omitted_fields = bounded_query_row(row, max_bytes)
+                    if (
+                        len(
+                            json.dumps(
+                                [row, omitted_fields], ensure_ascii=False, default=str
+                            ).encode()
+                        )
+                        > max_bytes
+                    ):
+                        raise QuerySizeError(
+                            "The column metadata exceeds the byte budget. Select fewer columns."
+                        )
+                    omitted.append({"row": 0, "fields": omitted_fields})
+                    size = max_bytes
+                else:
+                    size += row_size
                 rows.append(row)
+            if overflow:
+                break
         if execution_check is not None:
             execution_check()
         if expired.is_set():
@@ -700,7 +743,12 @@ def query(
         timer.cancel()
         timer.join()
         con.close()
-    return {"rows": rows, "columns": cols}
+    return {
+        "rows": rows,
+        "columns": cols,
+        **({"omitted_values": omitted} if omitted else {}),
+        **({"has_more": True} if overflow else {}),
+    }
 
 
 def _json_safe(row: dict[str, Any]) -> dict[str, Any]:

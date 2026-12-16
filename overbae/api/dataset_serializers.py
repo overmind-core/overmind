@@ -168,8 +168,7 @@ class CellSerializer(serializers.ModelSerializer):
         return obj.used_at is not None or obj.position <= frozen_before
 
     def get_fits(self, obj) -> dict:
-        intent = self.context.get("intent") or obj.dataset.intent
-        ok, reason = obj.fits(intent)
+        ok, reason = obj.readable()
         return {"ok": ok, "reason": reason}
 
     @extend_schema_field(CellFitSerializer)
@@ -181,7 +180,6 @@ class PreparationNodeSerializer(serializers.Serializer):
     cell = CellSerializer()
     dataset = serializers.UUIDField()
     dataset_name = serializers.CharField(allow_blank=True)
-    intent = serializers.CharField()
     train_format = serializers.CharField(allow_blank=True)
     role = serializers.CharField(allow_blank=True)
 
@@ -248,7 +246,6 @@ class DatasetSerializer(serializers.ModelSerializer):
             "capability",
             "capability_name",
             "capability_rank",
-            "intent",
             "train_format",
             "active",
             "active_version",
@@ -265,7 +262,7 @@ class DatasetSerializer(serializers.ModelSerializer):
         read_only_fields = [
             f
             for f in fields
-            if f not in ("name", "capability", "intent", "train_format", "active", "ocr_languages")
+            if f not in ("name", "capability", "train_format", "active", "ocr_languages")
         ]
 
     @extend_schema_field(serializers.UUIDField())
@@ -318,7 +315,6 @@ class DatasetSerializer(serializers.ModelSerializer):
             context={
                 "versions": versions,
                 "frozen_before": frozen,
-                "intent": obj.intent,
                 "dataset": obj,
                 "transformations": transformation.records(obj, chain),
             },
@@ -406,7 +402,6 @@ class DatasetCreateSerializer(serializers.Serializer):
     capability = serializers.UUIDField(
         required=False, allow_null=True, help_text="Omit to infer from the rows; null means none."
     )
-    intent = serializers.ChoiceField(choices=Dataset.Intent.choices, required=False)
     source = SourceSerializer(required=False)
     prepare = serializers.BooleanField(
         default=False,
@@ -418,11 +413,6 @@ class DatasetCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError("Describe what you want to do or add source data.")
         if attrs.get("prepare") and not attrs.get("source"):
             raise serializers.ValidationError({"prepare": "The first pass needs source data."})
-        if (attrs.get("source") or {}).get("llm_calls") and attrs.get("intent") not in (
-            Dataset.Intent.TRAIN,
-            Dataset.Intent.EVAL,
-        ):
-            raise serializers.ValidationError({"intent": "Choose train or eval."})
         return attrs
 
 

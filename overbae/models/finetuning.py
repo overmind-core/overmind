@@ -205,6 +205,7 @@ class FinetuningJob(models.Model):
     # Forwarded verbatim to the provider (learning_rate, n_epochs, batch_size,
     # lora params, …).
     hyperparameters = models.JSONField(default=dict, blank=True)
+    supervision_enabled = models.BooleanField(default=True)
 
     # The capability's production model at submit time, snapshotted so the delta
     # answers "did the fine-tune beat what we run today?" rather than comparing

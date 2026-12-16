@@ -73,7 +73,6 @@ export function DataProjectForm({
       const created = await dataset.mutateAsync({
         brief: "Explore the uploaded data and determine how best to prepare it for training.",
         capabilityId: null,
-        intent: "train",
         name: selectedProject.name,
         projectId: selectedProject.id,
         source: { uploads: upload.files.map((file) => file.uploadId!) },

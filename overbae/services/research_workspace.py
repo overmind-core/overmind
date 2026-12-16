@@ -1,11 +1,7 @@
 import base64
-import hashlib
-import json
 import logging
-import os
 import shutil
 import time
-from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -31,8 +27,10 @@ from overbae.services import (
     research_questions,
     research_team,
 )
+from overbae.services.agents import workspaces
 from overbae.services.datasets import dispatch, files
 from overbae.services.research_contract import WORKSPACE_RUNS, Workspace
+from workshop_runtime.image import image, inspect_runtime, recipe_id
 
 APP = "overmind-research-workspace"
 ROOT = "/workspace"
@@ -43,18 +41,6 @@ SETTLE_SECONDS = 45
 CHECKPOINT_SECONDS = 120
 REQUIREMENTS = Path(__file__).resolve().parents[2] / "docker/workshop/requirements.txt"
 logger = logging.getLogger(__name__)
-
-
-def image():
-    return (
-        modal.Image.debian_slim(python_version="3.13")
-        .pip_install_from_requirements(str(REQUIREMENTS))
-        .add_local_python_source("agent_runtime", copy=True)
-    )
-
-
-def environment():
-    return os.environ.get("MODAL_ENVIRONMENT", "main")
 
 
 def require_authority(agent, family, *, sandbox=None):
@@ -102,30 +88,9 @@ def existing(agent):
     saved = agent.workspace
     if not saved.get("sandbox") or saved.get("stopped_at"):
         return None
+    workspaces.require_runtime(saved)
     sandbox = modal.Sandbox.from_id(saved["sandbox"])
     return sandbox if sandbox.poll() is None else None
-
-
-def terminate(sandbox):
-    code = sandbox.poll()
-    if code is None:
-        # A lease can expire between poll and terminate; its exit is still observable.
-        with suppress(modal.exception.SandboxTimeoutError):
-            sandbox.terminate(wait=True)
-        code = sandbox.poll()
-    return code
-
-
-def rpc(sandbox, payload=None, *, operation="request"):
-    arguments = ["python", "-m", "agent_runtime.session", "--root", ROOT, operation]
-    if payload is not None:
-        arguments += ["--payload", base64.b64encode(json.dumps(payload).encode()).decode()]
-    process = sandbox.exec(*arguments, timeout=60)
-    output = process.stdout.read()
-    error = process.stderr.read()
-    if process.wait() != 0:
-        raise InputValidationError("Research workspace request failed: " + error[-1000:])
-    return json.loads(output)
 
 
 def checkpoint(agent, sandbox, *, covered, force=False):
@@ -153,7 +118,7 @@ def checkpoint(agent, sandbox, *, covered, force=False):
     except (InputValidationError, research_team.SupersededTurnError):
         return
     try:
-        if rpc(sandbox, {"operation": "health"}).get("active"):
+        if workspaces.rpc(sandbox, {"operation": "health"}).get("active"):
             return
         size = sandbox.exec("du", "-sb", ROOT, timeout=30)
         size_text = size.stdout.read()
@@ -234,11 +199,11 @@ def attach(agent, *, initialize=True):
         if not saved.get("initialization_pending"):
             require_authority(agent, "prepare" if initialize else "read", sandbox=sandbox)
             if initialize:
-                rpc(sandbox, operation="ensure")
+                workspaces.rpc(sandbox, operation="ensure")
                 require_authority(agent, "prepare", sandbox=sandbox)
             return sandbox
         # No user operation was admitted before initialization completed.
-        code = terminate(sandbox)
+        code = workspaces.terminate(sandbox)
         if code is None:
             raise InputValidationError("Workspace termination is still unconfirmed")
         research.complete(
@@ -311,11 +276,12 @@ def attach(agent, *, initialize=True):
                 "lease": str(action.pk),
                 "seconds": seconds,
                 "name": f"research-{agent.pk}-{generation}",
-                "environment": environment(),
+                "environment": workspaces.environment(),
                 "expires_at": (timezone.now() + timedelta(seconds=seconds)).isoformat(),
                 "rate_card": card,
                 "creation_started": False,
                 "initialization_pending": True,
+                "runtime_recipe": recipe_id(),
             }
             agent.workspace = saved
             agent.save(update_fields=["workspace"])
@@ -351,7 +317,10 @@ def attach(agent, *, initialize=True):
             secrets=network_secrets(agent, saved),
             include_oidc_identity_token=False,
         )
+    workspaces.require_runtime(saved)
     saved = save_lease(agent, saved, sandbox=sandbox.object_id)
+    runtime = inspect_runtime(sandbox)
+    saved = save_lease(agent, saved, runtime=runtime)
     try:
         require_authority(agent, "prepare", sandbox=sandbox)
         if saved.get("snapshot"):
@@ -368,7 +337,7 @@ def attach(agent, *, initialize=True):
             if cleanup.wait():
                 raise InputValidationError("The restored workspace kernel could not be reset")
         require_authority(agent, "prepare", sandbox=sandbox)
-        rpc(sandbox, operation="ensure")
+        workspaces.rpc(sandbox, operation="ensure")
         require_authority(agent, "prepare", sandbox=sandbox)
         with transaction.atomic():
             current = research_team.current_turn(agent)
@@ -437,27 +406,13 @@ def stage(agent, path, data, *, sandbox=None, source_cell=None, source_cells=())
             current.save(update_fields=["workspace"])
             research_notes.extend_workspace_inputs(current, sources)
         agent.refresh_from_db()
-    # The root-owned transfer creates immutable inputs outside the kernel's writable directory.
-    destination = f"{ROOT}/inputs/{path}"
-    if not path or path.startswith("/") or ".." in Path(path).parts:
-        raise InputValidationError("Input paths must be relative")
-    digest = hashlib.sha256(data).hexdigest()
-    temporary = ROOT + "/.session/transfer-" + digest
     if agent is not None:
         require_authority(agent, "read", sandbox=sandbox)
-    sandbox.filesystem.write_bytes(data, temporary)
+    result = workspaces.stage(sandbox, path, data)
     if agent is not None:
         agent.refresh_from_db()
         require_authority(agent, "read", sandbox=sandbox)
-    code = "import hashlib,json,pathlib,sys; p=pathlib.Path(sys.argv[1]); t=pathlib.Path(sys.argv[2]); d=t.read_bytes(); assert hashlib.sha256(d).hexdigest()==sys.argv[3]; p.parent.mkdir(parents=True,exist_ok=True); assert not p.exists() or p.read_bytes()==d, 'Input identity conflict'; t.replace(p); p.chmod(0o444); print(json.dumps({'path':str(p),'sha256':sys.argv[3],'bytes':len(d)}))"
-    process = sandbox.exec("python", "-c", code, destination, temporary, digest, timeout=60)
-    output = process.stdout.read()
-    if process.wait() != 0:
-        raise InputValidationError("Research input transfer failed")
-    if agent is not None:
-        agent.refresh_from_db()
-        require_authority(agent, "read", sandbox=sandbox)
-    return json.loads(output)
+    return result
 
 
 def stage_artifact(agent, identifier, *, fingerprint=None, sandbox=None):
@@ -535,7 +490,7 @@ def checked_rpc(agent, sandbox, payload, *, operation="request"):
             ):
                 raise InputValidationError("The workspace request differs from its retained action")
             execution_mandates.require_action(action, family)
-    result = rpc(sandbox, payload, operation=operation)
+    result = workspaces.rpc(sandbox, payload, operation=operation)
     agent.refresh_from_db()
     if not passive:
         require_authority(agent, family, sandbox=sandbox)
@@ -753,7 +708,7 @@ def stop(agent, *, actor=None):
             return False
     if sandbox.poll() is None:
         checkpoint(agent, sandbox, covered=f"stop:{saved['generation']}", force=True)
-    code = terminate(sandbox)
+    code = workspaces.terminate(sandbox)
     if code is None:
         return False
     saved = {**saved, "exit_code": code, "stopped_at": timezone.now().isoformat()}

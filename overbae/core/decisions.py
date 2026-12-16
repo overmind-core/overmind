@@ -17,6 +17,7 @@ from django.conf import settings
 from django.core.cache import cache
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from overbae.core import execution_guard
 from overbae.core.model_registry import PROVIDERS, decision_model, decision_models
 from overbae.services import model_meter
 
@@ -218,6 +219,7 @@ def post_request(body, *, remaining, endpoint: str = "systemone"):
     if endpoint not in _ENDPOINTS:
         raise ValueError(f"Unsupported OpenRouter endpoint: {endpoint}")
     provider = PROVIDERS["openrouter"]
+    execution_guard.require()
     response = httpx.post(
         f"{provider.base_url}/{endpoint}",
         headers={"Authorization": f"Bearer {provider.key()}", **provider.headers},

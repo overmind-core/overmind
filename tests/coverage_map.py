@@ -50,6 +50,12 @@ S1, S2, S3, S4 = Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW
 PROMISE, INVARIANT, CONTRACT, LOGIC = Kind.PROMISE, Kind.INVARIANT, Kind.CONTRACT, Kind.LOGIC
 
 COVERAGE_MAP: dict[str, Entry] = {
+    "agent-orchestration": Entry(
+        S2,
+        PROMISE,
+        "An MCP request or trigger is durably admitted, clarified when needed, delegated "
+        "to persistent role-based bots and completed with attributable platform receipts.",
+    ),
     "tenancy": Entry(
         S1,
         INVARIANT,
@@ -132,13 +138,6 @@ COVERAGE_MAP: dict[str, Entry] = {
         PROMISE,
         "A decision dataset trains a decision model; its quality is measured before and "
         "after training; it answers through /api/v1/systemone.",
-    ),
-    "experiment": Entry(
-        S2,
-        PROMISE,
-        "A request on Home becomes a flow: the lead defines it in one call, the person runs "
-        "it from the canvas, the platform prepares and partitions the data, and the chat "
-        "reports the cells it published.",
     ),
     "boot": Entry(
         S2,
@@ -255,7 +254,7 @@ COVERAGE_MAP: dict[str, Entry] = {
         "step, a question ends it, and a dataset's deletion removes its copies from the "
         "workspace. A publish runs its package on a sample first and publishes nothing when "
         "the sample fails; the first message carries each version's fit and profile; a "
-        "dataset made with an intent or a brief queues one first pass, one for a split.",
+        "dataset with requested preparation queues one first pass, one for a split.",
     ),
     "assistant-api": Entry(
         S1,
@@ -337,13 +336,8 @@ COVERAGE_MAP: dict[str, Entry] = {
     "experiments": Entry(
         S2,
         INVARIANT,
-        "An experiment saves its flow as revisions and refuses a save over a newer one, a "
-        "binding between different types, a loop, and a read of the final holdout by any "
-        "stage but its last qualification. A run executes the reviewed plan stage by stage, "
-        "reuses unchanged stages, skips a branch not taken, retries failed stages, stops with "
-        "the work it started and names what it could not stop, and tells the experiment's "
-        "agent how it ended; the agent starts at most three runs unattended, and a trigger "
-        "sends its instruction until its sends run out.",
+        "Archived experiments and their receipts remain readable. Retired authoring, "
+        "execution and trigger paths cannot admit new work.",
     ),
     "state-machines": Entry(
         S3,

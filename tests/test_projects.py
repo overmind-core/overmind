@@ -10,7 +10,7 @@ from django.urls import reverse
 from factories import auth_client, make_user
 from rest_framework.test import APIClient
 
-from overbae.models import Project, ProjectMembership
+from overbae.models import ManagedAgent, Project, ProjectMembership
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("tenancy")]
 
@@ -49,6 +49,13 @@ def test_create_project_creates_owner_membership():
     pid = r.data["id"]
     assert ProjectMembership.objects.filter(user=u, project_id=pid).exists()
     assert r.data["owner"] == u.pk and Project.objects.get(pk=pid).owner == u
+    assert set(ManagedAgent.objects.filter(project_id=pid).values_list("specialty", flat=True)) == {
+        "training",
+        "tracing",
+        "benchmarking",
+        "data",
+    }
+    assert client.delete(reverse("project-detail", args=[pid])).status_code == 204
 
 
 def test_account_scoped_api_key_can_create_project():
@@ -174,9 +181,9 @@ def test_remove_membership():
     assert not ProjectMembership.objects.filter(id=mem.id).exists()
 
 
-def test_cannot_remove_own_membership():
+def test_owner_cannot_leave_project():
     owner = make_user("selfrm@example.com")
-    project = Project.objects.create(name="SelfRm", slug=f"srm-{uuid.uuid4().hex[:6]}")
+    project = Project.objects.create(name="SelfRm", slug=f"srm-{uuid.uuid4().hex[:6]}", owner=owner)
     mem = ProjectMembership.objects.create(user=owner, project=project)
 
     r = auth_client(owner).delete(
@@ -243,3 +250,21 @@ def test_a_member_cannot_remove_the_projects_owner():
     )
     assert r.status_code == 403
     assert ProjectMembership.objects.filter(id=held.id).exists()
+
+
+def test_member_can_leave_without_deleting_shared_resources():
+    owner = make_user("stay@example.com")
+    member = make_user("leave@example.com")
+    project = Project.objects.create(name="Shared", slug="shared-leave", owner=owner)
+    ProjectMembership.objects.create(user=owner, project=project)
+    membership = ProjectMembership.objects.create(user=member, project=project)
+    client = auth_client(member)
+    result = client.delete(
+        reverse("project-membership-detail", kwargs={"project_id": project.id, "id": membership.id})
+    )
+    assert result.status_code == 204
+    assert client.get(reverse("project-detail", kwargs={"id": project.id})).status_code == 404
+    assert (
+        auth_client(owner).get(reverse("project-detail", kwargs={"id": project.id})).status_code
+        == 200
+    )

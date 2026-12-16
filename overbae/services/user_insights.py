@@ -474,7 +474,6 @@ def user_activity(user: User, since: datetime) -> dict[str, Any]:
         "datasets": {
             "total": datasets.count(),
             "by_source": _counts(datasets, "source_kind"),
-            "by_intent": _counts(datasets, "intent"),
             "daily": _daily(datasets.filter(created_at__gte=since), "created_at"),
         },
         "evaluations": _workflow(EvalRun.objects.filter(project_id__in=project_ids), since),

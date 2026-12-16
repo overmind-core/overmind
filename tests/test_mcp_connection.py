@@ -3,10 +3,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from django.db import connection
 from rest_framework.test import APIClient
-from test_research_experiments import setup_experiment
 from test_research_runtime import dispatch, publish, session
 from test_research_team import assignment
 
+from overbae.core.errors import InputValidationError
 from overbae.models import Project, ProjectMembership, ResearchAction, User
 from overbae.models.mcp_connection import McpAuthorization, McpConnection
 from overbae.services import agent_mcp, research, research_team
@@ -152,6 +152,67 @@ def connected(project):
     )
 
 
+def test_server_and_tool_switches_filter_agent_access(setup):
+    _user, project, client = setup
+    connection = connected(project)
+    connection.tools.append(
+        {
+            "name": "create_repo",
+            "description": "Create a repository",
+            "input_schema": {"type": "object", "properties": {}},
+        }
+    )
+    connection.save(update_fields=["tools"])
+    bound = agent_mcp.binding(project.pk, "huggingface__hub_repo_search")
+    url = f"/api/mcp-connections/{project.pk}/set-enabled/"
+    tool = client.post(
+        url,
+        {"provider": "huggingface", "tool": "create_repo", "enabled": False},
+        format="json",
+    )
+    assert tool.status_code == 200
+    assert [item["enabled"] for item in tool.json()["tools"]] == [True, False]
+    assert agent_mcp.names(project.pk) == ["huggingface__hub_repo_search"]
+    assert agent_mcp.binding(project.pk, "huggingface__create_repo") is None
+    assert len(agent_mcp.catalogue(project.pk)) == 1
+
+    all_off = client.post(
+        url, {"provider": "huggingface", "tool": "*", "enabled": False}, format="json"
+    )
+    assert [item["enabled"] for item in all_off.json()["tools"]] == [False, False]
+    assert agent_mcp.names(project.pk) == []
+    client.post(
+        url, {"provider": "huggingface", "tool": "hub_repo_search", "enabled": True}, format="json"
+    )
+
+    server = client.post(url, {"provider": "huggingface", "enabled": False}, format="json")
+    assert server.status_code == 200
+    assert server.json()["enabled"] is False
+    assert agent_mcp.names(project.pk) == []
+    assert agent_mcp.binding(project.pk, "huggingface__hub_repo_search") is None
+    assert agent_mcp.catalogue(project.pk) == []
+    with pytest.raises(InputValidationError, match="turned off"):
+        agent_mcp.call(bound, {})
+
+    client.post(url, {"provider": "huggingface", "enabled": True}, format="json")
+    assert agent_mcp.names(project.pk) == ["huggingface__hub_repo_search"]
+    assert (
+        client.post(
+            url, {"provider": "huggingface", "tool": "missing", "enabled": False}, format="json"
+        ).status_code
+        == 400
+    )
+    other = Project.objects.create(name="Other", slug="other-switch")
+    assert (
+        client.post(
+            f"/api/mcp-connections/{other.pk}/set-enabled/",
+            {"provider": "huggingface", "enabled": False},
+            format="json",
+        ).status_code
+        == 404
+    )
+
+
 def test_in_process_agent_queues_a_connected_tool_for_execution():
     work, lead = assignment()
     connected(work.project)
@@ -160,9 +221,9 @@ def test_in_process_agent_queues_a_connected_tool_for_execution():
 
 
 def test_launched_agent_calls_a_connected_tool_through_native_dispatch(scripted):
-    experiment, user, dataset = setup_experiment()
-    connected(experiment.project)
-    client, agent, _, _, _ = session(experiment=experiment, user=user, dataset=dataset)
+    work, _ = assignment()
+    connected(work.project)
+    client, agent, _, _, _ = session(project=work.project, user=work.created_by)
     offered = {
         tool["name"] for tool in agent.checkpoint_manifest["runtime_contract"]["payload"]["tools"]
     }

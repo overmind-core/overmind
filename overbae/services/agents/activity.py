@@ -1,0 +1,60 @@
+from django.db.models import Q
+from django.utils import timezone
+
+from overbae.models import AgentTask, AgentTaskEvent
+from overbae.services import activity as notifications
+from overbae.services import research_telemetry
+
+
+def schedule_trace_export(task):
+    AgentTask.objects.filter(pk=task.root_id or task.pk).update(trace_export_due_at=timezone.now())
+
+
+def schedule_research_trace_export(assignment):
+    owners = AgentTask.objects.filter(
+        Q(invocations__execution_id=assignment.pk)
+        | Q(
+            runs__action__operation="draft_workflow",
+            runs__action__result__authoring_run=str(assignment.pk),
+        ),
+        project_id=assignment.project_id,
+    )
+    roots = {root or pk for pk, root in owners.values_list("pk", "root_id")}
+    AgentTask.objects.filter(pk__in=roots).update(trace_export_due_at=timezone.now())
+
+
+def record(task, kind, key, **payload):
+    if kind == "admitted":
+        payload["capture_io"] = research_telemetry.captures(task.project_id)
+    if kind in {"admitted", "action", "blocked", "finished", "cancelled", "decision_answered"}:
+        schedule_trace_export(task)
+    event = AgentTaskEvent.objects.get_or_create(
+        task=task,
+        key=key,
+        defaults={
+            "objective_record_id": task.objective_record_id,
+            "kind": kind,
+            "payload": payload,
+        },
+    )[0]
+
+    if kind == "blocked":
+        from overbae.services.agents import coordination  # Coordination records task activity.
+
+        coordination.assignment_interrupted(task, cause=f"blocked:{event.pk}")
+    return event
+
+
+def notify(task, key, action, status="waiting"):
+    bot = task.agent_id or task.event.payload.get("target_agent")
+    return notifications.record(
+        key=f"agent-task:{task.pk}:{key}",
+        kind="agent_task",
+        action=action,
+        project_id=task.project_id,
+        user_id=task.created_by_id,
+        actor_name=task.agent.name if task.agent_id else "Overmind",
+        task_kind="agent_chat" if task.chat_id else "bot" if bot else "",
+        task_id=task.chat_id or bot or "",
+        status=status,
+    )

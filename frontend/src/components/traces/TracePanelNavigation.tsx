@@ -25,6 +25,7 @@ export function TracePanelNavigation() {
     selectedSpanId,
     setSelectedSpanId,
     collapsedNodes,
+    toggleCollapsed,
     expandAll,
     collapseAll,
   } = useTraceSelection();
@@ -45,7 +46,8 @@ export function TracePanelNavigation() {
   }, [selectedSpanId, viewMode]);
   const roots = useMemo(() => buildSpanTree(spans), [spans]);
   const failedSpans = spans.filter((span) => span.statusCode === 2);
-  const collapsed = roots.length > 0 && roots.every((root) => collapsedNodes.has(root.id));
+  const branches = roots.filter((root) => root.children.length > 0);
+  const collapsed = branches.length > 0 && branches.every((root) => collapsedNodes.has(root.id));
   return (
     <div className="flex min-w-0 flex-col rounded-md border border-border bg-card">
       <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 px-2">
@@ -65,22 +67,20 @@ export function TracePanelNavigation() {
             </TabsTrigger>
           </TabsList>
         </Tabs>
-        {viewMode === "tree" && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={collapsed ? "Expand all spans" : "Collapse all spans"}
-                disabled={!!search.trim()}
-                onClick={() => (collapsed ? expandAll() : collapseAll(collectAllNodeIds(roots)))}
-                size="icon-sm"
-                variant="ghost"
-              >
-                <Icon.listBox />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{collapsed ? "Expand all spans" : "Collapse all spans"}</TooltipContent>
-          </Tooltip>
-        )}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              aria-label={collapsed ? "Expand all spans" : "Collapse all spans"}
+              disabled={branches.length === 0 || !!search.trim()}
+              onClick={() => (collapsed ? expandAll() : collapseAll(collectAllNodeIds(roots)))}
+              size="icon-sm"
+              variant="ghost"
+            >
+              <Icon.listBox />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{collapsed ? "Expand all spans" : "Collapse all spans"}</TooltipContent>
+        </Tooltip>
       </div>
       {failedSpans.length > 0 && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 text-xs">
@@ -89,23 +89,21 @@ export function TracePanelNavigation() {
           </span>
         </div>
       )}
-      {viewMode === "tree" && (
-        <div className="shrink-0 border-b border-border/70 px-2 py-2">
-          <ListToolbar
-            search={
-              <SearchInput
-                aria-keyshortcuts="/"
-                className="min-w-0 flex-1"
-                label="Search spans"
-                onChange={(e) => setSearch(e.target.value)}
-                onClear={() => setSearch("")}
-                placeholder="Search spans…"
-                value={search}
-              />
-            }
-          />
-        </div>
-      )}
+      <div className="shrink-0 border-b border-border/70 px-2 py-2">
+        <ListToolbar
+          search={
+            <SearchInput
+              aria-keyshortcuts="/"
+              className="min-w-0 flex-1"
+              label="Search spans"
+              onChange={(e) => setSearch(e.target.value)}
+              onClear={() => setSearch("")}
+              placeholder="Search spans by name or type…"
+              value={search}
+            />
+          }
+        />
+      </div>
       <div
         className="min-w-0 overflow-auto overscroll-contain"
         id={plotId}
@@ -116,26 +114,27 @@ export function TracePanelNavigation() {
           <SpanTree search={search} />
         ) : (
           <TraceFlameChart
+            collapsedNodes={collapsedNodes}
             onSpanClick={(span) => setSelectedSpanId(span.spanId)}
+            onToggleCollapsed={toggleCollapsed}
+            search={search}
             selectedSpanId={selectedSpanId}
             spans={spans}
           />
         )}
       </div>
-      {viewMode === "timeline" && (
-        <ResizeHandle
-          axis="y"
-          controls={plotId}
-          getDragSize={() => plot.current?.clientHeight || height}
-          label="Resize waterfall"
-          max={MAX_HEIGHT}
-          min={MIN_HEIGHT}
-          onReset={() => setHeight(DEFAULT_HEIGHT)}
-          onResize={setHeight}
-          step={32}
-          value={height}
-        />
-      )}
+      <ResizeHandle
+        axis="y"
+        controls={plotId}
+        getDragSize={() => plot.current?.clientHeight || height}
+        label={viewMode === "tree" ? "Resize tree" : "Resize waterfall"}
+        max={MAX_HEIGHT}
+        min={MIN_HEIGHT}
+        onReset={() => setHeight(DEFAULT_HEIGHT)}
+        onResize={setHeight}
+        step={32}
+        value={height}
+      />
     </div>
   );
 }

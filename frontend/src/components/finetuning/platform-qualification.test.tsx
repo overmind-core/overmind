@@ -227,7 +227,7 @@ it("distinguishes a saved draft from running work and surfaces failed work", () 
 
 it("keeps loading and errors distinct from an unconfigured run", () => {
   const view = render(<NativeEvaluationTable jobs={jobs} loading plans={[]} projectId="project" />);
-  expect(screen.queryByText("No evaluations pinned to this run")).toBeNull();
+  expect(screen.queryByText("No final evaluation recorded")).toBeNull();
   view.rerender(
     <NativeEvaluationTable
       error={new Error("Connection failed")}
@@ -237,9 +237,9 @@ it("keeps loading and errors distinct from an unconfigured run", () => {
     />
   );
   expect(screen.getByRole("alert").textContent).toContain("Connection failed");
-  expect(screen.queryByText("No evaluations pinned to this run")).toBeNull();
+  expect(screen.queryByText("No final evaluation recorded")).toBeNull();
   view.rerender(<NativeEvaluationTable jobs={jobs} plans={[]} projectId="project" />);
-  expect(screen.getByText("No evaluations pinned to this run")).toBeTruthy();
+  expect(screen.getByText("No final evaluation recorded")).toBeTruthy();
 });
 
 it("focuses the requested training model without borrowing another participant's score", () => {

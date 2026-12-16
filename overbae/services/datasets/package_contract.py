@@ -6,13 +6,15 @@ import re
 import stat
 import zipfile
 from pathlib import PurePosixPath
+from typing import Literal, get_args
 
 from overbae.core.errors import DatasetError
 from overbae.services.datasets import pipeline_graph
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_FILES = 100
-TYPES = {"string", "integer", "number", "boolean", "object", "array", "null", "any"}
+ColumnType = Literal["string", "integer", "number", "boolean", "object", "array", "null", "any"]
+TYPES = frozenset(get_args(ColumnType))
 
 
 def error(detail):
@@ -89,9 +91,11 @@ def validate_manifest(manifest, files, *, runtime=None):
             "entrypoint",
             "input_schema",
             "output_schema",
+            "public_columns",
             "checks",
             "batch_rows",
             "consumer",
+            "io",
         }:
             raise error(
                 "Each step needs a name, entrypoint, column contracts and optional row checks."
@@ -107,12 +111,31 @@ def validate_manifest(manifest, files, *, runtime=None):
             raise error("Every entrypoint must name a Python file inside the package.")
         schema(step.get("input_schema", {}))
         schema(step.get("output_schema", {}))
+        if "public_columns" in step:
+            public = step["public_columns"]
+            if (
+                step is not steps[-1]
+                or not isinstance(public, list)
+                or not public
+                or any(
+                    not isinstance(key, str)
+                    or key.startswith("_overmind_")
+                    or key not in step.get("output_schema", {})
+                    for key in public
+                )
+                or len(public) != len(set(public))
+            ):
+                raise error(
+                    "Declare ordered, distinct public output columns from the final step schema."
+                )
         if "batch_rows" in step and (
             type(step["batch_rows"]) is not int or not 1 <= step["batch_rows"] <= 100000
         ):
             raise error(
                 "batch_rows must be an integer between 1 and 100000. Only declare it for independent row transformations."
             )
+        if step.get("io", "jsonl") not in ("jsonl", "parquet"):
+            raise error("io is jsonl (the default) or parquet.")
         consumer = step.get("consumer")
         if consumer is not None and (
             not isinstance(consumer, str)
@@ -162,7 +185,7 @@ def validate_manifest(manifest, files, *, runtime=None):
     return manifest
 
 
-def inspect_bytes(data, *, runtime=None):
+def inspect_bytes(data, *, runtime=None, allow_markdown=True):
     if not data or len(data) > MAX_BYTES:
         raise error("Pipeline packages must be nonempty and at most 10 MiB.")
     try:
@@ -183,9 +206,10 @@ def inspect_bytes(data, *, runtime=None):
                     or entry.filename in files
                     or (stat.S_IFMT(mode) not in (0, stat.S_IFREG))
                     or path.suffix not in {".py", ".json", ".txt", ".md", ".lock"}
+                    or (path.suffix == ".md" and not allow_markdown)
                 ):
                     raise error(
-                        "Packages accept unique relative regular Python, JSON, text, Markdown and lock files only."
+                        "Package entries must be unique relative regular files with an accepted extension."
                     )
                 files[entry.filename] = archive.read(entry).decode("utf-8")
                 if path.suffix == ".py":

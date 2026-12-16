@@ -156,7 +156,6 @@ function AccountBody({ data, days }: { data: UserActivity; days: number }) {
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         <Breakdown format={formatInt} title="Datasets by source" values={datasets.by_source} />
-        <Breakdown format={formatInt} title="Datasets by intent" values={datasets.by_intent} />
         <Breakdown
           format={formatInt}
           title="Evaluations by status"

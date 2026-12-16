@@ -37,10 +37,12 @@ def validate(project, document):
         raise InputValidationError("Complete the flow configuration:\n" + "\n".join(problems))
 
 
-def readiness(project, document):
+def readiness(project, document, *, template=False, parameters=None):
     problems = []
     try:
-        document, _ = compile_document(document, {})
+        document, _ = compile_document(
+            document, parameters or {}, deferred=document.get("parameters", {}) if template else ()
+        )
     except InputValidationError as exc:
         problems.append(str(exc.detail))
     problems.extend(issues(project, document))

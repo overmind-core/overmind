@@ -11,6 +11,7 @@ from pathlib import Path
 
 import requests
 from celery.contrib.testing.worker import start_worker
+from celery.signals import worker_ready
 from django.db import connection
 
 from overbae.celery import app
@@ -99,11 +100,11 @@ class ProcessWorker:
         self.hostname = f"capacity-{uuid.uuid4().hex}@localhost"
         self.log_path = Path(directory) / f"{queue}-worker.log"
         self.container = None
+        self.ready_file = Path(settings.MEDIA_ROOT) / f"{self.hostname}.ready"
+        self.ready_file.parent.mkdir(parents=True, exist_ok=True)
         arguments = [
             "-m",
-            "celery",
-            "-A",
-            "overbae",
+            "tests.load.processes",
             "worker",
             "--pool=prefork",
             f"--concurrency={concurrency}",
@@ -123,6 +124,7 @@ class ProcessWorker:
             "MEDIA_ROOT": str(settings.MEDIA_ROOT),
             "SANDBOX_URL": settings.SANDBOX_URL,
             "SANDBOX_TOKEN": settings.SANDBOX_TOKEN,
+            "OVERMIND_LOAD_READY_FILE": str(self.ready_file),
         }
         self.command = [sys.executable, *arguments]
         if sys.platform == "darwin":
@@ -150,6 +152,7 @@ class ProcessWorker:
                     "DJANGO_SETTINGS_MODULE",
                     "OVERMIND_LOAD_TEST_DATABASE",
                     "OVERMIND_LOAD_WORKER_DATABASE",
+                    "OVERMIND_LOAD_READY_FILE",
                     "OVERMIND_LOAD_MEDIA_ROOT",
                     "MEDIA_ROOT",
                     "SANDBOX_TOKEN",
@@ -165,19 +168,20 @@ class ProcessWorker:
             )
             for key, value in overrides.items():
                 self.command.extend(["-e", f"{key}={value}"])
-            self.command.extend([os.environ["SANDBOX_TEST_IMAGE"], *arguments])
+            self.command.extend([os.environ.get("SANDBOX_TEST_IMAGE", "overmind-dev"), *arguments])
 
     def __enter__(self):
         self.log = self.log_path.open("w")
         self.process = subprocess.Popen(
             self.command, env=self.env, stdout=self.log, stderr=subprocess.STDOUT
         )
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
-            if app.control.ping(destination=[self.hostname], timeout=1):
+            if self.ready_file.exists():
                 return self
             if self.process.poll() is not None:
                 break
+            time.sleep(0.1)
         self.__exit__(None, None, None)
         raise AssertionError(f"Prefork worker did not start: {self.log_path.read_text()[-4000:]}")
 
@@ -242,3 +246,12 @@ def landing_workers(settings, directory):
     ):
         dispatch_landings.delay()
         yield
+
+
+if __name__ == "__main__":
+
+    @worker_ready.connect
+    def mark_ready(**kwargs):
+        Path(os.environ["OVERMIND_LOAD_READY_FILE"]).touch()
+
+    raise SystemExit(app.worker_main(sys.argv[1:]))

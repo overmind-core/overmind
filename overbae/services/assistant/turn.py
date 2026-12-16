@@ -337,7 +337,7 @@ def _deliver(thread, message) -> bool:
     # Saving a recipe updates the row, not the dataset this turn loaded.
     # A turn's publish changes these; the brief reads them fresh.
     thread.dataset.refresh_from_db(
-        fields=["preparation_pipeline", "intent", "train_format", "capability", "source_spec"]
+        fields=["preparation_pipeline", "train_format", "capability", "source_spec"]
     )
     now = threads.brief(thread)
     with transaction.atomic():

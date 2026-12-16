@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import uuid
 
 import pytest
 from asgiref.sync import async_to_sync
-from mcp import types
-from mcp_fixtures import asgi_db, call_tool
+from mcp import McpError, types
+from mcp_fixtures import asgi_db, call_tool, mcp_context
 from starlette.testclient import TestClient
+from test_agent_workspaces import admitted
+from test_workshop_agent import local_sandbox as local_sandbox
+from test_workshop_session import session as session
+from test_workshop_session import settle
 
 from collector import seed_trace_rows
 from overbae.models import (
@@ -23,6 +29,7 @@ from overbae.models import (
     FinetuningJob,
     Project,
     ProjectMembership,
+    ResearchExperiment,
     Span,
     User,
 )
@@ -34,8 +41,46 @@ from overbae.services.mcp.resources import (
     safe_json,
 )
 from overbae.services.mcp.server import create_mcp_application
+from overbae.services.platform_operations import lifecycle
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("mcp-surface")]
+
+
+def test_agent_artifact_resource_reconstructs_exact_bytes_with_project_scoping(
+    fake_llm, local_sandbox
+):
+    _, root = local_sandbox
+    ctx, _, action = admitted(fake_llm)
+    lifecycle.reconcile(action.pk)
+    settle(root, str(action.pk))
+    lifecycle.reconcile(action.pk)
+    artifact = action.artifacts.get(name="report.txt")
+
+    async def read(context, offset=0):
+        with bind_context(context):
+            contents = list(
+                await read_resource(
+                    f"overmind://agent-artifacts/{artifact.pk}?offset={offset}&limit=7"
+                )
+            )
+        return json.loads(contents[0].content)
+
+    data, offset = bytearray(), 0
+    while offset is not None:
+        page = async_to_sync(read)(ctx, offset)
+        data.extend(base64.b64decode(page["base64"]))
+        offset = page["next_offset"]
+    assert hashlib.sha256(data).hexdigest() == artifact.sha256
+    assert data == b"The answer is 42"
+    with pytest.raises(McpError):
+        async_to_sync(read)(mcp_context())
+    records = call_tool(
+        "read_project_operation",
+        {"operation": "read_project_records", "parameters": {"kind": "agent_artifact"}},
+        ctx,
+    ).structuredContent["result"]
+    assert len(records["records"]) == 2
+    assert f"agent_artifact:{artifact.pk}" in {row["reference"] for row in records["records"]}
 
 
 def _project() -> tuple[Project, str]:
@@ -139,9 +184,10 @@ def test_resource_templates_cover_the_public_resource_surface():
         template.uriTemplate.removesuffix("{?project_id}") for template in resource_templates()
     }
     assert templates == {
+        "overmind://agent-artifacts/{id}",
+        "overmind://agent-workspaces/{id}",
         "overmind://capabilities/{capability}",
         "overmind://context/snapshots/{id}",
-        "overmind://experiments/{id}/automation",
         "overmind://traces/{trace_id}",
         "overmind://sessions/{session}",
         "overmind://datasets/{dataset}",
@@ -160,6 +206,30 @@ def test_resource_templates_cover_the_public_resource_surface():
         "overmind://jobs/data_exploration/{id}/strata",
         "overmind://connectors/{connector}",
     }
+
+
+def test_retained_trigger_receipt_uri_is_scoped_to_its_original_project():
+    owner, other = mcp_context(["read"]), mcp_context(["read"])
+    archive = ResearchExperiment.objects.create(
+        project=owner.project,
+        created_by=owner.user,
+        name="Archive",
+        objective="Inspect",
+        version=1,
+        fingerprint="c" * 64,
+        request_key="archive",
+    )
+    uri = f"overmind://experiments/{archive.pk}/automation"
+
+    async def read(context):
+        with bind_context(context):
+            contents = list(await read_resource(uri))
+        return json.loads(contents[0].content)
+
+    assert async_to_sync(read)(owner)["uri"] == uri
+    with pytest.raises(McpError) as denied:
+        async_to_sync(read)(other)
+    assert denied.value.error.code == 404
 
 
 def test_dataset_upload_resource_describes_cli_flow_and_server_limits():
@@ -535,7 +605,6 @@ def test_dataset_resource_matches_inspect_fields_and_hides_paths(settings):
         project=project,
         name="Eval set",
         capability=capability,
-        intent=Dataset.Intent.EVAL,
         state=Dataset.State.LANDING,
     )
     land.land_rows(dataset, list(EVAL_ROWS))
@@ -548,7 +617,7 @@ def test_dataset_resource_matches_inspect_fields_and_hides_paths(settings):
 
     assert payload["id"] == str(dataset.id)
     assert payload["name"] == dataset.name
-    assert payload["intent"] == Dataset.Intent.EVAL
+    assert "intent" not in payload
     assert payload["source_kind"] == Dataset.SourceKind.FILE
     assert payload["state"] == Dataset.State.IDLE
     assert payload["capability"]["id"] == str(capability.id)

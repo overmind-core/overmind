@@ -7,7 +7,6 @@ Commands:
     dataset upload FILE       Upload a local dataset and start a build.
     dataset export DATASET    Download a committed dataset locally.
     dataset list | show       List the project's datasets or show one with its versions.
-    experiment …              Create, plan, start, watch and stop experiments.
     connector add TYPE        Add a tracing connector from env or a TTY prompt.
     model download-checkpoint DEPLOYMENT
                               Download a deployed model checkpoint locally.
@@ -30,7 +29,6 @@ try:
     from overmind.connector_cmd import connector_app
     from overmind.credits_cmd import credits_app
     from overmind.dataset_cmd import dataset_app
-    from overmind.experiment_cmd import experiment_app
     from overmind.finetune_cmd import finetune as finetune_cmd
     from overmind.init_cmd import init as init_cmd
     from overmind.model_cmd import model_app
@@ -88,7 +86,6 @@ def common(
 
 app.add_typer(skills_app, name="skills")
 app.add_typer(dataset_app, name="dataset")
-app.add_typer(experiment_app, name="experiment")
 app.add_typer(credits_app, name="credits")
 app.add_typer(connection_app, name="connection")
 app.add_typer(connector_app, name="connector")

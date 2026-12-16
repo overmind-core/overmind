@@ -1,0 +1,31 @@
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M14 7H13V5H12V4H10V5H9V6H10V7H12V8H11V9H10V10H13V9H14V10H13V11H11V12H10V13H7V12H10V10H6V12H5V11H3V10H2V9H3V10H6V9H5V8H4V7H6V6H7V5H6V4H4V5H3V7H2V8H1V11H2V12H3V13H5V14H11V13H13V12H14V11H15V8H14V7Z" fill="white" style="fill:white;fill-opacity:1;"/>
+<path d="M7 6V7H6V9H10V7H9V6H7Z" fill="white" style="fill:white;fill-opacity:1;"/>
+<path d="M7 5H9V4H10V2H9V1H7V2H6V4H7V5Z" fill="white" style="fill:white;fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M10 12H7V13H10V12Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M14 12H13V13H11V14H5V13H3V12H2V11H1V8H0V12H1V14H2V15H15V14H16V12H15V11H14V12Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M10 12H11V11H13V10H10V12Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M3 10V11H5V12H6V10H3Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M14 9H13V10H14V9Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M10 9H6V10H10V9Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M3 9H2V10H3V9Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M16 8H15V11H16V8Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M10 9H11V8H12V7H10V9Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M15 7H14V8H15V7Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M6 7H4V8H5V9H6V7Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M2 7H1V8H2V7Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M14 5H13V7H14V5Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M10 6H9V7H10V6Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M7 6H6V7H7V6Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M3 5H2V7H3V5Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M9 5H7V6H9V5Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M13 4H12V5H13V4Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M10 4H9V5H10V4Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M7 4H6V5H7V4Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M4 4H3V5H4V4Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M10 4H12V3H11V2H10V4Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M6 4V2H5V3H4V4H6Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M10 1H9V2H10V1Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M7 1H6V2H7V1Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M9 0H7V1H9V0Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+</svg>

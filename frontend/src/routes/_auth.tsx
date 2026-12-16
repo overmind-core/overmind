@@ -6,6 +6,7 @@ import {
   Navigate,
   Outlet,
   redirect,
+  useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -21,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { ResizeHandle } from "@/components/ui/resize-handle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AgentRunsSidebar } from "@/components/workspace/agent-runs-sidebar";
 import { HomeWorkspace } from "@/components/workspace/home-workspace";
 import { WorkspaceChatPanelContext } from "@/components/workspace/workspace-chat-panel";
 import { WorkspaceTabs } from "@/components/workspace/workspace-tabs";
@@ -34,9 +36,10 @@ import { emitGuestUpgrade, getGuestProjectId, isGuestAllowedPath } from "@/lib/g
 import { sentenceCase } from "@/lib/label-case";
 import { projectIdSearchSchema } from "@/lib/schemas";
 import { clearStaleWorkspaceTab } from "@/lib/workspace-navigation";
-import { AppSidebar } from "../components/app-sidebar";
+import { AppSidebar, navLinks } from "../components/app-sidebar";
 import { CommandPalette } from "../components/command-palette";
-import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
+import { KeyboardShortcuts } from "../components/keyboard-shortcuts";
+import { SidebarInset, SidebarProvider, useSidebar } from "../components/ui/sidebar";
 import { useCommandPalette } from "../hooks/use-command-palette";
 import { useProjectSearchSync } from "../hooks/use-project-search-sync";
 import { cn } from "../lib/utils";
@@ -65,11 +68,10 @@ const DYNAMIC_PARENTS = new Set([
   "jobs",
   "observability",
   "datasets",
-  "experiments",
   "inference",
 ]);
 
-const HIDDEN_BREADCRUMB_PATHS = new Set(["/evaluations/runs", "/experiments"]);
+const HIDDEN_BREADCRUMB_PATHS = new Set(["/evaluations/runs"]);
 
 // Not a CSS `capitalize` class: that title-cases every word and cannot keep
 // acronyms and product names canonical (Trace ID, Langfuse).
@@ -116,13 +118,6 @@ function useCachedName(
     select: (dataset) => dataset.name?.trim() || `Dataset ${dataset.id.slice(0, 8)}`,
   });
 
-  const researchNameQuery = useQuery({
-    enabled: kind === "experiments" && !!slug,
-    queryFn: () => apiClient.researchExperiments.researchExperimentsRetrieve({ id: slug ?? "" }),
-    queryKey: ["research-experiment", slug],
-    select: (experiment) => experiment.name,
-  });
-
   const deployedModelNameQuery = useQuery({
     enabled: kind === "inference" && !!slug,
     queryFn: () => apiClient.deployedModels.deployedModelsRetrieve({ id: slug ?? "" }),
@@ -154,7 +149,6 @@ function useCachedName(
   if (kind === "capabilities") return capabilityNameQuery.data;
   if (kind === "projects") return projectNameQuery.data;
   if (kind === "datasets") return datasetNameQuery.data;
-  if (kind === "experiments") return researchNameQuery.data;
   if (kind === "inference") return deployedModelNameQuery.data;
   return undefined;
 }
@@ -174,7 +168,7 @@ function useTrainingMonitorCrumb(
   const { data: jobs } = useFinetuningRunJobsQuery(groupId);
   if (!jobs) return undefined;
   if (jobs.length === 0) return "Training run";
-  if (jobs.length > 1) return `${jobs.length} experiments`;
+  if (jobs.length > 1) return `${jobs.length} training jobs`;
   const selected = (jobId && jobs.find((j) => j.id === jobId)) || jobs[0];
   return selected?.name || selected?.baseModel || "Training run";
 }
@@ -219,7 +213,9 @@ function useBreadcrumbs(): BreadcrumbInfo {
           : prettifySegment(seg);
 
     crumbs.push(
-      seg === "capabilities" ? { label: "Agent", path: "/agent" } : { label, path: builtPath }
+      seg === "capabilities"
+        ? { label: "Capabilities", path: "/agent" }
+        : { label, path: builtPath }
     );
   }
 
@@ -240,15 +236,27 @@ function useBreadcrumbs(): BreadcrumbInfo {
   };
 }
 
+/** Collapses the app nav when an agent is selected so the runs list sidebar owns the rail. */
+function CollapseNavOnAgentRuns({ open }: { open: boolean }) {
+  const { setOpen, isMobile } = useSidebar();
+  useEffect(() => {
+    if (!open || isMobile) return;
+    setOpen(false);
+  }, [open, isMobile, setOpen]);
+  return null;
+}
+
 function RootLayout() {
+  const navigate = useNavigate();
+  const { isGuest } = useAuthContext();
   useProjectSearchSync();
   const { open: cmdOpen, setOpen: setCmdOpen } = useCommandPalette();
   const pathname = useRouterState({
     select: (s) => s.location.pathname,
   });
   const reduceMotion = useReducedMotion();
-  const panelName = pathname.startsWith("/experiments/") ? "Monitoring" : "Chat";
-  const hasChat = /^\/(experiments|datasets)\/[^/]+\/?$/.test(pathname);
+  const panelName = "Chat";
+  const hasChat = /^\/datasets\/[^/]+\/?$/.test(pathname);
   const [closedChatPath, setClosedChatPath] = useState<string | null>(null);
   const chatOpen = hasChat && closedChatPath !== pathname;
   const [chatHost, setChatHost] = useState<HTMLDivElement | null>(null);
@@ -277,6 +285,7 @@ function RootLayout() {
     select: (s) =>
       s.location.search as {
         projectId?: string;
+        chat?: string;
         workspace?: string;
         experiment?: string;
         createProject?: "new";
@@ -304,8 +313,13 @@ function RootLayout() {
     select: (s) => (s.location.search as { projectId?: string }).projectId,
   });
   const inWorkshop = /^\/datasets(?:\/[^/]+)?\/?$/.test(pathname);
+  const bot = useRouterState({
+    select: (s) => (s.location.search as { bot?: string }).bot,
+  });
+  const agentRunsOpen = pathname.startsWith("/bots") && !!bot;
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
   const workshopOpen = inWorkshop && expandedPath === pathname;
+  const listSidebarOpen = workshopOpen || agentRunsOpen;
   const workshopTrigger = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     setExpandedPath((expanded) => (expanded === pathname ? expanded : null));
@@ -333,6 +347,13 @@ function RootLayout() {
     >
       <WorkspaceChatPanelContext.Provider value={chatHost}>
         <SidebarProvider>
+          <CollapseNavOnAgentRuns open={agentRunsOpen} />
+          <KeyboardShortcuts
+            onNavigate={(to) => {
+              void navigate({ search: { projectId }, to });
+            }}
+            pages={navLinks.filter((page) => !isGuest || isGuestAllowedPath(page.to))}
+          />
           <AppSidebar collapsible="icon" onSearchOpen={() => setCmdOpen(true)} />
           <CommandPalette onOpenChange={setCmdOpen} open={cmdOpen} />
           <SidebarInset className="min-w-0 bg-sidebar">
@@ -354,7 +375,7 @@ function RootLayout() {
                 <div
                   className={cn(
                     "relative col-start-1 row-start-2 grid min-h-0 flex-1 min-w-0 overflow-clip rounded-md border border-border transition-[grid-template-columns] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-                    workshopOpen
+                    listSidebarOpen
                       ? "grid-cols-[minmax(0,1fr)_0px] duration-300 md:grid-cols-[248px_minmax(0,1fr)]"
                       : "grid-cols-[0px_minmax(0,1fr)] duration-200"
                   )}
@@ -394,14 +415,18 @@ function RootLayout() {
                       </motion.div>
                     )}
                   </AnimatePresence>
-                  <WorkshopSidebar open={workshopOpen} />
+                  {agentRunsOpen ? (
+                    <AgentRunsSidebar open={agentRunsOpen} />
+                  ) : (
+                    <WorkshopSidebar open={workshopOpen} />
+                  )}
                   <div
-                    aria-hidden={mobile && workshopOpen ? true : undefined}
+                    aria-hidden={mobile && listSidebarOpen ? true : undefined}
                     className={cn(
                       "flex min-h-0 min-w-0 flex-col bg-card",
-                      mobile && workshopOpen && "invisible"
+                      mobile && listSidebarOpen && "invisible"
                     )}
-                    inert={mobile && workshopOpen}
+                    inert={mobile && listSidebarOpen}
                   >
                     {flowFull ? null : <AgentFeedbackNotice />}
                     {/* relative: absolute descendants (e.g. sr-only spans in pagination
@@ -412,7 +437,7 @@ function RootLayout() {
                       aria-label={crumbs.at(-1)?.label ?? "Workspace"}
                       className={cn(
                         "relative flex min-h-0 flex-1 flex-col",
-                        flowFull || pathname === "/"
+                        flowFull || pathname === "/" || pathname === "/bots"
                           ? "overflow-hidden p-0"
                           : "overflow-y-auto scroll-fade-y p-4 md:p-6"
                       )}
@@ -515,6 +540,18 @@ function RouteComponent() {
         <AuthenticationLoadingState label="Loading workspace" />
       </ConnectionScene>
     );
+  }
+
+  if (!isGuest && onboardingQuery.isPending) {
+    return (
+      <ConnectionScene>
+        <AuthenticationLoadingState label="Loading setup" />
+      </ConnectionScene>
+    );
+  }
+
+  if (!isGuest && onboardingQuery.data?.hasCompletedOnboarding === false) {
+    return <Navigate replace search={{ projectId }} to="/onboarding" />;
   }
 
   if (gated) {

@@ -1,5 +1,3 @@
-import base64
-import io
 import json
 import uuid
 import zipfile
@@ -16,17 +14,18 @@ from django.db import close_old_connections
 from fakes.responses_api import ResponsesAPI, response
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
-from test_research_experiments import setup_experiment, start
+from test_research_team import assignment as research_assignment
 from test_transform_spec import PASSENGERS, SPEC
 from test_workshop_session import session as session
 
-from agent_runtime.session import ensure, file_request, request
+from agent_runtime.session import ensure, file_request, request, stage_input
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Dataset, DatasetPipelineRun, User, WorkshopChatEvent
 from overbae.services import research, research_tools, research_workshop
 from overbae.services.datasets import (
     land,
     partition_plans,
+    pipeline_packages,
     pipeline_runner,
     preparation,
     store,
@@ -97,29 +96,45 @@ def local_sandbox(fake_modal, session):
     """A Modal sandbox whose kernel and files are a local session directory."""
 
     def transport(*args, sandbox, **kwargs):
-        try:
-            if args[:2] == ("python", "-c"):
-                destination, temporary = args[3], args[4]
-                target = session / destination.removeprefix("/workspace/")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(sandbox.files.pop(temporary))
-                output = json.dumps({"path": destination})
-            else:
-                assert args[:3] == ("python", "-m", "agent_runtime.session")
-                operation = args[5]
-                payload = json.loads(base64.b64decode(args[7])) if len(args) > 6 else None
-                output = json.dumps(
-                    ensure(session)
-                    if operation == "ensure"
-                    else file_request(session, payload)
-                    if operation == "file"
-                    else request(session, payload)
-                )
-            return SimpleNamespace(stdout=io.StringIO(output), stderr=io.StringIO(), wait=lambda: 0)
-        except Exception as exc:
-            return SimpleNamespace(
-                stdout=io.StringIO(), stderr=io.StringIO(str(exc)), wait=lambda: 1
-            )
+        buffer = bytearray()
+        result = {"out": "", "err": "", "code": 0}
+
+        def execute():
+            try:
+                if args[1:] == ("-m", "workshop_runtime.environment"):
+                    value = {"ready": True, "identity": "sha256:" + "f" * 64}
+                else:
+                    assert args[:3] == (
+                        "/opt/overmind-runtime/venv/bin/python",
+                        "-m",
+                        "agent_runtime.session",
+                    )
+                    operation = args[5]
+                    payload = json.loads(buffer) if buffer else None
+                    if operation == "stage":
+                        name = "/workspace/.session/transfer-" + payload["transfer"]
+                        (session / name.removeprefix("/workspace/")).write_bytes(
+                            sandbox.files.pop(name)
+                        )
+                    value = (
+                        ensure(session)
+                        if operation == "ensure"
+                        else {"stage": stage_input, "file": file_request, "request": request}[
+                            operation
+                        ](session, payload)
+                    )
+                result["out"] = json.dumps(value)
+            except Exception as exc:
+                result.update(err=str(exc), code=1)
+
+        if args[1:] == ("-m", "workshop_runtime.environment"):
+            execute()
+        return SimpleNamespace(
+            stdin=SimpleNamespace(write=buffer.extend, write_eof=execute, drain=lambda: None),
+            stdout=SimpleNamespace(read=lambda: result["out"]),
+            stderr=SimpleNamespace(read=lambda: result["err"]),
+            wait=lambda: result["code"],
+        )
 
     fake_modal.sandbox_exec_handler = transport
     return fake_modal, session
@@ -146,12 +161,13 @@ def test_a_spec_is_prepared_partitioned_and_published_in_two_model_requests():
 
 
 @pytest.mark.parametrize("reference_source", [False, True])
-def test_benchmark_publication_preserves_the_training_dataset(local_sandbox, reference_source):
+@pytest.mark.parametrize("available_runtime", [False, True])
+def test_benchmark_publication_preserves_source_versions_and_lineage(
+    local_sandbox, reference_source, available_runtime
+):
     _, directory = local_sandbox
     grant = mcp_context(["read", "write"])
-    dataset = Dataset.objects.create(
-        project=grant.project, name="Training", intent="train", train_format="sft"
-    )
+    dataset = Dataset.objects.create(project=grant.project, name="Training", train_format="sft")
     records = [
         {
             "input": {"messages": [{"role": "user", "content": "Question"}]},
@@ -185,7 +201,9 @@ def test_benchmark_publication_preserves_the_training_dataset(local_sandbox, ref
             json.dumps(
                 {
                     "version": 1,
-                    "runtime": "platform",
+                    "runtime": pipeline_packages.runtime_id()
+                    if available_runtime
+                    else "sha256:" + "0" * 64,
                     "steps": [
                         {"name": "Benchmark", "entrypoint": "copy.py", "consumer": "model_eval"}
                     ],
@@ -208,13 +226,19 @@ def test_benchmark_publication_preserves_the_training_dataset(local_sandbox, ref
         ),
         finish("complete", "Published evaluation data."),
     )
+    if not available_runtime:
+        assert "runtime" in json.loads(requests[1]["input"][-1]["output"])["error"].lower()
+        assert not DatasetPipelineRun.objects.filter(dataset=dataset).exists()
+        dataset.refresh_from_db()
+        assert dataset.active_cell.pk == source.pk
+        return
     assert result["state"] == "completed", requests[1]["input"][-1]
     publication = research_workshop.describe(task)["published"]
     output = Dataset.objects.get(pk=publication["prepared"]["dataset"]["id"])
     dataset.refresh_from_db()
-    assert output.pk != dataset.pk and output.intent == "eval"
+    assert output.pk == dataset.pk
     assert publication["prepared"]["rows"] == 1
-    assert dataset.intent == "train" and dataset.active_cell.pk == source.pk
+    assert str(dataset.active_cell.pk) == publication["prepared"]["cell"]
     assert (
         DatasetPipelineRun.objects.get(output_id=publication["prepared"]["cell"]).source_id
         == selected.pk
@@ -586,6 +610,25 @@ def test_a_sandbox_whose_creation_went_unconfirmed_is_found_again_and_never_made
 
 
 @pytest.mark.covers("recovery")
+def test_retained_workspace_with_unavailable_profile_keeps_its_provider_identity(local_sandbox):
+    cloud, _ = local_sandbox
+    _, task = passengers()
+    accepted = sandbox.attach(task)
+    task.refresh_from_db()
+    assert task.workspace["runtime"] == "sha256:" + "f" * 64
+    task.workspace.pop("runtime_recipe")
+    task.save(update_fields=["workspace"])
+    saved = dict(task.workspace)
+    for _ in range(2):
+        with pytest.raises(InputValidationError, match="runtime is unavailable"):
+            sandbox.attach(task)
+    task.refresh_from_db()
+    assert task.workspace == saved
+    assert len(cloud.sandboxes) == 1 and accepted.exit_code is None
+    assert sandbox.stop(task)
+
+
+@pytest.mark.covers("recovery")
 def test_unknown_workspace_keeps_its_identity_and_cancellation_until_provider_reconciliation(
     local_sandbox,
 ):
@@ -844,11 +887,14 @@ def test_followup_during_provider_cleanup_remains_unanswered(local_sandbox):
 
 @pytest.mark.covers("lineage")
 def test_what_a_delegated_task_publishes_is_its_assignments_own_work():
-    experiment, user, dataset = setup_experiment()
+    ctx = mcp_context(["read", "write"])
+    user = ctx.user
+    dataset = Dataset.objects.create(project=ctx.project, name="Training source")
     land.land_rows(dataset, PASSENGERS, user=user)
     dataset.refresh_from_db()
-    assignment = start(experiment, user)
-    lead = assignment.agents.get(parent__isnull=True)
+    assignment, lead = research_assignment(
+        project=ctx.project, user=user, context_roots=[f"cell:{dataset.active_cell.pk}"]
+    )
     action = research.claim(
         lead,
         "prepare",

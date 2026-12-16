@@ -75,19 +75,25 @@ export interface ConnectorSyncRun {
      * @type {number}
      * @memberof ConnectorSyncRun
      */
-    readonly tracesSeen: number;
+    readonly tracesSeen: number | null;
     /**
      *
      * @type {number}
      * @memberof ConnectorSyncRun
      */
-    readonly spansCreated: number;
+    readonly spansCreated: number | null;
     /**
      *
      * @type {number}
      * @memberof ConnectorSyncRun
      */
-    readonly spansSkipped: number;
+    readonly spansSkipped: number | null;
+    /**
+     *
+     * @type {string}
+     * @memberof ConnectorSyncRun
+     */
+    readonly countsStatus: string;
     /**
      *
      * @type {ConnectorSyncRunStatusEnum}
@@ -129,6 +135,7 @@ export function instanceOfConnectorSyncRun(value: object): value is ConnectorSyn
     if (!('tracesSeen' in value) || value['tracesSeen'] === undefined) return false;
     if (!('spansCreated' in value) || value['spansCreated'] === undefined) return false;
     if (!('spansSkipped' in value) || value['spansSkipped'] === undefined) return false;
+    if (!('countsStatus' in value) || value['countsStatus'] === undefined) return false;
     if (!('status' in value) || value['status'] === undefined) return false;
     if (!('error' in value) || value['error'] === undefined) return false;
     if (!('startedAt' in value) || value['startedAt'] === undefined) return false;
@@ -155,6 +162,7 @@ export function ConnectorSyncRunFromJSONTyped(json: any, ignoreDiscriminator: bo
         'tracesSeen': json['traces_seen'],
         'spansCreated': json['spans_created'],
         'spansSkipped': json['spans_skipped'],
+        'countsStatus': json['counts_status'],
         'status': ConnectorSyncRunStatusEnumFromJSON(json['status']),
         'error': json['error'],
         'startedAt': (new Date(json['started_at'])),
@@ -166,7 +174,7 @@ export function ConnectorSyncRunToJSON(json: any): ConnectorSyncRun {
     return ConnectorSyncRunToJSONTyped(json, false);
 }
 
-export function ConnectorSyncRunToJSONTyped(value?: Omit<ConnectorSyncRun, 'id'|'credential'|'config_version'|'mode'|'window_from'|'window_to'|'traces_seen'|'spans_created'|'spans_skipped'|'status'|'error'|'started_at'|'finished_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function ConnectorSyncRunToJSONTyped(value?: Omit<ConnectorSyncRun, 'id'|'credential'|'config_version'|'mode'|'window_from'|'window_to'|'traces_seen'|'spans_created'|'spans_skipped'|'counts_status'|'status'|'error'|'started_at'|'finished_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

@@ -46,6 +46,12 @@ pub fn router(store: Store) -> Router {
         .fallback_service(
             connectrpc::Router::new()
                 .add_service(Arc::new(service::TraceServer::new(store)))
+                .with_route_limits(
+                    "/api.v1.TraceService/PublishTraceImport",
+                    connectrpc::Limits::default()
+                        .with_max_request_body_size(32 * 1024 * 1024)
+                        .with_max_message_size(32 * 1024 * 1024),
+                )
                 .into_axum_service(),
         )
         .layer(CorsLayer::permissive())
@@ -64,6 +70,12 @@ pub fn router_buffered(store: Store, queue: IngestQueue) -> Router {
         .fallback_service(
             connectrpc::Router::new()
                 .add_service(Arc::new(service::TraceServer::new(store)))
+                .with_route_limits(
+                    "/api.v1.TraceService/PublishTraceImport",
+                    connectrpc::Limits::default()
+                        .with_max_request_body_size(32 * 1024 * 1024)
+                        .with_max_message_size(32 * 1024 * 1024),
+                )
                 .into_axum_service(),
         )
         .layer(CorsLayer::permissive())

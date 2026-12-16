@@ -7,7 +7,7 @@ from tempfile import SpooledTemporaryFile
 
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import Max, Sum
+from django.db.models import F, Max, Sum
 from django.utils import timezone
 
 from overbae.api.credit_gate import require_credits
@@ -46,12 +46,16 @@ FINISHED_ACTIONS = {"completed", "failed", "denied", "unknown"}
 
 
 def authorized(assignment):
-    return ProjectMembership.objects.filter(
-        project_id=assignment.project_id,
-        project__is_active=True,
-        user_id=assignment.created_by_id,
-        user__is_active=True,
-    ).exists()
+    return (
+        ResearchAssignment.objects.independent()
+        .filter(
+            pk=assignment.pk,
+            project__is_active=True,
+            created_by__is_active=True,
+            project__memberships__user=F("created_by_id"),
+        )
+        .exists()
+    )
 
 
 def continues_admitted_work(assignment, *, agent=None):
@@ -87,6 +91,7 @@ def event(assignment, kind, payload, agent=None):
     from overbae.services import (
         research_wakes,  # Events wake executors after their transaction commits.
     )
+    from overbae.services.agents import activity  # Managed tasks can own Research assignments.
 
     saved = ResearchEvent.objects.create(
         assignment=assignment,
@@ -95,6 +100,7 @@ def event(assignment, kind, payload, agent=None):
         payload=json.loads(context_graph.canonical(payload)),
     )
     research_wakes.notify(assignment)
+    activity.schedule_research_trace_export(assignment)
     research_telemetry.event_recorded(saved)
     return saved
 
@@ -110,6 +116,14 @@ def model_calls(assignment):
 @transaction.atomic
 def initialize(project, *, user, **values):
     request = ResearchRequest.model_validate(values)
+    if (
+        request.execution_mandate
+        and request.execution_mandate.experiment
+        or "flow_run" in request.task
+        or request.task.get("operator") is True
+        and "experiment" in request.task
+    ):
+        raise InputValidationError("Experiment execution has been retired")
     specification = request.model_dump(mode="json", exclude={"execution_mandate"})
     identity = context_graph.fingerprint(specification)
     if (
@@ -151,7 +165,7 @@ def initialize(project, *, user, **values):
         set(request.sealed_cells)
     ):
         raise InputValidationError("Select sealed cells from this project")
-    roots = list(dict.fromkeys(roots)) or [f"agent:{project.pk}"]
+    roots = list(dict.fromkeys(roots)) or [f"project:{project.pk}"]
     snapshot = context_graph.capture(
         project,
         roots=roots,
@@ -717,7 +731,8 @@ def stop(assignment):
         or research_serving.pending(assignment)
     ):
         assignment.state = "stopping"
-        assignment.save(update_fields=["state"])
+        assignment.cleanup_completed_at = None
+        assignment.save(update_fields=["state", "cleanup_completed_at"])
         assignment.agents.update(lease=None, lease_expires_at=None)
         event(assignment, "stop_requested", {})
         # Settled now, not at the next periodic pass.
@@ -865,11 +880,21 @@ def resume(assignment, *, request_key, instructions, max_model_calls=None, renew
     )
     assignment.state = "running"
     assignment.completed_at = None
+    assignment.cleanup_completed_at = None
     assignment.result = {
         key: value
         for key, value in assignment.result.items()
         if key
         in {"selection_locked", "scientific_lock", "selected_trials", "qualification_artifact"}
     }
-    assignment.save(update_fields=["state", "completed_at", "result", "specification", "deadline"])
+    assignment.save(
+        update_fields=[
+            "state",
+            "completed_at",
+            "cleanup_completed_at",
+            "result",
+            "specification",
+            "deadline",
+        ]
+    )
     return assignment

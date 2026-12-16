@@ -6,6 +6,7 @@ from jsonschema.exceptions import SchemaError
 from pydantic import Field, model_validator
 
 from agent_runtime.contracts import Contract
+from agent_runtime.tool_contract import nested_schema
 from overbae.services.experiment_settings import ServingCheck
 
 
@@ -87,10 +88,6 @@ WRITES = {
         TraceImport,
         "Import a provider backfill through native connector adapters. Retains a sync receipt and exact trace selection. Refuses incomplete imports at the page limit.",
     ),
-    "create_trace_dataset": (
-        TraceDataset,
-        "Land a completed import's exact trace selection as a registered dataset and immutable source cell.",
-    ),
     "check_data": (
         DataCheck,
         "Validate all rows of an exact cell. Retain the check report; failed checks block downstream execution.",
@@ -99,12 +96,17 @@ WRITES = {
         DataExport,
         "Retain verified dataset bytes as an artifact. Does not modify the source.",
     ),
-    "verify_deployment": (
-        DeploymentCheck,
-        "Check the connected deployment using native inference requests and JSON response contracts.",
-    ),
-    "measure_serving": (
-        ServingPerformance,
-        "Create a native decision performance run from a qualified native evaluation, measuring serving time and cost.",
-    ),
 }
+
+# Saved graphs retain their schemas without registering executable operations.
+ARCHIVED = {
+    "create_trace_dataset": TraceDataset,
+    "verify_deployment": DeploymentCheck,
+    "measure_serving": ServingPerformance,
+}
+
+
+def archived_schema(name):
+    definitions = {}
+    schema = nested_schema(ARCHIVED[name], definitions, name, injected=("request_key",))
+    return {**schema, "$defs": definitions}

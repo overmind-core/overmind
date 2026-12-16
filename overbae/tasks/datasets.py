@@ -31,14 +31,14 @@ def _landed(targets: list) -> dict[str, Any]:
     return {"status": "ok", "rows": rows}
 
 
-def _ensure_contract(dataset) -> bool:
+def _ensure_contract(dataset, role=None) -> bool:
     dataset.refresh_from_db()
     cell = dataset.active_cell
-    if cell is None or not cell.fits(dataset.intent)[0]:
+    if cell is None or not (cell.fits(role) if role else cell.readable())[0]:
         reason = ""
         if cell is not None:
-            reason = cell.fits(dataset.intent)[1]
-        _fail(dataset.id, reason or "The table does not fit its intent.")
+            reason = (cell.fits(role) if role else cell.readable())[1]
+        _fail(dataset.id, reason or "The rows do not meet the selected consumer contract.")
         return False
     return True
 
@@ -56,7 +56,7 @@ def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bo
         )
         with transaction.atomic():
             for target, records, role, sibling in parts:
-                shaped = llm_calls.shape(records, target.intent)
+                shaped = llm_calls.shape(records, role)
                 spec = {
                     **read.spec,
                     "split": {
@@ -72,7 +72,7 @@ def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bo
                         shaped,
                         kind=Dataset.SourceKind.LLM_CALLS,
                         spec=spec,
-                        manifest=llm_calls.manifest_for(target.intent),
+                        manifest=llm_calls.manifest_for(role),
                     ),
                     user=user,
                     state=Dataset.State.IDLE,
@@ -83,16 +83,23 @@ def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bo
         landing.commit(
             target,
             landing.Landing(
-                llm_calls.shape(read.rows, target.intent),
+                read.rows,
                 kind=Dataset.SourceKind.LLM_CALLS,
                 spec=read.spec,
-                manifest=llm_calls.manifest_for(target.intent),
+                manifest=llm_calls.manifest_for(),
             ),
             user=user,
             state=Dataset.State.IDLE,
             infer_capability=infer_capability,
         )
-    return all(_ensure_contract(target) for target in targets)
+    return (
+        all(
+            _ensure_contract(target, role)
+            for target, role in zip(targets, ("train", "eval"), strict=True)
+        )
+        if split
+        else True
+    )
 
 
 def _emit(dataset_id: Any, event: dict[str, Any]) -> None:
@@ -156,6 +163,8 @@ def land(
     infer_capability: bool = True,
     attachment_request: str = "",
     research_action: str | None = None,
+    agent_action: str | None = None,
+    workshop_action: str | None = None,
 ) -> dict[str, Any]:
     """``source`` is ``{"uploads": [...]}``, ``{"upload_id", "filename"}``, ``{"rows": [...]}``,
     ``{"traces": {trace_ids | filters}}`` or ``{"llm_calls": {...}}``. With ``split``
@@ -173,6 +182,10 @@ def land(
     )
     if research_action is not None:
         inputs["research_action"] = research_action
+    if agent_action is not None:
+        inputs["agent_action"] = agent_action
+    if workshop_action is not None:
+        inputs["workshop_action"] = workshop_action
     owner = (self.request.headers or {}).get(admission.HEADER)
     task_id = self.request.id
     if owner:
@@ -208,6 +221,8 @@ def _execute_landing(
     infer_capability,
     attachment_request,
     research_action=None,
+    agent_action=None,
+    workshop_action=None,
 ):
 
     from overbae.models import Dataset, DatasetImport, User
@@ -227,6 +242,10 @@ def _execute_landing(
             inputs["split"] = split
         if research_action is not None:
             inputs["research_action"] = research_action
+        if agent_action is not None:
+            inputs["agent_action"] = agent_action
+        if workshop_action is not None:
+            inputs["workshop_action"] = workshop_action
         return imports.execute(task.request.id, inputs)
     from overbae.services.datasets import land as landing
 
@@ -346,7 +365,7 @@ def _execute_landing(
         elif source.get("llm_calls") is not None:
             from overbae.services.datasets import llm_calls
 
-            intents = ("train", "eval") if split else (dataset.intent,)
+            intents = ("train", "eval") if split else ()
             read = llm_calls.read(dataset.project_id, dict(source["llm_calls"]), intents=intents)
         else:
             raise landing.LandError("No source given.")
@@ -365,10 +384,10 @@ def _execute_landing(
             # More calls for an existing dataset are its next version, like any other
             # attached source: the version a job or evaluation used stays as it was.
             read = landing.Landing(
-                llm_calls.shape(read.rows, dataset.intent),
+                read.rows,
                 kind=Dataset.SourceKind.LLM_CALLS,
                 spec=read.spec,
-                manifest=llm_calls.manifest_for(dataset.intent),
+                manifest=llm_calls.manifest_for(),
             )
         if split:
             cut = {

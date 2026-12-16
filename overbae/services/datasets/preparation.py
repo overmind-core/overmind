@@ -31,7 +31,6 @@ def describe(dataset, *, cell=None, include_siblings=True):
             "cell": current,
             "dataset": str(current.dataset_id),
             "dataset_name": current.dataset.name,
-            "intent": current.dataset.intent,
             "train_format": current.dataset.train_format,
             "role": role,
         }
@@ -212,6 +211,11 @@ def with_task_cells(process, dataset):
         branch = describe(dataset, cell=cell)
         nodes.update((str(node["cell"].pk), node) for node in branch["nodes"])
         edges.update(((edge["source"], edge["target"]), edge) for edge in branch["edges"])
+    first = dataset.source
+    if first and str(first.pk) not in nodes:
+        source = describe(dataset, cell=first, include_siblings=False)
+        nodes.update((str(node["cell"].pk), node) for node in source["nodes"])
+        edges.update(((edge["source"], edge["target"]), edge) for edge in source["edges"])
     visited = set()
     while frontier := set(nodes) - visited:
         visited.update(frontier)
@@ -242,7 +246,6 @@ def with_task_cells(process, dataset):
             "cell": cell,
             "dataset": str(cell.dataset_id),
             "dataset_name": cell.dataset.name,
-            "intent": cell.dataset.intent,
             "train_format": cell.dataset.train_format,
             "role": "",
         }

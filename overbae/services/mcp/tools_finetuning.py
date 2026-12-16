@@ -7,7 +7,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import Q
@@ -22,7 +22,6 @@ from overbae.modal.decision_catalog import options as decision_model_options
 from overbae.models import (
     Capability,
     Cell,
-    Dataset,
     DecisionJob,
     DeployedModel,
     EvalSet,
@@ -35,12 +34,12 @@ from overbae.services import (
     native_evaluation,
     training_agent,
     training_campaigns,
+    training_logs,
     training_monitoring,
 )
 from overbae.services.capabilities import identity
 from overbae.services.datasets import review
 from overbae.services.datasets import use as dataset_use
-from overbae.services.datasets.contract import public_intent
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_mcp import FineTuneDispatchError, launch_finetune
@@ -89,6 +88,8 @@ from overbae.services.mcp.contracts.finetuning import (
     SetActiveModelOutput,
     SetBenchmarkModelInput,
     SetBenchmarkModelOutput,
+    SetTrainingSupervisionInput,
+    SetTrainingSupervisionOutput,
     StartDecisionJobOutput,
     StartFinetuneInput,
     StartFinetuneOutput,
@@ -237,9 +238,8 @@ def _serializer_error(error: DRFValidationError) -> MCPError:
         if isinstance(detail, dict)
         else {"request": str(detail)[:500]}
     )
-    wrong_intent = any("dataset; this needs" in reason for reason in fields.values())
     return MCPError(
-        "dataset_intent_mismatch" if wrong_intent else "finetune_invalid",
+        "finetune_invalid",
         "The fine-tuning request was refused: " + " ".join(fields.values())[:600],
         fields=fields,
     )
@@ -331,7 +331,7 @@ def resolve_selection(payload, context, cell, capability=None):
     )
     validation_cell = (
         mcp_check(
-            validation, "train", payload.validation_cell or payload.validation_version or None
+            validation, "development", payload.validation_cell or payload.validation_version or None
         )
         if validation
         else None
@@ -395,12 +395,6 @@ def _readiness_sync(
     payload: CheckFinetuneReadinessInput, context: MCPContext
 ) -> CheckFinetuneReadinessOutput:
     dataset = mcp_dataset(context, payload.dataset)
-    if public_intent(dataset.intent) != Dataset.Intent.TRAIN:
-        raise MCPError(
-            "dataset_intent_mismatch",
-            "Fine-tuning requires a Train dataset.",
-            fields={"dataset": "Expected intent=train."},
-        )
     cell = mcp_cell(dataset, payload.cell or payload.version or None) or dataset.active_cell
     monitoring = monitoring_policy(payload, cell, has_development=payload.validation_enabled)
     capability = _resolve_capability(context, payload.capability) if payload.capability else None
@@ -477,7 +471,6 @@ def _readiness_sync(
     dataset_data = FineTuneDatasetReadiness(
         id=str(dataset.id),
         name=dataset.name or str(dataset.id)[:8],
-        intent=public_intent(dataset.intent),
         cell=mcp_cell_contract(dataset, cell, "train"),
         validation=safe_json(validation.as_dict()),
     )
@@ -486,7 +479,6 @@ def _readiness_sync(
         FineTuneEvalDatasetReadiness(
             id=str(eval_dataset.id),
             name=eval_dataset.name or str(eval_dataset.id)[:8],
-            intent=public_intent(eval_dataset.intent),
             cell=mcp_cell_contract(eval_dataset, eval_cell, "eval"),
         )
         if eval_dataset is not None
@@ -560,12 +552,6 @@ def _readiness_sync(
 
 def _estimate_sync(payload: EstimateFinetuneInput, context: MCPContext) -> EstimateFinetuneOutput:
     dataset = mcp_dataset(context, payload.dataset)
-    if public_intent(dataset.intent) != Dataset.Intent.TRAIN:
-        raise MCPError(
-            "dataset_intent_mismatch",
-            "Fine-tuning requires a Train dataset.",
-            fields={"dataset": "Expected intent=train."},
-        )
     cell = mcp_cell(dataset, payload.cell or payload.version or None) or dataset.active_cell
     monitoring = monitoring_policy(payload, cell, has_development=payload.validation_enabled)
     if cell is None or not cell.fits("train")[0]:
@@ -700,6 +686,8 @@ def _start_sync(
     try:
         job = launch_finetune(
             admit_new_training=admit_new_training,
+            training_plan=payload.training_plan,
+            stage=payload.stage,
             request_key=payload.request_key,
             accepted_findings=payload.accepted_findings,
             user=context.user,
@@ -728,6 +716,8 @@ def _start_sync(
             eval_judge_model=payload.eval_judge_model,
             decision_job=decision_job,
         )
+    except InputValidationError as error:
+        raise MCPError("finetune_invalid", str(error)) from error
     except DRFValidationError as error:
         raise _serializer_error(error) from error
     except FineTuneDispatchError as error:
@@ -1138,6 +1128,8 @@ def inspect_training_progress_sync(payload, context):
         raise MCPError(
             "training_evidence_unavailable", "The requested training evidence is unavailable"
         ) from exc
+    if payload.include_logs:
+        detail["execution_log"] = async_to_sync(training_logs.snapshot)(training_logs.context(job))
     encoded = json.dumps(detail, cls=DjangoJSONEncoder, allow_nan=False)
     if len(encoded.encode()) > 128 * 1024:
         raise MCPError(
@@ -1159,6 +1151,18 @@ def cancel_finetune_sync(payload, context):
         id=job.id,
         status=job.status,
         warning=job.error_message or "",
+        resource=resource_link("finetunes", str(job.id), "Training run"),
+    )
+
+
+def set_training_supervision_sync(payload, context):
+    job = _resolve_finetune(context, str(payload.job))
+    try:
+        detail = training_agent.set_supervision(job, enabled=payload.enabled)
+    except InputValidationError as exc:
+        raise MCPError("training_supervision_refused", exc.detail) from exc
+    return SetTrainingSupervisionOutput(
+        agent=json.loads(json.dumps(TrainingAgentSerializer(detail).data, cls=DjangoJSONEncoder)),
         resource=resource_link("finetunes", str(job.id), "Training run"),
     )
 
@@ -1234,7 +1238,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "list_decision_training_models",
             "List decision training models",
-            "List explicit Clef, Kev, D3 and D1 families with training availability and reasons. Only available models can start a DecisionJob.",
+            "List decision models and launch availability.",
             DecisionModelsInput,
             DecisionModelsOutput,
             list_decision_models_sync,
@@ -1247,7 +1251,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "inspect_training_progress",
             "Inspect training progress",
-            "Read development checks, coverage, failures and verified checkpoints. Page per-question metrics with a field JSON Pointer. Pass check for examples. Never invokes a provider.",
+            "Read retained checks, coverage and checkpoints. Page metrics via field JSON Pointer; check selects examples. include_logs adds provider output without starting compute.",
             InspectTrainingProgressInput,
             InspectTrainingProgressOutput,
             inspect_training_progress_sync,
@@ -1260,13 +1264,26 @@ def register_finetuning_tools(catalog) -> None:
         (
             "control_training",
             "Change a running training job",
-            "Change a running Modal training job within its limits: set the peak learning rate or clip norm, save a checkpoint, reload a retained checkpoint's weights, finish with the best checkpoint, or stop. Applied at the next step boundary; read the applied step back with inspect_training_progress. A retry with the same request_key returns the same change.",
+            "Change Modal training at step boundaries: learning rate, clip norm, save/reload, finish best or stop. Verify via inspect_training_progress. request_key deduplicates retries.",
             ControlTrainingInput,
             ControlTrainingOutput,
             control_training_sync,
             False,
             True,
             "gpu",
+            "sync",
+            {"overmind:train"},
+        ),
+        (
+            "set_training_supervision",
+            "Set training supervision",
+            "Toggle new agent reviews/actions within existing limits; pending actions may finish.",
+            SetTrainingSupervisionInput,
+            SetTrainingSupervisionOutput,
+            set_training_supervision_sync,
+            False,
+            True,
+            "free",
             "sync",
             {"overmind:train"},
         ),

@@ -288,7 +288,9 @@ def _passes(record: dict[str, Any], intents: Iterable[str]) -> bool:
     return True
 
 
-def shape(records: list[dict[str, Any]], intent: str) -> list[dict[str, Any]]:
+def shape(records: list[dict[str, Any]], intent: str | None = None) -> list[dict[str, Any]]:
+    if intent is None:
+        return records
     if intent == "train":
         keys = ("span_id", "origin_trace_id", "model", "capability_id", "messages", "tools")
     else:
@@ -296,7 +298,9 @@ def shape(records: list[dict[str, Any]], intent: str) -> list[dict[str, Any]]:
     return [{key: record.get(key) for key in keys} for record in records]
 
 
-def manifest_for(intent: str) -> list[dict[str, str]]:
+def manifest_for(intent: str | None = None) -> list[dict[str, str]]:
+    if intent is None:
+        return list({c["name"]: c for c in [*TRAIN_MANIFEST, *EVAL_MANIFEST]}.values())
     return list(TRAIN_MANIFEST if intent == "train" else EVAL_MANIFEST)
 
 

@@ -14,13 +14,11 @@ import type {
   Dataset,
   DatasetPair,
   DatasetPreparation,
-  IntentEnum,
   PaginatedDatasetList,
   PositionEnum,
   SourceRequest,
 } from "@/openapi";
 
-export type Intent = IntentEnum;
 export type CellState = "queued" | "running" | "ok" | "failed";
 
 export interface ColumnInfo {
@@ -104,16 +102,6 @@ export function traceSelectionBody(selection: TraceSelectionSpec) {
     search: selection.search ?? "",
   };
 }
-
-export const INTENT_LABEL: Record<string, string> = {
-  eval: "Eval",
-  explore: "Data exploration",
-  pending: "Pending",
-  train: "Train",
-};
-
-export const intentOf = (dataset: Dataset | null | undefined): Intent =>
-  (dataset?.intent ?? "pending") as Intent;
 
 export const cellsOf = (dataset: Dataset | null | undefined): Cell[] =>
   Array.isArray(dataset?.cells) ? (dataset.cells as Cell[]) : [];
@@ -199,7 +187,6 @@ export function invalidateDataset(qc: ReturnType<typeof useQueryClient>, id?: st
 
 export interface DatasetListFilters {
   capability?: string;
-  intent?: string;
   search?: string;
   ordering?: string;
   page?: number;
@@ -241,7 +228,6 @@ export function useDatasetsQuery(projectId: string | undefined, filters: Dataset
     queryFn: () =>
       apiClient.datasets.datasetsList({
         capability: filters.capability || undefined,
-        intent: filters.intent || undefined,
         ordering: filters.ordering || undefined,
         page: filters.page,
         pageSize: filters.pageSize ?? 100,
@@ -331,7 +317,6 @@ export interface CreateDatasetInput {
   projectId: string;
   name: string;
   brief?: string;
-  intent?: Intent;
   capabilityId?: string | null;
   source?: SourceRequest;
 }
@@ -344,7 +329,6 @@ export function useCreateDatasetMutation() {
         datasetCreateRequest: {
           brief: input.brief,
           capability: input.capabilityId,
-          intent: input.intent,
           name: input.name,
           project: input.projectId,
           source: input.source,
@@ -405,7 +389,6 @@ export function useAttachDatasetSourceMutation(id: string) {
 export interface DatasetPatch {
   name?: string;
   capability?: string | null;
-  intent?: Intent;
   active?: string | null;
 }
 
@@ -553,14 +536,6 @@ export const SPLIT_LABEL: Record<string, string> = {
   final: "Test",
   train: "Train",
 };
-
-/** The intent as the Console names it, with the training format when one is set. */
-export const TRAIN_FORMAT_LABEL: Record<string, string> = { decision: "Decision", sft: "SFT" };
-
-export const intentLabel = (intent: string, trainFormat?: string | null): string =>
-  intent === "train" && trainFormat
-    ? `Train · ${TRAIN_FORMAT_LABEL[trainFormat] ?? trainFormat}`
-    : (INTENT_LABEL[intent] ?? intent);
 
 export const datasetDetailQuery = (id: string) => ({
   queryFn: () => apiClient.datasets.datasetsRetrieve({ id }),

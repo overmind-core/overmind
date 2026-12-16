@@ -74,7 +74,10 @@ def test_landing_measures_every_row_without_full_frame_reads(tmp_path, settings,
 
     monkeypatch.setattr(store, "read_frame", forbid)
     project = Project.objects.create(name="Streaming", slug="streaming")
-    dataset = Dataset.objects.create(project=project, name="Native", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Native",
+    )
     landing = land.single(land.read_file(path, filename=path.name))
     land.commit(dataset, landing, infer_capability=False)
     source = dataset.source
@@ -100,7 +103,10 @@ def test_batch_cell_and_export_are_file_backed(tmp_path, settings, monkeypatch):
 
     settings.MEDIA_ROOT = tmp_path / "media"
     project = Project.objects.create(name="Batch", slug="batch")
-    dataset = Dataset.objects.create(project=project, name="Corpus", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Corpus",
+    )
     records = [{"text": f"case {i}", "target": [0.25, 0.75]} for i in range(20_003)]
     land.land_rows(dataset, records)
     source = dataset.source

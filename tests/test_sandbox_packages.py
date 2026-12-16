@@ -54,7 +54,7 @@ def run_package(
 
 
 isolated = pytest.mark.skipif(
-    sys.platform != "darwin" and os.environ.get("SANDBOX_CONTAINER_TESTS") != "1",
+    sys.platform != "darwin" and os.environ.get("SANDBOX_CONTAINER_TESTS", "1") != "1",
     reason="Requires the root sandbox container on an internal network",
 )
 

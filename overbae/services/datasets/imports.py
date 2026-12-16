@@ -27,6 +27,7 @@ from overbae.models import (
     User,
 )
 from overbae.services.activity import asset, record, source_ready, update_task
+from overbae.services.agents import tasks as agent_tasks
 from overbae.services.datasets import events, files, heartbeat, llm_calls, operations, paths
 from overbae.services.datasets import land as landing
 from overbae.services.datasets.progress import ProgressThrottle
@@ -106,15 +107,7 @@ def _source_inputs(inputs):
 def queue_landing_receipt(dataset, task_id, inputs, *, published=False, preserve_error=False):
     """Bind a known message without publishing it; also used by bounded recovery."""
     task_id = uuid.UUID(str(task_id))
-    existing = DatasetImport.objects.filter(dataset=dataset).first()
-    if existing is not None:
-        if existing.pk != task_id or existing.inputs != inputs:
-            raise DatasetError(
-                "Another source import already owns this dataset.", code="ownership_lost"
-            )
-        return existing
     locked = Dataset.objects.select_for_update().get(pk=dataset.pk)
-    # A second delivery may have created the receipt while this row lock waited.
     existing = DatasetImport.objects.filter(dataset=locked).first()
     if existing is not None:
         if existing.pk != task_id or existing.inputs != inputs:
@@ -165,7 +158,7 @@ def queue_landing_receipt(dataset, task_id, inputs, *, published=False, preserve
         state=Dataset.State.LANDING, error="", updated_at=now
     )
     if preserve_error and was_error:
-        _block(
+        block_locked(
             run,
             "legacy_interrupted",
             "The source import stopped before publication. Retry the import.",
@@ -193,7 +186,9 @@ def publish(run_id):
         if run.next_publish_at and run.next_publish_at > now:
             return
         if run.publish_attempts >= MAX_PUBLICATIONS:
-            _block(run, "dispatch_failed", "The source could not be queued. Retry the import.")
+            block_locked(
+                run, "dispatch_failed", "The source could not be queued. Retry the import."
+            )
             return
         run.publish_attempts += 1
         owner = uuid.uuid4()
@@ -233,7 +228,7 @@ def publish(run_id):
     )
 
 
-def _block(run, code, error):
+def block_locked(run, code, error):
     run.state = DatasetImport.State.BLOCKED
     run.failure_code = code
     run.error = error[:2000]
@@ -241,6 +236,9 @@ def _block(run, code, error):
     run.lease_until = None
     run.save(update_fields=["state", "failure_code", "error", "owner", "lease_until", "updated_at"])
 
+    agent_tasks.wake_for_receipt(
+        run.dataset.project_id, run.inputs.get("agent_action"), "signal_traces"
+    )
     update_task(run.dataset.project_id, "dataset_run", run.dataset_id, "failed")
     Dataset.objects.filter(pk__in=_target_ids(run), state=Dataset.State.LANDING).update(
         state=Dataset.State.ERROR, error=run.error, updated_at=timezone.now()
@@ -256,6 +254,15 @@ def _block(run, code, error):
 def require_owner(run):
     """A landing a Research flow admitted lands only while that run may still import its
     traces and prepare data."""
+    if "workshop_action" in run.inputs:
+        # Native Workshop capture creates imports through dispatch.
+        from overbae.services.workshop_agent import captures
+
+        captures.require_owner(run)
+    if "agent_action" in run.inputs:
+        from overbae.services.agents import signal_data  # Signal captures enqueue dataset imports.
+
+        signal_data.require_owner(run)
     if "research_action" not in run.inputs:
         return
     # Lazy: native Research admission creates landing receipts through this service.
@@ -323,19 +330,21 @@ def claim(run_id):
     try:
         require_owner(run)
     except DatasetError as exc:
-        _block(run, exc.code, str(exc))
+        block_locked(run, exc.code, str(exc))
         return None
     now = timezone.now()
     queue_seconds = settings.DATASET_IMPORT_MAX_QUEUE_SECONDS or None
     if queue_seconds is not None and run.queued_at < now - timedelta(seconds=queue_seconds):
-        _block(
+        block_locked(
             run,
             "queue_timeout",
             "The source waited too long for an import worker. Retry the import.",
         )
         return None
     if run.attempts >= MAX_ATTEMPTS:
-        _block(run, "attempts_exhausted", "The import failed repeatedly. Its source is retained.")
+        block_locked(
+            run, "attempts_exhausted", "The import failed repeatedly. Its source is retained."
+        )
         return None
     targets = list(
         Dataset.objects.select_for_update().filter(pk__in=_target_ids(run)).order_by("id")
@@ -343,10 +352,12 @@ def claim(run_id):
     if len(targets) != len(_target_ids(run)) or any(
         target.source is not None for target in targets
     ):
-        _block(run, "source_mismatch", "The import targets changed before the source could land.")
+        block_locked(
+            run, "source_mismatch", "The import targets changed before the source could land."
+        )
         return None
     if any(target.state not in (Dataset.State.LANDING, Dataset.State.ERROR) for target in targets):
-        _block(run, "ownership_lost", "Another operation changed this dataset.")
+        block_locked(run, "ownership_lost", "Another operation changed this dataset.")
         return None
     run.state = DatasetImport.State.RUNNING
 
@@ -416,7 +427,10 @@ def publication(claimed):
 def fail(claimed, error, *, code="import_failed"):
     run = DatasetImport.objects.select_for_update().get(pk=claimed.run_id)
     if run.state == DatasetImport.State.RUNNING and run.owner == claimed.owner:
-        _block(run, code, error)
+        block_locked(run, code, error)
+        targets = Dataset.objects.filter(pk__in=_target_ids(run), state=Dataset.State.ERROR)
+        for target_id in targets.values_list("pk", flat=True):
+            operations.finished(target_id, task_id=str(run.pk))
 
 
 @transaction.atomic
@@ -453,7 +467,7 @@ def resume_dataset(dataset):
         .first()
     )
     if run is not None and worker_stopped(run):
-        _block(run, "worker_timeout", WORKER_STOPPED)
+        block_locked(run, "worker_timeout", WORKER_STOPPED)
     if run is not None and run.state != DatasetImport.State.BLOCKED:
         run = None
     if run is None and (work := stopped_draft(dataset)) is not None:
@@ -604,18 +618,18 @@ def reconcile():
                     run.attempts >= MAX_ATTEMPTS
                     or DatasetLandingWork.objects.filter(pk=run.pk).exists()
                 ):
-                    _block(run, "worker_timeout", WORKER_STOPPED)
+                    block_locked(run, "worker_timeout", WORKER_STOPPED)
                 else:
                     try:
                         _requeue(run)
                     except DatasetError as exc:
-                        _block(run, exc.code, exc.detail)
+                        block_locked(run, exc.code, exc.detail)
             elif (
                 run.state == DatasetImport.State.QUEUED
                 and queue_seconds is not None
                 and run.queued_at < now - timedelta(seconds=queue_seconds)
             ):
-                _block(
+                block_locked(
                     run,
                     "queue_timeout",
                     "The source waited too long for an import worker. Retry the import.",
@@ -686,21 +700,21 @@ def _read_parts(run, targets, progress):
         read = llm_calls.read(
             run.dataset.project_id,
             source["llm_calls"],
-            intents=("train", "eval") if split else (run.dataset.intent,),
+            intents=("train", "eval") if split else (),
         )
         if split:
             train, evaluation = llm_calls.hash_split(read.rows, int(split["eval_percent"]))
             parts = []
-            for target, rows, sibling in (
-                (targets[0], train, targets[1]),
-                (targets[1], evaluation, targets[0]),
+            for target, rows, sibling, role in (
+                (targets[0], train, targets[1], "train"),
+                (targets[1], evaluation, targets[0], "eval"),
             ):
                 spec = {
                     **read.spec,
                     "split": {
                         "eval_percent": int(split["eval_percent"]),
                         "position": llm_calls.HASH_POSITION,
-                        "role": target.intent,
+                        "role": role,
                         "sibling": str(sibling.pk),
                     },
                 }
@@ -708,10 +722,10 @@ def _read_parts(run, targets, progress):
                     (
                         target,
                         landing.Landing(
-                            llm_calls.shape(rows, target.intent),
+                            llm_calls.shape(rows, role),
                             kind=Dataset.SourceKind.LLM_CALLS,
                             spec=spec,
-                            manifest=llm_calls.manifest_for(target.intent),
+                            manifest=llm_calls.manifest_for(role),
                         ),
                     )
                 )
@@ -720,10 +734,10 @@ def _read_parts(run, targets, progress):
             (
                 targets[0],
                 landing.Landing(
-                    llm_calls.shape(read.rows, targets[0].intent),
+                    read.rows,
                     kind=Dataset.SourceKind.LLM_CALLS,
                     spec=read.spec,
-                    manifest=llm_calls.manifest_for(targets[0].intent),
+                    manifest=llm_calls.manifest_for(),
                 ),
             )
         ], Dataset.State.IDLE
@@ -769,7 +783,6 @@ def _column_groups(run, primary, groups):
                 project_id=primary.project_id,
                 name=(f"{name} · {first['sheet']}" if "sheet" in first else name)[:255],
                 capability_id=primary.capability_id,
-                intent=primary.intent,
                 train_format=primary.train_format,
                 ocr_languages=primary.ocr_languages,
                 created_by_id=primary.created_by_id,
@@ -807,7 +820,6 @@ def execute(task_id, inputs):
         run.refresh_from_db()
         return {"status": run.state}
     stage = paths.dataset_dir(dataset.pk) / "imports" / str(run.pk) / str(claimed.owner)
-    retrying = False
     beat = heartbeat.start(lambda: renew(claimed), owner=f"import {run.pk}")
     try:
         run.refresh_from_db()
@@ -847,12 +859,12 @@ def execute(task_id, inputs):
             for target, part in parts
         ]
         validate_sources(run)
-        if run.inputs["source"].get("llm_calls") is not None:
-            for target, result in prepared:
-                report = result.cell_fields["intent_report"].get(target.intent, {})
+        if run.inputs["source"].get("llm_calls") is not None and run.inputs.get("split"):
+            for role, (_, result) in zip(("train", "eval"), prepared, strict=True):
+                report = result.cell_fields["intent_report"].get(role, {})
                 if not report.get("ok") or not result.cell_fields["rows"]:
                     raise landing.LandError(
-                        report.get("reason") or "The source does not fit its intent."
+                        report.get("reason") or "The split rows do not meet the consumer contract."
                     )
         with publication(claimed) as locked:
             rows = 0
@@ -860,11 +872,15 @@ def execute(task_id, inputs):
                 if target.pk not in saved:
                     target.save(force_insert=True)
                 landing.publish(target, result, user=user)
+                if target.pk in saved:
+                    operations.finished(target.pk, task_id=str(locked.pk))
                 source_ready(target, result.cell_id, user)
                 rows += result.cell_fields["rows"]
             locked.state = DatasetImport.State.COMPLETE
+            agent_tasks.wake_for_receipt(
+                dataset.project_id, locked.inputs.get("agent_action"), "signal_traces"
+            )
 
-            update_task(dataset.project_id, "dataset_run", dataset.pk, "completed")
             # The exact versions this landing published, for a flow that binds what it imported.
             locked.result = {
                 "rows": rows,
@@ -899,7 +915,6 @@ def execute(task_id, inputs):
         logger.exception("dataset import %s failed", run.pk)
         if getattr(exc, "code", "") == "parser_unavailable" and run.attempts < MAX_ATTEMPTS:
             # The import stays claimed until its lease lapses; admission then retries it.
-            retrying = True
             return {"status": "retry", "error": str(exc)}
         fail(claimed, str(exc), code=getattr(exc, "code", "import_failed"))
         return {"status": "failed", "error": str(exc)}
@@ -908,8 +923,4 @@ def execute(task_id, inputs):
         raise
     finally:
         beat.set()
-        try:
-            for target_id in [] if retrying else _target_ids(run):
-                operations.finished(target_id, task_id=str(run.pk))
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(stage, ignore_errors=True)

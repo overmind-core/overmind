@@ -220,7 +220,6 @@ def test_landing_settles_idle_without_a_workshop_turn(monkeypatch):
                 "limit": 10,
             }
         },
-        intent="eval",
         capability=capability,
         infer_capability=False,
     )
@@ -249,7 +248,6 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
         user=None,
         name="Calls",
         source=source,
-        intent="eval",
         capability=capability,
         infer_capability=False,
     )
@@ -282,7 +280,6 @@ def test_error_spans_leave_the_dataset_in_error():
                 "since": (timezone.now() - timedelta(hours=1)).isoformat(),
             }
         },
-        intent="eval",
         capability=capability,
         infer_capability=False,
     )

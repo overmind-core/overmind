@@ -1,6 +1,6 @@
 import pytest
 
-from overbae.models import Feedback
+from overbae.models import Feedback, UserOnboarding
 
 from .browser import PASSWORD
 
@@ -19,7 +19,7 @@ def test_unavailable_page_offers_recovery_without_reloading(console):
     console._browser.call(console._page.evaluate, "window.originalDocument = true")
     console.press("Models")
     console._browser.call(
-        lambda: console._page.get_by_role("menuitem", name="Inference", exact=True).click()
+        lambda: console._page.get_by_role("link", name="Inference", exact=True).click()
     )
     console.sees("Page unavailable")
     assert interrupted
@@ -41,7 +41,7 @@ def test_expired_session_restores_without_losing_a_draft(console, account):
         route.abort() if len(identity_requests) == 1 else route.continue_()
 
     console._browser.call(console._page.route, "**/api/auth/me/", interrupt_first_identity)
-    console.goto("/onboarding")
+    console.goto("/agent")
     console._browser.call(
         lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
     )
@@ -79,6 +79,7 @@ def test_expired_session_restores_without_losing_a_draft(console, account):
 def test_sign_in_returns_to_a_deep_link_without_reloading(browser, console_url, account, settings):
     settings.CORS_ALLOWED_ORIGINS = [console_url]
     user, _ = account
+    UserOnboarding.objects.create(user=user, status="completed")
     console = browser.page(console_url)
     try:
         console.goto("/inference?inf_search=hello%20world#results")

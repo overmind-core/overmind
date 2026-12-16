@@ -533,7 +533,6 @@ def get_job_sync(payload: GetJobInput, context: MCPContext) -> GetJobOutput:
         details = {
             "name": job.name,
             "state": job.state,
-            "intent": job.intent,
             "source_kind": job.source_kind,
             "active": snapshot["active"],
             "cells": snapshot["cells"],

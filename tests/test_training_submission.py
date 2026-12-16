@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import pytest
 
-from overbae.models import Dataset, FinetuningJob, Project
+from overbae.models import Dataset, FinetuningJob, FinetuningJobEvent, Project
 from overbae.services import training_submission
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
@@ -118,7 +118,53 @@ def test_preparation_steps_update_counts_without_duplicating_activity():
     )
     job.refresh_from_db()
     assert job.progress["diagnostics"] == {"completed": 1, "total": 2, "unit": "files"}
-    assert [line["message"] for line in job.progress["activity"]] == ["Validating rows"]
+    assert [line["message"] for line in job.progress["activity"]] == [
+        "Validating rows",
+        "Validating rows · 1 / 2 files",
+    ]
+    assert list(
+        FinetuningJobEvent.objects.filter(job=job, event_type="progress")
+        .order_by("created_at")
+        .values_list("data__completed", flat=True)
+    ) == [0, 1]
+
+
+def test_tokenizer_reports_committed_shards_when_row_count_is_unchanged():
+    project = Project.objects.create(name="Tokenizer progress", slug="tokenizer-progress")
+    dataset = Dataset.objects.create(project=project)
+    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    progress = {"activity": []}
+
+    assert training_submission.record_measured_stage_progress(
+        job,
+        progress,
+        stage="tokenizing",
+        label="Tokenizing",
+        completed=100,
+        total=1000,
+        unit="rows",
+        reused_rows=20,
+        committed_shards=2,
+        previous={
+            "stage": "tokenizing",
+            "completed": 100,
+            "total": 1000,
+            "unit": "rows",
+            "reused_rows": 20,
+            "committed_shards": 1,
+        },
+    )
+    assert progress["activity"][-1]["message"] == (
+        "Tokenizing · 100 / 1,000 rows · 2 shards committed · 20 rows reused"
+    )
+    assert FinetuningJobEvent.objects.filter(job=job).latest("created_at").data == {
+        "stage": "tokenizing",
+        "completed": 100,
+        "total": 1000,
+        "unit": "rows",
+        "reused_rows": 20,
+        "committed_shards": 2,
+    }
 
 
 @pytest.mark.parametrize(

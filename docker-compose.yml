@@ -329,7 +329,8 @@ services:
       - ${HOME}/.aws:/data/tmp/.aws:ro
       # The engine that runs research executors.
       - /var/run/docker.sock:/var/run/docker.sock
-    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --directory=/code/workflows --pattern='**/*.py' --recursive --signal SIGTERM -- python manage.py research_agent_worker
+    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --directory=/code/workflows --pattern='**/*.py' --recursive --signal SIGTERM --debounce-interval 1 --kill-after 370 -- python manage.py research_agent_worker
+    stop_grace_period: 380s
     restart: unless-stopped
     environment:
       <<: *env-common

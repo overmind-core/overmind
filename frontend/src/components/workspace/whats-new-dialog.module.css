@@ -1,0 +1,43 @@
+.overlay {
+  backdrop-filter: blur(2px);
+}
+
+.eyebrow,
+.description,
+.itemTitle {
+  font-size: 13px;
+}
+
+.title {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.itemTitle {
+  line-height: 18px;
+}
+
+.dot {
+  border-radius: 50%;
+}
+
+.grain {
+  position: relative;
+  background:
+    radial-gradient(ellipse at 5% 0%, #f7f5f2 0%, transparent 48%),
+    radial-gradient(ellipse at 85% 18%, #ed6b25 0%, transparent 62%),
+    radial-gradient(ellipse at 18% 95%, #f5f3ef 0%, transparent 48%), #090807;
+  isolation: isolate;
+}
+
+.grain::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  content: "";
+  background-image: url("../onboarding/grain.svg");
+  mix-blend-mode: multiply;
+  opacity: 0.34;
+}

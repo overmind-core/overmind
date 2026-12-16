@@ -3,6 +3,14 @@
 {
 	auto_https off
 	admin off
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+			}
+		}
+	}
 	servers {
 		trusted_proxies static private_ranges
 	}
@@ -17,9 +25,6 @@
 	handle {
 		reverse_proxy {$DJANGO_UPSTREAM:127.0.0.1:8000} {
 			flush_interval -1
-			health_uri /health
-			health_interval 10s
-			health_timeout 3s
 			transport http {
 				dial_timeout 2s
 			}

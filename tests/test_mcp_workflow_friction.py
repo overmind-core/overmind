@@ -62,7 +62,10 @@ def test_mcp_inspection_is_bounded_and_paged():
 
 def test_native_partition_members_are_ready_for_comparison_without_workshop_repair():
     project, _, source = workspace()
-    raw = Dataset.objects.create(project=project, name="Native only", intent="train")
+    raw = Dataset.objects.create(
+        project=project,
+        name="Native only",
+    )
     records = [
         {
             "decision": {
@@ -94,8 +97,7 @@ def test_native_partition_members_are_ready_for_comparison_without_workshop_repa
     assert plan.state == "completed", plan.error
     members = {m.role: m.cell for m in plan.members.select_related("cell__dataset")}
     for role, cell in members.items():
-        assert cell.dataset.intent == ("eval" if role in ("calibration", "final") else "train")
-        if cell.dataset.intent == "eval":
+        if role in ("calibration", "final"):
             for row in store.iter_rows(paths.cell_path(cell.dataset_id, cell.id)):
                 assert row["expected_output"] == {"probabilities": [0.35, 0.65]}
                 assert set(row["input"]["decision"]) == {"state", "question", "kind", "options"}

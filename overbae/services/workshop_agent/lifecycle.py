@@ -1,24 +1,61 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from uuid import UUID
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
+    AgentTask,
     Cell,
     DataPartitionMember,
     Dataset,
     DatasetPreparation,
     Project,
+    ResearchAction,
     WorkshopAction,
     WorkshopTask,
 )
-from overbae.services import execution_mandates
+from overbae.services import execution_mandates, research_telemetry
 from overbae.services.datasets import partition_plans, preparation_workflow, use
 
 TERMINAL = frozenset({"completed", "cancelled", "failed"})
+
+
+def trace_changed(task):
+    owners = Q(runs__action__pk=task.owner_action_id) if task.owner_action_id else Q(pk__in=[])
+    assignment = task.parent_assignment_id
+    if assignment is None and task.request_key.startswith("research:"):
+        try:
+            action_id = UUID(task.request_key.removeprefix("research:"))
+        except ValueError:
+            action_id = None
+        assignment = (
+            ResearchAction.objects.filter(
+                pk=action_id,
+                agent__assignment__project_id=task.project_id,
+                tool="workshop",
+                arguments__operation="prepare",
+            )
+            .values_list("agent__assignment_id", flat=True)
+            .first()
+        )
+    if assignment:
+        owners |= Q(invocations__execution_id=assignment) | Q(
+            runs__action__operation="draft_workflow",
+            runs__action__result__authoring_run=str(assignment),
+        )
+    roots = {
+        root or pk
+        for pk, root in AgentTask.objects.filter(owners, project_id=task.project_id).values_list(
+            "pk", "root_id"
+        )
+    }
+    if roots:
+        AgentTask.objects.filter(pk__in=roots).update(trace_export_due_at=timezone.now())
 
 
 def completion_outputs(task, outputs):
@@ -79,6 +116,11 @@ def authorise(task, *, continuation=False):
         raise DatasetError("The Workshop task is not running.", code="dataset_busy")
     if task.result.get("settlement"):
         raise DatasetError("The Workshop is settling its provider work.", code="dataset_busy")
+    if task.owner_action_id:
+        # The platform operation registry imports the native Workshop lifecycle.
+        from overbae.services.platform_operations.workshop import require_owner
+
+        require_owner(task)
     if task.parent_assignment_id:
         try:
             authorize = (
@@ -153,6 +195,7 @@ def retain_source(task, identifier):
             }
         )
         current.save(update_fields=["context_sources"])
+        trace_changed(current)
     task.context_sources = current.context_sources
     return cell
 
@@ -165,6 +208,7 @@ class NativeGrant:
     client_name: str = "Overmind Workshop"
     execution_mandate: dict | None = None
     parent_assignment: object | None = None
+    owner_action: object | None = None
 
     def has_permission(self, permission):
         if self.execution_mandate is not None:
@@ -210,7 +254,10 @@ def start(grant, payload, *, record_objective=True):
             raise DatasetError(
                 "Request key conflicts with an existing task.", code="request_key_conflict"
             )
-        if getattr(grant, "parent_assignment", None) != existing.parent_assignment:
+        if (
+            getattr(grant, "owner_action", None) != existing.owner_action
+            or getattr(grant, "parent_assignment", None) != existing.parent_assignment
+        ):
             raise DatasetError("The task belongs to another parent.", code="request_key_conflict")
         supplied = getattr(grant, "execution_mandate", None)
         if (
@@ -277,11 +324,18 @@ def start(grant, payload, *, record_objective=True):
         fingerprint=fingerprint,
         max_steps=payload.max_steps,
         parent_assignment=parent,
+        owner_action=getattr(grant, "owner_action", None),
         execution_mandate=mandate,
         mandate_fingerprint=execution_mandates.identity(mandate),
     )
+    if task.owner_action_id:
+        # Bind managed authority before preparation reads the new task's context.
+        from overbae.services.platform_operations import lifecycle as native_lifecycle
+
+        native_lifecycle.bind(grant.owner_action)
     task.preparation = preparation_workflow.start(dataset, context(task), f"native:{task.pk}")
     task.save(update_fields=["preparation"])
+    trace_changed(task)
     if record_objective:
         # Imported here because conversation.send starts a task through this service.
         from overbae.services.workshop_agent.conversation import emit
@@ -328,6 +382,7 @@ def control(project, task_id, command):
             "updated_at",
         ]
     )
+    trace_changed(task)
     return task
 
 
@@ -351,15 +406,24 @@ def claim(task_id, sequence, name, arguments):
     task.step = sequence
     task.state = "running"
     task.save(update_fields=["step", "state", "updated_at"])
-    return WorkshopAction.objects.create(
-        task=task, sequence=sequence, name=name, arguments=arguments, fingerprint=fingerprint
-    ), True
+    action = WorkshopAction.objects.create(
+        task=task,
+        sequence=sequence,
+        name=name,
+        arguments=arguments,
+        fingerprint=fingerprint,
+        receipt={"capture_io": research_telemetry.captures(task.project_id)},
+    )
+    trace_changed(task)
+    return action, True
 
 
+@transaction.atomic
 def record_action(action_id, state, result):
     WorkshopAction.objects.filter(pk=action_id).update(
         state=state, result=result, updated_at=timezone.now()
     )
+    trace_changed(WorkshopAction.objects.select_related("task").get(pk=action_id).task)
 
 
 @transaction.atomic
@@ -368,7 +432,22 @@ def count(action_id, field):
     action = WorkshopAction.objects.select_for_update().get(pk=action_id)
     action.receipt = {**action.receipt, field: action.receipt.get(field, 0) + 1}
     action.save(update_fields=["receipt", "updated_at"])
+    trace_changed(action.task)
     return action.receipt[field]
+
+
+@transaction.atomic
+def record_model_attempt(action_id, number, **fields):
+    action = WorkshopAction.objects.select_for_update().select_related("task").get(pk=action_id)
+    attempts = action.receipt.setdefault("provider_attempts", {})
+    if attempts.get(str(number), {}).get("terminal_response"):
+        fields.pop("state", None)
+    attempts[str(number)] = {
+        **attempts.get(str(number), {}),
+        **{key: value for key, value in fields.items() if value is not None},
+    }
+    action.save(update_fields=["receipt", "updated_at"])
+    trace_changed(action.task)
 
 
 def describe(task):

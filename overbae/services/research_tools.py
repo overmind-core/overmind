@@ -53,6 +53,7 @@ from overbae.services import (
     research_workshop,
     research_workspace,
 )
+from overbae.services.agents import workspaces
 from overbae.services.datasets import (
     column_profile,
     context,
@@ -542,15 +543,12 @@ def platform(action, request):
             "name": request.name,
             "description": description,
             "input_schema": research_services.input_schema(request.name),
-            "flow": research_catalogue.flow_contracts("platform", request.name),
         }
     if research_evidence.can_read_final(
         action.agent.assignment
     ) and request.name in PLATFORM_WRITES - {
         "export_data",
         "check_data",
-        "verify_deployment",
-        "measure_serving",
     }:
         raise InputValidationError(
             "Final qualification has locked this assignment's data and model selection"
@@ -778,7 +776,7 @@ def pending_work(assignment, agent=None):
             sandbox = research_workspace.existing(item)
             if sandbox is None:
                 continue
-            health = research_workspace.rpc(sandbox, {"operation": "health"})
+            health = workspaces.rpc(sandbox, {"operation": "health"})
             if health.get("active"):
                 return True
     if agent is None:
@@ -957,6 +955,11 @@ def supervise(action, request):
 
 
 def finish(action, request):
+    from overbae.services import managed_agent_tasks  # Persistent tasks retain native run evidence.
+
+    if managed_agent_tasks.owns(action.agent.assignment):
+        managed_agent_tasks.require_delivery(action.agent.assignment, request.outcome)
+        return conclude(action, request)
     agent = action.agent
     scope = research_requests.current(agent)
     if scope and research_requests.flow_bound(agent.assignment) and not agent.parent_id:
@@ -976,6 +979,8 @@ def finish(action, request):
 
 
 def conclude(action, request):
+    from overbae.services import managed_agent_tasks  # Persistent tasks verify their owned runs.
+
     agent, assignment = action.agent, action.agent.assignment
     # An experiment's lead works alone and completes on the platform's records of its flow.
     alone = not agent.parent_id and research_requests.flow_bound(assignment)
@@ -1017,7 +1022,11 @@ def conclude(action, request):
             )
         except InputValidationError as undelivered:
             raise NotYetError(undelivered.detail) from undelivered
-    elif not agent.parent_id and request.outcome == "completed":
+    elif (
+        not agent.parent_id
+        and request.outcome == "completed"
+        and not managed_agent_tasks.owns(assignment)
+    ):
         if (
             not artifacts
             and not experiment_training.campaigns([assignment.pk])
@@ -1135,9 +1144,13 @@ def unreviewed(assignment, request, reason):
 
 
 def invoke(action, *, workspace=None):
+    from overbae.services import managed_agent_tasks  # Task dispatch uses native tools.
+
     action.refresh_from_db()
     remote = agent_mcp.binding(action.agent.assignment.project_id, action.tool)
     if remote is None:
+        if action.tool not in TOOLS:
+            raise InputValidationError("This research tool is unavailable")
         TOOLS[action.tool].request.model_validate(action.arguments)
     agent = action.agent
     agent.refresh_from_db()
@@ -1147,6 +1160,8 @@ def invoke(action, *, workspace=None):
         raise InputValidationError("This agent no longer has execution authority")
     if action.state not in {"pending", "running"}:
         raise InputValidationError("This action has already settled")
+    if managed_agent_tasks.owns(assignment) and action.tool not in managed_agent_tasks.TOOLS:
+        raise InputValidationError("This agent may only use its assigned workflows")
     family = execution_mandates.operation_family(action.tool, action.arguments)
     if (
         experiment_operator.is_operator(assignment)
@@ -1205,17 +1220,6 @@ def invoke(action, *, workspace=None):
         from overbae.services import research_questions  # Questions share research tool ownership.
 
         return research_questions.eval_set(action, request)
-    if action.tool == "experiment":
-        remediating = (
-            experiment_operator.is_operator(assignment)
-            and request.operation in experiment_operator.MUTATIONS
-        )
-        if remediating:
-            experiment_operator.require_remediation(assignment)
-        result = research_experiments.agent_operation(action, request)
-        return (
-            experiment_operator.acted(action, request.operation, result) if remediating else result
-        )
     if action.tool == "supervise":
         return supervise(action, request)
     if action.tool == "review_handoff":

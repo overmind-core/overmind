@@ -232,7 +232,11 @@ separate.
 Use `inspect_training_progress(job=..., check=..., offset=..., limit=...)` for
 retained examples or `probe=development|training_reference|generation` for sample
 identities. With neither selector, it pages checks and reports checkpoints and
-current schedule. Reads never invoke the provider. Missing/failed measurements,
+current schedule. These retained reads do not invoke the provider. Pass
+`include_logs=true` to also read the provider execution-log tail without starting
+compute. `set_training_supervision(job=..., enabled=...)` enables or disables new
+agent reviews and actions within the run's existing limits; history remains and
+already pending actions may finish. Missing/failed measurements,
 unrepresented labels and generation truncation are not zero-quality scores.
 Paired intervals describe development evidence, not final generalisation.
 The compact `get_job` summary retains `latest_generation_check` separately from
@@ -331,9 +335,24 @@ an existing file.
 Open `training` under the project's Console base with its `projectId` for the
 visual job dashboard. Retain the exact job and deployment IDs in the report.
 
-## Durable experiment receipts
+## Proactive supervision
 
-Pass the same explicit train/validation/evaluation cell IDs and evaluation choices to readiness, estimate and launch. Supply one stable `request_key` per intended experiment and reuse it after an uncertain client response. A changed recipe needs a new deliberate experiment; do not work around a conflict by generating another key automatically. Inspect the job's requested/effective settings and run record. Unresolved provider submission must be reconciled, never relaunched.
+Completed development checks trigger agent reviews while supervision is enabled.
+Without `execution_limits`, reviews give advice only (at most 12 reviews). With
+limits, the agent can act within them after a fully scored baseline and two
+comparable follow-up checks. Standard supported Modal trainers can adjust learning
+rate or clipping, restore a retained checkpoint, or finish with a retained model.
+Decision and unsupported trainers can only stop without publishing a model.
+Pending changes and missing measurements after an applied change block another
+intervention. Reviews include prior receipts and expected effects to assess the
+result. They do not launch another run, edit data or activate a model.
+Inspect reviews and controls through `inspect_training_progress`; use
+`set_training_supervision` to pause or resume reviews on a running monitored job.
+Disabling supervision preserves recorded history and spend-limit enforcement.
+
+## Durable training receipts
+
+Pass the same explicit train/validation/evaluation cell IDs and evaluation choices to readiness, estimate and launch. Supply one stable `request_key` per intended training run and reuse it after an uncertain client response. A changed recipe needs its own training request; do not work around a conflict by generating another key automatically. Inspect the job's requested/effective settings and run record. Unresolved provider submission must be reconciled, never relaunched.
 
 For a native decision checkpoint, use `schedule_native_evaluation` with separate frozen calibration and final decision cells. This authorizes paid paired unchanged-base/candidate evaluation after verified checkpoint completion. Poll `get_job(kind=native_evaluation)` and follow its links. References stay local; known incompatible inputs remain visible in coverage. Calibration is frozen before final results. Report raw and calibrated metrics, source slices, paired confidence intervals and regressions separately from training loss.
 
@@ -395,7 +414,7 @@ Use `create_data_partition` with `source_cell`, `name`, `request_key`, and a rec
 
 `list_decision_models` returns eligible foundations, ready native artifacts and supported external participants. Eligibility is not proof of hardware fit or quality. `create_native_evaluation` freezes `final_cell`, optional `calibration_cell`, `participants` and the `baseline` key. `create_native_evaluation` saves a draft without inference. `prepare_native_evaluation` verifies immutable suites in background; `launch_native_evaluation` authorizes the saved participants and suites once. A participant has a key, name, kind and model ID, or a trained job UUID, and optional `instructions` (up to 8000 characters) put before each decision question: two participants of one model with different instructions compare prompt variants. `purpose` is `final` (the default; an evaluation dataset) or `development`, which also reads decision training rows. Input references stay separate; one global temperature is fitted on the calibration suite before final scoring. Mean-only suites omit probability temperature calibration. Inspect `get_job(kind="native_evaluation")` and the returned resource for every benchmark, denominator, failure, raw/calibrated metric and paired interval. Calibration scores are in-sample; overlap and pretraining independence limitations remain explicit.
 
-`create_training_experiment` saves a name, purpose, request key, explicit variants and optional evaluation protocol UUID. Each variant declares `base_model`, train `cell`, optional `development_cell`, and `hyperparameters` (for example `n_epochs`, `learning_rate`, `lora_r`, `seed`). A `checkpoint_policy` declares fractions ending at 1 and selection `last` or `development_loss`. Final scores never choose a checkpoint. Run `prepare_training_experiment` to verify sources and obtain a forecast bound to the frozen configuration. Inspect it before `launch_training_experiment`; pass its quote ID when user constraints require it. An optional `constraints.max_training_run_usd` and explicit `unpriced_allowance_usd` enforce the user's planning policy; there is no default spend cap or claim of provider all-in enforcement. Unknown costs stay unknown. `create_training_profile` saves one bounded candidate (1–128 steps, 60–3600 seconds per provider attempt, no automatic provider retries), then uses the same preparation and launch path. Native profiles sample representative length quantiles, retain labels and record their measurement scope; profile weights are not quality evidence. Requested/effective conditions and seed variation are recorded separately from evaluation uncertainty.
+Launch each authorized candidate as a training job with `start_finetune`. To bind a prepared training plan, pass `training_plan`, `stage` (pilot or full), and its exact train and development cell IDs. A full run can use a prepared plan with measured evidence even if there was no pilot. Retain its job ID, model, dataset version and development metrics.
 
 `measure_decision_performance` runs a paid saved workload after the required model identity/runtime is qualified; final quality scoring need not be complete. Workload fields are `sample_size` (1–64), `repetitions` (1–10), `concurrency` and `questions_per_request` (1–16), `seed` and optional `amortization_decisions`. It measures client time through complete responses, valid throughput and recorded costs. Native first-request startup, warm worker identity and provider-controlled caches remain distinct. Missing billing components and recovered calls with unknown original latency stay unknown.
 
@@ -413,9 +432,9 @@ Unknown external intents remain missing without replay and do not block later
 inputs. Resume a paused external collector by its stage; native collectors still
 require their recorded call ID.
 
-`reuse_evaluation_predictions` explicitly links compatible completed predictions into a draft comparison. Match input/model/runtime/inference identities and stored hashes. `create_training_experiment(reuse_existing_predictions=true, evaluation=...)` carries that choice into its new comparison; default false preserves independent repetitions. This does not reuse performance measurements or erase seed variation.
+`reuse_evaluation_predictions` explicitly links compatible completed predictions into a draft comparison. Match input/model/runtime/inference identities and stored hashes.
 
-Discover saved objectives, inputs, output requirements and state with `list_model_workflows` and `get_job`. Action receipts expose `next_actions`, `action_requirements`, `input_required`, polling guidance and detail links. An experiment aggregates child outcomes; a failed candidate remains visible. Inspect artifact verification and coverage, not merely process success.
+Discover saved objectives, inputs, output requirements and state with `list_model_workflows` and `get_job`. Action receipts expose `next_actions`, `action_requirements`, `input_required`, polling guidance and detail links. Each training job carries its own artifact and verification state. Inspect artifact verification and coverage, not merely process success.
 
 Partition construction exposes stage/count progress. Explicit train/development roles have train intent even when the source is exploratory; calibration/final roles have eval intent. Native decisions are projected into input.decision and separate expected_output without changing labels, weights or row membership. Mean-only targets remain means and invalid targets remain visible. Chat and other shapes may still require Workshop preparation. Inspect exact member cells and counts before creating comparisons.
 

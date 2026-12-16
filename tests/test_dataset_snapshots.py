@@ -10,7 +10,7 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
 @pytest.mark.parametrize("count", [1, 10])
 def test_snapshot_reads_chain_once_and_retains_versions(count, django_assert_num_queries):
     project = Project.objects.create(name="Snapshots", slug="snapshots")
-    dataset = Dataset.objects.create(project=project, intent="eval", state="idle")
+    dataset = Dataset.objects.create(project=project, state="idle")
     cells = [
         Cell.objects.create(
             dataset=dataset,

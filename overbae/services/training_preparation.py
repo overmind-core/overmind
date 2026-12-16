@@ -92,11 +92,11 @@ def request_preparation(
         raise InputValidationError("This model does not support the selected training type.")
     maximum = training_context_length(model_config, training_type)
     validate_requested_context_length(context_length, model_max=maximum)
-    for target in (cell, validation_cell):
+    for target, role in ((cell, "train"), (validation_cell, "development")):
         if target is not None:
             if target.dataset.project_id != cell.dataset.project_id:
                 raise InputValidationError("Both datasets must belong to the same project.")
-            dataset_use.check(target.dataset, "train", cell=target)
+            dataset_use.check(target.dataset, role, cell=target)
     objective = dataset_objective(cell)
     if objective in DECISION_OBJECTIVES and training_type != "lora":
         raise InputValidationError("Native decision training currently supports LoRA only.")
@@ -136,7 +136,7 @@ def request_preparation(
         },
     )
     if preparation.state == "cancelled":
-        if preparation.remote_id and not stop_remote(preparation):
+        if preparation.remote_id or preparation.report.get("submitting"):
             raise InputValidationError(
                 "The cancelled preprocessing call has not stopped yet. Try again shortly."
             )
@@ -153,13 +153,52 @@ def request_preparation(
     return preparation
 
 
+class PreparationAuthorityEndedError(InputValidationError):
+    pass
+
+
+def require_job_authority(job):
+    # Managed training admission imports preprocessing services.
+    from overbae.services.platform_operations.training import require_submission_authority
+
+    require_submission_authority(job)
+
+
+def has_authorized_consumers(prep, *, exclude_job=None):
+    jobs = prep.training_jobs.exclude(status__in=FINISHED_JOBS).select_related("preparation")
+    if exclude_job is not None:
+        jobs = jobs.exclude(pk=exclude_job.pk)
+    for job in jobs:
+        if (
+            job.cell_id != prep.cell_id
+            or (job.validation_cell_id if job.validation_enabled else None)
+            != prep.validation_cell_id
+            or job.base_model != prep.config.get("model")
+            or job.requested_configuration
+            and training_release.for_job(job) != prep.config.get("runtime")
+        ):
+            continue
+        try:
+            require_job_authority(job)
+        except InputValidationError:
+            continue
+        return True
+    return False
+
+
+def require_consumers(prep):
+    if not has_authorized_consumers(prep):
+        raise PreparationAuthorityEndedError("Preprocessing has no authorized active consumer")
+
+
 def cancel_for_job(job) -> TrainingPreparation | None:
     """Stops the job's preparation and its remote call, unless another live job waits on it."""
     if not job.preparation_id:
         return None
     with transaction.atomic():
+        Project.objects.lock(job.project_id)
         prep = TrainingPreparation.objects.select_for_update().get(pk=job.preparation_id)
-        waiting = prep.training_jobs.exclude(pk=job.pk).exclude(status__in=FINISHED_JOBS).exists()
+        waiting = has_authorized_consumers(prep, exclude_job=job)
         if prep.state not in {"queued", "starting", "running"} or waiting:
             return None
         prep.state = "cancelled"
@@ -180,10 +219,17 @@ def stop_remote(prep) -> bool:
     except Exception:
         logger.warning("Preparation %s remote cancel was not acknowledged", prep.pk)
         return False
-    TrainingPreparation.objects.filter(
-        pk=prep.pk, state="cancelled", remote_id=prep.remote_id
-    ).update(remote_id="")
-    prep.remote_id = ""
+    with transaction.atomic():
+        Project.objects.lock(prep.cell.dataset.project_id)
+        current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
+        if current.state == "cancelled" and current.remote_id == prep.remote_id:
+            current.report = {
+                **{key: value for key, value in current.report.items() if key != "submitting"},
+                "cancellation": {"provider_call": current.remote_id, "acknowledged": True},
+            }
+            current.remote_id = ""
+            current.save(update_fields=["remote_id", "report", "touched_at"])
+    prep.refresh_from_db()
     return True
 
 
@@ -211,7 +257,11 @@ def retry_preparation(preparation):
 def begin_preparation(cell, model, context_length, *, user, **kwargs):
     Project.objects.lock(cell.dataset.project_id)
     prep = request_preparation(cell, model, context_length, **kwargs)
-    if not prep.training_jobs.exclude(status=FinetuningJob.Status.CANCELLED).exists():
+    if (
+        not prep.training_jobs.filter(requested_configuration={})
+        .exclude(status__in=FINISHED_JOBS)
+        .exists()
+    ):
         FinetuningJob.objects.create(
             project_id=prep.cell.dataset.project_id,
             dataset=prep.cell.dataset,
@@ -412,6 +462,10 @@ def live_progress_for_job(job):
 def advance(preparation_id):
     now = timezone.now()
     with transaction.atomic():
+        project_id = TrainingPreparation.objects.values_list(
+            "cell__dataset__project_id", flat=True
+        ).get(pk=preparation_id)
+        Project.objects.lock(project_id)
         prep = (
             TrainingPreparation.objects.select_for_update(of=("self",))
             .select_related("cell", "validation_cell")
@@ -419,7 +473,12 @@ def advance(preparation_id):
         )
         if prep.state in {"ready", "incompatible", "failed", "cancelled"}:
             if prep.state == "cancelled" and prep.remote_id:
-                stop_remote(prep)
+                transaction.on_commit(lambda: stop_remote(prep))
+            return
+        if not has_authorized_consumers(prep):
+            prep.state = "cancelled"
+            prep.save(update_fields=["state", "touched_at"])
+            transaction.on_commit(lambda: stop_remote(prep) if prep.remote_id else None)
             return
         if prep.deadline <= now:
             prep.report = {"retryable": prep.state == "queued" or bool(prep.remote_id)}
@@ -451,6 +510,7 @@ def advance(preparation_id):
     )
     try:
         if starting:
+            require_consumers(prep)
             training_release.verify(prep.config["runtime"])
             for cell in (prep.cell, prep.validation_cell):
                 if cell is None:
@@ -464,16 +524,19 @@ def advance(preparation_id):
             total_rows = prep.cell.rows + (prep.validation_cell.rows if prep.validation_cell else 0)
             report_interval = max(1, min(1000, total_rows // 10))
 
-            def report_export(stage, completed_rows, **marks):
+            def report_export(stage, completed_rows, *, files_completed=None, **marks):
+                progress = {
+                    "stage": stage,
+                    "completed_rows": completed_rows,
+                    "total_rows": total_rows,
+                }
+                if files_completed is not None:
+                    progress.update(files_completed=files_completed, files_total=1)
                 held = TrainingPreparation.objects.filter(
                     pk=prep.pk, state="starting", attempt=prep.attempt
                 ).update(
                     report={
-                        "progress": {
-                            "stage": stage,
-                            "completed_rows": completed_rows,
-                            "total_rows": total_rows,
-                        },
+                        "progress": progress,
                         **marks,
                     },
                     touched_at=timezone.now(),
@@ -481,11 +544,7 @@ def advance(preparation_id):
                 if held:
                     operational_progress.preparation(
                         prep,
-                        {
-                            "stage": stage,
-                            "completed_rows": completed_rows,
-                            "total_rows": total_rows,
-                        },
+                        progress,
                     )
                 return held
 
@@ -521,7 +580,7 @@ def advance(preparation_id):
                             ):
                                 report_export("exporting", completed_rows)
                 digest = file_digest(source)
-                report_export("uploading", completed_rows)
+                report_export("uploading", completed_rows, files_completed=0)
                 remote = f"/preparations/{prep.id}/rows.jsonl.gz"
                 volume = modal.Volume.from_name(
                     "overmind-sft", environment_name=prep.config["runtime"]["environment"]
@@ -535,7 +594,10 @@ def advance(preparation_id):
                     hold_one_slot("sft-volume", VOLUME_WRITERS, timeout=3600),
                     volume.batch_upload(force=True) as batch,
                 ):
+                    require_consumers(prep)
                     batch.put_file(source, remote)
+            if not report_export("uploading", completed_rows, files_completed=1):
+                return
             function = modal.Function.from_name(
                 prep.config["runtime"]["app"],
                 "prepare_" + train_function_name(prep.config["stack"]),
@@ -543,20 +605,33 @@ def advance(preparation_id):
             )
             # From here a lost worker may have started a paid call it never recorded. A worker
             # whose start was handed to another attempt stops before it calls Modal.
-            if not report_export("uploading", completed_rows, submitting=True):
+            if not report_export("uploading", completed_rows, files_completed=1, submitting=True):
                 return
+            require_consumers(prep)
             call = function.spawn(
                 str(prep.id), {**prep.config, "rows_path": "/data" + remote, "rows_sha256": digest}
             )
-            if not TrainingPreparation.objects.filter(
-                pk=prep.pk, state="starting", attempt=prep.attempt
-            ).update(state="running", remote_id=call.object_id, touched_at=timezone.now()):
-                # Cancelled during submission: nothing else holds this call's ID.
-                call.cancel()
+            with transaction.atomic():
+                Project.objects.lock(project_id)
+                current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
+                if current.attempt != prep.attempt:
+                    raise InputValidationError(
+                        "Preprocessing acknowledgement belongs to another attempt"
+                    )
+                current.remote_id = call.object_id
+                current.state = (
+                    "running"
+                    if current.state == "starting" and has_authorized_consumers(current)
+                    else "cancelled"
+                )
+                current.save(update_fields=["remote_id", "state", "touched_at"])
+            if current.state == "cancelled":
+                stop_remote(current)
         else:
             report = validate_preparation_report(
                 modal.FunctionCall.from_id(prep.remote_id).get(timeout=0)
             )
+            require_consumers(prep)
             state = (
                 "failed" if report.get("error") else "ready" if report["ready"] else "incompatible"
             )
@@ -568,6 +643,19 @@ def advance(preparation_id):
                 error=report.get("error", ""),
                 touched_at=timezone.now(),
             )
+    except PreparationAuthorityEndedError:
+        with transaction.atomic():
+            Project.objects.lock(project_id)
+            current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
+            if not has_authorized_consumers(current):
+                current.state = "cancelled"
+                if not current.remote_id:
+                    current.report = {
+                        key: value for key, value in current.report.items() if key != "submitting"
+                    }
+                current.save(update_fields=["state", "report", "touched_at"])
+        if current.state == "cancelled" and current.remote_id:
+            stop_remote(current)
     except TimeoutError:
         if not starting:
             observe_progress(prep)
@@ -594,6 +682,7 @@ def advance(preparation_id):
 
 
 def ready_for_job(job, context_length):
+    require_job_authority(job)
     prep = request_preparation(
         job.cell,
         job.base_model,
@@ -613,6 +702,7 @@ def ready_for_job(job, context_length):
 
 
 def for_job(job):
+    require_job_authority(job)
     hp = job.hyperparameters or {}
     kind = "full" if hp.get("training_type", {}).get("type") == "Full" else "lora"
     config = get_model_config_any_backend(job.base_model) or {}

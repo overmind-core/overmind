@@ -53,6 +53,18 @@ def test_usage_distinguishes_missing_cost_from_reported_zero(fake_llm, cost, wit
     assert stats["response_cost"] == cost
 
 
+@pytest.mark.parametrize("with_tools", [False, True])
+def test_provider_omitting_model_identity_keeps_requested_route_separate(fake_llm, with_tools):
+    fake_llm.on(lambda request: True, {"content": "ok", "response_model": None})
+    if with_tools:
+        _, _, usage = call_llm_tools([{"role": "user", "content": "hello"}], [], model="gpt-5-mini")
+    else:
+        _, usage = call_llm("hello", model="gpt-5-mini")
+    assert usage.get("served_model") is None
+    assert usage["requested_model"] == "openai/gpt-5-mini"
+    assert usage["provider_request_id"]
+
+
 class _Status(BaseModel):
     status: str
 

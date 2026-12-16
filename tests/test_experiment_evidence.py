@@ -21,7 +21,6 @@ from overbae.models import (
     TrainingTrial,
 )
 from overbae.services import (
-    experiment_checkpoints,
     experiment_engine,
     experiment_execution,
     experiment_interfaces,
@@ -187,12 +186,6 @@ def test_benchmark_observation_follows_child_flow_without_granting_control():
             research_benchmarks.invoke(
                 action, Benchmark(operation="inspect", evaluation=unavailable)
             )
-
-
-@pytest.fixture(autouse=True)
-def checkpoint_schema():
-    with experiment_checkpoints.store() as store:
-        store.setup()
 
 
 def retained_training(settings, tmp_path, *, controller=None, with_final=False):
@@ -532,30 +525,6 @@ def test_qualification_requires_declared_development_selection_and_its_exact_mod
     selected = experiment_settings.compare({"scores": [measured]}, document["nodes"][-2]["config"])
     assert selected["model"] == binding
     assert selected["scores"]["selected"]["input"] == measured
-
-
-def test_execution_contract_omits_money_allocations_and_preserves_timeouts(settings, tmp_path):
-    experiment, original, _ = retained_training(settings, tmp_path)
-    parent = research.create(
-        experiment.project,
-        user=original.created_by,
-        request_key="limits",
-        objective="Plan within available resources",
-        task={"deliverable": "Comparison"},
-        budget={},
-    )
-    lead = parent.agents.get(parent__isnull=True)
-    research.claim(lead, "admitted-work", "workspace", {}, reservation=5)
-    schema = next(
-        item["function"]["parameters"]
-        for item in research_agent.definitions(lead)
-        if item["function"]["name"] == "experiment"
-    )
-    validator = Draft202012Validator(schema)
-    assert "max_cost_usd" not in schema["properties"]
-    assert not validator.is_valid({"operation": "run", "revision": 1, "max_seconds": 0})
-    assert validator.is_valid({"operation": "run", "revision": 1, "max_seconds": 60})
-    assert validator.is_valid({"operation": "inspect"})
 
 
 @pytest.mark.parametrize("key", ["model_1", "Model", "prepare", "valid-model"])

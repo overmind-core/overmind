@@ -22,9 +22,9 @@ const KEY_STEP = 16;
 /** The chat sidebar's state for the current page: open unless closed on this page, and a
  *  kept width that the shell's own width bounds. */
 export function useChatSidebar(pathname: string, shell: RefObject<HTMLElement | null>) {
-  const available = /^\/(experiments|datasets)\/[^/]+\/?$/.test(pathname);
+  const available = /^\/datasets\/[^/]+\/?$/.test(pathname);
   // An experiment's panel holds its chat and its agents' activity.
-  const name = pathname.startsWith("/experiments/") ? "Monitoring" : "Chat";
+  const name = "Chat";
   const [closedOn, setClosedOn] = useState<string | null>(null);
   const [kept, keep] = usePersistedState("chat:panelWidth", CHAT_WIDTH.default);
   const [dragged, setDragged] = useState<number | null>(null);

@@ -6,6 +6,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import json_repair
 import openai
+from asgiref.sync import async_to_sync
 from celery.exceptions import SoftTimeLimitExceeded
 from openai import AsyncOpenAI, OpenAI
 from openai.lib._pydantic import to_strict_json_schema
@@ -31,6 +33,7 @@ from modal_shared import container_meter
 from modal_shared.context_budget import INCOMPLETE_FINISH_REASONS
 from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import routing_headers as _modal_routing_headers
+from overbae.core import execution_guard
 from overbae.core.model_registry import (
     OPENROUTER_BASE_URL,
     PROVIDERS,
@@ -237,12 +240,16 @@ def _retryable_llm_error(exc: BaseException) -> bool:
     return not any(marker in message for marker in _NON_RETRYABLE_MESSAGE_MARKERS)
 
 
-def completion_failure(exc: Exception) -> dict:
-    cause = exc
+def exception_chain(exc):
     chain = []
-    while cause is not None and all(cause is not item for item in chain):
-        chain.append(cause)
-        cause = cause.__cause__
+    while exc is not None and all(exc is not item for item in chain):
+        chain.append(exc)
+        exc = exc.__cause__
+    return chain
+
+
+def completion_failure(exc: Exception) -> dict:
+    chain = exception_chain(exc)
     provider = next((item for item in chain if isinstance(item, openai.APIError)), exc)
     # Provider bodies can echo prompts or credentials; retain only bounded metadata.
     return {
@@ -327,6 +334,7 @@ async def _create_completion(
     answered: list | None = None,
 ):
     async def _once():
+        await execution_guard.require_async()
         started = time.monotonic()
         try:
             response = await client.chat.completions.create(**completion_kwargs, **request_kwargs)
@@ -359,6 +367,7 @@ def _do_openai_completion(
     request_kwargs: dict,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
+    on_received: Callable[[str, dict], None] | None = None,
 ):
     # Each chat owns its client and loop. Cached asynchronous clients cannot be
     # reused across worker threads or across the loops of successive calls.
@@ -366,8 +375,11 @@ def _do_openai_completion(
     # Every answer the provider sent is billed, also one a later step rejects. A request
     # that timed out after it was sent has no generation id to charge: that cost is ours.
     answered: list = []
+    execution = {}
+    stopped = threading.Event()
 
     async def complete():
+        execution.update(loop=asyncio.get_running_loop(), task=asyncio.current_task())
         try:
             async with client, asyncio.timeout(budget):
                 return await _create_completion(
@@ -382,9 +394,20 @@ def _do_openai_completion(
             raise CompletionDeadlineExceededError(
                 f"Completion deadline exceeded after {budget:g}s"
             ) from exc
+        finally:
+            stopped.set()
 
     try:
-        return asyncio.run(complete())
+        try:
+            response = async_to_sync(complete)()
+        except BaseException:
+            if execution and not stopped.is_set():
+                execution["loop"].call_soon_threadsafe(execution["task"].cancel)
+                stopped.wait(timeout=1)
+            raise
+        if on_received is not None:
+            on_received(*_extract_llm_response(response, completion_kwargs["model"]))
+        return response
     finally:
         if _is_openrouter(client):
             for response in answered:
@@ -452,7 +475,15 @@ def _cached_tokens(usage: Any) -> int:
         return 0
 
 
-def _extract_llm_response(response) -> tuple[str, dict]:
+def _response_identity(requested, served, generation):
+    return {
+        "requested_model": requested,
+        "provider_request_id": generation,
+        **({"served_model": served} if served else {}),
+    }
+
+
+def _extract_llm_response(response, requested) -> tuple[str, dict]:
     message = response.choices[0].message
     content = message.content
     tool_calls = getattr(message, "tool_calls", None)
@@ -468,7 +499,9 @@ def _extract_llm_response(response) -> tuple[str, dict]:
 
     usage = getattr(response, "usage", None)
     stats: dict = {
-        "provider_request_id": getattr(response, "id", None),
+        **_response_identity(
+            requested, getattr(response, "model", None), getattr(response, "id", None)
+        ),
         "reasoning_tokens": getattr(
             getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None
         ),
@@ -480,10 +513,11 @@ def _extract_llm_response(response) -> tuple[str, dict]:
         "cached_tokens": _cached_tokens(usage),
         "cache_discount": _usage_value(usage, "cache_discount", None),
     }
-    # A chain request can be answered by a model further down the list.
-    served = getattr(response, "model", None)
-    if served:
-        stats["served_model"] = served
+    missing = [
+        k for k in ("prompt_tokens", "completion_tokens") if _usage_value(usage, k, None) is None
+    ]
+    if missing:
+        stats["unreported_token_fields"] = missing
     reasoning_content = _extra(message).get("reasoning") or getattr(
         message, "reasoning_content", None
     )
@@ -519,9 +553,11 @@ def _fallback_slugs(models: list[str] | None, selected_slug: str) -> list[str] |
     return slugs if len(slugs) > 1 else None
 
 
-def _response_format_param(response_format: type[BaseModel] | None) -> dict | None:
+def response_format_param(response_format: type[BaseModel] | dict | None) -> dict | None:
     if response_format is None:
         return None
+    if isinstance(response_format, dict):
+        return deepcopy(response_format)
     # Strict structured outputs need `additionalProperties: false` on every object
     # and every key in `required`; pydantic's model_json_schema emits neither, so
     # this uses the SDK's own transformer, the one `.parse()` uses.
@@ -560,7 +596,7 @@ def call_llm(
     input_text: str,
     system_prompt: str | None = None,
     model: str | None = None,
-    response_format: type[BaseModel] | None = None,
+    response_format: type[BaseModel] | dict | None = None,
     request_kwargs: dict | None = None,
     messages: list[dict[str, Any]] | None = None,
     tools: list[dict[str, Any]] | None = None,
@@ -571,6 +607,8 @@ def call_llm(
     fallback_models: list[str] | None = None,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
+    provider_max_price: dict | None = None,
+    on_received: Callable[[str, dict], None] | None = None,
 ) -> tuple[str, dict]:
     if any(
         is_decision_model(name)
@@ -612,7 +650,7 @@ def call_llm(
                 cap = request_kwargs.pop("max_tokens")
                 if cap is not None:
                     completion_kwargs["max_tokens"] = int(cap)
-            formatted_response = _response_format_param(response_format)
+            formatted_response = response_format_param(response_format)
             if formatted_response:
                 completion_kwargs["response_format"] = formatted_response
             if tools:
@@ -633,9 +671,9 @@ def call_llm(
                 completion_kwargs["extra_body"] = extra_body
 
             response = _do_openai_completion(
-                client, completion_kwargs, request_kwargs, retry_deadline, max_attempts
+                client, completion_kwargs, request_kwargs, retry_deadline, max_attempts, on_received
             )
-            return _extract_llm_response(response)
+            return _extract_llm_response(response, completion_kwargs["model"])
 
         selected_model_name = normalize_model_name(model) if model else _get_default_model()
         selected_model = openrouter_slug(selected_model_name)
@@ -647,7 +685,7 @@ def call_llm(
             "max_tokens": effective_max_tokens(selected_model_name, max_tokens),
             "extra_body": {"usage": {"include": True}},
         }
-        formatted_response = _response_format_param(response_format)
+        formatted_response = response_format_param(response_format)
         if formatted_response:
             completion_kwargs["response_format"] = formatted_response
 
@@ -671,16 +709,24 @@ def call_llm(
         preferences = _provider_preferences(completion_kwargs)
         if preferences:
             completion_kwargs["extra_body"]["provider"] = preferences
+        if provider_max_price is not None:
+            completion_kwargs["extra_body"].setdefault("provider", {})["max_price"] = (
+                provider_max_price
+            )
         chain = _fallback_slugs(fallback_models, selected_model)
         if chain:
             completion_kwargs["extra_body"]["models"] = chain
 
         response = _do_openai_completion(
-            client, completion_kwargs, request_kwargs, retry_deadline, max_attempts
+            client, completion_kwargs, request_kwargs, retry_deadline, max_attempts, on_received
         )
-        return _extract_llm_response(response)
+        return _extract_llm_response(response, completion_kwargs["model"])
 
-    except (IncompleteCompletionError, SoftTimeLimitExceeded):
+    except (
+        IncompleteCompletionError,
+        SoftTimeLimitExceeded,
+        execution_guard.ExecutionStoppedError,
+    ):
         raise
     except Exception as e:
         raise RuntimeError(f"Error calling LLM: {e}") from e
@@ -719,13 +765,12 @@ def _tool_call_stats(
 ) -> dict:
     return {
         # OpenRouter's generation id: what the call cost, once usage did not say.
-        "provider_request_id": generation,
+        **_response_identity(selected, served_model, generation),
         "prompt_tokens": _usage_value(usage, "prompt_tokens"),
         "completion_tokens": _usage_value(usage, "completion_tokens"),
         "response_ms": response_ms or 0,
         "response_cost": _usage_value(usage, "cost", None),
         "cached_tokens": _cached_tokens(usage),
-        "served_model": served_model or selected,
     }
 
 
@@ -780,7 +825,7 @@ def call_llm_tools(
         response = _do_openai_completion(
             _provider_client("openrouter"), completion_kwargs, {}, retry_deadline, max_attempts
         )
-    except SoftTimeLimitExceeded:
+    except (SoftTimeLimitExceeded, execution_guard.ExecutionStoppedError):
         raise
     except Exception as e:
         raise RuntimeError(f"Error calling LLM: {e}") from e
@@ -865,6 +910,7 @@ def stream_llm_tools(
     started = time.monotonic()
     expired = threading.Event()
     try:
+        execution_guard.require()
         with _stream_client().chat.completions.create(**completion_kwargs) as stream:
             # A provider can keep the stream open with keep-alive comments and no chunk:
             # the deadline closes it from outside the wait.

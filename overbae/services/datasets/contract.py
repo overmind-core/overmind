@@ -23,27 +23,7 @@ from overbae.services.finetuning_tool_validation import tool_schema_errors
 
 TRAIN = "train"
 EVAL = "eval"
-PENDING = "pending"
-_LEGACY_INTENT = {"ft": TRAIN, "unstructured": EVAL}
 _FAILURE_SAMPLES = 10
-
-
-def public_intent(value: str | None) -> str:
-    """``ft`` → train, ``unstructured`` → eval; leftover rows were never rewritten."""
-    raw = (value or "").strip()
-    if raw in (TRAIN, EVAL, PENDING):
-        return raw
-    return _LEGACY_INTENT.get(raw, PENDING)
-
-
-def stored_intents(public: str) -> tuple[str, ...]:
-    """DB values that count as ``public`` until leftover rows are rewritten."""
-    mapped = public_intent(public)
-    if mapped == TRAIN:
-        return (TRAIN, "ft")
-    if mapped == EVAL:
-        return (EVAL, "unstructured")
-    return (mapped,)
 
 
 def _missing(value: Any) -> bool:
@@ -198,6 +178,58 @@ def _train_check(df: pd.DataFrame, decision_problems=None) -> dict[str, Any]:
     }
 
 
+def evaluation_row_errors(value, reference):
+    payload = normalize_record({"input": _as_obj(value)})["input"]
+    if isinstance(payload, dict) and "decision" in payload:
+        try:
+            decision_reference(payload["decision"], _as_obj(reference))
+        except (TypeError, ValueError) as exc:
+            yield str(exc)
+    if isinstance(payload, dict) and "messages" in payload:
+        yield from tool_schema_errors(payload.get("tools"))
+
+
+def criteria_evaluation_error(records):
+    count = 0
+    for row in records:
+        count += 1
+        value = row.input
+        if not isinstance(value, dict) or set(value) - {"messages", "tools"}:
+            return f"Row {row.index} needs a request containing only messages and optional tools"
+        messages = value.get("messages")
+        if (
+            not isinstance(messages, list)
+            or not messages
+            or not all(
+                isinstance(m, dict)
+                and m.get("role") in {"system", "developer", "user", "assistant", "tool"}
+                for m in messages
+            )
+            or messages[-1]["role"] == "assistant"
+            or not messages[-1].get("content")
+            or cut_at_landing(value)
+        ):
+            return f"Row {row.index} needs an intact request ending before the response"
+        if not _missing(row.expected_output) or not _missing(
+            (row.extra or {}).get("model_expected_output")
+        ):
+            return f"Row {row.index} already supplies a reference; use expected_output grading"
+        if reason := next(evaluation_row_errors(value, None), None):
+            return f"Row {row.index}: {reason}"
+    return "" if count else "no requests"
+
+
+def recorded_evaluation_error(records):
+    observed = False
+    for row in records:
+        if _missing(row.input):
+            return f"Row {row.index} has an empty input"
+        if reason := next(evaluation_row_errors(row.input, row.expected_output), None):
+            return reason
+        observed |= row.recorded_output() not in (None, "", [])
+    return "" if observed else "no recorded outputs"
+
+
 def _eval_check(df: pd.DataFrame) -> dict[str, Any]:
     if "input" not in df.columns:
         return {"ok": False, "reason": "no input column", "has_reference": False}
@@ -247,20 +279,11 @@ def _eval_check(df: pd.DataFrame) -> dict[str, Any]:
             ),
             "has_reference": False,
         }
-    failures = []
-    for index, value in enumerate(inputs):
-        payload = normalize_record({"input": _as_obj(value)})["input"]
-        if isinstance(payload, dict) and "decision" in payload:
-            reference = _as_obj(df.iloc[index].get("expected_output"))
-            try:
-                decision_reference(payload["decision"], reference)
-            except (TypeError, ValueError) as exc:
-                failures.append({"row": index, "reason": str(exc)})
-        if isinstance(payload, dict) and "messages" in payload:
-            failures.extend(
-                {"row": index, "reason": reason}
-                for reason in tool_schema_errors(payload.get("tools"))
-            )
+    failures = [
+        {"row": index, "reason": reason}
+        for index, (value, reference) in enumerate(zip(inputs, df["expected_output"], strict=True))
+        for reason in evaluation_row_errors(value, reference)
+    ]
     if failures:
         return {
             "ok": False,

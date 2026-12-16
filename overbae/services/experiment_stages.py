@@ -14,6 +14,7 @@ from overbae.models import Cell
 from overbae.services import (
     experiment_catalog,
     experiment_interfaces,
+    experiment_native_contract,
     experiment_partitions,
     research_services,
 )
@@ -131,7 +132,11 @@ def bound(selected):
 def operation_fields(tool, name):
     """The argument names an operation takes, apart from those its connections supply."""
     if tool == "platform":
-        fields = named(research_services.OPERATIONS[name][0])
+        fields = named(
+            experiment_native_contract.ARCHIVED[name]
+            if name in experiment_native_contract.ARCHIVED
+            else research_services.OPERATIONS[name][0]
+        )
     elif TOOLS[tool].operations[name].payload is not None:
         # A campaign named on the stage addresses the operation; the rest is its payload.
         fields = named(TOOLS[tool].operations[name].payload) | {"campaign"}
@@ -825,7 +830,12 @@ def settings_schema(kind, selected):
         tool, name = selected
         fields = operation_fields(tool, name)
         if tool == "platform":
-            take(research_services.input_schema(name), fields)
+            take(
+                experiment_native_contract.archived_schema(name)
+                if name in experiment_native_contract.ARCHIVED
+                else research_services.input_schema(name),
+                fields,
+            )
         elif TOOLS[tool].operations[name].payload is not None:
             take(TOOLS[tool].payload_schema(name), fields)
             if "campaign" in fields and selected != ("training", "create"):

@@ -2,24 +2,42 @@ import hashlib
 import json
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
 
 from django.apps import apps
+from django.contrib.postgres.expressions import ArraySubquery
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
-from django.db.models import DateTimeField, F, Q
+from django.db.models import (
+    Case,
+    CharField,
+    DateTimeField,
+    F,
+    Func,
+    JSONField,
+    OuterRef,
+    Q,
+    Subquery,
+    Value,
+    When,
+)
+from django.db.models.functions import Cast, Coalesce, Concat, JSONObject
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
+    ConnectorSyncRun,
     ContextEdge,
     ContextGraph,
     ContextNode,
     ContextSnapshot,
     DataPartitionMember,
+    EvalMatrix,
+    EvalScore,
     NativeEvaluationPlan,
     Project,
     ResearchAgent,
@@ -51,10 +69,41 @@ class Source:
 
 SOURCES = (
     Source(
+        "ConnectorCredential",
+        "connector",
+        "project",
+        "name connector_type is_active auto_sync_enabled sync_status last_synced_at",
+    ),
+    Source(
+        "ConnectorSyncConfig",
+        "connector_config",
+        "credential__project",
+        "version effective_from lookback_days",
+    ),
+    Source(
+        "DatasetImport",
+        "dataset_import",
+        "dataset__project",
+        "state queued_at started_at published_at failure_code",
+    ),
+    Source("McpConnection", "mcp_connection", "project", "name connected_at"),
+    Source("SlackConnection", "slack_connection", "project", "enabled connected_at"),
+    Source("ManagedAgent", "bot", "project", "name enabled"),
+    Source("AgentWorkflow", "automation", "agent__project", "name"),
+    Source("AgentWorkflowBinding", "automation_binding", "agent__project", "enabled"),
+    Source("AgentEvent", "agent_event", "project", "source"),
+    Source("AgentTask", "agent_task", "project", "state completed_at"),
+    Source("AgentRun", "agent_decision_run", "task__project", "state step"),
+    Source("AgentAction", "action", "run__task__project", "operation state"),
+    Source(
+        "AgentArtifact", "agent_artifact", "project", "name kind media_type sha256 size created_at"
+    ),
+    Source("AgentWorkflowInvocation", "invocation", "task__project", "state"),
+    Source(
         "ConnectorSyncRun",
         "connector_sync",
         "credential__project",
-        "credential_id config_version mode status traces_seen spans_created error started_at finished_at",
+        "credential_id config_version mode status traces_seen spans_created spans_skipped error started_at finished_at",
     ),
     Source(
         "DecisionPerformanceRun",
@@ -104,7 +153,7 @@ SOURCES = (
         "run__project",
         "fingerprint request_key created_at",
     ),
-    Source("Project", "agent", "pk", "name slug integration_type"),
+    Source("Project", "project", "pk", "name slug integration_type"),
     Source(
         "Capability",
         "capability",
@@ -125,7 +174,7 @@ SOURCES = (
         "name span_type operation trace_id parent_span_id start_time_ns end_time_ns duration_ns status_code service_name usage eval_attributes",
     ),
     Source("SignalEvent", "signal", "project", "signal_type trace_id occurred_at"),
-    Source("Dataset", "dataset", "project", "name brief source_kind intent state"),
+    Source("Dataset", "dataset", "project", "name brief source_kind state"),
     Source(
         "Cell",
         "cell",
@@ -258,12 +307,19 @@ SOURCES = (
         "key attempt stream step state policy_fingerprint sample_fingerprint receipt_fingerprint metrics coverage observed_at",
     ),
     Source("EvalMatrix", "evaluator", "project", "name type source span_type span_name enabled"),
+    Source(
+        "EvalRunRow",
+        "evaluation_case",
+        "run__project",
+        "row_index state source_trace_id degraded error score_error",
+        "evaluation",
+    ),
     Source("EvalSet", "evaluation_set", "project", "name description"),
     Source(
         "EvalRun",
         "evaluation_run",
         "project",
-        "name description judge_model model_name is_baseline status summary completed_at",
+        "name description judge_model model_name is_baseline status summary completed_at group mode",
         "evaluation",
     ),
     Source(
@@ -298,8 +354,31 @@ SOURCES = (
 )
 BY_KIND = {source.kind: source for source in SOURCES}
 BY_MODEL = {source.model.lower(): source for source in SOURCES}
+
+
+KIND_ALIASES = {
+    "agent": "project",
+    "pipeline_run": "transformation_run",
+    "eval_run": "evaluation_run",
+    "eval_set": "evaluation_set",
+    "finetune_job": "training_run",
+    "finetune": "training_run",
+}
+
+
+def canonical_kind(kind):
+    return KIND_ALIASES.get(kind, kind)
+
+
+def canonical_record_reference(value):
+    kind, separator, identifier = value.partition(":")
+    return f"{canonical_kind(kind)}:{identifier}" if separator else value
+
+
 # Recorded telemetry: too many records to follow from an agent's view of the project.
-TELEMETRY = frozenset({"span", "conversation", "signal", "inference", "evaluation_score"})
+TELEMETRY = frozenset(
+    {"span", "conversation", "signal", "inference", "evaluation_case", "evaluation_score"}
+)
 PRIVATE_KEY = re.compile(
     r"(^|[_\-.])(password|secret|credential|authorization|cookie|api_key|access_token|refresh_token|private_key)([_\-.]|$)",
     re.I,
@@ -403,6 +482,35 @@ def source_rows(source, project):
     ]
     fields.extend(field.attname for field in relations)
     query = model.objects.filter(**{source.scope: project.pk})
+    if source.kind == "evaluation_set":
+        rules = EvalMatrix.enabled_for_suite(OuterRef("pk"), project.pk).values(
+            definition=JSONObject(**{k: F(k) for k in EvalMatrix.definition_fields})
+        )
+        query = query.annotate(
+            effective_matrix=Coalesce(
+                "criteria",
+                Func(ArraySubquery(rules), function="to_jsonb", output_field=JSONField()),
+            )
+        )
+        fields.append("effective_matrix")
+    elif source.kind == "evaluation_run":
+        fields.append("matrix")
+    elif source.kind == "connector_sync":
+        fields.append("result")
+    if source.kind == "evaluation_case":
+        source_id = Concat(
+            Cast(OuterRef("run__cell_id"), CharField()),
+            Value(":"),
+            Cast(OuterRef("row_index"), CharField()),
+        )
+        score = EvalScore.objects.filter(
+            project=project,
+            run_id=OuterRef("run_id"),
+            source_type="dataset_row",
+            source_id=source_id,
+        )
+        query = query.annotate(matched_score=Subquery(score.values("pk")[:1]))
+        fields.append("matched_score")
     if source.kind == "capability":
         query = query.exclude(status="deleted")
     if source.kind == "native_evaluation":
@@ -454,14 +562,51 @@ def binding_references(value):
 
 
 JSON_RELATION_FIELDS = {
+    "agent_artifact": ("source_references",),
+    "native_evaluation": ("config",),
     "node_execution": ("inputs", "outputs"),
     "training_campaign": ("arguments",),
 }
+# Scalar locators without database foreign keys still have a typed, directional relationship.
+LOCATOR_LINKS = {
+    "training_run": ("group_id", "training_experiment", "experiment", {}),
+    "span": ("parent_span_id", "span", "parent", {}),
+    "evaluation_score": ("source_id", "span", "scored", {"source_type": "span"}),
+}
+
+
+def link_fields(kind):
+    if kind in LOCATOR_LINKS:
+        field, _, _, condition = LOCATOR_LINKS[kind]
+        return (field, *condition)
+    if kind == "evaluation_case":
+        return ("matched_score",)
+    return JSON_RELATION_FIELDS.get(kind, ())
+
+
 # The start_finetune argument that names each cell a campaign trains or checks on.
 CAMPAIGN_CELLS = {"cell": "train", "validation_cell": "development", "eval_cell": "evaluation"}
 
 
-def record_links(kind, row):
+def _declared_links(kind, row):
+    if kind == "agent_artifact":
+        return [
+            {"reference": reference, "relationship": "derived_from"}
+            for reference in row.get("source_references") or []
+            if isinstance(reference, str)
+        ]
+    if kind in LOCATOR_LINKS:
+        field, target, relation, condition = LOCATOR_LINKS[kind]
+        if row.get(field) and all(row.get(k) == v for k, v in condition.items()):
+            return [{"reference": f"{target}:{row[field]}", "relationship": relation}]
+    if kind == "evaluation_case" and row.get("matched_score") is not None:
+        return [{"reference": f"evaluation_score:{row['matched_score']}", "relationship": "score"}]
+    if kind == "native_evaluation":
+        return [
+            {"reference": f"training_run:{arm['job']}", "relationship": "compares_checkpoint"}
+            for arm in (row.get("config") or {}).get("participants", [])
+            if isinstance(arm, dict) and arm.get("kind") == "trained" and arm.get("job")
+        ]
     if kind == "training_campaign":
         arguments = row.get("arguments") or {}
         return [
@@ -478,11 +623,62 @@ def record_links(kind, row):
     return []
 
 
-def json_neighbors(project, references, *, incoming=True, outgoing=True, kind=None):
+def record_links(kind, row):
+    links = []
+    for link in _declared_links(kind, row):
+        target, _, identifier = link["reference"].partition(":")
+        source = BY_KIND.get(target)
+        if source is None:
+            continue
+        pk = apps.get_model("overbae", source.model)._meta.pk
+        try:
+            identity = pk.to_python(identifier)
+        except (ValidationError, ValueError, TypeError):
+            continue
+        links.append({**link, "reference": f"{target}:{identity}"})
+    return links
+
+
+def declared_neighbors(project, references, *, incoming=True, outgoing=True, kind=None):
     wanted = {f"{source}:{identity}" for source, identity in references}
     found = {}
+    for origin, (field, target, _, condition) in LOCATOR_LINKS.items():
+        _, _, candidates = source_rows(BY_KIND[origin], project)
+        rows = candidates.filter(**condition)
+        roots = [identity for source, identity in references if source == origin]
+        targets = [identity for source, identity in references if source == target]
+        if outgoing and roots and kind in (None, target):
+            found.setdefault(target, set()).update(
+                str(pk) for pk in rows.filter(pk__in=roots).values_list(field, flat=True) if pk
+            )
+        if incoming and targets and kind in (None, origin):
+            found.setdefault(origin, set()).update(
+                map(str, rows.filter(**{f"{field}__in": targets}).values_list("pk", flat=True))
+            )
+    cases = [identity for source, identity in references if source == "evaluation_case"]
+    scores = [identity for source, identity in references if source == "evaluation_score"]
+    if (cases and outgoing) or (scores and incoming):
+        _, _, rows = source_rows(BY_KIND["evaluation_case"], project)
+        if cases and outgoing and kind in (None, "evaluation_score"):
+            found["evaluation_score"] = set(
+                map(
+                    str,
+                    rows.filter(pk__in=cases, matched_score__isnull=False).values_list(
+                        "matched_score", flat=True
+                    ),
+                )
+            )
+        if scores and incoming and kind in (None, "evaluation_case"):
+            found["evaluation_case"] = set(
+                map(str, rows.filter(matched_score__in=scores).values_list("pk", flat=True))
+            )
     for source, fields in JSON_RELATION_FIELDS.items():
         _, _, rows = source_rows(BY_KIND[source], project)
+        if not incoming or kind not in (None, source):
+            roots = [identity for origin, identity in references if origin == source]
+            if not outgoing or not roots:
+                continue
+            rows = rows.filter(pk__in=roots)
         for row in rows.values("pk", *fields).iterator():
             origin = f"{source}:{row['pk']}"
             for link in record_links(source, row):
@@ -534,23 +730,148 @@ def final_assignments(project):
     )
 
 
-@transaction.atomic
-def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None):
-    ContextGraph.objects.get_or_create(project=project)
-    graph = ContextGraph.objects.select_for_update().get(project=project)
-    generation = graph.generation + 1
-    started = timezone.now()
-    sealed_cells = sealed(project, additional_sealed_cells)
+def observation_scope(project, additional=()):
+    sealed_cells = sealed(project, additional)
     final_owners = set(final_assignments(project).values_list("pk", flat=True))
     final_experiments = set(
         ResearchExperiment.objects.filter(project=project)
         .exclude(scientific_lock={})
         .values_list("pk", flat=True)
     )
+    return dict(
+        sealed_cells=sealed_cells, final_owners=final_owners, final_experiments=final_experiments
+    )
+
+
+def projected_node(
+    project,
+    source,
+    model,
+    relations,
+    row,
+    *,
+    sealed_cells,
+    final_owners,
+    final_experiments,
+    generation=0,
+):
+    object_id = str(row[model._meta.pk.attname])
+    facts = public_facts({name: row[name] for name in source.field_names})
+    if source.kind == "connector_sync":
+        facts.update(
+            ConnectorSyncRun.project_counts(
+                row["result"],
+                {key: row[key] for key in ("traces_seen", "spans_created", "spans_skipped")},
+            )
+        )
+    if isinstance(facts.get("created_at"), datetime):
+        # Ordering must retain microseconds that DjangoJSONEncoder truncates.
+        facts["created_at"] = facts["created_at"].isoformat()
+    if source.kind in {"evaluation_run", "evaluation_set"}:
+        definition = row["matrix" if source.kind == "evaluation_run" else "effective_matrix"]
+        facts["criteria_fingerprint"] = fingerprint(definition)
+    if source.kind == "evaluation_case":
+        facts["score_reference"] = (
+            f"evaluation_score:{row['matched_score']}" if row["matched_score"] is not None else None
+        )
+    if source.kind == "training_plan":
+        facts["bindings"] = training_plans.public_bindings(facts["bindings"])
+    if source.kind == "node_execution":
+        facts["inputs"] = binding_references(facts["inputs"])
+        facts["outputs"] = binding_references(facts["outputs"])
+    facts = json.loads(canonical(facts))
+    identities = {
+        field.name: str(row[field.attname]) if row[field.attname] is not None else None
+        for field in relations
+    }
+    exposure = (
+        "final_data"
+        if (source.kind == "cell" and object_id in sealed_cells)
+        or (
+            source.kind == "research_artifact"
+            and facts.get("metadata", {}).get("access") == "final_data"
+        )
+        else source.exposure
+    )
+    if (
+        source.kind == "research_artifact"
+        and (
+            facts.get("metadata", {}).get("phase") == "final"
+            or facts.get("metadata", {}).get("access") == "final_results"
+            or row.get("assignment_id") in final_owners
+        )
+        or source.kind == "research_agent"
+        and row.get("assignment_id") in final_owners
+        or source.kind == "research_assignment"
+        and row[model._meta.pk.attname] in final_owners
+        or source.kind == "experiment_revision"
+        and row.get("experiment_id") in final_experiments
+        or source.kind == "experiment"
+        and row[model._meta.pk.attname] in final_experiments
+    ):
+        exposure = "final_results"
+    presentation = facts
+    if source.kind == "training_campaign":
+        presentation = {**facts, "name": (facts.get("arguments") or {}).get("name")}
+    label = next(
+        (
+            presentation[name]
+            for name in (
+                "name",
+                "title",
+                "label",
+                "model_id",
+                "key",
+                "node",
+                "task",
+                "hypothesis",
+                "objective",
+                "tool",
+            )
+            if presentation.get(name)
+        ),
+        f"{source.kind} {object_id}",
+    )
+    return ContextNode(
+        project=project,
+        kind=source.kind,
+        object_id=object_id,
+        label=str(label)[:512],
+        facts=facts,
+        fingerprint=fingerprint({"facts": facts, "relations": identities, "exposure": exposure}),
+        exposure=exposure,
+        generation=generation,
+        observed_at=timezone.now(),
+    )
+
+
+def source_nodes(project, object_ids):
+    scope = observation_scope(project)
+    result = {}
+    for kind, identifiers in object_ids.items():
+        source = BY_KIND[canonical_kind(kind)]
+        model, relations, rows = source_rows(source, project)
+        for row in rows.filter(pk__in=identifiers):
+            node = projected_node(project, source, model, relations, row, **scope)
+            result[reference(node)] = node
+    return result
+
+
+@transaction.atomic
+def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None):
+    ContextGraph.objects.get_or_create(project=project)
+    graph = ContextGraph.objects.select_for_update().get(project=project)
+    generation = graph.generation + 1
+    started = timezone.now()
+    scope = observation_scope(project, additional_sealed_cells)
+    if kinds is not None:
+        kinds = {canonical_kind(kind) for kind in kinds}
+    if object_ids is not None:
+        object_ids = {canonical_kind(kind): ids for kind, ids in object_ids.items()}
     if kinds is not None and set(kinds) - BY_KIND.keys():
         raise InputValidationError("Unknown context source kind")
     sources = [source for source in SOURCES if kinds is None or source.kind in kinds]
-    coverage = dict(graph.coverage)
+    coverage = {kind: count for kind, count in graph.coverage.items() if kind in BY_KIND}
     for source in sources:
         model, relations, query = source_rows(source, project)
         if object_ids is not None:
@@ -559,82 +880,9 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
         for batch in chunks(query):
             nodes = []
             for row in batch:
-                object_id = str(row[model._meta.pk.attname])
-                facts = public_facts({name: row[name] for name in source.field_names})
-                if isinstance(facts.get("created_at"), datetime):
-                    # Ordering must retain microseconds that DjangoJSONEncoder truncates.
-                    facts["created_at"] = facts["created_at"].isoformat()
-                if source.kind == "training_plan":
-                    facts["bindings"] = training_plans.public_bindings(facts["bindings"])
-                if source.kind == "node_execution":
-                    facts["inputs"] = binding_references(facts["inputs"])
-                    facts["outputs"] = binding_references(facts["outputs"])
-                facts = json.loads(canonical(facts))
-                identities = {
-                    field.name: str(row[field.attname]) if row[field.attname] is not None else None
-                    for field in relations
-                }
-                exposure = (
-                    "final_data"
-                    if (source.kind == "cell" and object_id in sealed_cells)
-                    or (
-                        source.kind == "research_artifact"
-                        and facts.get("metadata", {}).get("access") == "final_data"
-                    )
-                    else source.exposure
-                )
-                if (
-                    source.kind == "research_artifact"
-                    and (
-                        facts.get("metadata", {}).get("phase") == "final"
-                        or facts.get("metadata", {}).get("access") == "final_results"
-                        or row.get("assignment_id") in final_owners
-                    )
-                    or source.kind == "research_agent"
-                    and row.get("assignment_id") in final_owners
-                    or source.kind == "research_assignment"
-                    and row[model._meta.pk.attname] in final_owners
-                    or source.kind == "experiment_revision"
-                    and row.get("experiment_id") in final_experiments
-                    or source.kind == "experiment"
-                    and row[model._meta.pk.attname] in final_experiments
-                ):
-                    exposure = "final_results"
-                presentation = facts
-                if source.kind == "training_campaign":
-                    presentation = {**facts, "name": (facts.get("arguments") or {}).get("name")}
-                label = next(
-                    (
-                        presentation[name]
-                        for name in (
-                            "name",
-                            "title",
-                            "label",
-                            "model_id",
-                            "key",
-                            "node",
-                            "task",
-                            "hypothesis",
-                            "objective",
-                            "tool",
-                        )
-                        if presentation.get(name)
-                    ),
-                    f"{source.kind} {object_id}",
-                )
                 nodes.append(
-                    ContextNode(
-                        project=project,
-                        kind=source.kind,
-                        object_id=object_id,
-                        label=str(label)[:512],
-                        facts=facts,
-                        fingerprint=fingerprint(
-                            {"facts": facts, "relations": identities, "exposure": exposure}
-                        ),
-                        exposure=exposure,
-                        generation=generation,
-                        observed_at=timezone.now(),
+                    projected_node(
+                        project, source, model, relations, row, generation=generation, **scope
                     )
                 )
             ContextNode.objects.bulk_create(
@@ -657,13 +905,7 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
         if object_ids is not None:
             query = query.filter(pk__in=object_ids.get(source.kind, ()))
         fields = [model._meta.pk.attname, *(field.attname for field in relations)]
-        if source.kind == "span":
-            fields.append("parent_span_id")
-        elif source.kind == "training_run":
-            fields.append("group_id")
-        elif source.kind == "evaluation_score":
-            fields.extend(["source_type", "source_id"])
-        fields.extend(JSON_RELATION_FIELDS.get(source.kind, ()))
+        fields.extend(link_fields(source.kind))
         query = query.values(*fields)
         for batch in chunks(query):
             requests = []
@@ -675,14 +917,6 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
                         requests.append(
                             (origin, (target.kind, str(row[field.attname])), field.name)
                         )
-                if source.kind == "span" and row["parent_span_id"]:
-                    requests.append((origin, ("span", row["parent_span_id"]), "parent"))
-                if source.kind == "training_run" and row["group_id"]:
-                    requests.append(
-                        (origin, ("training_experiment", str(row["group_id"])), "experiment")
-                    )
-                if source.kind == "evaluation_score" and row["source_type"] == "span":
-                    requests.append((origin, ("span", row["source_id"]), "scored"))
                 for binding in record_links(source.kind, row):
                     kind, identity = binding["reference"].split(":", 1)
                     requests.append((origin, (kind, identity), binding["relationship"]))
@@ -758,10 +992,11 @@ def adjacent(project, references):
             .filter(Q(source__in=known) | Q(target__in=known))
             .values_list("source__kind", "source__object_id", "target__kind", "target__object_id")
         ):
-            found.setdefault(link[0], set()).add(link[1])
-            found.setdefault(link[2], set()).add(link[3])
+            if link[0] in BY_KIND and link[2] in BY_KIND:
+                found.setdefault(link[0], set()).add(link[1])
+                found.setdefault(link[2], set()).add(link[3])
         model, relations, rows = source_rows(BY_KIND[kind], project)
-        bound = JSON_RELATION_FIELDS.get(kind, ())
+        bound = link_fields(kind)
         for row in rows.filter(pk__in=identities).values(
             *(field.attname for field in relations), *bound
         ):
@@ -789,7 +1024,7 @@ def adjacent(project, references):
                         ),
                     )
                 )
-    for kind, identities in json_neighbors(project, references, outgoing=False).items():
+    for kind, identities in declared_neighbors(project, references, outgoing=False).items():
         found.setdefault(kind, set()).update(identities)
     return {
         kind: identities
@@ -805,6 +1040,7 @@ def observe(project, *, roots, depth=2, additional_sealed_cells=()):
     not with the request. Nothing refreshes the graph in the background: each read brings
     what it reads up to date.
     """
+    roots = [canonical_record_reference(root) for root in roots]
     graph = ContextGraph.objects.filter(project=project).first()
     if graph is None or not graph.completed_at:
         # Telemetry roots are not in the operational graph; they are refreshed below.
@@ -852,7 +1088,7 @@ def observe(project, *, roots, depth=2, additional_sealed_cells=()):
             if not remaining:
                 break
             # A capture does not walk on from the project's own node either.
-            found = adjacent(project, [item for item in frontier if item[0] != "agent"])
+            found = adjacent(project, [item for item in frontier if item[0] != "project"])
             ring = {
                 (kind, identity) for kind, identities in found.items() for identity in identities
             } - seen
@@ -871,16 +1107,30 @@ def observe(project, *, roots, depth=2, additional_sealed_cells=()):
     return describe(project)
 
 
+def current_nodes(project):
+    return ContextNode.objects.filter(project=project, kind__in=BY_KIND)
+
+
+def current_edges(project):
+    return ContextEdge.objects.filter(
+        project=project,
+        source__project=project,
+        target__project=project,
+        source__kind__in=BY_KIND,
+        target__kind__in=BY_KIND,
+    )
+
+
 def describe(project):
     graph = ContextGraph.objects.filter(project=project).first()
     return {
         "project": str(project.pk),
         "generation": graph.generation if graph else 0,
-        "coverage": graph.coverage if graph else {},
+        "coverage": {k: v for k, v in graph.coverage.items() if k in BY_KIND} if graph else {},
         "started_at": graph.started_at if graph else None,
         "completed_at": graph.completed_at if graph else None,
-        "nodes": ContextNode.objects.filter(project=project).count(),
-        "edges": ContextEdge.objects.filter(project=project).count(),
+        "nodes": current_nodes(project).count(),
+        "edges": current_edges(project).count(),
     }
 
 
@@ -969,6 +1219,7 @@ def node_metadata(node, *, purpose="inspection"):
 def inspect(project, *, roots=None, kind=None, query="", offset=0, limit=100, purpose="inspection"):
     if purpose not in {"inspection", "training", "workshop"}:
         raise InputValidationError("Unknown context purpose")
+    kind = canonical_kind(kind)
     if kind and kind not in BY_KIND:
         raise InputValidationError("Unknown context kind")
     if offset < 0 or not 1 <= limit <= 500:
@@ -979,27 +1230,36 @@ def inspect(project, *, roots=None, kind=None, query="", offset=0, limit=100, pu
         refresh(project, kinds=[kind])
     else:
         refresh_operational(project)
-    nodes = ContextNode.objects.filter(project=project).order_by("kind", "object_id")
+    nodes = current_nodes(project).order_by("kind", "object_id")
     if kind:
         nodes = nodes.filter(kind=kind)
     if query:
         nodes = nodes.filter(label__icontains=query)
     if roots:
         root_ids = resolve(project, roots)
-        edges = ContextEdge.objects.filter(project=project).filter(
-            Q(source_id__in=root_ids) | Q(target_id__in=root_ids)
-        )
+        edges = current_edges(project).filter(Q(source_id__in=root_ids) | Q(target_id__in=root_ids))
         ids = (
             root_ids
             | set(edges.values_list("source_id", flat=True))
             | set(edges.values_list("target_id", flat=True))
         )
-        nodes = nodes.filter(pk__in=ids)
+        nodes = nodes.filter(pk__in=ids).order_by(
+            Case(When(pk__in=root_ids, then=0), default=1), "kind", "object_id"
+        )
     total = nodes.count()
     page = list(nodes[offset : offset + limit])
     ids = {node.pk for node in page}
     edges = (
-        ContextEdge.objects.filter(project=project, source_id__in=ids, target_id__in=ids)
+        current_edges(project)
+        .filter(
+            (
+                Q(source_id__in=ids, target_id__in=ids)
+                | Q(source_id__in=root_ids, target_id__in=ids)
+                | Q(target_id__in=root_ids, source_id__in=ids)
+            )
+            if roots
+            else Q(source_id__in=ids, target_id__in=ids)
+        )
         .select_related("source", "target")
         .defer("source__facts", "target__facts")
         .order_by("source_id", "target_id", "relationship")
@@ -1024,7 +1284,7 @@ def inspect(project, *, roots=None, kind=None, query="", offset=0, limit=100, pu
 def resolve(project, roots):
     ids = set()
     for root in roots:
-        kind, separator, object_id = root.partition(":")
+        kind, separator, object_id = canonical_record_reference(root).partition(":")
         if not separator or kind not in BY_KIND:
             raise InputValidationError("Use typed context references returned by the graph")
         node = ContextNode.objects.filter(project=project, kind=kind, object_id=object_id).first()
@@ -1034,21 +1294,87 @@ def resolve(project, roots):
     return ids
 
 
-def changes(snapshot):
-    current = {
-        reference(node): node.fingerprint
-        for node in ContextNode.objects.filter(project_id=snapshot.project_id).only(
-            "kind", "object_id", "fingerprint"
+def snapshot_nodes(snapshot):
+    groups = defaultdict(set)
+    for item in snapshot.manifest["nodes"]:
+        kind, _, identity = canonical_record_reference(item["reference"]).partition(":")
+        if kind in BY_KIND:
+            groups[kind].add(identity)
+    refresh(snapshot.project, kinds=groups, object_ids=groups)
+    return {
+        reference(node): node
+        for node in current_nodes(snapshot.project).filter(
+            object_id__in={identity for ids in groups.values() for identity in ids}, kind__in=groups
         )
     }
-    return [
-        {
-            "reference": node["reference"],
-            "state": "changed" if node["reference"] in current else "removed",
-        }
-        for node in snapshot.manifest["nodes"]
-        if current.get(node["reference"]) != node["fingerprint"]
-    ]
+
+
+@transaction.atomic
+def snapshot_view(snapshot):
+    """Apply today's evidence visibility to the archived manifest without mutating its digest."""
+    if snapshot.purpose == "inspection":
+        return snapshot.manifest
+    Project.objects.lock(snapshot.project_id)
+    current = snapshot_nodes(snapshot)
+    withheld = set()
+    for item in snapshot.manifest["nodes"]:
+        node = current.get(canonical_record_reference(item["reference"]))
+        publication = (
+            agent_publication(node)
+            if node and node.kind in {"research_artifact", "research_agent"}
+            else None
+        )
+        if (
+            node is None
+            or node.exposure != item["exposure"]
+            or publication
+            and publication.get("access") == "sealed_data"
+        ):
+            withheld.add(item["reference"])
+    if not withheld:
+        return snapshot.manifest
+    hidden_roots = {canonical_record_reference(ref) for ref in withheld}
+    return {
+        **snapshot.manifest,
+        "visibility": "filtered",
+        "project_coverage": {},
+        "roots": [r for r in snapshot.roots if canonical_record_reference(r) not in hidden_roots],
+        "nodes": [n for n in snapshot.manifest["nodes"] if n["reference"] not in withheld],
+        "edges": [
+            e
+            for e in snapshot.manifest["edges"]
+            if e["source"] not in withheld and e["target"] not in withheld
+        ],
+    }
+
+
+def changes(snapshot):
+    current = snapshot_nodes(snapshot)
+    result = []
+    for item in snapshot.manifest["nodes"]:
+        ref = item["reference"]
+        node = current.get(canonical_record_reference(ref))
+        if node and item["fingerprint"] == node.fingerprint:
+            continue
+        if node and ref.startswith("pipeline_run:"):
+            legacy = Source(
+                "DatasetPipelineRun", "pipeline_run", "dataset__project", "mode state updated_at"
+            )
+            _, relations, rows = source_rows(legacy, snapshot.project)
+            row = rows.get(pk=node.object_id)
+            facts = {key: row[key] for key in legacy.field_names}
+            if "created_at" in facts:
+                facts["created_at"] = facts["created_at"].isoformat()
+            keys = {
+                field.name: str(row[field.attname]) if row[field.attname] is not None else None
+                for field in relations
+            }
+            if item["fingerprint"] == fingerprint(
+                {"facts": facts, "relations": keys, "exposure": node.exposure}
+            ):
+                continue
+        result.append({"reference": ref, "state": "changed" if node else "removed"})
+    return result
 
 
 @transaction.atomic
@@ -1062,12 +1388,17 @@ def capture(project, *, roots, purpose, request_key, depth=2, additional_sealed_
         raise InputValidationError("Select 1–32 context roots, a supported purpose and depth 0–4")
     if not request_key or len(request_key) > 128:
         raise InputValidationError("Supply a context request key of at most 128 characters")
-    request = fingerprint({"roots": sorted(set(roots)), "purpose": purpose, "depth": depth})
+    roots = sorted({canonical_record_reference(root) for root in roots})
+    request = fingerprint({"roots": roots, "purpose": purpose, "depth": depth})
     # Seals are written under this lock, so none lands between the observation and the snapshot.
     Project.objects.lock(project.pk)
     previous = ContextSnapshot.objects.filter(project=project, request_key=request_key).first()
     if previous:
-        if previous.request_fingerprint != request:
+        historical = fingerprint({"roots": previous.roots, "purpose": purpose, "depth": depth})
+        old_roots = sorted({canonical_record_reference(root) for root in previous.roots})
+        if previous.request_fingerprint != request and not (
+            previous.request_fingerprint == historical and old_roots == roots
+        ):
             raise InputValidationError("This request key identifies a different context capture")
         return previous
     observe(project, roots=roots, depth=depth, additional_sealed_cells=additional_sealed_cells)
@@ -1077,11 +1408,11 @@ def capture(project, *, roots, purpose, request_key, depth=2, additional_sealed_
     for _ in range(depth):
         traversable = (
             ContextNode.objects.filter(pk__in=frontier, project=project)
-            .exclude(kind="agent")
+            .exclude(kind="project")
             .values_list("pk", flat=True)
         )
         links = (
-            ContextEdge.objects.filter(project=project)
+            current_edges(project)
             .filter(Q(source_id__in=traversable) | Q(target_id__in=traversable))
             .exclude(source__kind__in=excluded)
             .exclude(target__kind__in=excluded)

@@ -27,7 +27,7 @@ function ExperimentCell({ snapshots }: { snapshots: ExperimentSnapshot[] }) {
   return (
     <Tooltip>
       <TooltipTrigger className="text-xs text-muted-foreground">
-        Shared · {snapshots.length} experiments
+        Shared · {snapshots.length} training jobs
       </TooltipTrigger>
       <TooltipContent>
         {snapshots.map(({ job }) => (

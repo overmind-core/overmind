@@ -3,9 +3,10 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from factories import archive_assignment
 from mcp_fixtures import call_tool, mcp_context
-from test_research_experiments import setup_experiment, start
 from test_research_request_edits import invoke
+from test_research_team import assignment
 
 from overbae.core.errors import InputValidationError
 from overbae.models import APIToken
@@ -15,8 +16,9 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
 def question_run():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
+    run, _ = assignment()
+    user = run.created_by
+    experiment = archive_assignment(run).revision.experiment
     lead = run.agents.get(parent__isnull=True)
     action, _ = invoke(
         lead,

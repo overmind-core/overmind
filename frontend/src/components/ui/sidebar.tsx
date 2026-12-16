@@ -1,4 +1,6 @@
-"use client";
+import { isCommand, isTypingTarget } from "@/lib/keyboard-shortcuts";
+
+("use client");
 
 import * as React from "react";
 
@@ -55,6 +57,7 @@ function useSidebar() {
 
 function SidebarProvider({
   defaultOpen = true,
+  keyboardShortcuts = true,
   open: openProp,
   onOpenChange: setOpenProp,
   className,
@@ -63,6 +66,7 @@ function SidebarProvider({
   ...props
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean;
+  keyboardShortcuts?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -95,8 +99,9 @@ function SidebarProvider({
   }, [isMobile, setOpen]);
 
   React.useEffect(() => {
+    if (!keyboardShortcuts) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
+      if (isCommand(event, SIDEBAR_KEYBOARD_SHORTCUT) && !isTypingTarget(event.target)) {
         event.preventDefault();
         toggleSidebar();
       }
@@ -104,7 +109,7 @@ function SidebarProvider({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toggleSidebar]);
+  }, [toggleSidebar, keyboardShortcuts]);
 
   const state = open ? "expanded" : "collapsed";
 

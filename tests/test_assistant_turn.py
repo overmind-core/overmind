@@ -373,7 +373,7 @@ def test_the_first_message_carries_each_versions_fit_profile_and_the_capability_
     assert queue["distinct"] == 2 and queue["top"][0] == {"value": "billing", "count": 2}
 
 
-def test_a_dataset_made_with_an_intent_queues_one_first_pass_and_a_split_one_for_both(user):
+def test_requested_preparation_queues_one_first_pass_and_a_split_one_for_both(user):
     project = make_project(member=user)
     client = auth_client(user)
     body = {
@@ -383,9 +383,9 @@ def test_a_dataset_made_with_an_intent_queues_one_first_pass_and_a_split_one_for
         "prepare": True,
         "source": {"rows": [{"text": f"t{i}"} for i in range(4)]},
     }
-    made = client.post("/api/datasets/", {**body, "intent": "train"}, format="json").data
+    made = client.post("/api/datasets/", body, format="json").data
     (message,) = AssistantInput.objects.filter(thread__dataset_id=made["id"])
-    assert message.text == f"{threads.FIRST_PASS['train']}\n\nKeep the tone."
+    assert message.text.endswith("\n\nKeep the tone.")
     assert message.state == AssistantInput.State.QUEUED
 
     plain = client.post("/api/datasets/", {**body, "prepare": False}, format="json").data
@@ -402,9 +402,7 @@ def test_a_first_pass_waits_through_a_failed_import_for_a_landed_source(
     user, woken, django_capture_on_commit_callbacks
 ):
     project = make_project(member=user)
-    dataset = Dataset.objects.create(
-        project=project, name="t", intent="train", state=Dataset.State.ERROR
-    )
+    dataset = Dataset.objects.create(project=project, name="t", state=Dataset.State.ERROR)
     message = threads.queue_first_pass(dataset, user)
     thread = message.thread
     turn.run(thread.pk)

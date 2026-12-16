@@ -24,11 +24,12 @@ export function MetricBars({
   valueFormatter?: (value: number) => string;
   onSelect?: (key: string) => void;
   emptyHint?: string;
-  rows: { key: string; name: string; value: number; colorIndex: number }[];
+  rows: { key: string; name: string; value: number | null; colorIndex: number }[];
 }) {
   const [hover, setHover] = useState<{ x: number; row: number } | null>(null);
-  const min = Math.min(0, ...rows.map((r) => r.value));
-  const highest = percentage ? 1 : Math.max(0, ...rows.map((r) => r.value));
+  const values = rows.flatMap((item) => (item.value == null ? [] : [item.value]));
+  const min = Math.min(0, ...values);
+  const highest = percentage ? 1 : Math.max(0, ...values);
   const max = highest === min ? min + 1 : highest;
   const position = (value: number) => ((value - min) / (max - min)) * 100;
   const zero = position(0);
@@ -87,54 +88,64 @@ export function MetricBars({
               />
             )}
           </svg>
-          {rows.map((item, index) => (
-            <div
-              className="relative h-12"
-              key={item.key}
-              onMouseMove={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                setHover({
-                  row: index,
-                  x: Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)),
-                });
-              }}
-            >
-              <button
-                aria-label={`${item.name}: ${number(item.value)}`}
-                className={`absolute inset-0 focus-visible:outline focus-visible:outline-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
-                onBlur={() => setHover(null)}
-                onClick={() => onSelect?.(item.key)}
-                onFocus={() => setHover({ row: index, x: position(item.value) })}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") setHover(null);
-                }}
-                type="button"
+          {rows.map((item, index) =>
+            item.value == null ? (
+              <div
+                className="relative flex h-12 items-center justify-between gap-3 px-3 text-xs"
+                key={item.key}
               >
-                <span
-                  aria-hidden
-                  className="absolute bottom-1 h-4 min-w-px"
-                  style={{
-                    backgroundColor: seriesColor(item.colorIndex),
-                    left: `${Math.min(zero, position(item.value))}%`,
-                    width: `${Math.abs(position(item.value) - zero)}%`,
-                  }}
-                />
-              </button>
-              <div className="pointer-events-none absolute inset-x-3 top-1.5 flex items-center justify-between gap-3 text-xs">
-                <span className="flex min-w-0 items-center gap-2 bg-card/90">
-                  <span
-                    className="size-2 shrink-0 rounded-xs"
-                    style={{ backgroundColor: seriesColor(item.colorIndex) }}
-                  />
-                  <span className="truncate">{item.name}</span>
-                </span>
-                <span className="shrink-0 bg-card/90 font-mono tabular-nums">
-                  {number(item.value)}
-                </span>
+                <span className="truncate">{item.name}</span>
+                <span className="shrink-0 text-muted-foreground">Not scored</span>
               </div>
-            </div>
-          ))}
-          {row && hover && (
+            ) : (
+              <div
+                className="relative h-12"
+                key={item.key}
+                onMouseMove={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setHover({
+                    row: index,
+                    x: Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)),
+                  });
+                }}
+              >
+                <button
+                  aria-label={`${item.name}: ${number(item.value)}`}
+                  className={`absolute inset-0 focus-visible:outline focus-visible:outline-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
+                  onBlur={() => setHover(null)}
+                  onClick={() => onSelect?.(item.key)}
+                  onFocus={() => setHover({ row: index, x: zero })}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setHover(null);
+                  }}
+                  type="button"
+                >
+                  <span
+                    aria-hidden
+                    className="absolute bottom-1 h-4 min-w-px"
+                    style={{
+                      backgroundColor: seriesColor(item.colorIndex),
+                      left: `${Math.min(zero, position(item.value))}%`,
+                      width: `${Math.abs(position(item.value) - zero)}%`,
+                    }}
+                  />
+                </button>
+                <div className="pointer-events-none absolute inset-x-3 top-1.5 flex items-center justify-between gap-3 text-xs">
+                  <span className="flex min-w-0 items-center gap-2 bg-card/90">
+                    <span
+                      className="size-2 shrink-0 rounded-xs"
+                      style={{ backgroundColor: seriesColor(item.colorIndex) }}
+                    />
+                    <span className="truncate">{item.name}</span>
+                  </span>
+                  <span className="shrink-0 bg-card/90 font-mono tabular-nums">
+                    {number(item.value)}
+                  </span>
+                </div>
+              </div>
+            )
+          )}
+          {row?.value != null && hover && (
             <div
               className="pointer-events-none absolute z-10 max-w-full"
               style={{ right: 8, top: Math.min(hover.row + 1, rows.length) * 48 + 12 }}

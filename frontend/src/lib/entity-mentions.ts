@@ -3,6 +3,9 @@ export interface MentionEntity {
   label: string;
   group: string;
   href: string;
+  icon?: string;
+  status?: string;
+  enabled?: boolean;
 }
 export interface MentionRange {
   start: number;

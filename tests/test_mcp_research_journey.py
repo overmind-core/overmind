@@ -23,7 +23,7 @@ from overbae.models import (
     TrainingExperiment,
     User,
 )
-from overbae.services import native_evaluation, native_evaluation_monitor, training_experiments
+from overbae.services import native_evaluation, native_evaluation_monitor
 from overbae.services.datasets import exploration, land, rows, store
 from overbae.services.datasets.exploration import advance
 from overbae.services.decision_providers import external_step
@@ -51,90 +51,25 @@ def call(client, key, name, arguments):
 
 
 @asgi_db
-def test_training_draft_validation_names_the_recipe_correction_without_log_access(settings):
-    settings.FINETUNING_BACKEND = "modal"
-    project, _, dataset = workspace()
-    key, _ = APIToken.create_for_user(
-        project.memberships.first().user, project=project, permission=["read", "write"]
-    )
-    arguments = {
-        "name": "Foundation feasibility",
-        "purpose": "Get a forecast without launching training",
-        "request_key": "corrected-recipe",
-        "variants": [
-            {
-                "name": "Foundation",
-                "cell": str(dataset.active_cell.pk),
-                "base_model": "Qwen/Qwen3.5-4B",
-                "hyperparameters": {"n_epochs": 1, "training_type": "lora"},
-            }
-        ],
-    }
-    with TestClient(create_mcp_application()) as client:
-        refused = client.post(
-            "/api/mcp/",
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": "create_training_experiment", "arguments": arguments},
-            },
-            headers={"X-Api-Key": key, "Accept": "application/json"},
-        ).json()["result"]
-        assert refused["isError"]
-        error = refused["structuredContent"]["error"]
-        assert error["code"] == "invalid_input"
-        assert "training_type must be an object" in error["fields"]["variants.0.hyperparameters"]
-        assert '{"type": "Lora"}' in error["fields"]["variants.0.hyperparameters"]
-        arguments["variants"][0]["hyperparameters"]["training_type"] = {"type": "Lora"}
-        draft = call(client, key, "create_training_experiment", arguments)
-        job = call(
-            client, key, "get_job", {"kind": "training_experiment", "id": draft["workflow"]["id"]}
-        )
-        assert job["status"] == "draft"
-        assert job["progress"]["jobs"] == []
-
-
-@asgi_db
-def test_unmeasured_forecast_explains_budget_stop_before_a_launch_attempt(settings):
-    settings.FINETUNING_BACKEND = "modal"
-    project, _, dataset = workspace()
+def test_retired_training_commands_cannot_admit_new_work():
+    project, _, _ = workspace()
     key, _ = APIToken.create_for_user(
         project.memberships.first().user, project=project, permission=["read", "write"]
     )
     with TestClient(create_mcp_application()) as client:
-        draft = call(
-            client,
-            key,
-            "create_training_experiment",
-            {
-                "name": "Bounded budget",
-                "purpose": "Do not launch an unmeasured training recipe",
-                "request_key": "budgeted-draft",
-                "constraints": {"max_training_run_usd": 70},
-                "variants": [
-                    {
-                        "name": "Foundation",
-                        "cell": str(dataset.active_cell.pk),
-                        "base_model": "Qwen/Qwen3.5-4B",
-                        "hyperparameters": {"n_epochs": 1},
-                    }
-                ],
-            },
-        )
-        experiment = TrainingExperiment.objects.get(pk=draft["workflow"]["id"])
-        training_experiments.prepare(experiment)
-        status = call(
-            client, key, "get_job", {"kind": "training_experiment", "id": str(experiment.pk)}
-        )["progress"]
-        assert status["state"] == "prepared"
-        assert status["jobs"] == []
-        assert "launch_training_experiment" not in status["next_actions"]
-        assert status["launch_readiness"]["allowed"] is False
-        assert status["launch_readiness"]["reason"]
-        assert status["launch_readiness"]["constraints"]["max_training_run_usd"] == 70
-        quote = status["protocol"]["forecast"]["variants"][0]
-        assert quote["trained_tokens"] >= 0
+        for tool in ("create_training_experiment", "launch_training_experiment"):
+            result = client.post(
+                "/api/mcp/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": tool, "arguments": {}},
+                },
+                headers={"X-Api-Key": key, "Accept": "application/json"},
+            ).json()["result"]
+            assert result["structuredContent"]["error"]["code"] == "invalid_tool"
+    assert not TrainingExperiment.objects.filter(project=project).exists()
 
 
 @asgi_db
@@ -205,7 +140,10 @@ def test_fresh_mcp_client_derives_and_profiles_exact_parent_without_changing_it(
 def test_target_sampling_profiles_mean_and_probability_supervision():
 
     project, _, _ = workspace()
-    dataset = Dataset.objects.create(project=project, name="Mixed ratings", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Mixed ratings",
+    )
     examples = [
         {
             "decision": {
@@ -256,7 +194,6 @@ def test_target_sampling_profiles_mean_and_probability_supervision():
 def test_mcp_comparison_draft_requires_explicit_launch_and_resumes_after_reconnect():
 
     project, _, dataset = workspace()
-    dataset.intent = "eval"
     dataset.save()
     key, _ = APIToken.create_for_user(
         project.memberships.first().user, project=project, permission=["read", "write"]

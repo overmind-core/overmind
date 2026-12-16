@@ -23,6 +23,23 @@ service TraceService {
   rpc DeleteConnectorSpans(DeleteConnectorSpansRequest) returns (DeleteConnectorSpansResponse);
   rpc RelabelCapabilitySpans(RelabelCapabilitySpansRequest) returns (RelabelCapabilitySpansResponse);
   rpc ImportDemoState(ImportDemoStateRequest) returns (ImportDemoStateResponse);
+  rpc PublishTraceImport(PublishTraceImportRequest) returns (PublishTraceImportResponse);
+}
+
+message PublishTraceImportRequest {
+  string request_key = 1;
+  string fingerprint = 2;
+  bytes otlp_json = 3;
+  bool cancel = 4;
+}
+
+message PublishTraceImportResponse {
+  string request_key = 1;
+  string fingerprint = 2;
+  string state = 3;
+  int64 created_spans = 4;
+  int64 observed_spans = 5;
+  repeated string trace_ids = 6;
 }
 
 message Span {
@@ -115,6 +132,8 @@ message ListTracesRequest {
   optional int64 received_at_ms_gte = 29;
   optional int64 received_at_ms_lte = 30;
   repeated string trace_ids = 31;
+  // On all-span pages return only workload lineage, classification and model identity.
+  bool workload_identity_only = 32;
 }
 
 message ListTracesResponse {

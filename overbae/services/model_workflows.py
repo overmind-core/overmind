@@ -152,14 +152,6 @@ def next_actions(kind, record):
             if record.state in {"paused", "failed", "submission_unknown"}
             else ["get_job", "pause_native_evaluation", "cancel_native_evaluation"]
         )
-    if kind == "training_experiment" and record.state in {"draft", "preparation_failed"}:
-        return ["prepare_training_experiment"]
-    if kind == "training_experiment" and record.state == "prepared":
-        return (
-            ["launch_training_experiment"]
-            if training_experiments.launch_readiness(record)["allowed"]
-            else ["get_job"]
-        )
     if kind == "data_exploration" and record.state == "failed":
         return ["derive_dataset" if record.kind == "derive" else "explore_dataset"]
     if kind == "data_partition" and record.state == "failed":
@@ -177,16 +169,7 @@ def guidance(kind, record):
     if kind == "native_evaluation" and record.deleted_at is not None:
         return {"action_requirements": {}, "input_required": False, "poll_after_seconds": None}
     required = {}
-    if kind == "training_experiment" and record.state == "prepared":
-        required = {
-            "experiment": str(record.pk),
-            "quote_id": record.protocol.get("forecast", {}).get("id"),
-            "authorization_scope": "saved_candidates_and_evaluation",
-        }
-        readiness = training_experiments.launch_readiness(record)
-        if not readiness["allowed"]:
-            required["blocked_reason"] = readiness["reason"]
-    elif kind == "native_evaluation":
+    if kind == "native_evaluation":
         required = {"evaluation": str(record.pk)}
         if record.state == "submission_unknown":
             required["unresolved_stages"] = [

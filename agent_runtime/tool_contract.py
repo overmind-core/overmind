@@ -42,6 +42,33 @@ class Operation:
     effect: Literal["read", "workspace", "mutation", "submission"] = "mutation"
 
 
+def argument_limits(schema, definitions=None):
+    variants = [v for v in schema.get("anyOf", ()) if v.get("type") != "null"]
+    variant = variants[0] if len(variants) == 1 else {}
+    field = {**variant, **schema}
+    reference = field.get("$ref", "").removeprefix("#/$defs/")
+    field = {**(definitions or {}).get(reference, {}), **field}
+    limits = {
+        key: field[key]
+        for key in (
+            "enum",
+            "minProperties",
+            "maxProperties",
+            "minimum",
+            "maximum",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+            "examples",
+        )
+        if key in field
+    }
+
+    values = field.get("additionalProperties")
+    if isinstance(values, dict) and "enum" in values:
+        limits["additionalProperties"] = {"enum": values["enum"]}
+    return limits
+
+
 def nested_schema(contract, definitions, namespace, *, injected=()):
     schema = json.loads(
         json.dumps(contract.model_json_schema()).replace("#/$defs/", f"#/$defs/{namespace}_")

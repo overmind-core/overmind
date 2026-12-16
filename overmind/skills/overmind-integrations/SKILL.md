@@ -70,3 +70,6 @@ Langfuse counts and backfill completion cover API-accessible history only. Cloud
 Hobby exposes 30 days and Core 90 days through the API; an empty response does
 not prove the project is empty. Compare the project ID and visible record dates
 before reporting missing data. Honour the provider's full `Retry-After` delay.
+
+
+A managed agent’s `sync_connector` imports an already configured source under a pinned configuration. Collector-owned publication receipts preserve retry and cancellation identity. Lost replies can leave `counts_status=pending_readback`; counts are unknown until reconciliation. Inspect the original run instead of starting another import to recover an unknown result.

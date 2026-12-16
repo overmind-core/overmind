@@ -5,7 +5,7 @@ from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
 
 from overbae.core.errors import InputValidationError
-from overbae.models import ContextEdge, ContextNode, EvalSet
+from overbae.models import ContextNode, EvalSet
 from overbae.services import context_graph, research_evidence
 from overbae.services.datasets.context import CONSUMERS
 from overbae.services.experiment_catalog import COMPONENTS
@@ -190,8 +190,8 @@ def refresh_neighborhood(project, request):
     if root is None:
         raise InputValidationError("A context reference is unavailable in this project")
     selected = {kind: {object_id}}
-    old_links = ContextEdge.objects.filter(
-        project=project, target__kind=kind, target__object_id=object_id
+    old_links = context_graph.current_edges(project).filter(
+        target__kind=kind, target__object_id=object_id
     )
     if request.direction != "outgoing":
         if request.kind:
@@ -223,7 +223,7 @@ def refresh_neighborhood(project, request):
                         ),
                     )
                 )
-    for related_kind, identities in context_graph.json_neighbors(
+    for related_kind, identities in context_graph.declared_neighbors(
         project,
         [(kind, object_id)],
         incoming=request.direction != "outgoing",
@@ -237,6 +237,14 @@ def refresh_neighborhood(project, request):
 def execute(project, request, *, assignment=None):
     if request.operation == "contracts":
         return contracts(request)
+    request = request.model_copy(
+        update={
+            "kind": context_graph.canonical_kind(request.kind),
+            "reference": context_graph.canonical_record_reference(request.reference)
+            if request.reference
+            else request.reference,
+        }
+    )
     if request.operation == "catalog":
         request = request.model_copy(update={"kind": None})
     elif request.kind and request.kind not in context_graph.BY_KIND:
@@ -268,7 +276,7 @@ def execute(project, request, *, assignment=None):
     graph = context_graph.describe(project)
     if request.operation == "catalog":
         relationships = set(
-            ContextEdge.objects.filter(project=project).values_list(
+            context_graph.current_edges(project).values_list(
                 "source__kind", "relationship", "target__kind"
             )
         )
@@ -306,9 +314,14 @@ def execute(project, request, *, assignment=None):
         payload = context_graph.node_payload(node, "inspection")
         if node.kind == "evaluation_set":
             suite = EvalSet.objects.get(project=project, pk=node.object_id)
+            matrix = suite.matrix_snapshot()
+            if node.facts["criteria_fingerprint"] != context_graph.fingerprint(matrix):
+                raise InputValidationError(
+                    "The evaluation definition changed during this read. Reopen its reference."
+                )
             payload["facts"] = {
                 **payload["facts"],
-                "matrix": suite.matrix_snapshot(),
+                "matrix": matrix,
                 "publish": {
                     "tool": "asset",
                     "operation": "publish",
@@ -383,9 +396,7 @@ def execute(project, request, *, assignment=None):
             }
         return result
     if request.operation == "search":
-        nodes = (
-            ContextNode.objects.filter(project=project).defer("facts").order_by("kind", "object_id")
-        )
+        nodes = context_graph.current_nodes(project).defer("facts").order_by("kind", "object_id")
         if request.kind:
             nodes = nodes.filter(kind=request.kind)
         if request.order == "newest":
@@ -446,9 +457,7 @@ def execute(project, request, *, assignment=None):
     if request.operation != "traverse":
         raise InputValidationError("Unsupported context graph operation")
     roots = context_graph.resolve(project, [request.reference])
-    links = ContextEdge.objects.filter(
-        project=project, source__project=project, target__project=project
-    )
+    links = context_graph.current_edges(project)
     incoming = Q(target_id__in=roots)
     outgoing = Q(source_id__in=roots)
     if request.kind:

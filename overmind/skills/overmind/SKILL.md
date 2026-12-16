@@ -19,6 +19,10 @@ the client lets the agent invoke prompts. Otherwise, or when local repository
 work is required, follow the matching skill. In Claude Code only the user can
 run a prompt, as `/mcp__overmind__<prompt-name>`.
 
+## Discover tools
+
+Call `search_platform_tools` with the selected project ID. Search by domain, purpose, input or output field. Pass a returned `tool_id` for the declared schemas and use the returned `invoke` route. For a native read, call `read_project_operation` with its `operation` and `parameters`. To locate current source records, use `read_project_records` with a kind and optional ID or name query. Follow typed references with `resolve_resource`.
+
 ## Arguments
 
 When invoked with an argument, such as `/overmind setup`, open the matching
@@ -186,19 +190,7 @@ update the report when the outcome changes.
   on MCP. The server does not expose generic delete or API-proxy tools. Use the
   returned structured fields and resource links rather than guessing older
   endpoint-shaped names.
-- **Experiment automation.** Select the project and existing experiment first.
-  `configure_experiment_trigger` takes `operation=create|update|disable`, optional
-  trigger ID and `payload={request_key, expected_version?, settings?}`. Create and
-  update require complete settings; update and disable require the current version.
-  Settings contain `kind`, `target`, `instruction` and typed `configuration` with
-  a required `mandate`. Its authority, operation families, source grants and
-  constraints bound every resulting assignment. Observation permits read/author
-  only. `run` pins a numeric revision and requires acting authority; `wake` names
-  an existing running assignment. API events use UTC `occurred_at`, immutable
-  typed bindings and an unchanged request key on retry. Repeated or suppressed
-  events do not authorize new work. Follow the automation receipt and report its
-  reason code. Final qualification freezes further adaptive work across the
-  experiment; source grants never expose sealed final examples.
+- **Agent orchestration.** Use `install_project_specialists`, `save_agent_setup`, `configure_agent`, `submit_agent_task`, `overmind_task` and `agent_triggers`. Inspect current contracts before submission. Objectives retain authority across decision episodes; assignment obligations and native receipts establish delivered work. See the Agent skill.
 
 ## Curated MCP tools
 
@@ -218,18 +210,11 @@ group's owning skill carries its workflow.
 - Evaluations: `check_evaluation_readiness`, `create_eval_matrix_row`, `revise_eval_matrix_row`, `delete_eval_matrix_row`,
   `create_eval_set`, `run_evaluation`, `compare_evaluations`.
 - Training: `get_model_catalog`, `check_finetune_readiness`, `estimate_finetune`,
-  `start_finetune`, `save_training_plan`, `create_training_experiment`.
+  `start_finetune`, `save_training_plan`.
 - Serving: `retry_deployment`, `set_active_model`, `set_benchmark_model`,
   `run_inference`, `get_model_swap_prompt`.
 - Connectors: `inspect_connectors`, `configure_connector`, `sync_connector`.
-- Experiments: `inspect_experiment`, `configure_experiment_trigger`,
-  `submit_experiment_event`, `start_experiment_run`, `save_experiment_source`,
-  `preview_experiment_cell`. Read the connected schemas before mutation. Trigger
-  configuration retains an explicit execution mandate and immutable source grants;
-  an event receipt is not proof of admission. Use `automation=true` to inspect
-  trigger fires and `decisions=true` for scientific decisions, with bounded pages.
-  `inspect_experiment(plan=true)` returns the exact plan that `start_experiment_run`
-  admits.
+- Agents: `install_project_specialists`, `save_agent_setup`, `configure_agent`, `submit_agent_task`, `overmind_task`, `agent_triggers`.
 - Research: `start_research_assignment`, `inspect_research_assignment`,
   `answer_research_question`, `resume_research_assignment`,
   `stop_research_assignment`, `qualify_research_model`. See

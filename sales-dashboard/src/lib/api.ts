@@ -138,7 +138,6 @@ export type UserActivity = Cached & {
   datasets: {
     total: number;
     by_source: Record<string, number>;
-    by_intent: Record<string, number>;
     daily: Daily[];
   };
   evaluations: Workflow;

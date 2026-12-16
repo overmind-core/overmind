@@ -376,8 +376,6 @@ overmind dataset upload FILE        Upload a local dataset and start a build
 overmind dataset export DATASET     Download committed rows as JSONL or CSV
 overmind dataset list | show DATASET
                                     List the project's datasets; show one with its versions
-overmind experiment COMMAND         list, show, create --flow FILE, revise, plan, start,
-                                    status, stop and message an experiment
 overmind connector add TYPE         Add a tracing connector from env or a TTY prompt
 overmind model download-checkpoint DEPLOYMENT
                                     Download an archived fine-tuned checkpoint

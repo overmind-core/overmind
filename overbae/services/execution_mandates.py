@@ -418,7 +418,10 @@ def parent_assignment(assignment):
         raise InputValidationError("The controlling research assignment is unavailable")
     if controller:
         action = ResearchAction.objects.filter(
-            pk=action_id, agent__assignment=parent, agent__parent__isnull=True, tool="experiment"
+            pk=action_id,
+            agent__assignment=parent,
+            agent__parent__isnull=True,
+            tool__in=["experiment", "managed_workflow"],
         ).first()
         execution = (
             ExperimentExecution.objects.select_related("revision").filter(pk=assignment.pk).first()
@@ -433,6 +436,12 @@ def parent_assignment(assignment):
             or task.get("revision") != execution.revision.number
         ):
             raise InputValidationError("The controlling action does not admit this flow")
+        if action.tool == "managed_workflow":
+            from overbae.services import managed_agent_tasks  # Task dispatch uses mandates.
+
+            if not managed_agent_tasks.authorizes(parent, action, execution.revision):
+                raise InputValidationError("This workflow is not assigned to the controlling agent")
+
     else:
         receipts = list(
             ExperimentNodeExecution.objects.filter(

@@ -14,9 +14,7 @@ def test_evaluate(workshop, cli, sample_agent, worker, tmp_path, fake_llm, conso
     fake_llm.extra_models.append("fake/weak")
     fake_llm.on(lambda r: r.model == "fake/weak", WEAK_REPLY)
     answer = workshop.capability("answer")
-    dataset = upload(
-        cli, sample_agent, tickets(tmp_path), "--intent", "eval", "--capability", answer["id"]
-    )
+    dataset = upload(cli, sample_agent, tickets(tmp_path), "--capability", answer["id"])
     drain(worker)
 
     group = workshop.call(

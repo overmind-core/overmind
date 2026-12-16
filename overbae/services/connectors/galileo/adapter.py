@@ -56,8 +56,11 @@ class GalileoAdapter:
     capabilities = GALILEO_CAPABILITIES
     conventions = GALILEO
 
-    def __init__(self, credential):
+    def __init__(self, credential, *, config=None):
         self.credential = credential
+        self.config = (
+            config if config is not None else getattr(credential, "active_config", lambda: None)()
+        )
         self._client = GalileoClient(api_key=credential.api_key, base_url=credential.base_url)
 
     def verify(self) -> VerifyResult:
@@ -122,7 +125,7 @@ class GalileoAdapter:
         return [records for records, _, _ in units][:capped]
 
     def fetch_page(self, state: dict[str, Any]) -> Page:
-        config = self.credential.active_config()
+        config = self.config
         lookback_days = config.lookback_days if config else _DEFAULT_LOOKBACK_DAYS
         mode = state.get("mode") or ("live" if state.get("watermark") else "backfill")
 
@@ -224,8 +227,7 @@ class GalileoAdapter:
         """Empty during wizard verification: that runs before the credential is
         saved, on a stand-in carrying only the connection fields.
         """
-        config = getattr(self.credential, "active_config", None)
-        config = config() if callable(config) else None
+        config = self.config
         return (getattr(config, "source_project_id", "") or "") if config else ""
 
     def _collect(

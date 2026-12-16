@@ -11,13 +11,18 @@ from rest_framework.permissions import AllowAny
 from rest_framework.routers import DefaultRouter
 
 from overbae.api.activity import ActivityViewSet
+from overbae.api.agent_chats import AgentChatViewSet
+from overbae.api.agent_subscriptions import AgentSubscriptionViewSet
+from overbae.api.agent_tasks import AgentTaskViewSet
 from overbae.api.assistant import AssistantThreadViewSet
 from overbae.api.auth_keys import APITokenCurrentView, APITokenDestroyView, APITokenListCreateView
 from overbae.api.auth_registration import LocalSessionView, OnboardingView, UserMeView
 from overbae.api.auth_token_views import PublicTokenObtainPairView, PublicTokenRefreshView
 from overbae.api.billing import (
     BillingAccountView,
+    BillingBudgetView,
     BillingLedgerView,
+    BillingUsageView,
     CreditTopUpConfirmView,
     CreditTopUpView,
     StripeWebhookView,
@@ -45,7 +50,6 @@ from overbae.api.eval_views import (
     EvalSetViewSet,
     ModelCatalogView,
 )
-from overbae.api.experiment_assets import ExperimentAssetViewSet
 from overbae.api.guest import GuestClaimView, GuestStartView
 from overbae.api.health import health_check
 from overbae.api.inference_requests import (
@@ -53,6 +57,7 @@ from overbae.api.inference_requests import (
     InferenceRequestView,
     SystemOneView,
 )
+from overbae.api.managed_agents import ManagedAgentViewSet
 from overbae.api.mcp_connections import McpCallbackView, McpConnectionViewSet
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
@@ -62,7 +67,6 @@ from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.project_setup import ProjectSetupView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
 from overbae.api.research import ResearchViewSet
-from overbae.api.research_experiments import ResearchExperimentViewSet
 from overbae.api.research_runtime import (
     EventProjectionView,
     MessageAcknowledgementView,
@@ -75,7 +79,6 @@ from overbae.api.robots import robots_txt
 from overbae.api.slack import SlackCallbackView, SlackIntegrationViewSet
 from overbae.api.sync import SyncView
 from overbae.api.training_agent import TrainingCampaignViewSet
-from overbae.api.training_experiments import TrainingExperimentViewSet
 from overbae.api.training_plans import TrainingPlanViewSet
 from overbae.api.training_preparation import TrainingPreparationViewSet
 from overbae.api.uploads import UploadViewSet
@@ -102,8 +105,10 @@ router.register(r"slack-integrations", SlackIntegrationViewSet, basename="slack-
 router.register(r"mcp-connections", McpConnectionViewSet, basename="mcp-connection")
 router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
 router.register("research-assignments", ResearchViewSet, basename="research-assignment")
-router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
-router.register("experiment-assets", ExperimentAssetViewSet, basename="experiment-asset")
+router.register("agent-chats", AgentChatViewSet, basename="agent-chat")
+router.register("agent-tasks", AgentTaskViewSet, basename="agent-task")
+router.register("agent-subscriptions", AgentSubscriptionViewSet, basename="agent-subscription")
+router.register("managed-agents", ManagedAgentViewSet, basename="managed-agent")
 router.register("workshop-tasks", WorkshopTaskViewSet, basename="workshop-task")
 router.register("context-graphs", ContextGraphViewSet, basename="context-graph")
 router.register("context-snapshots", ContextSnapshotViewSet, basename="context-snapshot")
@@ -117,7 +122,6 @@ router.register(
 )
 # Must precede ``projects`` so ``…/memberships`` is not captured as a project id.
 router.register("data-explorations", DataExplorationViewSet, basename="data-exploration")
-router.register(r"training-experiments", TrainingExperimentViewSet, basename="training-experiment")
 router.register(r"training-campaigns", TrainingCampaignViewSet, basename="training-campaign")
 router.register(r"decision-jobs", DecisionJobViewSet, basename="decision-job")
 router.register("training-plans", TrainingPlanViewSet, basename="training-plan")
@@ -292,6 +296,8 @@ urlpatterns += [
     path("api/auth/onboarding/", OnboardingView.as_view(), name="user-onboarding"),
     path("api/auth/token/", PublicTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/auth/token/refresh/", PublicTokenRefreshView.as_view(), name="token_refresh"),
+    path("api/billing/usage/", BillingUsageView.as_view(), name="billing-usage"),
+    path("api/billing/budget/", BillingBudgetView.as_view(), name="billing-budget"),
     path("api/billing/account/", BillingAccountView.as_view(), name="billing-account"),
     path("api/billing/ledger/", BillingLedgerView.as_view(), name="billing-ledger"),
     path("api/billing/topup/", CreditTopUpView.as_view(), name="billing-topup"),

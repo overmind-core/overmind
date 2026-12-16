@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from statistics import mean
@@ -18,9 +19,13 @@ class Metric:
     verdict: str = ""
     reason: str = ""
     error: str = ""
+    grader: dict | None = None
 
     def as_dict(self, row_type: str) -> dict:
-        return {"type": row_type, **asdict(self)}
+        data = asdict(self)
+        if self.grader is None:
+            del data["grader"]
+        return {"type": row_type, **data}
 
 
 def mean_of(scores) -> float | None:
@@ -70,3 +75,34 @@ def answers_for_capability(span: Span, trace: dict[str, Span]) -> bool:
         return False
     parent = trace.get(span.parent_span_id)
     return parent is None or parent.capability_id != span.capability_id
+
+
+def grade_validity(metric):
+    score = metric.get("score")
+    if score is None or metric.get("error"):
+        return "unscored"
+    if type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1:
+        return "invalid"
+    grader = metric.get("grader") or {}
+    mapping = grader.get("option_values")
+    if grader.get("method") == "script" and "raw_score" in grader:
+        return "verified" if score == grader["raw_score"] else "invalid"
+    if not isinstance(mapping, dict) or not mapping:
+        return "unknown"
+    if any(type(n) not in (int, float) or not math.isfinite(n) for n in mapping.values()):
+        return "invalid"
+    if grader.get("method") == "categorical_rubric":
+        return "verified" if mapping.get(metric.get("verdict")) == score else "invalid"
+    if grader.get("method") == "probability_weighted_options":
+        probabilities = grader.get("probabilities")
+        if (
+            not isinstance(probabilities, dict)
+            or not probabilities
+            or not set(probabilities) <= mapping.keys()
+            or any(type(p) not in (int, float) or not 0 <= p <= 1 for p in probabilities.values())
+            or not math.isclose(sum(probabilities.values()), 1.0, abs_tol=1e-6)
+        ):
+            return "invalid"
+        expected = sum(mapping[k] * p for k, p in probabilities.items())
+        return "verified" if math.isclose(expected, score, abs_tol=1e-6) else "invalid"
+    return "unknown"

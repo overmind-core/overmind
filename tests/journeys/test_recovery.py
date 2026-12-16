@@ -8,6 +8,7 @@ import pytest
 import redis
 
 from overbae.celery import app
+from overbae.tasks.research import reconcile
 from overbae.tasks.utils.task_lock import acquire_task_lock, with_task_lock
 
 from .conftest import GOOD_REPLY
@@ -15,6 +16,13 @@ from .otlp import Trace, score_history, trace_spans
 from .stack import drain, drain_scoring, settle
 
 pytestmark = pytest.mark.covers("recovery")
+
+
+def test_research_reconciliation_skips_an_overlapping_scheduler_tick(settings):
+    settings.CELERY_BROKER_URL = os.environ["TEST_REDIS_URL"]
+    with acquire_task_lock("research_reconcile", timeout=60, renew=True) as held:
+        assert held
+        assert reconcile() == {"status": "skipped", "reason": "previous_task_still_running"}
 
 
 def test_evidence_collection_for_a_missing_training_job_stops(worker, fake_modal):

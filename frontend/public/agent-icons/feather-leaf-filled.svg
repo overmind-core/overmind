@@ -1,0 +1,13 @@
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path fill-rule="evenodd" clip-rule="evenodd" d="M12 14H10V15H12V14Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M13 13H12V14H13V13Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M14 12H13V13H14V12Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M15 10H14V12H15V10Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M2 6H1V7H2V6Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M5 5H2V6H5V5Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M6 2H5V5H6V2Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M7 1H6V2H7V1Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M7 0V1H15V3H13V4H11V3H10V5H9V4H8V7H7V8H4V9H5V10H3V11H4V12H3V15H1V7H0V16H10V15H4V13H5V14H6V11H7V12H8V13H9V9H10V8H13V7H11V6H12V5H14V4H15V10H16V0H7Z" fill="#16120F" style="fill:#16120F;fill:color(display-p3 0.0871 0.0714 0.0580);fill-opacity:1;"/>
+<path d="M3 15V12H4V11H3V10H5V9H4V8H7V7H8V4H9V5H10V3H11V4H13V3H15V1H7V2H6V5H5V6H2V7H1V15H3Z" fill="white" style="fill:white;fill-opacity:1;"/>
+<path d="M4 13V15H10V14H12V13H13V12H14V10H15V4H14V5H12V6H11V7H13V8H10V9H9V13H8V12H7V11H6V14H5V13H4Z" fill="white" style="fill:white;fill-opacity:1;"/>
+</svg>

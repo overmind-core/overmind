@@ -2,29 +2,29 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
-from test_research_experiments import setup_experiment
+from test_research_team import assignment
 
-from overbae.models import ResearchAssignment
-from overbae.services import research_experiments, research_memory
+from overbae.models import Dataset, ResearchAssignment
+from overbae.services import research_memory
+from overbae.services.datasets import land
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("privacy")]
 
 
 @pytest.mark.parametrize("infrastructure_failure", [False, True])
 def test_recall_retains_failed_attempts_without_crossing_projects(infrastructure_failure):
-    experiment, user, _ = setup_experiment()
-    work = research_experiments.start(
-        experiment, user, revision=1, request_key="current", budget={}, instructions="Investigate"
+    source_owner, _ = assignment()
+    dataset = Dataset.objects.create(project=source_owner.project, name="Shared source")
+    land.land_rows(dataset, [{"input": "retained evidence"}])
+    dataset.refresh_from_db()
+    work, _ = assignment(
+        project=source_owner.project,
+        user=source_owner.created_by,
+        request_key="current",
+        context_roots=[f"cell:{dataset.active_cell.pk}"],
     )
-    other_experiment, other_user, _ = setup_experiment()
-    other = research_experiments.start(
-        other_experiment,
-        other_user,
-        revision=1,
-        request_key="other",
-        budget={},
-        instructions="Investigate",
-    )
+    user = work.created_by
+    other, _ = assignment()
     # A matching resource string cannot grant access to another project's history.
     other.context.roots = work.context.roots
     other.context.save(update_fields=["roots"])
@@ -58,5 +58,5 @@ def test_recall_retains_failed_attempts_without_crossing_projects(infrastructure
     if infrastructure_failure:
         assert memory["attempts"][0]["completed_at"] is None
         assert memory["attempts"][0]["reason"] == "orchestration_failed"
-    assert memory["attempts"][0]["revision"] == str(previous.experiment_revision_id)
+    assert memory["attempts"][0]["revision"] is None
     assert memory["authority"] == "historical_reports"

@@ -1,0 +1,193 @@
+.agent-setup-canvas {
+  background-color: var(--background);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.agent-setup-canvas[hidden] {
+  display: none;
+}
+
+.agent-setup {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: min(100%, 800px);
+  min-height: 490px;
+  padding: 8px;
+  border-radius: var(--radius);
+}
+
+.agent-setup-preview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 42px 24px;
+  overflow: hidden;
+  text-align: center;
+  background: var(--muted);
+  border-radius: var(--radius);
+}
+
+.agent-setup-rivet {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  background: var(--card);
+  border-radius: 50%;
+}
+.agent-setup-rivet:nth-child(1) {
+  top: 12px;
+  left: 12px;
+}
+.agent-setup-rivet:nth-child(2) {
+  top: 12px;
+  right: 12px;
+}
+.agent-setup-rivet:nth-child(3) {
+  bottom: 12px;
+  left: 12px;
+}
+.agent-setup-rivet:nth-child(4) {
+  right: 12px;
+  bottom: 12px;
+}
+
+.agent-setup-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 24px 16px 10px 20px;
+}
+
+.agent-template-picker {
+  margin-top: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.agent-template-options {
+  min-height: 260px;
+  max-height: 300px;
+  padding: 6px;
+  overflow-y: auto;
+}
+.agent-template-option {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  min-height: 36px;
+  padding: 7px 8px;
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+.agent-template-option:hover {
+  background: var(--muted);
+}
+.agent-template-option[data-selected="true"] {
+  background: var(--control);
+}
+.agent-template-option:focus-within,
+.agent-icon-option:focus-within {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.agent-setup-continue {
+  padding-inline: 16px;
+  border-radius: var(--radius);
+}
+.agent-icon-option {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.agent-icon-option[data-selected="true"] {
+  color: var(--foreground);
+  background: var(--control);
+  border-color: var(--foreground);
+}
+
+@media (max-width: 700px) {
+  .agent-setup {
+    grid-template-columns: 1fr;
+    max-width: 440px;
+    min-height: 0;
+  }
+  .agent-setup-preview {
+    padding: 30px 20px 24px;
+  }
+  .agent-setup-content {
+    min-height: 360px;
+    padding: 24px 12px 12px;
+  }
+  .agent-template-options {
+    min-height: 0;
+  }
+}
+
+.agent-selected-icon {
+  display: grid;
+  place-items: center;
+  width: 240px;
+  height: 180px;
+  margin-bottom: 28px;
+}
+.agent-selected-icon img {
+  image-rendering: pixelated;
+}
+.agent-icon-picker {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.agent-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  padding-block: 8px;
+}
+.agent-icon-grid .agent-icon-option {
+  height: 48px;
+  border-color: transparent;
+  border-radius: var(--radius);
+}
+.agent-icon-grid .agent-icon-option:hover {
+  background: var(--muted);
+}
+.agent-icon-grid .agent-icon-option[data-selected="true"] {
+  background: var(--control);
+  border-color: var(--border);
+}
+.agent-icon-grid img {
+  image-rendering: pixelated;
+}
+
+.agent-workflow-setup {
+  grid-template-columns: 320px minmax(0, 1fr);
+  width: min(100%, 1000px);
+}
+.agent-workflow-row {
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.agent-workflow-row summary {
+  list-style: none;
+}
+.agent-workflow-row summary::-webkit-details-marker {
+  display: none;
+}
+.agent-workflow-row summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+@media (max-width: 700px) {
+  .agent-workflow-setup {
+    grid-template-columns: 1fr;
+  }
+}

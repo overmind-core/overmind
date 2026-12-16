@@ -164,7 +164,6 @@ def advance(identifier):
                         "project": op.project,
                         "name": op.name,
                         "brief": source.brief,
-                        "intent": source.intent,
                         "train_format": source.train_format,
                         "capability_id": source.capability_id,
                     },

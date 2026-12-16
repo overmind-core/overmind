@@ -27,7 +27,7 @@ export function TrainingStartButton({ wizard }: { wizard: TrainWizard }) {
   const label = wizard.launching
     ? "Starting"
     : wizard.selectedDrafts.length > 1
-      ? `Start ${count(wizard.selectedDrafts.length, "experiment")}`
+      ? `Start ${count(wizard.selectedDrafts.length, "training job")}`
       : "Start training";
   return (
     <EvaluationStartButton

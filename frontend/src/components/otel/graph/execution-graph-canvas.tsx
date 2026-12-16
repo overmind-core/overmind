@@ -115,14 +115,14 @@ const ExecutionNode = memo(function ExecutionNode({ data }: NodeProps<ExecutionF
       />
 
       {stepBadge && (
-        <span className="absolute -top-2.5 right-1.5 rounded-sm border border-primary/80 bg-primary px-1.5 py-0.5 font-mono text-xs font-semibold leading-none text-primary-foreground">
+        <span className="platform-chip absolute -top-2.5 right-1.5 rounded-sm border border-primary/80 bg-primary px-1.5 py-0.5 font-mono text-xs font-semibold leading-none text-primary-foreground">
           {stepBadge}
         </span>
       )}
 
       <div className="flex items-center justify-between gap-1.5">
         <span
-          className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-mono text-xs font-medium leading-none  ${style.pillClass}`}
+          className={`platform-chip inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-mono text-xs font-medium leading-none  ${style.pillClass}`}
         >
           <NodeKindIcon className="size-2.5 shrink-0" kind={node.kind} />
           {style.label}

@@ -11,16 +11,29 @@ import {
 import { createPortal } from "react-dom";
 
 import { ChatCitationDraft } from "@/components/ai-components/chat-inline-citation";
+import { AgentIdentityIcon } from "@/components/research/agent-icon";
 import { Icon } from "@/components/ui/icons";
+import { Spinner } from "@/components/ui/spinner";
 import { useMentionEntities } from "@/hooks/use-mention-entities";
 import { editMentionRanges, type MentionEntity, type MentionRange } from "@/lib/entity-mentions";
 import { cn } from "@/lib/utils";
 
 const entityIcons = {
+  Agents: Icon.agent,
   Benchmarks: Icon.trophy,
   Capabilities: Icon.capability,
   Datasets: Icon.dataset,
   Evaluations: Icon.eval,
+};
+
+const agentStatusLabel: Record<string, string> = {
+  blocked: "Blocked",
+  failed: "Failed",
+  paused: "Paused",
+  queued: "Queued",
+  ready: "Ready",
+  running: "Running",
+  waiting: "Waiting",
 };
 
 export function MentionTextarea({
@@ -211,10 +224,10 @@ export function MentionTextarea({
                     entityIcons[entity.group as keyof typeof entityIcons] ?? Icon.link;
                   return (
                     <button
-                      aria-label={`${entity.label}, ${entity.group}, ${entity.id.slice(0, 8)}`}
+                      aria-label={`${entity.label}, ${entity.group}, ${entity.status ?? entity.id.slice(0, 8)}`}
                       aria-selected={selected === index}
                       className={cn(
-                        "flex w-full items-center h-7 gap-1.5 rounded-sm px-2 text-left text-xs",
+                        "flex w-full items-center h-7 gap-2 rounded-sm px-2 text-left text-xs",
                         selected === index && "bg-accent"
                       )}
                       id={`${id}-${index}`}
@@ -225,9 +238,39 @@ export function MentionTextarea({
                       tabIndex={-1}
                       type="button"
                     >
-                      <EntityIcon className="size-4 shrink-0 text-info" />
+                      {entity.group === "Agents" && entity.icon ? (
+                        <AgentIdentityIcon
+                          className="size-4 shrink-0 text-foreground"
+                          name={entity.icon}
+                        />
+                      ) : (
+                        <EntityIcon className="size-4 shrink-0 text-info" />
+                      )}
                       <span className="min-w-0 flex-1 truncate">{entity.label}</span>
-                      <span className="text-xs text-muted-foreground">{entity.id.slice(0, 8)}</span>
+                      {entity.group === "Agents" ? (
+                        <span
+                          className={cn(
+                            "inline-flex shrink-0 items-center gap-1 text-xs",
+                            (entity.status === "running" || entity.status === "queued") &&
+                              "text-info",
+                            (entity.status === "blocked" || entity.status === "failed") &&
+                              "text-warning",
+                            (!entity.status ||
+                              entity.status === "ready" ||
+                              entity.status === "paused") &&
+                              "text-muted-foreground"
+                          )}
+                        >
+                          {(entity.status === "running" || entity.status === "queued") && (
+                            <Spinner size="sm" />
+                          )}
+                          {agentStatusLabel[entity.status ?? "ready"] ?? entity.status}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          {entity.id.slice(0, 8)}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

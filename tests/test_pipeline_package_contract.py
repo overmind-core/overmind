@@ -4,6 +4,7 @@ import zipfile
 import pytest
 
 from overbae.core.errors import DatasetError
+from overbae.services.datasets import pipeline_packages
 from overbae.services.datasets.package_contract import inspect_bytes, validate_manifest
 
 pytestmark = pytest.mark.covers("sandbox")
@@ -28,10 +29,14 @@ def test_malformed_consumer_returns_actionable_validation(consumer):
         ({"nested/manifest.json": "{}"}, "manifest.json at its root"),
     ],
 )
-def test_package_errors_identify_the_file_and_repair_location(files, detail):
+@pytest.mark.parametrize(
+    "inspect",
+    [inspect_bytes, lambda data: pipeline_packages.inspect_bytes(data, require_runtime=False)],
+)
+def test_package_errors_identify_the_file_and_repair_location(files, detail, inspect):
     content = io.BytesIO()
     with zipfile.ZipFile(content, "w") as archive:
         for name, value in files.items():
             archive.writestr(name, value)
     with pytest.raises(DatasetError, match=detail):
-        inspect_bytes(content.getvalue())
+        inspect(content.getvalue())

@@ -81,8 +81,11 @@ class LangSmithAdapter:
     capabilities = LANGSMITH_CAPABILITIES
     conventions = LANGSMITH
 
-    def __init__(self, credential):
+    def __init__(self, credential, *, config=None):
         self.credential = credential
+        self.config = (
+            config if config is not None else getattr(credential, "active_config", lambda: None)()
+        )
         self._client = LangSmithClient(
             api_key=credential.api_key,
             base_url=credential.base_url,
@@ -143,7 +146,7 @@ class LangSmithAdapter:
         return [records for records, _, _ in units][: min(limit, _SAMPLE_TRACE_LIMIT)]
 
     def fetch_page(self, state: dict[str, Any]) -> Page:
-        config = self.credential.active_config()
+        config = self.config
         mode = state.get("mode") or ("live" if state.get("watermark") else "backfill")
 
         if mode == "live":
@@ -240,8 +243,7 @@ class LangSmithAdapter:
         }
 
     def _source_project_id(self) -> str:
-        config = getattr(self.credential, "active_config", None)
-        config = config() if callable(config) else None
+        config = self.config
         return (getattr(config, "source_project_id", "") or "") if config else ""
 
     def _canonical_project_id(self, raw: str) -> str:

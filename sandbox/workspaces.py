@@ -17,7 +17,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -30,6 +29,7 @@ from starlette.responses import JSONResponse, Response
 
 from sandbox import execute
 from sandbox.kernel import answers, exchange
+from workshop_runtime.environment import LIB, PYTHON
 
 logger = logging.getLogger(__name__)
 KERNEL_BYTES = 2 * execute.GIB
@@ -48,7 +48,7 @@ RENEW_EVERY = 60
 CLEAN_EVERY = 300
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-KERNEL = Path(__file__).with_name("kernel.py")
+KERNEL = LIB / "sandbox/kernel.py"
 RESTARTED = "The kernel restarted: variables from earlier cells are gone, files remain."
 
 
@@ -137,7 +137,7 @@ def _start(project: str, conversation: str) -> tuple[Kernel, str | None]:
         errors = work.parent / f".{conversation}.err"
         with open(errors, "wb") as stderr:
             process = subprocess.Popen(
-                [sys.executable, "-I", str(KERNEL), "serve", socket_name(slot), json.dumps(limits)],
+                [str(PYTHON), "-I", str(KERNEL), "serve", socket_name(slot), json.dumps(limits)],
                 stdout=subprocess.DEVNULL,
                 stderr=stderr,
                 **execute.confinement(work, slot.uid),

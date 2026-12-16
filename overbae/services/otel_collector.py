@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import time
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 _RPC_LIST_TRACES = "/api.v1.TraceService/ListTraces"
 _RPC_GET_TRACE = "/api.v1.TraceService/GetTrace"
+_RPC_PUBLISH_IMPORT = "/api.v1.TraceService/PublishTraceImport"
 _TIMEOUT_SECONDS = 15.0
 _LIST_PAGE_SIZE = 500
 _FETCH_WORKERS = 8
@@ -50,7 +52,11 @@ _ORDER_FIELDS = {
 
 
 class CollectorError(RuntimeError):
-    """The collector could not be reached or rejected the read."""
+    """The collector could not be reached or rejected the request."""
+
+    def __init__(self, message, *, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def enabled() -> bool:
@@ -114,11 +120,29 @@ def _rpc(
     project_id: Any,
     allow_not_found: bool = False,
 ) -> dict[str, Any] | None:
-    try:
-        response = client.post(path, json=body)
-    except httpx.HTTPError as exc:
-        logger.error("Collector request %s failed for project %s", path, project_id)
-        raise CollectorError("Trace collector is unreachable.") from exc
+    recoverable = path in _RETRYABLE_READS or (
+        path == _RPC_PUBLISH_IMPORT and bool(body.get("requestKey"))
+    )
+    attempts = 2 if recoverable else 1
+    for attempt in range(attempts):
+        try:
+            response = client.post(path, json=body)
+        except httpx.HTTPError as exc:
+            if isinstance(exc, httpx.TransportError) and attempt + 1 < attempts:
+                continue
+            logger.error(
+                "Collector transport failure %s for %s in project %s",
+                type(exc).__name__,
+                path,
+                project_id,
+            )
+            raise CollectorError(
+                "Trace collector is unreachable.",
+                retryable=isinstance(exc, httpx.TransportError) and recoverable,
+            ) from exc
+        transient = response.status_code in {408, 429, 500, 502, 503, 504}
+        if not transient or attempt + 1 == attempts or response.status_code == 429:
+            break
     if allow_not_found and response.status_code == 404:
         return None
     if response.status_code >= 400:
@@ -128,13 +152,62 @@ def _rpc(
             response.status_code,
             project_id,
         )
-        raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
+        raise CollectorError(
+            f"Trace collector returned HTTP {response.status_code}.",
+            retryable=transient and recoverable,
+        )
     try:
         data = response.json()
     except ValueError as exc:
         logger.error("Collector request %s returned non-JSON for project %s", path, project_id)
-        raise CollectorError("Trace collector returned an invalid response.") from exc
+        raise CollectorError(
+            "Trace collector returned an invalid response.", retryable=recoverable
+        ) from exc
     return data if isinstance(data, dict) else {}
+
+
+def publish_trace_import(project_id, *, request_key, fingerprint, otlp_json=None, cancel=False):
+    body = {"requestKey": request_key, "fingerprint": fingerprint, "cancel": cancel}
+    if otlp_json is not None:
+        body["otlpJson"] = base64.b64encode(otlp_json).decode()
+    with _client(project_id) as client:
+        result = _rpc(client, _RPC_PUBLISH_IMPORT, body, project_id=project_id) or {}
+    try:
+        counts = [result.get(key, "0") for key in ("createdSpans", "observedSpans")]
+        if any(type(value) not in {str, int} or not str(value).isdigit() for value in counts):
+            raise ValueError("Invalid receipt counts")
+        created, observed = map(int, counts)
+        traces = result.get("traceIds", [])
+        if (
+            result.get("requestKey", "") != request_key
+            or result.get("fingerprint") != fingerprint
+            or result.get("state") not in {"published", "cancelled"}
+            or not isinstance(traces, list)
+            or bool(traces) != bool(observed)
+            or len(traces) > observed
+            or created > observed
+            or observed > 2**63 - 1
+            or len(set(traces)) != len(traces)
+            or any(
+                not isinstance(tid, str)
+                or len(tid) != 32
+                or any(char not in "0123456789abcdef" for char in tid)
+                or int(tid, 16) == 0
+                for tid in traces
+            )
+            or (result["state"] == "cancelled" and (created or observed or traces))
+        ):
+            raise ValueError("Invalid publication receipt")
+    except (ValueError, TypeError) as error:
+        raise CollectorError(
+            "Trace collector returned an invalid publication receipt.", retryable=bool(request_key)
+        ) from error
+    return {
+        "state": result["state"],
+        "created_spans": created,
+        "observed_spans": observed,
+        "trace_ids": traces,
+    }
 
 
 def _span_from_collector(
@@ -351,6 +424,8 @@ def _translate_selection(
         if wanted_project != str(project_id):
             return _TranslatedQuery(request=req, empty=True)
 
+    if "span_id" in clean:
+        req["spanId"] = str(clean["span_id"]).strip()
     if "trace_id" in clean:
         req["traceId"] = str(clean["trace_id"]).strip()
     name_contains = str(clean.get("name") or search or clean.get("operation") or "").strip()
@@ -640,6 +715,24 @@ _RPC_LIST_SERVICES = "/api.v1.TraceService/ListServices"
 _RPC_REBUILD_GRAPH = "/api.v1.GraphService/RebuildGraph"
 
 
+_RETRYABLE_READS = frozenset(
+    {
+        _RPC_LIST_TRACES,
+        _RPC_GET_TRACE,
+        _RPC_LIST_SCORES,
+        _RPC_HEALTH,
+        _RPC_FAILURES,
+        _RPC_STATS,
+        _RPC_SESSION,
+        _RPC_SIGNALS_CATALOG,
+        _RPC_SIGNALS_EVENTS,
+        _RPC_SIGNALS_INSIGHTS,
+        _RPC_LIST_MODELS,
+        _RPC_LIST_SERVICES,
+    }
+)
+
+
 def _call(project_id: Any, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
     if not enabled():
         raise CollectorError("Trace collector is not configured.")
@@ -655,14 +748,36 @@ def list_trace_page(
     page_size: int = 50,
     page_token: str = "",
     all_spans: bool = False,
+    workload_identity_only: bool = False,
 ) -> dict[str, Any]:
     query = _translate_selection(project_id, filters, ordering=ordering)
     if query.empty:
         return {"rows": [], "totalCount": 0, "nextPageToken": ""}
     body = {**query.request, "pageSize": page_size, "allSpans": all_spans}
+    if workload_identity_only:
+        body["workloadIdentityOnly"] = True
     if page_token:
         body["pageToken"] = page_token
     return _call(project_id, _RPC_LIST_TRACES, body)
+
+
+def trace_evidence_spans(project, trace_id, *, span_id="", workload_identity_only=False):
+    cursor = ""
+    while True:
+        page = list_trace_page(
+            project.pk,
+            filters={"trace_id": trace_id, "span_id": span_id},
+            all_spans=True,
+            ordering="start_time_ns",
+            page_token=cursor,
+            page_size=32,
+            workload_identity_only=workload_identity_only,
+        )
+        for row in page.get("rows", []):
+            yield _span_from_collector(project, row["span"], {})
+        cursor = page.get("nextPageToken")
+        if not cursor:
+            return
 
 
 def iter_spans(project_id: Any) -> Iterator[Span]:
@@ -694,6 +809,18 @@ def list_models(project_id: Any) -> list[str]:
 def list_services(project_id: Any) -> list[str]:
     data = _call(project_id, _RPC_LIST_SERVICES)
     return [str(name) for name in data.get("serviceNames") or []]
+
+
+def service_scope(project_id, requested):
+    services = list_services(project_id)
+    if requested in services:
+        return {"scope_match": "recorded"}
+    return {
+        "scope_match": "unrecognized",
+        "requested_service": requested,
+        "recorded_services": services,
+        "next_action": "Resolve the requested workload against recorded service names before concluding absence.",
+    }
 
 
 def list_trace_scores(project_id: Any, trace_id: str, span_id: str = "") -> list[dict[str, Any]]:

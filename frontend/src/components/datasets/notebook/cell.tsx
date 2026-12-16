@@ -29,7 +29,6 @@ export type UsePurpose = "train" | "train_eval";
 export interface CellActions {
   onUse: (purpose: UsePurpose) => void;
   onExport: (fmt: "jsonl" | "csv") => void;
-  onIntent: (intent: "train" | "eval") => void;
   onCapability: (id: string | null) => void;
 }
 
@@ -167,26 +166,16 @@ interface Check {
   fixable?: boolean;
 }
 
-function intentCheck(intent: string, shape: Report, ran: boolean): Check {
-  if (intent !== "train" && intent !== "eval") {
-    return {
-      columns: [],
-      fix: "Select train or eval.",
-      found: "train or eval not chosen",
-      label: "Intent",
-      ok: false,
-      requires: "an intent, so the table has a shape to hold",
-    };
-  }
-  const label = intent === "eval" ? "Eval table" : "Train table";
+function shapeCheck(consumer: "train" | "eval", shape: Report, ran: boolean): Check {
+  const label = consumer === "eval" ? "Eval table" : "Train table";
   const requires =
-    intent === "eval"
+    consumer === "eval"
       ? "an input column with a value on every row; expected_output when a reference exists"
       : shape.format === "decision"
         ? "a decision column with valid options and targets on every row"
         : "a messages column: a list of role and content turns on every row";
   const columns =
-    intent === "eval"
+    consumer === "eval"
       ? ["input", "expected_output"]
       : shape.format === "decision"
         ? ["decision"]
@@ -228,13 +217,13 @@ function intentCheck(intent: string, shape: Report, ran: boolean): Check {
   return { columns, fix, found: reason || "the shape does not hold", label, ok: false, requires };
 }
 
-function capabilityCheck(name: string, report: Report, intent: string): Check {
+function capabilityCheck(name: string, report: Report, consumer: string): Check {
   const label = `${name} rows`;
   const requires =
-    intent === "eval"
+    consumer === "eval"
       ? `every input to carry the keys ${name} requires`
       : `every transcript to be ${name}'s own: its system prompt first, only its tools called`;
-  const columns = intent === "eval" ? ["input"] : ["messages"];
+  const columns = consumer === "eval" ? ["input"] : ["messages"];
   if (report.ok !== false) {
     return {
       columns,
@@ -314,63 +303,27 @@ function CheckRow({ check, present }: { check: Check; present: Set<string> }) {
  *  what makes it pass. */
 function FitChip({
   cell,
-  intent,
   capabilityName,
   capabilities,
   actions,
 }: {
   cell: Cell;
-  intent: string;
   capabilityName: string;
   capabilities: CapabilityChoice[];
   /** Absent while the dataset is busy or frozen: the card then only reports. */
-  actions?: Pick<CellActions, "onIntent" | "onCapability">;
+  actions?: Pick<CellActions, "onCapability">;
 }) {
-  if (intent === "explore")
-    return (
-      <Badge size="chip" variant="neutral">
-        Data exploration
-      </Badge>
-    );
   const reports = (cell.intentReport as Record<string, Report> | null) ?? {};
-  const shape = (reports[intent] ?? {}) as Report;
   const ran = cell.state === "ok" && !!cell.fingerprint;
-  const other: "train" | "eval" | null =
-    intent === "train" ? "eval" : intent === "eval" ? "train" : null;
-  const otherFits = other ? !!(reports[other] as Report | undefined)?.ok : false;
-  const checks = [intentCheck(intent, shape, ran)];
+  const checks = (["train", "eval"] as const).map((consumer) =>
+    shapeCheck(consumer, reports[consumer] ?? {}, ran)
+  );
+  const consumer = reports.eval?.ok ? "eval" : "train";
 
   /** Only the moves that would actually change the verdict, most likely first. */
-  function suggest(
-    failing: Check,
-    acts: Pick<CellActions, "onIntent" | "onCapability">
-  ): Suggestion[] {
+  function suggest(failing: Check, acts: Pick<CellActions, "onCapability">): Suggestion[] {
     const out: Suggestion[] = [];
     const capabilityFails = failing.label.endsWith(" rows");
-    if (failing.label === "Intent") {
-      for (const choice of ["train", "eval"] as const) {
-        if ((reports[choice] as Report | undefined)?.ok) {
-          out.push({
-            hint: `The ${choice} shape already holds on this version.`,
-            icon: "target",
-            key: `intent-${choice}`,
-            run: () => acts.onIntent(choice),
-            title: `Use it for ${choice}`,
-          });
-        }
-      }
-      return out;
-    }
-    if (failing.fixable === false) return out;
-    if (other && otherFits) {
-      out.push({
-        hint: `The ${other} shape already holds on this version.`,
-        icon: "target",
-        key: "intent",
-        run: () => acts.onIntent(other),
-        title: `Use it for ${other} instead`,
-      });
-    }
     if (capabilityFails) {
       const current = capabilities.find((c) => c.name === capabilityName)?.score ?? 0;
       const better = capabilities
@@ -387,7 +340,7 @@ function FitChip({
       }
       if (better.length === 0) {
         out.push({
-          hint: `No capability matches these rows better. Only the ${intent} shape is checked then.`,
+          hint: `No capability matches these rows better. Only the row shape is checked then.`,
           icon: "close",
           key: "detach",
           run: () => acts.onCapability(null),
@@ -398,17 +351,17 @@ function FitChip({
     return out;
   }
   if (capabilityName) {
-    checks.push(capabilityCheck(capabilityName, (cell.capabilityReport ?? {}) as Report, intent));
+    checks.push(capabilityCheck(capabilityName, (cell.capabilityReport ?? {}) as Report, consumer));
   }
   const present = new Set(columnsOf(cell).map((c) => c.name));
-  const failing = checks.find((c) => !c.ok);
+  const failing =
+    checks.find((c) => c.label.endsWith(" rows") && !c.ok) ??
+    (checks.some((c) => c.ok && !c.label.endsWith(" rows")) ? undefined : checks[0]);
   const headline = !failing
     ? "Format valid"
-    : failing.label === "Intent"
-      ? "Intent pending"
-      : failing.label.endsWith(" rows")
-        ? `Does not match ${capabilityName}`
-        : `Not a ${intent} table`;
+    : failing.label.endsWith(" rows")
+      ? `Does not match ${capabilityName}`
+      : "Check row format";
   const detail = failing && failing.found.length <= 48 ? failing.found : null;
   const suggestions = failing && actions ? suggest(failing, actions) : [];
   return (
@@ -416,7 +369,7 @@ function FitChip({
       <HoverCardTrigger asChild>
         <span
           className={cn(
-            "inline-flex h-6 min-w-0 max-w-96 cursor-default items-center gap-1 whitespace-nowrap rounded-sm border px-1.5 text-xs",
+            "platform-chip inline-flex h-6 min-w-0 max-w-96 cursor-default items-center gap-1 whitespace-nowrap rounded-sm border px-1.5 text-xs",
             failing
               ? "border-warning/40 bg-warning/10 text-warning"
               : "border-success/40 bg-success/10 text-success"
@@ -441,7 +394,7 @@ function FitChip({
           {!capabilityName && (
             <li className="flex items-start gap-2 text-xs text-muted-foreground">
               <Icon.info className="mt-0.5 size-3 shrink-0" />
-              <span>No capability is attached, so only the {intent} shape is checked.</span>
+              <span>No capability is attached, so only the row shape is checked.</span>
             </li>
           )}
         </ul>
@@ -515,7 +468,6 @@ export function NotebookCellContent({
   defaultTableOpen = true,
   datasetId,
   cell,
-  intent,
   capabilityName,
   capabilities,
   active,
@@ -536,7 +488,6 @@ export function NotebookCellContent({
   datasetId: string;
   roleLabel?: string;
   cell: Cell;
-  intent: string;
   capabilityName: string;
   capabilities: CapabilityChoice[];
   active: boolean;
@@ -745,23 +696,22 @@ export function NotebookCellContent({
               )}
               {active && (
                 <footer className="flex min-h-8 flex-wrap items-center gap-1 border-t border-border/70 px-2.5 py-1 [&>*]:shrink-0">
-                  <span className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-success/40 bg-success/10 px-1.5 text-xs text-success">
+                  <span className="platform-chip inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-success/40 bg-success/10 px-1.5 text-xs text-success">
                     <Icon.success className="size-3" />
-                    {intent === "train" ? "Training output" : "Active"}
+                    Active
                   </span>
                   <FitChip
                     actions={
-                      editable && !frozen && actions.onIntent && actions.onCapability
-                        ? { onCapability: actions.onCapability, onIntent: actions.onIntent }
+                      editable && !frozen && actions.onCapability
+                        ? { onCapability: actions.onCapability }
                         : undefined
                     }
                     capabilities={capabilities}
                     capabilityName={capabilityName}
                     cell={cell}
-                    intent={intent}
                   />
                   <span className="flex-1" />
-                  {intent === "train" && actions.onUse && (
+                  {(cell.fit?.sft.ok || cell.fit?.decision.ok) && actions.onUse && (
                     <Button
                       className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
                       disabled={!fit.ok}
@@ -773,7 +723,7 @@ export function NotebookCellContent({
                       Train a model
                     </Button>
                   )}
-                  {intent === "eval" && actions.onUse && (
+                  {cell.fit?.eval.ok && actions.onUse && (
                     <Button
                       className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
                       disabled={!fit.ok}

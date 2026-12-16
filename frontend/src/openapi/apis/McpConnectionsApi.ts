@@ -20,6 +20,7 @@ import type {
   McpConnection,
   McpConnectionList,
   McpDisconnectRequest,
+  McpSetEnabledRequest,
 } from '../models/index';
 import {
     McpAuthorizeFromJSON,
@@ -32,6 +33,8 @@ import {
     McpConnectionListToJSON,
     McpDisconnectRequestFromJSON,
     McpDisconnectRequestToJSON,
+    McpSetEnabledRequestFromJSON,
+    McpSetEnabledRequestToJSON,
 } from '../models/index';
 
 export interface McpConnectionsAuthorizeCreateRequest {
@@ -46,6 +49,11 @@ export interface McpConnectionsDisconnectCreateRequest {
 
 export interface McpConnectionsRetrieveRequest {
     id: string;
+}
+
+export interface McpConnectionsSetEnabledCreateRequest {
+    id: string;
+    mcpSetEnabledRequest: McpSetEnabledRequest;
 }
 
 /**
@@ -235,6 +243,71 @@ export class McpConnectionsApi extends runtime.BaseAPI {
      */
     async mcpConnectionsRetrieve(requestParameters: McpConnectionsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<McpConnectionList> {
         const response = await this.mcpConnectionsRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async mcpConnectionsSetEnabledCreateRaw(requestParameters: McpConnectionsSetEnabledCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<McpConnection>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling mcpConnectionsSetEnabledCreate().'
+            );
+        }
+
+        if (requestParameters['mcpSetEnabledRequest'] == null) {
+            throw new runtime.RequiredError(
+                'mcpSetEnabledRequest',
+                'Required parameter "mcpSetEnabledRequest" was null or undefined when calling mcpConnectionsSetEnabledCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/mcp-connections/{id}/set-enabled/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: McpSetEnabledRequestToJSON(requestParameters['mcpSetEnabledRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => McpConnectionFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async mcpConnectionsSetEnabledCreate(requestParameters: McpConnectionsSetEnabledCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<McpConnection> {
+        const response = await this.mcpConnectionsSetEnabledCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

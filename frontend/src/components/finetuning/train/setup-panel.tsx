@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import { IntentBadge } from "@/components/datasets/badges";
 import { EvalSetEmptyWizardState } from "@/components/evaluations/eval-set-empty-wizard-state";
 import { JudgeModelSelect } from "@/components/evaluations/judge-model-select";
 import { Column, EmptyField, Field } from "@/components/finetuning/train/field";
@@ -178,7 +177,6 @@ export function SetupPanel({
                       <span className="text-xs text-muted-foreground">
                         {d.activeVersion} · {count(d.rows ?? 0, "row")}
                       </span>
-                      <IntentBadge intent={d.intent} trainFormat={d.trainFormat} />
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -333,7 +331,6 @@ export function SetupPanel({
                           <span className="text-xs text-muted-foreground">
                             {d.activeVersion} · {count(d.rows ?? 0, "row")}
                           </span>
-                          <IntentBadge intent={d.intent} trainFormat={d.trainFormat} />
                         </SelectItem>
                       ))}
                     </SelectContent>

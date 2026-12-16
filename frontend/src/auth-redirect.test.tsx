@@ -9,7 +9,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
@@ -26,6 +26,7 @@ const auth = vi.hoisted(() => ({
     user: null,
   } as Record<string, unknown>,
   listeners: new Set<() => void>(),
+  onboardingComplete: true,
 }));
 
 vi.mock("@/contexts/auth-context", async () => {
@@ -48,18 +49,26 @@ vi.mock("@/config", async (importOriginal) => {
 });
 vi.mock("@/hooks/use-query", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useOnboardingStatus: () => ({ data: undefined, isLoading: auth.billingPending }),
+  useOnboardingStatus: () => ({
+    data: { hasCompletedOnboarding: auth.onboardingComplete },
+    isLoading: auth.billingPending,
+  }),
 }));
 // The shell is out of scope here; only the auth gate and the login route run.
-vi.mock("@/components/app-sidebar", () => ({ AppSidebar: () => null }));
+vi.mock("@/components/app-sidebar", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  AppSidebar: () => null,
+}));
 vi.mock("@/components/command-palette", () => ({ CommandPalette: () => null }));
 vi.mock("@/components/datasets/workshop-sidebar", () => ({ WorkshopSidebar: () => null }));
 
+import api from "@/client";
 import { AuthRouter } from "@/components/auth-router";
 import { getContext } from "@/integrations/tanstack-query";
 import { safeNextPath } from "@/lib/auth-redirect";
 import { Route as AuthRouteFile } from "@/routes/_auth";
 import { Route as LoginRouteFile } from "@/routes/login";
+import { Route as OnboardingRouteFile } from "@/routes/onboarding";
 
 // The real gate and login route under a stub app: any other path is a protected page.
 const root = createRootRoute();
@@ -75,7 +84,12 @@ const page = createRoute({
   getParentRoute: () => gate,
   path: "$",
 });
-const routeTree = root.addChildren([login, gate.addChildren([home, page])]);
+const onboarding = OnboardingRouteFile.update({
+  getParentRoute: () => root,
+  id: "/onboarding",
+  path: "/onboarding",
+} as never);
+const routeTree = root.addChildren([login, onboarding, gate.addChildren([home, page])]);
 
 const replace = vi.fn();
 
@@ -108,6 +122,8 @@ function setAuth(patch: Record<string, unknown>) {
 
 beforeEach(() => {
   auth.billingPending = false;
+  auth.onboardingComplete = true;
+  getContext().queryClient.clear();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -129,6 +145,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("auth redirect", () => {
@@ -212,4 +229,75 @@ describe("safeNextPath", () => {
     null,
     undefined,
   ])("rejects %j", (p) => expect(safeNextPath(p)).toBeNull());
+});
+
+describe("onboarding flow", () => {
+  function setup() {
+    setAuth({ isSignedIn: true });
+    vi.spyOn(api.projects, "projectsList").mockResolvedValue({ count: 0, results: [] } as never);
+    vi.spyOn(api.auth, "authOnboardingRetrieve").mockResolvedValue({
+      status: "",
+      step: "",
+    } as never);
+    return vi
+      .spyOn(api.auth, "authOnboardingPartialUpdate")
+      .mockImplementation(async ({ patchedUserOnboardingRequest } = {}) => {
+        if (patchedUserOnboardingRequest?.status === "completed") auth.onboardingComplete = true;
+        return patchedUserOnboardingRequest as never;
+      });
+  }
+
+  it("routes an unfinished account through skippable steps, supports back, and completes without a project", async () => {
+    const save = setup();
+    auth.onboardingComplete = false;
+    const { router } = mount("/");
+    expect(await screen.findByRole("heading", { name: "Connect your integrations" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Skip" }).hasAttribute("disabled")).toBe(false)
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(await screen.findByRole("heading", { name: "Connect your coding agent" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Back" }).hasAttribute("disabled")).toBe(false)
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { name: "Connect your integrations" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Skip" }).hasAttribute("disabled")).toBe(false)
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(await screen.findByRole("heading", { name: "Connect your coding agent" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Finish" }).hasAttribute("disabled")).toBe(false)
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(save).toHaveBeenLastCalledWith({
+      patchedUserOnboardingRequest: { status: "completed", step: "mcp" },
+    });
+  });
+
+  it("keeps the current step when saving fails and lets the user retry", async () => {
+    const save = setup();
+    save.mockRejectedValueOnce(new Error("offline"));
+    const { router } = mount("/onboarding?step=mcp");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Finish" }).hasAttribute("disabled")).toBe(false)
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    expect(await screen.findByText("Could not save setup progress. Try again.")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/onboarding");
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+  });
+
+  it("reopens completed onboarding at integrations", async () => {
+    setup();
+    vi.spyOn(api.auth, "authOnboardingRetrieve").mockResolvedValue({
+      status: "completed",
+      step: "mcp",
+    } as never);
+    mount("/onboarding");
+    expect(await screen.findByRole("heading", { name: "Connect your integrations" })).toBeTruthy();
+  });
 });

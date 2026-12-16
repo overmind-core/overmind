@@ -19,7 +19,6 @@ from overbae.services.datasets import (
     store,
     workbench,
 )
-from overbae.services.datasets.contract import stored_intents
 from overbae.services.datasets.selection import TraceSource, TraceSourceError
 from overbae.services.datasets.versions import resolve_cell
 from overbae.services.mcp.context import MCPContext
@@ -71,8 +70,6 @@ def _list_datasets_sync(payload: ListDatasetsInput, context: MCPContext) -> List
     query = Dataset.objects.filter(project=context.project)
     if payload.capability:
         query = query.filter(capability=_resolve_capability(context, payload.capability))
-    if payload.intent:
-        query = query.filter(intent__in=stored_intents(payload.intent))
     if payload.state:
         query = query.filter(state=payload.state)
     if payload.search:
@@ -261,7 +258,6 @@ def _create_dataset_from_traces_sync(
                 name=payload.name,
                 brief=payload.brief,
                 source={"traces": source.spec()},
-                intent=payload.intent,
                 capability=capability,
                 infer_capability="capability" not in payload.model_fields_set,
             )
@@ -321,7 +317,6 @@ def _create_dataset_from_llm_calls_sync(
                 user=context.user,
                 name=payload.name,
                 source={"llm_calls": selection.spec()},
-                intent=payload.intent,
                 capability=capability,
                 infer_capability=False,
             )
@@ -348,7 +343,6 @@ def _start_dataset_sync(payload: StartDatasetInput, context: MCPContext) -> Data
             user=context.user,
             name=payload.name,
             brief=payload.brief,
-            intent=payload.intent,
             capability=capability,
             infer_capability=False,
         )
@@ -402,7 +396,7 @@ def register_dataset_tools(catalog) -> None:
         (
             "start_dataset",
             "Start dataset",
-            "Start from a written request; source, capability and training intent are optional. Inspect for next steps.",
+            "Start from a written request; source and capability are optional. Inspect for next steps.",
             StartDatasetInput,
             DatasetMutationOutput,
             _start_dataset_sync,
@@ -412,7 +406,7 @@ def register_dataset_tools(catalog) -> None:
         (
             "list_datasets",
             "List datasets",
-            "List bounded project datasets with optional capability, intent, state, and name filters.",
+            "List bounded project datasets with optional capability, state, and name filters.",
             ListDatasetsInput,
             ListDatasetsOutput,
             _list_datasets_sync,

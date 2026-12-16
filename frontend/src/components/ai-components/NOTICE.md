@@ -51,7 +51,7 @@ Ratings, message branches and model switching are omitted because this conversat
 
 - https://www.aisdkagents.com/ai-components/line-items — authenticated source inspected on 2026-11-24; compact editable variant rows and 200ms height/opacity insertion/removal, with keyboard focus retained across row changes. No invoice semantics.
 
-- https://www.aisdkagents.com/ai-components/terminal-result — source supplied by the project owner on 2026-11-30. Workspace runs and retained training events adapt the disclosure header, status and time, ANSI colours, redrawn progress lines, the folded tail with its earlier-lines bar, pinned scrolling and output copying. AI SDK tool-part mapping and Run again are omitted; time shows only from a recorded start or duration; surfaces use Overmind tokens and a border in place of the shadow.
+- https://www.aisdkagents.com/ai-components/terminal-result — source supplied by the project owner on 2026-11-30. Workspace runs and retained training events adapt the disclosure header, status and time, ANSI colours, redrawn progress lines, the folded tail with its earlier-lines bar, pinned scrolling and output copying. Training uses the existing Execution log button with the shared ANSI output renderer, continuous scrolling and spaced lines instead of a nested header or fold controls. AI SDK tool-part mapping and Run again are omitted; time shows only from a recorded start or duration; surfaces use Overmind tokens and a border in place of the shadow.
 
 - https://www.aisdkagents.com/ai-components/test-run-result — authenticated source inspected on 2026-11-24; 24px disclosure headers, 300ms entry, 150ms chevrons and recorded failure disclosure. Only observed checks are rendered.
 
@@ -82,3 +82,49 @@ Ratings, message branches and model switching are omitted because this conversat
 - https://www.aisdkagents.com/ai-components/commit-history — source supplied by the project owner on 2026-12-02. Retains the original SVG rail geometry, row composition, chips, selection and expansion animations. Experiment revisions supply the entries and version selector. Hover tooltips, example records and Git tool parsers are removed. Colours use Console tokens and icons use the shared glyphs. The design check allows this source component’s supplied typography and radii.
 
 - Reporting Signals: Developer catalogue sources inspected in the owner's Chrome session on 2026-12-06. Run log supplies the compact event list, selected side panel, previous/next/close and keyboard navigation. Trace viewer supplies selectable evidence, 28px rows, stacked 11px/13px facts, pill payload controls and the focused call panel. Failed calls open on Error; recorded Output remains available, and payload selection persists across calls. Run receipt supplies comparative duration meters because evidence has no shared-clock timestamps. Schema fields supplies flat named measurement rows and folded structured values. Only recorded evidence is shown; no generated examples, inferred prices, recommended actions or API execution controls. Console tokens, icons and flat borders replace source theme/shadows.
+
+Training page adaptations, source inspected 2026-12-08:
+
+- https://www.aisdkagents.com/ai-components/research-job — compact identity, progress and state-dependent action composition; recorded training stages retain hollow progress squares instead of inferred phase fills.
+
+- https://www.aisdkagents.com/ai-components/quality-trend — SVG segment presentation, latest marker, pointer inspection and arrow-key navigation; training steps replace time buckets and a whole-run fit replaces production targets.
+
+- https://www.aisdkagents.com/ai-components/change-impact — before/after markers, delayed marker movement and compact measurement rows; no confidence band is drawn without recorded uncertainty.
+
+- https://www.aisdkagents.com/ai-components/eval-scorecard — inspected summary, case strip and failure-first disclosure source. The training view retains its typed evaluation table; missing final evaluation is shown explicitly rather than inventing pass thresholds.
+
+- https://www.aisdkagents.com/ai-components/run-recovery — inspected recorded failure focus, error disclosure and state-dependent retry source; training keeps its existing retry mutation and does not offer unsupported checkpoint resume.
+
+- https://www.aisdkagents.com/ai-components/invite-members and https://www.aisdkagents.com/ai-components/members-table — authenticated source inspected 2026-12-08. Project access adapts email chips, paste/deduplication, editable invalid addresses, per-address failures, searchable member/invitation rows and trailing access menus. Roles are limited to the platform's owner/member model; no invented seats, last-active dates or share links.
+
+- https://www.aisdkagents.com/ai-components/leave-workspace — authenticated source inspected 2026-12-08. Project leaving uses a compact consequence row and explicit confirmation. Owners cannot leave; account deletion and ownership transfer are not exposed.
+
+- https://www.aisdkagents.com/ai-components/spend-breakdown — authenticated source inspected 2026-12-08. Daily stacked columns, day inspection, ranked selectable rows and eased isolation use actual platform service charges aggregated server-side; grants and purchases are excluded.
+
+- https://www.aisdkagents.com/ai-components/budget-alerts — authenticated source inspected 2026-12-08. The measured spend track, adjustable thresholds and threshold rows are adapted for saved monthly account budgets. Alerts appear in billing, not email; reaching a budget does not stop or slow work.
+
+- https://www.aisdkagents.com/ai-components/credit-top-up — authenticated source inspected 2026-12-08. Balance/addition track, animated preset selection and custom amounts share one component across Settings and the top-up dialog. Purchases use explicit Stripe Checkout, without saved-card auto-reload. Estimated runway is labelled and uses the selected account's recorded 30-day usage. All adaptations use Console tokens, radii, glyphs and reduced-motion behaviour.
+
+- https://www.aisdkagents.com/ai-components/role-goal-picker — authenticated source inspected 2026-12-09. Agent setup adapts the staged answers, folded identity with Change, radio selection, and retained answers on submission failure. The supplied template-picker screenshot guides the two-column preview and searchable first page. Overmind goals, semantic icons, and the platform blinking-eye GIF replace the example content.
+
+- https://www.aisdkagents.com/ai-components/agent-plan — public interaction description inspected 2026-12-09. Agent workflow setup adapts the editable proposal list becoming a live status list. Original implementation uses persisted authoring records, expandable saved nodes and per-workflow retries; no library source copied.
+
+- [Agents screen](https://www.aisdkagents.com/ai-components/agents-screen) and [Chat screen](https://www.aisdkagents.com/ai-components/chat-screen) public previews informed the agent cards, sorted execution log, inline run inspection, session navigation and chat layout. Home uses the local adaptations of Chat Thread, Thinking State, Message Actions and Markdown. Runtime task relationships and recorded receipts supply specialist calls and their outcomes.
+
+- https://www.aisdkagents.com/ai-components/chat-screen — authenticated component and demo source inspected on 2026-12-14. The onboarding animation retains the original Chat Thread under onboarding/chat-screen, with Console glyphs, the shared Markdown renderer and compatibility fixes. The frame uses the platform Sidebar, navigation and Session Tabs components. The scripted composer and integration examples never dispatch work.
+
+- https://uistacks.dev/components/agent-terminal — public preview reviewed 2026-12-14 as a visual reference for the onboarding coding-agent terminal. Original implementation using Console primitives; no paid source copied.
+
+- Agent Runtime UI adaptations (`agent-run-tree.tsx`, `task-pool.tsx`, `trigger-list.tsx`, `task-tray.tsx`, `agent-inbox.tsx`, and `@Agent` mention routing in `mention-textarea.tsx` / `home-workspace.tsx`), adapted from AI SDK Agents components (`agent-run-tree`, `task-pool`, `trigger-list`, `task-tray`, `inbox-screen`, `inbox-views`, `agent-inbox`, `away-digest`, `agent-mention`) inspected on 2026-12-15. All adaptations use Overmind tokens, platform corner radii, shared glyphs (`Icon.*`, `AgentIdentityIcon`, `ToolMark`), measured execution records and real backend API endpoints (`agent_tasks`, `managed_agents`, `agent_subscriptions`, `agent_chats`). Unsupported interactive approval endpoints and synthetic ETAs are omitted.
+
+- https://www.aisdkagents.com/ai-components/research-report — inspected 2026-12-15. Agent run output adapts the meta row, title and report body. A platform id in the plan, a step, or the report is an inline citation that opens a workspace tab. Charts, sticky outline, a source list and print/markdown export are omitted.
+
+- https://www.aisdkagents.com/ai-components/tool-call-card — re-inspected 2026-12-15 for agent run timelines. Compact expandable status/name/summary rows replace the previous Raw/Trace dump panel; Overmind tool marks and StatusSquare colours remain.
+
+- Agent runs list sidebar (`agent-runs-sidebar.tsx`) follows the Workshop dataset navigation pattern: selecting an agent collapses the app nav and opens a list rail with `ListToolbar` / `SearchInput` / sort select and status filter pills.
+
+- https://www.aisdkagents.com/ai-components/actor-byline — public description inspected 2026-12-15. Agent activity uses the name, mark and "via" the agent they act for. The access card is omitted; no library source copied.
+
+- https://www.aisdkagents.com/ai-components/multiplayer-thread — public description inspected 2026-12-15. A run is a thread of agent stretches. Each stretch carries an actor byline and the recorded tool calls. A finished stretch closes; the same agent's next task starts a new stretch underneath. Presence, prompt queues and drag reordering are omitted; no library source copied.
+
+- https://www.aisdkagents.com/ai-components/agent-plan — public preview re-inspected 2026-12-15. A live run shows one plan at the top of the activity, and the header collapses it. Drafting comes before any steps, then the same list while running with a completed count and progress, then finished when every step is done. A stopped run with a failed step keeps the error mark. It is not pinned. Durations, estimates, editing, approval and resume-from-failure are omitted; no library source copied.

@@ -10,7 +10,6 @@ from pydantic import ValidationError
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
-    Project,
     ResearchAction,
     ResearchAssignment,
     ResearchExperiment,
@@ -24,18 +23,14 @@ from overbae.services import (
     experiment_stages,
     research,
     research_context_authorship,
-    research_evidence,
     research_metrics,
     research_requests,
-    research_team,
 )
-from overbae.services.datasets import use
 from overbae.services.experiment_catalog import PORTS
 from overbae.services.experiment_compiler import references
 from overbae.services.experiment_contract import Document
 from overbae.services.experiment_settings import Mapping
 from overbae.services.research_contract import TOOLS, Artifact
-from overbae.services.research_errors import ToolStateError
 
 
 def validate_document(project, document):
@@ -101,7 +96,7 @@ def validate_document(project, document):
                 identifier = UUID(str(node.config.get("cell", "")))
             except ValueError as exc:
                 raise InputValidationError(
-                    "Data nodes require cell as a local version UUID string, not a cell descriptor."
+                    'Data nodes require cell as a local version UUID string or a declared {"$parameter":"name"} reference.'
                 ) from exc
             cell = Cell.objects.filter(pk=identifier, dataset__project=project, state="ok").first()
             # The cell identifies the version; an omitted fingerprint is recorded from it.
@@ -245,59 +240,8 @@ def sources(project):
 
 
 @transaction.atomic
-def create(project, user, *, name, objective, cells, request_key, document=None):
-    Project.objects.lock(project.pk)
-    identifiers = list(dict.fromkeys(str(c) for c in cells))
-    request = {"name": name, "objective": objective, "cells": identifiers}
-    if document is not None:
-        # Absent for a plain send, so fingerprints retained before definitions still match.
-        request["document"] = document
-    identity = context_graph.fingerprint(request)
-    existing = ResearchExperiment.objects.filter(project=project, request_key=request_key).first()
-    if existing:
-        if existing.fingerprint != identity:
-            raise InputValidationError("This request key belongs to a different experiment")
-        return existing
-    sources = list(
-        Cell.objects.filter(
-            pk__in=identifiers, dataset__project=project, state="ok"
-        ).select_related("dataset")
-    )
-    if len(sources) != len(identifiers):
-        raise InputValidationError("Select existing readable datasets from this project")
-    experiment = ResearchExperiment.objects.create(
-        project=project,
-        created_by=user,
-        name=name,
-        objective=objective,
-        request_key=request_key,
-        fingerprint=identity,
-    )
-    sources.sort(key=lambda c: identifiers.index(str(c.pk)))
-    nodes = [
-        {
-            "id": f"data_{i}",
-            "kind": "data",
-            "title": cell.dataset.name,
-            "position": {"x": 80, "y": 80 + i * 270},
-            "config": {
-                "cell": str(cell.pk),
-                "fingerprint": cell.fingerprint,
-                "dataset": str(cell.dataset_id),
-                "version": cell.position,
-            },
-        }
-        for i, cell in enumerate(sources)
-    ]
-    revise(
-        experiment,
-        expected_version=0,
-        document={"nodes": nodes, "edges": []},
-        request_key="initial",
-        note="Dataset inputs",
-    )
-    experiment.refresh_from_db()
-    return experiment
+def create(project, user, *, name, objective, cells, request_key, document=None, icon="agent"):
+    raise InputValidationError("Saved experiments have been retired")
 
 
 @transaction.atomic
@@ -322,44 +266,7 @@ def scientific_document(document):
 
 @transaction.atomic
 def revise(experiment, *, expected_version, document, request_key, note="", agent=None):
-    experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
-    if agent is not None:
-        agent = research_team.current_turn(agent)
-    document = validate_document(experiment.project, document)
-    fingerprint = context_graph.fingerprint(document)
-    existing = experiment.revisions.filter(request_key=request_key).first()
-    if existing:
-        if existing.fingerprint != fingerprint or existing.note != note:
-            raise InputValidationError("This revision key already saved a different document")
-        return existing
-    if agent is not None:
-        research_team.admit_mutation(agent)
-    current = current_revision(agent.assignment).number if agent else experiment.version
-    if current != expected_version:
-        raise InputValidationError(
-            f"The experiment changed: expected revision {expected_version}, current revision {current}. "
-            "Inspect the current document before saving."
-        )
-    if experiment.scientific_lock or agent and research_evidence.can_read_final(agent.assignment):
-        previous = experiment.revisions.get(number=current).document
-        if scientific_document(document) != scientific_document(previous):
-            raise InputValidationError(
-                "Final-result observers may retain reporting notes, not change executable definitions"
-            )
-    for node in document["nodes"]:
-        if node["kind"] == "data" and not list(references(node["config"])):
-            use.freeze(Cell.objects.get(pk=node["config"]["cell"]))
-    revision = experiment.revisions.create(
-        number=experiment.version + 1,
-        document=document,
-        fingerprint=fingerprint,
-        request_key=request_key,
-        note=note,
-        agent=agent,
-    )
-    experiment.version = revision.number
-    experiment.save(update_fields=["version", "updated_at"])
-    return revision
+    raise InputValidationError("Saved experiments have been retired")
 
 
 @transaction.atomic
@@ -376,106 +283,7 @@ def start(
     frozen_objective=None,
     event_sources=None,
 ):
-    # Research tools dispatch flow edits through this document service.
-    from overbae.services.research_tools import source_cell
-
-    experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
-    from overbae.services import execution_mandates  # Admission shares research contracts.
-
-    key = f"experiment:{experiment.pk}:{request_key}"
-    previous = ResearchAssignment.objects.filter(
-        project=experiment.project, request_key=key
-    ).first()
-    if previous:
-        request = deepcopy(previous.specification)
-        request["budget"] = budget
-        request["task"] = {**request["task"], "revision": revision, "instructions": instructions}
-        if cause:
-            request["task"]["trigger"] = cause
-        if event_sources is not None:
-            request["task"]["event_sources"] = event_sources
-        return research.initialize(
-            experiment.project, user=user, execution_mandate=execution_mandate, **request
-        )
-    version = experiment.revisions.filter(number=revision).first()
-    if version is None:
-        raise InputValidationError("Select a saved experiment revision")
-    roots = [
-        f"cell:{n['config']['cell']}" for n in version.document["nodes"] if n["kind"] == "data"
-    ]
-    for source in event_sources or []:
-        cell = Cell.objects.filter(
-            pk=source["id"],
-            dataset__project=experiment.project,
-            fingerprint=source["fingerprint"],
-            state="ok",
-        ).first()
-        if cell is None:
-            raise InputValidationError("The retained event source is unavailable")
-        execution_mandates.require_cell(execution_mandate, cell, project=experiment.project)
-        roots.append(f"cell:{cell.pk}")
-    roots = list(dict.fromkeys(roots))
-    request = {
-        "request_key": key,
-        "objective": frozen_objective if frozen_objective is not None else experiment.objective,
-        "task": {
-            "experiment": str(experiment.pk),
-            "revision": version.number,
-            "instructions": instructions,
-            "deliverable": "Fulfil the user's request for this saved experiment; an edit-only request does not authorize execution",
-        },
-        "context_roots": roots,
-        "constraints": {"local_platform_data_only": True},
-        "budget": budget,
-        "execution_mandate": execution_mandate
-        or execution_mandates.admission(
-            roots=roots,
-            sources=execution_mandates.flow_sources(
-                experiment.project, version.document, allow_unbound=True
-            ),
-            experiment=experiment.pk,
-            explicit={"local_platform_data_only": True},
-        ),
-    }
-    if experiment.scientific_lock:
-        request["execution_mandate"] = execution_mandates.normalize(
-            {
-                **request["execution_mandate"],
-                "authority": "observe",
-                "families": ["read", "author"],
-            }
-        )
-    if cause:
-        request["task"]["trigger"] = cause
-    if event_sources is not None:
-        request["task"]["event_sources"] = event_sources
-    previous = ResearchAssignment.objects.filter(
-        project=experiment.project, request_key=key
-    ).first()
-    if (
-        previous is None
-        and ResearchAssignment.objects.filter(
-            experiment_revision__experiment=experiment, execution__isnull=True
-        )
-        .exclude(state__in=research.TERMINAL)
-        .exists()
-    ):
-        raise InputValidationError("This experiment already has an active run")
-    assignment = research.initialize(experiment.project, user=user, **request)
-    if experiment.scientific_lock and not assignment.result.get("selection_locked"):
-        assignment.result = {
-            **assignment.result,
-            "selection_locked": experiment.scientific_lock["at"],
-        }
-        assignment.save(update_fields=["result"])
-    for root in roots:
-        identifier = root.split(":", 1)[1]
-        # Attaching a holdout names it for a Qualify stage; reading its rows is checked there.
-        source_cell(assignment, identifier, platform_reads=True)
-    if assignment.experiment_revision_id is None:
-        assignment.experiment_revision = version
-        assignment.save(update_fields=["experiment_revision"])
-    return assignment
+    raise InputValidationError("Saved experiments have been retired")
 
 
 def identity_config(node):
@@ -599,6 +407,7 @@ def describe(experiment):
         "id": str(experiment.pk),
         "project": str(experiment.project_id),
         "name": experiment.name,
+        "icon": experiment.icon,
         "objective": experiment.objective,
         "version": experiment.version,
         "document": revisions[0].document,
@@ -839,7 +648,7 @@ def run_record(run):
 
 def flow(project, revision, *, assignment=None, base=None):
     """A saved revision as an agent reads it: its stages, and whether it can run."""
-    readiness = experiment_preflight.readiness(project, revision.document)
+    readiness = experiment_preflight.readiness(project, revision.document, template=True)
     document = (
         research_context_authorship.project_document(assignment, revision, base=base)
         if assignment
@@ -849,6 +658,7 @@ def flow(project, revision, *, assignment=None, base=None):
         "experiment": str(revision.experiment_id),
         "revision": revision.number,
         **experiment_stages.describe(document),
+        "parameter_definitions": document.get("parameters", {}),
         "ready": readiness["ready"],
         "issues": research_context_authorship.project_issue_titles(
             revision.document, document, readiness["errors"]
@@ -882,223 +692,7 @@ def admit_inputs(agent, base, document):
 
 
 def agent_operation(action, request):
-    from overbae.services import (
-        experiment_dispatch,  # Dispatch consumes this document service.
-        experiment_plans,  # Run review validates saved definitions through this service.
-        experiment_source,  # Source revisions use this document service.
-    )
-
-    agent = action.agent
-    revision = current_revision(agent.assignment)
-    if revision is None:
-        raise InputValidationError("This research assignment has no experiment document")
-    experiment = revision.experiment
-    if request.operation == "plan":
-        return research_context_authorship.project_action(
-            agent.assignment,
-            action,
-            experiment_plans.resolve(
-                experiment,
-                revision=request.revision or revision.number,
-                parameters=request.parameters,
-                reuse_run=request.reuse_run,
-                rerun_from=request.rerun_from,
-            ),
-        )
-    if request.operation in {"source", "save_source", "preview"}:
-        if request.operation == "source":
-            return experiment_source.page(
-                experiment_source.inspect(
-                    experiment,
-                    revision=request.revision or revision.number,
-                    node=request.id,
-                    assignment=agent.assignment,
-                ),
-                request.file,
-                request.offset,
-                request.limit,
-            )
-        if agent.parent_id:
-            raise InputValidationError("Return proposed source edits to the research lead")
-        if request.operation == "save_source":
-            if research_evidence.can_read_final(agent.assignment):
-                raise InputValidationError(
-                    "Final-result observers cannot publish reusable source changes"
-                )
-            return experiment_source.page(
-                experiment_source.save(
-                    experiment,
-                    agent.assignment.created_by,
-                    expected_version=request.expected_version,
-                    node=request.id,
-                    files=request.files,
-                    manifest=request.manifest,
-                    request_key=str(action.pk),
-                    agent=agent,
-                )
-            )
-        return experiment_source.preview(
-            experiment,
-            agent.assignment.created_by,
-            revision=request.revision or revision.number,
-            node=request.id,
-            step=request.step,
-            parameters=request.parameters or None,
-            preview_rows=request.preview_rows,
-            request_key=str(action.pk),
-            reuse_run=request.reuse_run,
-            assignment=agent.assignment,
-            agent=agent,
-        )
-    if request.operation == "inspect":
-        if request.automation:
-            from overbae.services import (
-                research_triggers,  # Trigger admission imports experiment services.
-            )
-
-            return research_triggers.inspect(
-                experiment,
-                evidence_fire=request.evidence_fire,
-                evidence_cursor=request.evidence_cursor,
-                limit=request.page_size,
-            )
-        return {
-            "id": str(experiment.pk),
-            "name": experiment.name,
-            "objective": experiment.objective,
-            **flow(experiment.project, revision, assignment=agent.assignment),
-            "run": run_record(agent.assignment),
-            "flow_runs": experiment_dispatch.observations(agent.assignment, include_reports=True),
-        }
-    if request.operation == "run":
-        if research_requests.construction_only(agent.assignment):
-            return {
-                "started": False,
-                "revision": revision.number,
-                "reason": research_requests.CANVAS_EXECUTION,
-            }
-        version = (
-            experiment.revisions.filter(number=request.revision).first()
-            if request.revision
-            else revision
-        )
-        if version is None:
-            raise InputValidationError("Select a saved experiment revision")
-        readiness = experiment_preflight.readiness(experiment.project, version.document)
-        if all(node["kind"] in experiment_stages.SOURCES for node in version.document["nodes"]):
-            readiness = {
-                "ready": False,
-                "errors": ["The flow has no stage to execute; add one before running it."],
-            }
-        issues = readiness["errors"]
-        details = {}
-        if not issues:
-            try:
-                return experiment_dispatch.launch(action, request, version)
-            except InputValidationError as refused:
-                issues = [str(refused.detail)]
-                if isinstance(refused, ToolStateError):
-                    details = {"details": refused.details}
-        # A flow that cannot be admitted is an answer about the flow, not a failed call.
-        return research_context_authorship.project_action(
-            agent.assignment,
-            action,
-            {
-                "started": False,
-                "revision": version.number,
-                "ready": False,
-                "issues": issues,
-                **details,
-            },
-        )
-    if agent.parent_id:
-        raise InputValidationError("Return proposed edits to the research lead")
-    replayed = experiment.revisions.filter(request_key=str(action.pk)).first()
-    if replayed is not None:
-        # A retried call is answered from the revision it was first applied to.
-        revision = (
-            experiment.revisions.filter(number__lt=replayed.number).order_by("-number").first()
-        )
-    if request.operation == "remove":
-        document, identifier = experiment_stages.remove(revision.document, request.stages), None
-    elif request.operation == "define":
-        document, identifier = revision.document, None
-        for index, stage in enumerate(request.flow):
-            try:
-                document, _ = experiment_stages.apply(experiment.project, document, stage)
-            except InputValidationError as refused:
-                # Nothing is saved from a definition one of whose stages cannot be written.
-                raise InputValidationError(
-                    f"flow[{index}] ({stage.id or stage.kind}): {refused.detail}"
-                ) from refused
-    else:
-        document, identifier = experiment_stages.apply(
-            experiment.project, revision.document, request
-        )
-    # Native tool execution uses this document service.
-
-    document = validate_document(experiment.project, document)
-    admit_inputs(agent, revision.document, document)
-    unchanged = document == revision.document
-    saved = (
-        revision
-        if unchanged and not experiment.revisions.filter(request_key=str(action.pk)).exists()
-        else revise(
-            experiment,
-            expected_version=revision.number,
-            document=document,
-            request_key=str(action.pk),
-            note=request.note,
-            agent=agent,
-        )
-    )
-    result = {
-        **flow(experiment.project, saved, assignment=agent.assignment, base=revision),
-        "fingerprint": saved.fingerprint,
-        "previous_revision": revision.number,
-    }
-    if request.operation == "define" and request.run:
-        if research_requests.construction_only(agent.assignment):
-            return result | {"started": False, "reason": research_requests.CANVAS_EXECUTION}
-        if not result["ready"]:
-            return result | {"started": False}
-        try:
-            return result | experiment_dispatch.launch(action, request, saved)
-        except InputValidationError as refused:
-            details = {"details": refused.details} if isinstance(refused, ToolStateError) else {}
-            return result | {
-                "started": False,
-                "ready": False,
-                "issues": [str(refused.detail)],
-                **details,
-            }
-    if identifier:
-        earlier = {
-            node["id"]: experiment_stages.stage(revision.document, node)
-            for node in revision.document["nodes"]
-        }
-        after = next(item for item in result["stages"] if item["id"] == identifier)
-        before = earlier.get(identifier, {})
-        result |= {
-            "stage": identifier,
-            # What the saved stage now holds, so an edit is verified against the definition.
-            "changed": experiment_stages.changes(
-                {key: before.get(key) for key in experiment_stages.AUTHORED},
-                {key: after.get(key) for key in experiment_stages.AUTHORED},
-            )
-            # A reservation the call made on another stage changes what that stage runs on.
-            + [
-                {"stage": other["id"], **change}
-                for other in result["stages"]
-                if other["id"] != identifier and other["id"] in earlier
-                for change in experiment_stages.changes(
-                    earlier[other["id"]].get("reserved"), other.get("reserved"), ("reserved",)
-                )
-            ],
-        }
-    return research_context_authorship.project_action(
-        agent.assignment, action, result, base=revision
-    )
+    raise InputValidationError("Saved experiments have been retired")
 
 
 def definition(assignment):

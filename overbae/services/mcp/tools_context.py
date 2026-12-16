@@ -1,7 +1,7 @@
 from asgiref.sync import sync_to_async
 
 from overbae.core.errors import InputValidationError
-from overbae.services import context_graph
+from overbae.services import context_graph, graph_memory
 from overbae.services.mcp.contracts.context_graph import (
     ContextCapture,
     ContextPage,
@@ -9,12 +9,17 @@ from overbae.services.mcp.contracts.context_graph import (
     ContextReceipt,
     ContextRefresh,
     ContextSummary,
+    GraphInterpretation,
+    GraphInterpretationReceipt,
 )
 from overbae.services.mcp.errors import MCPError
 
 
 def invoke(name, payload, context):
     try:
+        if name == "publish_graph_interpretation":
+            item = graph_memory.publish(context.project, context.user, **payload.model_dump())
+            return GraphInterpretationReceipt(id=item.pk, subject=item.subject)
         if name == "inspect_context_graph":
             return ContextPage(**context_graph.inspect(context.project, **payload.model_dump()))
         if name == "refresh_context_graph":
@@ -29,6 +34,13 @@ def register_context_tools(catalog):
     from overbae.services.mcp.catalog import ToolDefinition
 
     for name, model, output, description, read_only in (
+        (
+            "publish_graph_interpretation",
+            GraphInterpretation,
+            GraphInterpretationReceipt,
+            "Save a project interpretation citing current graph fingerprints. Read interpretations by subject using read_project_operation and inspect_graph_memory.",
+            False,
+        ),
         (
             "inspect_context_graph",
             ContextQuery,

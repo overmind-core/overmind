@@ -129,7 +129,10 @@ def test_invalid_tools_fail_even_when_no_assistant_calls_them(bad_tools, frame_o
 @pytest.mark.parametrize("intent", ["train", "eval"])
 def test_replacing_existing_instructions_publishes_a_new_version_and_preserves_source(intent):
     project = Project.objects.create(name="Context", slug="context")
-    dataset = Dataset.objects.create(project=project, name="Mixed tasks", intent=intent)
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Mixed tasks",
+    )
     records = prepare_examples(pd.DataFrame([example(), example("Apply rules")]), intent)
     land.land_rows(dataset, records.to_dict(orient="records"))
     dataset.refresh_from_db()
@@ -177,7 +180,10 @@ def test_workshop_context_reads_the_columns_measured_at_publication(monkeypatch)
     from overbae.services.datasets import context
 
     project = Project.objects.create(name="Cached profile", slug="cached-profile")
-    dataset = Dataset.objects.create(project=project, name="Cached", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Cached",
+    )
     land.land_rows(dataset, [example(), example("Second task")])
     monkeypatch.setattr(store, "iter_rows", lambda *a, **k: pytest.fail("Re-scanned the frame"))
     profile = context.workshop_context(dataset)["profiles"]["source"]

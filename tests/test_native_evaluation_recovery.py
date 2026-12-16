@@ -428,6 +428,46 @@ def test_paused_retry_does_not_restart(evaluation, scripted):
     native_evaluation.pause(evaluation)
     native_evaluation.advance(evaluation.pk, stage="final_external")
     assert len(provider.calls) == 2
+    evaluation.refresh_from_db()
+    assert evaluation.state == "paused"
+    provider.reply(json_body=answer())
+    native_evaluation.resume(evaluation)
+    native_evaluation.advance(evaluation.pk, stage="final_external")
+    evaluation.refresh_from_db()
+    assert evaluation.state == "running" and len(provider.calls) == 4
+
+
+def test_pause_during_worker_staging_resumes_without_a_missing_call_handle(
+    evaluation, fake_modal, monkeypatch
+):
+    plan = evaluation
+    plan.config.update(
+        participants=[{"key": "base", "name": "Base", "kind": "foundation", "model": "fixture"}],
+        baseline="base",
+        runtime={"app": "fixture", "environment": "test", "training": "pinned"},
+    )
+    plan.save()
+    fake_modal.deploy("fixture", "prepare", lambda *args, **kwargs: {}, held=True)
+    function = native_evaluation.modal.Function.from_name("fixture", "prepare")
+    original_info = type(function).info
+    paused = []
+
+    def info(handle):
+        if not paused:
+            native_evaluation.pause(plan)
+            paused.append(True)
+        return original_info(handle)
+
+    monkeypatch.setattr(type(function), "info", info)
+    native_evaluation.advance(plan.pk, stage="final_prepare")
+    plan.refresh_from_db()
+    assert plan.state == "paused" and fake_modal.spawns() == []
+    assert plan.calls["final_prepare"]["state"] == "retrying"
+    native_evaluation.resume(plan)
+    native_evaluation.advance(plan.pk, stage="final_prepare")
+    plan.refresh_from_db()
+    assert plan.state == "running" and len(fake_modal.spawns()) == 1
+    assert plan.calls["final_prepare"]["id"] in fake_modal.calls
 
 
 def test_retry_does_not_block_an_independent_participant(evaluation, scripted):
@@ -456,6 +496,7 @@ def test_invalid_local_input_stays_failed(evaluation):
     evaluation.refresh_from_db()
     assert evaluation.state == "failed"
     assert evaluation.calls["verify_inputs"]["state"] == "failed"
+    assert native_evaluation.execution_resolved(evaluation)
 
 
 def test_preparation_recovery_preserves_the_explicit_launch_boundary(evaluation):

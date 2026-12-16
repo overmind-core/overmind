@@ -9,14 +9,16 @@ export interface MonitorWorker {
   historyActor?: string;
   name: string;
   role: string;
-  state: "working" | "waiting" | "failed" | "done" | "idle";
+  state: "working" | "waiting" | "failed" | "blocked" | "cancelled" | "done" | "idle";
   activity: string;
   detail?: string;
   history?: ReactNode;
 }
 const labels = {
+  blocked: "Blocked",
+  cancelled: "Cancelled",
   done: "Complete",
-  failed: "Blocked",
+  failed: "Failed",
   idle: "Standby",
   waiting: "Waiting",
   working: "Working",
@@ -26,7 +28,7 @@ export function SwarmRoster({ workers }: { workers: MonitorWorker[] }) {
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const prefix = useId();
   return (
-    <section aria-label="Experiment agents" className="min-w-0" data-slot="swarm-roster">
+    <section aria-label="Agent activity" className="min-w-0" data-slot="swarm-roster">
       {workers.length ? (
         <ul className="space-y-1">
           {workers.map((worker) => {
@@ -93,7 +95,7 @@ export function SwarmRoster({ workers }: { workers: MonitorWorker[] }) {
           })}
         </ul>
       ) : (
-        <p className="py-2 text-xs text-muted-foreground">No monitoring agents assigned.</p>
+        <p className="py-2 text-xs text-muted-foreground">No agent activity.</p>
       )}
     </section>
   );

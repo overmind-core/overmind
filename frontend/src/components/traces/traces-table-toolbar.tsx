@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { NATIVE_DATE_TRIGGER } from "@/lib/colors";
 import { cn } from "@/lib/utils";
@@ -107,7 +108,6 @@ export function TracesTableToolbar<TData>({
   onRefresh,
   isRefetching,
 }: TracesTableToolbarProps<TData>) {
-  const [spinning, setSpinning] = useState(false);
   const isSessionsView = view === "sessions";
 
   // Sessions filter by a plain select (the span filter builder doesn't apply to
@@ -137,8 +137,7 @@ export function TracesTableToolbar<TData>({
   );
 
   function handleRefresh() {
-    if (spinning) return;
-    setSpinning(true);
+    if (isRefetching) return;
     onRefresh();
   }
 
@@ -159,17 +158,12 @@ export function TracesTableToolbar<TData>({
           <ToolbarTooltip label="Refresh traces">
             <Button
               aria-label="Refresh traces"
-              disabled={spinning}
+              disabled={isRefetching}
               onClick={handleRefresh}
               size="icon"
               variant="secondary"
             >
-              <Icon.refresh
-                className={spinning ? "animate-spin" : ""}
-                onAnimationIteration={() => {
-                  if (!isRefetching) setSpinning(false);
-                }}
-              />
+              {isRefetching ? <Spinner /> : <Icon.refresh />}
             </Button>
           </ToolbarTooltip>
         }

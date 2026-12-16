@@ -1,11 +1,16 @@
 import logging
 
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from overbae.celery import app as celery_app
-from overbae.models import FinetuningJob, FinetuningJobEvent
-from overbae.services import deployment, training_monitoring, training_preparation
+from overbae.models import DeployedModel, FinetuningJob, FinetuningJobEvent, Project
+from overbae.services import (
+    deployment,
+    training_monitoring,
+    training_preparation,
+    training_submission,
+)
 from overbae.services.activity import asset, record, update_task
 from overbae.services.finetuning_eval import cancel_related_evals
 from overbae.services.finetuning_runner import get_runner
@@ -15,11 +20,12 @@ logger = logging.getLogger(__name__)
 
 def cancel(job):
     with transaction.atomic():
+        Project.objects.lock(job.project_id)
         current = FinetuningJob.objects.select_for_update().get(pk=job.pk)
-        if current.is_terminal:
+        if current.is_terminal and current.status != "cancelled":
             job.refresh_from_db()
             return job
-        FinetuningJob.objects.filter(pk=job.pk).update(
+        FinetuningJob.objects.filter(pk=job.pk).exclude(status="cancelled").update(
             status=FinetuningJob.Status.CANCELLED,
             completed_at=timezone.now(),
         )
@@ -39,13 +45,27 @@ def cancel(job):
             assets=assets,
         )
     remote_error = ""
+    metadata_error = None
+    acknowledged = None
+    if not current.remote_job_id and current.provider_submission.get("run_id"):
+        try:
+            training_submission.recover(current)
+        except Exception as exc:
+            remote_error = str(exc)
+            logger.warning("Cancelled training submission is unresolved for %s: %s", job.pk, exc)
     if current.remote_job_id:
         try:
             runner = get_runner(current.provider, job=current)
-            runner.cancel(current.remote_job_id)
+            metadata_error = runner.cancel(current.remote_job_id)
+            acknowledged = True
         except Exception as exc:
+            acknowledged = False
             remote_error = str(exc)
             logger.warning("Training cancellation not acknowledged for %s: %s", job.pk, exc)
+    elif not current.provider_submission.get("dispatch_at") and not current.provider_submission.get(
+        "run_id"
+    ):
+        acknowledged = True
     if current.celery_task_id:
         try:
             celery_app.control.revoke(current.celery_task_id, terminate=True)
@@ -71,14 +91,52 @@ def cancel(job):
         cancel_related_evals(job)
     except Exception:
         logger.exception("Failed cancelling related evaluations for %s", job.pk)
-    FinetuningJobEvent.objects.create(
-        job=job,
-        event_type="status_change",
-        message="Cancelled by user",
-        data={
-            "status": "cancelled",
-            "remote_acknowledged": not bool(remote_error),
-            **({"remote_error": remote_error} if remote_error else {}),
-        },
+    preparation_stopped = True
+    if job.preparation_id:
+        prep = job.preparation
+        preparation_stopped = (
+            training_preparation.has_authorized_consumers(prep, exclude_job=job)
+            or not prep.remote_id
+            and not prep.report.get("submitting")
+        )
+    deployment_stopped = (
+        not DeployedModel.objects.filter(finetuning_job=job)
+        .filter(
+            models.Q(deployment_dispatching=True)
+            | models.Q(deployment_cancel_pending=True)
+            | ~models.Q(deployment_call_id="")
+            & ~models.Q(status__in=["deleted", "failed", "cancelled"])
+        )
+        .exists()
     )
+    data = {
+        "status": "cancelled",
+        "remote_acknowledged": acknowledged,
+        "preparation_stopped": preparation_stopped,
+        "deployment_stopped": deployment_stopped,
+        "cancellation_acknowledged": acknowledged is True
+        and preparation_stopped
+        and deployment_stopped,
+        "provider_call_id": current.remote_job_id or None,
+        **({"remote_error": remote_error} if remote_error else {}),
+        **({"metadata_error": metadata_error} if metadata_error else {}),
+    }
+    previous = (
+        job.events.filter(data__has_key="cancellation_acknowledged").order_by("created_at").last()
+    )
+    if previous is None or previous.data != data:
+        FinetuningJobEvent.objects.create(
+            job=job,
+            event_type="status_change",
+            message="Cancelled by user",
+            data=data,
+        )
+    with transaction.atomic():
+        current = FinetuningJob.objects.select_for_update().get(pk=job.pk)
+        if (current.remote_job_id or None) == data["provider_call_id"]:
+            current.provider_submission = {
+                **current.provider_submission,
+                "cancellation": data,
+            }
+            current.save(update_fields=["provider_submission"])
     return job

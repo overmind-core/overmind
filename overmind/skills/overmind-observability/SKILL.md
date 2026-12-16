@@ -227,3 +227,6 @@ real run.
 Finish with the finding, supporting trace/execution links and the remaining
 uncertainty. Open `observability` under the returned Console base with the same
 `projectId` when the user wants the visual trace view.
+
+
+`inspect_agent_execution` returns bounded identity, decisions, actions or events. Follow `next_item_offset`; continuation within an item requires its returned fingerprint. Readback never starts work. Prompt and provider payloads remain behind capture consent through `inspect_agent_step`. Native compute charges and decision usage are separate; missing coverage remains unknown.

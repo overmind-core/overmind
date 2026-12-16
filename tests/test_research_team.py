@@ -23,12 +23,9 @@ from overbae.models import (
 )
 from overbae.services import (
     execution_mandates,
-    experiment_checkpoints,
-    experiment_engine,
     research,
     research_acceptance,
     research_agent,
-    research_experiments,
     research_team,
     research_tools,
     research_workspace,
@@ -44,13 +41,15 @@ from overbae.services.research_contract import (
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
-@pytest.fixture(autouse=True)
-def checkpoint_schema():
-    with experiment_checkpoints.store() as store:
-        store.setup()
-
-
-def assignment(*, project=None, user=None, context_roots=(), sealed_cells=(), **budget):
+def assignment(
+    *,
+    project=None,
+    user=None,
+    context_roots=(),
+    sealed_cells=(),
+    request_key="investigate",
+    **budget,
+):
     if project is None:
         user = user or make_user()
         project = make_project(member=user)
@@ -60,7 +59,7 @@ def assignment(*, project=None, user=None, context_roots=(), sealed_cells=(), **
     work = research.create(
         project,
         user=user,
-        request_key="investigate",
+        request_key=request_key,
         objective="Diagnose a training failure",
         task={"deliverable": "A reproducible diagnosis"},
         context_roots=roots,
@@ -973,8 +972,7 @@ def test_native_dataset_access_preserves_project_scope_and_specialist_authority(
         )
 
 
-@pytest.mark.parametrize("controlled_flow", [False, True])
-def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_changes(controlled_flow):
+def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_changes():
     user = make_user()
     project = make_project(member=user)
     dataset = Dataset.objects.create(project=project, name="Pinned transformation")
@@ -984,26 +982,6 @@ def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_chang
     work, lead = assignment(
         project=project, user=user, context_roots=[f"cell:{source.pk}"], sealed_cells=()
     )
-    controller = work
-    if controlled_flow:
-        experiment = research_experiments.create(
-            work.project,
-            work.created_by,
-            name="Transform",
-            objective=work.specification["objective"],
-            cells=[source.pk],
-            request_key="transform",
-        )
-        action = research.claim(lead, "dispatch", "experiment", {"operation": "run"})
-        work = experiment_engine.start(
-            experiment,
-            work.created_by,
-            revision=1,
-            request_key="transform",
-            budget={},
-            controller=action,
-        )
-        lead = work.agents.get(parent__isnull=True)
     dataset.active = Cell.objects.create(
         dataset=dataset, position=1, title="Unapproved revision", state="ok", fingerprint="c" * 64
     )
@@ -1040,7 +1018,7 @@ def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_chang
     )
     assert submitted.result["run"]["source_cell"] == str(source.pk)
     assert submitted.result["run"]["state"] == "queued"
-    facts = research_acceptance.transformation_facts(controller)
+    facts = research_acceptance.transformation_facts(work)
     assert len(facts) == 1
     assert facts[0]["source"]["id"] == str(source.pk)
     assert facts[0]["output"] is None

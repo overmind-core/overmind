@@ -28,6 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icons";
+import { Kbd } from "@/components/ui/kbd";
 import {
   Sidebar,
   SidebarContent,
@@ -44,12 +45,15 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AgentSidebar } from "@/components/workspace/agent-sidebar";
+import { ChatHistory } from "@/components/workspace/chat-history";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { featureFlags } from "@/lib/feature-flags";
 import { isGuestAllowedPath } from "@/lib/guest";
+import { navigationKeys } from "@/lib/keyboard-shortcuts";
 import { isMac } from "@/lib/platform";
 import { buildRunningJobs, type RunningJobKind } from "@/lib/running-jobs";
 import {
@@ -84,7 +88,8 @@ const flagOn = (flag: Flag | null): boolean => flag === null || featureFlags[fla
 const homeNav: NavLeaf = { flag: null, icon: Icon.home, label: "Home", to: "/" };
 
 const platformNavTree: NavEntry[] = [
-  { flag: null, icon: Icon.agent, label: "Agent", to: "/agent" },
+  { flag: null, icon: Icon.agent, label: "Agent runs", to: "/bots" },
+  { flag: null, icon: Icon.agent, label: "Capabilities", to: "/agent" },
   {
     icon: Icon.observability,
     items: [
@@ -107,7 +112,15 @@ const platformNavTree: NavEntry[] = [
 ];
 
 // Settings and project selection have their own sidebar controls.
+const onboardingNav: NavLeaf = {
+  flag: null,
+  icon: Icon.play,
+  label: "Onboarding",
+  to: "/onboarding",
+};
+
 const configNavTree: NavLeaf[] = [
+  onboardingNav,
   { flag: null, icon: Icon.settings, label: "Settings", to: "/settings" },
   { flag: null, icon: Icon.project, label: "Projects", to: "/projects" },
   { flag: null, icon: Icon.integrations, label: "Integrations", to: "/integrations" },
@@ -132,8 +145,7 @@ export const navLinks: NavLeaf[] = [
 const isLeafActive = (pathname: string, to: string): boolean =>
   pathname === to ||
   (to !== "/" && pathname.startsWith(to)) ||
-  (to === "/agent" && pathname.startsWith("/capabilities")) ||
-  (to === "/" && pathname.startsWith("/experiments"));
+  (to === "/agent" && pathname.startsWith("/capabilities"));
 
 const JOB_KIND_ROUTE: Record<RunningJobKind, string> = {
   eval: "/evaluations",
@@ -212,6 +224,20 @@ function NavDestination({ leaf, onClick, ...props }: ComponentProps<"a"> & { lea
   );
 }
 
+function shortcutTooltip(label: string, shortcut?: string) {
+  if (!shortcut) return label;
+  return {
+    children: (
+      <span className="inline-flex items-center gap-2">
+        {label}
+        <Kbd>{shortcut}</Kbd>
+      </span>
+    ),
+  };
+}
+
+const searchShortcut = isMac ? "⌘K" : "Ctrl K";
+
 function NavLink({
   leaf,
   pathname,
@@ -223,10 +249,16 @@ function NavLink({
 }) {
   const { icon: Glyph, label, to } = leaf;
   const active = isLeafActive(pathname, to);
+  const key = navigationKeys[to];
+  const shortcut = key ? `${isMac ? "⌘" : "Ctrl "}${key.toUpperCase()}` : undefined;
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton asChild isActive={active} tooltip={label}>
-        <NavDestination aria-current={active ? "page" : undefined} leaf={leaf}>
+      <SidebarMenuButton asChild isActive={active} tooltip={shortcutTooltip(label, shortcut)}>
+        <NavDestination
+          aria-current={active ? "page" : undefined}
+          data-shortcut={shortcut}
+          leaf={leaf}
+        >
           <Glyph className="!size-[17px]" />
           <span className={cn("sidebar-label truncate", styles.label)}>{label}</span>
           {badge ? <NavJobCountBadge badge={badge} /> : null}
@@ -397,7 +429,7 @@ interface AppSidebarProps {
 }
 
 export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarProps) {
-  const { projectId } = useSearch({ from: "/_auth" });
+  const { projectId, bot, chat } = useSearch({ from: "/_auth" });
   const { location } = useRouterState();
   const { state, isMobile, toggleSidebar, openMobile, setOpenMobile } = useSidebar();
   const iconOnly = state === "collapsed" && !isMobile && collapsible === "icon";
@@ -454,22 +486,15 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
             <SidebarMenuButton
               aria-label="Search"
               className={cn("min-w-0 bg-wash-subtle", styles.search)}
+              data-shortcut={searchShortcut}
               onClick={() => {
                 if (isMobile) setOpenMobile(false);
                 onSearchOpen();
               }}
-              tooltip="Search"
+              tooltip={shortcutTooltip("Search", searchShortcut)}
             >
               <Icon.search className="!size-[17px]" />
               <span className={cn("sidebar-label flex-1 truncate", styles.label)}>Search</span>
-              <kbd
-                className={cn(
-                  "shrink-0 rounded-sm bg-wash-raised px-1.5 font-mono text-xs text-muted-foreground",
-                  styles.label
-                )}
-              >
-                {isMac ? "⌘ K" : "Ctrl K"}
-              </kbd>
             </SidebarMenuButton>
           )}
         </SidebarHeader>
@@ -500,6 +525,27 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
+            {projectId && !isGuest && !iconOnly && location.pathname === "/" && (
+              <ChatHistory
+                key={`chats-${projectId}`}
+                onSelect={() => {
+                  if (isMobile) setOpenMobile(false);
+                }}
+                projectId={projectId}
+                selected={chat}
+              />
+            )}
+            {projectId && !isGuest && (
+              <AgentSidebar
+                compact={iconOnly}
+                key={projectId}
+                onSelect={() => {
+                  if (isMobile) setOpenMobile(false);
+                }}
+                projectId={projectId}
+                selected={location.pathname.startsWith("/bots") ? bot : undefined}
+              />
+            )}
           </div>
         </SidebarContent>
 
@@ -510,6 +556,7 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
             </div>
           )}
           <SidebarMenu>
+            {!isGuest && <NavLink leaf={onboardingNav} pathname={location.pathname} />}
             <SidebarMenuItem>
               <ProjectSelector compact={iconOnly} />
             </SidebarMenuItem>
@@ -543,5 +590,51 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
         <FeedbackDialog onOpenChange={setFeedbackOpen} open={feedbackOpen} />
       </div>
     </Sidebar>
+  );
+}
+
+export function AppSidebarPreview() {
+  return (
+    <div className="group h-full w-12 bg-sidebar" data-collapsible="icon">
+      <Sidebar className="!w-12" collapsible="none">
+        <div className={cn("flex h-full min-h-0 flex-col", styles.shell)} data-compact="true">
+          <SidebarHeader className={cn("shrink-0 items-start px-2.5 pt-4 pb-0", styles.header)}>
+            <Button aria-label="Expand sidebar" size="icon" variant="ghost">
+              <img alt="" className="size-6 object-contain" src={overmindEyeIcon} />
+            </Button>
+            <SidebarMenuButton
+              aria-label="Search"
+              className={cn("min-w-0 bg-wash-subtle", styles.search)}
+            >
+              <Icon.search className="!size-[17px]" />
+              <span className={styles.label}>Search</span>
+            </SidebarMenuButton>
+          </SidebarHeader>
+          <SidebarMenu className="shrink-0 px-2 pt-1">
+            <NavLink leaf={homeNav} pathname="/" />
+          </SidebarMenu>
+          <SidebarContent className="overflow-hidden px-2 pt-1 pb-2">
+            <SidebarGroup className="px-0 py-0">
+              <SidebarGroupContent>
+                <SidebarMenu className="gap-1">
+                  <NavSection entries={platformNav} iconOnly pathname="/" />
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </SidebarContent>
+          <SidebarFooter>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton aria-label="Notifications">
+                  <Icon.bell />
+                  <span className={styles.label}>Notifications</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <NavLink leaf={onboardingNav} pathname="/" />
+            </SidebarMenu>
+          </SidebarFooter>
+        </div>
+      </Sidebar>
+    </div>
   );
 }

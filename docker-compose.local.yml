@@ -40,6 +40,9 @@ x-environment: &environment
   TEMPORAL_ADDRESS: temporal:7233
   TEMPORAL_NAMESPACE: tabbed-workspace
   RESEARCH_TELEMETRY_CAPTURE_PAYLOADS: "1"
+  RESEARCH_EXECUTOR: docker
+  RESEARCH_DOCKER_NETWORK: overmind-oss_default
+  RESEARCH_CALLBACK_URL: http://overmind-research-home-api-1:8000/api/internal/research
 
 x-backend: &backend
   image: overmind-local:latest
@@ -58,11 +61,11 @@ services:
   slack-notifications:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- python manage.py slack_notification_dispatcher
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=**/*.py --recursive --signal SIGTERM -- python manage.py slack_notification_dispatcher
 
   api:
     <<: *backend
-    command: uvicorn overbae.asgi:application --host 0.0.0.0 --port 8000 --reload --timeout-graceful-shutdown 5
+    command: uvicorn overbae.asgi:application --host 0.0.0.0 --port 8000 --reload --reload-dir /code/overbae --reload-dir /code/agent_runtime --reload-dir /code/workflows --reload-dir /code/workshop_runtime --timeout-graceful-shutdown 5
     ports: ["127.0.0.1:8000:8000"]
     healthcheck:
       test: [CMD-SHELL, "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)\""]
@@ -73,7 +76,7 @@ services:
 
   workshop-agent:
     <<: *backend
-    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --directory=/code/workshop_runtime --pattern=*.py --recursive --signal SIGTERM -- python manage.py workshop_agent_worker
+    command: watchmedo auto-restart --debug-force-polling --interval 3 --directory=/code/overbae --directory=/code/agent_runtime --directory=/code/workshop_runtime --pattern=**/*.py --recursive --signal SIGTERM -- python manage.py workshop_agent_worker
 
   celery-beat:
     <<: *backend
@@ -82,10 +85,6 @@ services:
 
   research-agent:
     <<: *backend
-    environment:
-      <<: *environment
-      RESEARCH_SDK_NETWORK: overmind-oss_default
-      RESEARCH_SDK_API_URL: http://api:8000/api/internal/research
     volumes:
       - ./overbae:/code/overbae:ro
       - ./modal_shared:/code/modal_shared:ro
@@ -98,42 +97,51 @@ services:
       - research_data:/data
       - ${HOME}/.aws:/data/tmp/.aws:ro
       - /var/run/docker.sock:/var/run/docker.sock
-    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --pattern=*.py --recursive --signal SIGTERM -- python manage.py research_agent_worker
+    command: >-
+      env WATCHFILES_FORCE_POLLING=true WATCHFILES_POLL_DELAY_MS=2000
+      watchfiles --filter python --target-type command --sigint-timeout 370
+      'python manage.py research_agent_worker'
+      /code/overbae /code/agent_runtime /code/workflows
+    stop_grace_period: 380s
 
   celery-control-worker:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 -Q control
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=**/*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 -Q control
 
   celery-interactive-worker:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=interactive@%h -Q interactive
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=**/*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=interactive@%h -Q interactive
 
   celery-io-worker:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 --prefetch-multiplier=1 --disable-prefetch --hostname=io@%h -Q io
+    command: watchmedo auto-restart --debug-force-polling --interval 3 --directory=/code/overbae --pattern=**/*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 --prefetch-multiplier=1 --disable-prefetch --hostname=io@%h -Q io
 
   celery-landing-worker:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=landing@%h -Q landing
+    command: >-
+      env WATCHFILES_FORCE_POLLING=true WATCHFILES_POLL_DELAY_MS=2000
+      watchfiles --filter python --target-type command --sigint-timeout 60
+      'celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=landing@%h -Q landing'
+      /code/overbae
 
   celery-assistant-worker:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=2 --prefetch-multiplier=1 --disable-prefetch --hostname=assistant@%h -Q assistant
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=**/*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=2 --prefetch-multiplier=1 --disable-prefetch --hostname=assistant@%h -Q assistant
 
   celery-traces-worker:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=io_traces@%h -Q io_traces
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=**/*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=io_traces@%h -Q io_traces
 
   celery-batch-worker:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=batch@%h -Q batch
+    command: watchmedo auto-restart --debug-force-polling --interval 3 --directory=/code/overbae --pattern=**/*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=batch@%h -Q batch
 
   sandbox:
     <<: *backend
@@ -175,6 +183,9 @@ services:
       - .env.compose.local
     environment:
       DATABASE_URL: postgresql://overbae:overbae@overmind-oss-postgres-1:5432/overbae_research_home
+      PROJECT_DB_MEMORY_LIMIT: ${PROJECT_DB_MEMORY_LIMIT:-1024MB}
+      DUCKDB_THREADS: ${DUCKDB_THREADS:-1}
+      OTEL_MAX_CONCURRENT_READS: ${OTEL_MAX_CONCURRENT_READS:-2}
       OTEL_LISTEN_ADDR: 0.0.0.0:4318
       DATA_DIR: /data
       AUTH_REQUIRED: "true"

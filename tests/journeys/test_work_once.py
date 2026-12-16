@@ -2,6 +2,9 @@ import json
 
 import pytest
 
+from overbae.models import AgentSubscription
+from overbae.services.agents import triggers
+
 from .conftest import GOOD_REPLY
 from .otlp import Trace, score_history, trace_spans
 from .stack import drain, drain_scoring
@@ -21,6 +24,19 @@ def test_scored_spans_trajectories_and_signal_events_are_not_duplicated(project,
     mcp, rest, key = project
     project_id = mcp.project()["id"]
     headers = {"X-Project-Id": project_id}
+    subscription = rest.request(
+        "POST",
+        "/api/agent-subscriptions/",
+        json={
+            "project": project_id,
+            "name": "Tool failures",
+            "source": "signal",
+            "objective": "Inspect tool failures",
+            "request_key": "tool-failure-trigger",
+            "filters": {"signalType": "tool_errors"},
+        },
+    )
+    subscription = AgentSubscription.objects.get(pk=subscription["id"])
 
     def signals():
         rest.request("POST", "/api.v1.SignalService/RunSignals", headers=headers, json={})
@@ -37,6 +53,8 @@ def test_scored_spans_trajectories_and_signal_events_are_not_duplicated(project,
     history = score_history(rest, project_id, trace)
     [event] = signals()
     assert event["traceId"] == trace.hex
+    triggers.scan_signals(subscription)
+    assert subscription.occurrences.get().source_id == event["id"]
 
     trace.send(live_api.url, key)
     trace.add_tool(True)
@@ -49,6 +67,9 @@ def test_scored_spans_trajectories_and_signal_events_are_not_duplicated(project,
     assert spans[trace.root_id.hex()]["eval_attributes"]["trajectory"]["span_count"] == 3
     assert [row["id"] for row in signals()] == [event["id"]]
     assert [row["id"] for row in signals()] == [event["id"]]
+    subscription.refresh_from_db()
+    triggers.scan_signals(subscription)
+    assert subscription.occurrences.count() == 1
 
 
 def test_cli_batch_lands_once_and_mcp_retains_all_sources(

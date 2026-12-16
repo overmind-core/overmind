@@ -983,7 +983,7 @@ async fn concurrent_otel_signals_and_graph_writes_on_shared_single_project_duckd
         ..Default::default()
     }));
 
-    let ctx = pool.get_or_open(&project_id).unwrap();
+    let ctx = pool.get_or_open_async(&project_id).await.unwrap();
     let t0 = now_ns() - 5_000_000_000;
 
     // Seed an initial span so signals and graph immediately have work alongside concurrent writes.
@@ -1141,7 +1141,7 @@ async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
         ingest_buffered: false,
         ..Default::default()
     }));
-    let ctx = pool.get_or_open(&project_id).unwrap();
+    let ctx = pool.get_or_open_async(&project_id).await.unwrap();
     let auth = controlplane::AuthRegistry::new(cp.clone(), b"test-secret".to_vec(), None).unwrap();
     let multi_app = server::multi_project_router(cp, auth, Arc::clone(&pool), false);
 
@@ -1380,6 +1380,28 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    let import_path = "/api.v1.TraceService/PublishTraceImport";
+    let receipt_request = |fingerprint: &str| json!({
+        "requestKey": "scoped-import", "fingerprint": fingerprint, "cancel": true
+    });
+    let (status, _) = send_json(&app, "POST", import_path,
+        &[("x-overmind-api-key", &key_a_read)], Some(receipt_request(&"a".repeat(64)))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let context = pool.get_or_open_async(&alice.project_id.to_string()).await.unwrap();
+    let before = context.signals_needs_run().unwrap();
+    let (status, receipt) = send_json(&app, "POST", import_path,
+        &[("x-overmind-api-key", &key_a)], Some(receipt_request(&"a".repeat(64)))).await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["state"], "cancelled");
+    assert!(context.signals_needs_run().unwrap() > before);
+    let (status, _) = send_json(&app, "POST", import_path,
+        &[("x-overmind-api-key", &key_b)], Some(receipt_request(&"b".repeat(64)))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(&app, "POST", import_path,
+        &[("x-overmind-api-key", &key_a)], Some(receipt_request(&"b".repeat(64)))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    drop(context);
+
     for headers in [
         vec![("authorization", key_a_bearer.as_str())],
         vec![("x-overmind-api-key", key_a_read.as_str())],
@@ -1470,4 +1492,47 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     controlplane::fixtures::delete_user(&store, alice.user_id).await;
     controlplane::fixtures::delete_user(&store, bob.user_id).await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn project_pool_pins_active_writers_and_drains_buffered_data_before_reopening() {
+    let directory = std::env::temp_dir().join(format!(
+        "project-retirement-{}-{}",
+        std::process::id(),
+        now_ns()
+    ));
+    let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
+        data_dir: directory.clone(),
+        max_open: 1,
+        ingest_buffered: true,
+        ..Default::default()
+    }));
+    let a = controlplane::new_project_id();
+    let b = controlplane::new_project_id();
+    let ctx = pool.get_or_open_async(&a).await.unwrap();
+    assert!(pool.get_or_open_async(&b).await.is_err());
+    assert!(Arc::ptr_eq(
+        &ctx,
+        &pool.get_or_open_async(&a).await.unwrap()
+    ));
+    let export = single_trace_export(TRACE_ERR, "1111111111111111", "service", "answer", false);
+    let spans = otel::otlp::span_records(serde_json::from_value(export).unwrap(), 1);
+    ctx.ingest_queue
+        .as_ref()
+        .unwrap()
+        .try_enqueue(otel::IngestBatch::Spans(spans))
+        .unwrap();
+    drop(ctx);
+    let second = pool.get_or_open_async(&b).await.unwrap();
+    assert!(pool.get_cached(&a).is_none());
+    drop(second);
+    let reopened = pool.get_or_open_async(&a).await.unwrap();
+    assert_eq!(
+        reopened.trace_store.trace_spans(TRACE_ERR).unwrap().len(),
+        1
+    );
+    drop(reopened);
+    pool.shutdown_all().await;
+    assert!(pool.get_or_open_async(&a).await.is_err());
+    std::fs::remove_dir_all(directory).unwrap();
 }

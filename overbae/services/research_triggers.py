@@ -20,7 +20,6 @@ from overbae.models import (
     Dataset,
     DatasetPipelineRun,
     ExperimentAsset,
-    ProjectMembership,
     ResearchAction,
     ResearchArtifact,
     ResearchAssignment,
@@ -85,16 +84,7 @@ def canonical(value):
 
 
 def authorize(experiment, user):
-    if (
-        experiment.deleted_at
-        or not ProjectMembership.objects.filter(
-            project_id=experiment.project_id,
-            project__is_active=True,
-            user_id=user.pk,
-            user__is_active=True,
-        ).exists()
-    ):
-        raise TriggerError("unauthorized_source", "Active project membership is required")
+    raise TriggerError("experiment_retired", "Experiment triggers have been retired")
 
 
 def snapshot(trigger):

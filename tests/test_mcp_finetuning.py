@@ -181,37 +181,12 @@ def test_preparation_after_a_cancel_returns_the_new_training_job(settings, monke
     assert poll.structuredContent["details"]["training_job"] == training["id"]
 
 
-def test_readiness_rejects_wrong_intent():
+def test_readiness_of_an_unlanded_dataset_has_no_version_to_train():
     context = _context()
-    wrong_intent = Dataset.objects.create(
-        project=context.project,
-        name="Eval-shaped",
-        intent=Dataset.Intent.EVAL,
-    )
-    result = _call("check_finetune_readiness", {"dataset": str(wrong_intent.id)}, context)
-    assert result.isError is True
-    assert result.structuredContent["error"]["code"] == "dataset_intent_mismatch"
-
-    pending = Dataset.objects.create(
-        project=context.project,
-        name="Pending train",
-        intent=Dataset.Intent.PENDING,
-    )
-    result = _call("estimate_finetune", {"dataset": str(pending.id), "base_model": "x"}, context)
-    assert result.isError is True
-    assert result.structuredContent["error"]["code"] == "dataset_intent_mismatch"
-
-
-def test_readiness_treats_legacy_ft_as_train():
-    context = _context()
-    dataset = Dataset.objects.create(
-        project=context.project,
-        name="trading-decision-ft-text",
-        intent="ft",
-    )
+    dataset = Dataset.objects.create(project=context.project, name="Pending data")
     result = _call("check_finetune_readiness", {"dataset": str(dataset.id)}, context)
-    assert result.isError is False
-    assert result.structuredContent["dataset"]["intent"] == "train"
+    assert not result.isError
+    assert result.structuredContent["dataset"]["cell"] is None
     estimate = _call(
         "estimate_finetune",
         {"dataset": str(dataset.id), "base_model": "x"},
@@ -257,7 +232,6 @@ def test_cross_project_references_are_not_resolved():
     dataset = Dataset.objects.create(
         project=other.project,
         name="Other train",
-        intent=Dataset.Intent.TRAIN,
     )
     deployment = DeployedModel.objects.create(
         project=other.project,
@@ -286,7 +260,8 @@ def test_cross_project_references_are_not_resolved():
 def test_retry_rejects_deployment_without_usable_finetune_job():
     context = _context(permission=["read", "write"])
     train = Dataset.objects.create(
-        project=context.project, name="Train", intent=Dataset.Intent.TRAIN
+        project=context.project,
+        name="Train",
     )
     job = FinetuningJob.objects.create(
         project=context.project,

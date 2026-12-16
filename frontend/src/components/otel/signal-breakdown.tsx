@@ -23,7 +23,7 @@ const FOCUS_CLASS = "focus-visible:ring-2 focus-visible:ring-ring focus-visible:
 const ENTER_CLASS =
   "animate-in fade-in-0 slide-in-from-bottom-2 fill-mode-both duration-300 ease-out motion-reduce:animate-none";
 const CHIP_CLASS = cn(
-  "inline-flex h-8 max-w-60 flex-none cursor-pointer items-stretch overflow-hidden rounded-sm border border-border bg-card p-0 text-xs transition-colors duration-150 ease-out hover:bg-wash-subtle motion-reduce:transition-none",
+  "platform-chip inline-flex h-8 max-w-60 flex-none cursor-pointer items-stretch overflow-hidden rounded-sm border border-border bg-card p-0 text-xs transition-colors duration-150 ease-out hover:bg-wash-subtle motion-reduce:transition-none",
   FOCUS_CLASS,
   "focus-visible:ring-inset"
 );
@@ -138,8 +138,9 @@ function Plot({
             <div className="flex w-full items-end justify-center" style={{ height: PLOT_HEIGHT }}>
               <div
                 className={cn(
-                  "flex w-[72%] max-w-6 min-w-[3px] origin-bottom flex-col-reverse overflow-hidden rounded-t-sm motion-reduce:transition-none!",
-                  column.height > 0 && "min-h-px"
+                  "flex w-[72%] max-w-6 min-w-[3px] origin-bottom flex-col-reverse overflow-hidden motion-reduce:transition-none!",
+                  column.height > 0 && "min-h-[2px]",
+                  column.height * PLOT_HEIGHT >= 4 && "rounded-t-sm"
                 )}
                 style={{
                   height: `${column.height * 100}%`,
@@ -150,7 +151,7 @@ function Plot({
               >
                 {column.segments.map((segment) => (
                   <span
-                    className="min-h-0 basis-0 border-t border-card transition-[flex-grow,background-color] duration-300 ease-out motion-reduce:transition-none"
+                    className="min-h-0 basis-0 transition-[flex-grow,background-color] duration-300 ease-out motion-reduce:transition-none"
                     data-slot="signal-bar-segment"
                     key={segment.id}
                     style={{

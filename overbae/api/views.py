@@ -107,7 +107,9 @@ from overbae.api.training_agent import (
     TrainingAgentSerializer,
     TrainingControlRequestSerializer,
     TrainingControlSerializer,
+    TrainingSupervisionRequestSerializer,
 )
+from overbae.api.training_logs import TrainingLogsMixin
 from overbae.api.training_monitoring import (
     TrainingEvidenceSerializer,
     TrainingMonitoringQuerySerializer,
@@ -126,6 +128,7 @@ from overbae.models import (
     Feedback,
     FinetuningJob,
     FinetuningJobEvent,
+    ManagedAgent,
     Project,
     ProjectInvite,
     ProjectMembership,
@@ -134,8 +137,8 @@ from overbae.models import (
     User,
 )
 from overbae.services import feedback as feedback_service
+from overbae.services import managed_agents, otel_collector, training_agent, training_monitoring
 from overbae.services import native_evaluation as native_evaluation_service
-from overbae.services import otel_collector, training_agent, training_monitoring
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_checkpoints import (
     CheckpointArchiveError,
@@ -184,14 +187,18 @@ class ProjectViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Project.objects.none()
         # A deactivated project is hidden here as it is from MCP.
-        return (
-            Project.objects.filter(
-                id__in=project_ids_for(self.request.user, self.request.auth), is_active=True
+        return Project.objects.filter(
+            id__in=project_ids_for(self.request.user, self.request.auth), is_active=True
+        ).prefetch_related(
+            Prefetch(
+                "memberships",
+                queryset=ProjectMembership.objects.select_related("user").only(
+                    "project_id", "user_id", "user__email"
+                ),
             )
-            .annotate(member_count=Count("memberships"))
-            .prefetch_related("memberships__user")
         )
 
+    @transaction.atomic
     def perform_create(self, serializer):
         auth = self.request.auth
         if isinstance(auth, APIToken) and not auth.is_account_scoped:
@@ -204,9 +211,12 @@ class ProjectViewSet(viewsets.ModelViewSet):
             )
         project = serializer.save(owner=self.request.user)
         ProjectMembership.objects.create(user=self.request.user, project=project)
+        managed_agents.install_specialists(project)
 
+    @transaction.atomic
     def perform_destroy(self, instance):
         project = str(instance.pk)
+        ManagedAgent.objects.filter(project=instance, specialty__isnull=False).delete()
         instance.delete()
         # The assistant's workspace holds copies of the project's data.
         transaction.on_commit(lambda: remove_workspace.delay(project))
@@ -273,10 +283,6 @@ class ProjectMembershipViewSet(
         )
 
     def perform_destroy(self, instance):
-        if instance.user_id == self.request.user.pk:
-            raise PermissionDenied(
-                "You cannot remove yourself from a project. Delete the project instead."
-            )
         if instance.user_id == instance.project.owner_id:
             raise PermissionDenied("The project's owner cannot be removed.")
         instance.delete()
@@ -723,7 +729,7 @@ _FINETUNING_FACET_PARAMETERS = [
     partial_update=extend_schema(summary="Update finetuning job metadata"),
     destroy=extend_schema(summary="Delete finetuning job"),
 )
-class FinetuningJobViewSet(viewsets.ModelViewSet):
+class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
     @extend_schema(
         request=NativeEvaluationRequestSerializer, responses={202: NativeEvaluationSerializer}
     )
@@ -1002,6 +1008,17 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="training-agent")
     def training_agent(self, request, id=None):
         return Response(TrainingAgentSerializer(training_agent.detail(self.get_object())).data)
+
+    @extend_schema(request=TrainingSupervisionRequestSerializer, responses=TrainingAgentSerializer)
+    @training_agent.mapping.patch
+    def set_training_supervision(self, request, id=None):
+        body = TrainingSupervisionRequestSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            detail = training_agent.set_supervision(self.get_object(), **body.validated_data)
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError(exc.detail) from exc
+        return Response(TrainingAgentSerializer(detail).data)
 
     @extend_schema(
         summary="Change a running training job",
@@ -1384,9 +1401,7 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
         eval_dataset_id = request.data.get("eval_dataset_id") or None
         if eval_dataset_id:
             try:
-                Dataset.objects.get(
-                    pk=eval_dataset_id, project_id=dataset.project_id, intent=Dataset.Intent.EVAL
-                )
+                Dataset.objects.get(pk=eval_dataset_id, project_id=dataset.project_id)
             except (Dataset.DoesNotExist, ValidationError, ValueError):
                 return Response({"detail": "Eval dataset not found."}, status=404)
         try:

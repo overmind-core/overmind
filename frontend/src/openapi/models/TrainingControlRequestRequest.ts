@@ -13,13 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
-import type { OperationEnum } from './OperationEnum';
+import type { TrainingControlRequestOperationEnum } from './TrainingControlRequestOperationEnum';
 import {
-    OperationEnumFromJSON,
-    OperationEnumFromJSONTyped,
-    OperationEnumToJSON,
-    OperationEnumToJSONTyped,
-} from './OperationEnum';
+    TrainingControlRequestOperationEnumFromJSON,
+    TrainingControlRequestOperationEnumFromJSONTyped,
+    TrainingControlRequestOperationEnumToJSON,
+    TrainingControlRequestOperationEnumToJSONTyped,
+} from './TrainingControlRequestOperationEnum';
 
 /**
  *
@@ -29,10 +29,10 @@ import {
 export interface TrainingControlRequestRequest {
     /**
      *
-     * @type {OperationEnum}
+     * @type {TrainingControlRequestOperationEnum}
      * @memberof TrainingControlRequestRequest
      */
-    operation: OperationEnum;
+    operation: TrainingControlRequestOperationEnum;
     /**
      *
      * @type {{ [key: string]: any; }}
@@ -74,7 +74,7 @@ export function TrainingControlRequestRequestFromJSONTyped(json: any, ignoreDisc
     }
     return {
 
-        'operation': OperationEnumFromJSON(json['operation']),
+        'operation': TrainingControlRequestOperationEnumFromJSON(json['operation']),
         'arguments': json['arguments'] == null ? undefined : json['arguments'],
         'reason': json['reason'] == null ? undefined : json['reason'],
         'requestKey': json['request_key'],
@@ -92,7 +92,7 @@ export function TrainingControlRequestRequestToJSONTyped(value?: TrainingControl
 
     return {
 
-        'operation': OperationEnumToJSON(value['operation']),
+        'operation': TrainingControlRequestOperationEnumToJSON(value['operation']),
         'arguments': value['arguments'],
         'reason': value['reason'],
         'request_key': value['requestKey'],

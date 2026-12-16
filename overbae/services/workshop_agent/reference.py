@@ -2,6 +2,7 @@
 needs for a transform spec."""
 
 from modal_shared.decisions import decision_line, decision_reference
+from overbae.services.datasets import contract as dataset_contract
 from overbae.services.datasets import pipeline_packages
 from overbae.services.datasets.context import CONSUMERS
 from workshop_runtime.presentation import CATALOG
@@ -20,7 +21,7 @@ CHECKS = (
     "or conversation in one partition. Native partitions land as new datasets and assign "
     "their own source_row identities. Before partitioning, retain original_source_row, the "
     "original source cell and its fingerprint as ordinary provenance fields when original "
-    "row identity is required; exclude them from model input. Compare partition rows by "
+    "row identity is required; exclude them from model input. When new examples already have frozen roles, publish the combined readable examples once with partition.group_by and a holdouts rule for each role (field, values, role). This registers their assignments. Do not read a sealed final member to rebuild it. Compare partition rows by "
     "that retained identity, not the new local source_row. A script that ran is not evidence "
     "that its rows are right."
 )
@@ -36,7 +37,7 @@ PRESENTATION = (
 
 
 def examples():
-    """Rows in each decision wire format. The values are illustrations of the format only."""
+    """Wire examples validated by their corresponding consumer."""
     request = {
         "state": '{"observed_attribute": "example value"}',
         "question": "Which observed outcome applies?\nA: outcome A\nB: outcome B",
@@ -44,6 +45,40 @@ def examples():
         "options": ["A", "B"],
     }
     result = {
+        "chat_train": {
+            "source_row": 0,
+            "messages": [
+                {"role": "user", "content": "Read the item named sample."},
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "observed_call",
+                            "type": "function",
+                            "function": {"name": "lookup", "arguments": '{"name":"sample"}'},
+                        }
+                    ],
+                },
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"name": {"type": "string"}},
+                            "required": ["name"],
+                        },
+                    },
+                }
+            ],
+        },
+        "model_eval": {
+            "source_row": 0,
+            "input": {"messages": [{"role": "user", "content": "Return the recorded label."}]},
+            "expected_output": "recorded label",
+        },
         "decision_train": {
             "source_row": 0,
             "decision": {
@@ -66,6 +101,14 @@ def examples():
             }
         },
     }
+    dataset_contract.training_line(result["chat_train"])
+    if reason := next(
+        dataset_contract.evaluation_row_errors(
+            result["model_eval"]["input"], result["model_eval"]["expected_output"]
+        ),
+        None,
+    ):
+        raise ValueError(reason)
     for name in ("decision_train", "soft_target"):
         decision_line(result[name])
     decision_reference(
@@ -92,11 +135,8 @@ def contract(topic):
             "working directory, preview it with publish_package(mode=preview), read the sample "
             "it returns, then publish. To transform another published project cell, pass its "
             "exact ID as publish_package(source_cell=...) for both preview and publication. "
-            "Do not add source selectors to the package manifest. The final consumer sets "
-            "the entire destination dataset's intent: intermediate chat-shaped cells in an "
-            "evaluation publication are not training inputs. Publish training and evaluation "
-            "consumers separately in this Workshop and verify the exact downstream inputs."
+            "Do not add source selectors to the package manifest. Each published version is measured for every consumer. Check the resulting fit and verify the exact downstream inputs."
         ),
         "checks": CHECKS,
-        **({"examples": examples()} if topic.startswith("decision") else {}),
+        "examples": examples(),
     }

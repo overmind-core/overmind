@@ -477,8 +477,11 @@ def external_step(plan, role, participant):
                 require_execution_authority(plan)
             except NativeSubmissionRejectedError as exc:
                 admission_ended = True
-                errors.append(exc)
-                request_cancel(plan)
+                if plan.state == "paused":
+                    errors.append(RetryableEvaluationError("Evaluation paused before submission"))
+                else:
+                    errors.append(exc)
+                    request_cancel(plan, reason=exc.detail)
                 return False
             with transaction.atomic():
                 locked = DecisionProviderRequest.objects.select_for_update().get(pk=record.pk)

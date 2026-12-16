@@ -749,6 +749,16 @@ mod tests {
         }
 
         {
+            let old = duckdb::Connection::open(&db_path).unwrap();
+            old.execute_batch(
+                "CREATE INDEX IF NOT EXISTS graph_traces_service_idx ON graph_traces (service_name);
+                 CREATE INDEX IF NOT EXISTS graph_traces_path_idx ON graph_traces (path_id);
+                 CREATE INDEX IF NOT EXISTS graph_traces_start_idx ON graph_traces (start_time_ns);",
+            )
+            .unwrap();
+        }
+
+        {
             let reopened = GraphStore::open(&db_path).unwrap();
             let graph = reopened.get_graph(None, 50).unwrap();
             assert_eq!(graph.context.total_traces, 2);
@@ -760,6 +770,17 @@ mod tests {
             assert_eq!(outcome.revision, 2);
         }
 
+        let migrated = duckdb::Connection::open(&db_path).unwrap();
+        let obsolete: i64 = migrated
+            .query_row(
+                "SELECT count(*) FROM duckdb_indexes() WHERE table_name = 'graph_traces'
+                 AND index_name IN ('graph_traces_service_idx', 'graph_traces_path_idx', 'graph_traces_start_idx')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(obsolete, 0);
+        drop(migrated);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

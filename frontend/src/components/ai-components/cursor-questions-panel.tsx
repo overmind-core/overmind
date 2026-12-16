@@ -15,11 +15,13 @@ export function CursorQuestionsPanel({
   state,
   disabled,
   onSubmit,
+  answers,
 }: {
   questions: ChatQuestion[];
+  answers?: Record<string, string>;
   state: "pending" | "answered" | "cancelled";
   disabled?: boolean;
-  onSubmit: (text: string) => Promise<void>;
+  onSubmit: (text: string, answers: Record<string, string>) => Promise<void>;
 }) {
   const [index, setIndex] = useState(0);
   const [picks, setPicks] = useState<Record<string, string[]>>({});
@@ -58,7 +60,13 @@ export function CursorQuestionsPanel({
             (q) =>
               `${q.question}\n${[...(picks[q.id] ?? []), other[q.id]?.trim()].filter(Boolean).join(", ")}`
           )
-          .join("\n\n")
+          .join("\n\n"),
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            [...(picks[q.id] ?? []), other[q.id]?.trim()].filter(Boolean).join(", "),
+          ])
+        )
       );
     } catch {
       setError(true);
@@ -67,6 +75,20 @@ export function CursorQuestionsPanel({
     }
   };
   if (!question) return null;
+  if (state === "answered" && answers)
+    return (
+      <section
+        aria-label="Answered agent questions"
+        className="space-y-3 rounded-md border border-border bg-card p-3 text-xs"
+      >
+        {questions.map((q) => (
+          <div key={q.id}>
+            <p className="text-muted-foreground">{q.question}</p>
+            <p>{answers[q.id]}</p>
+          </div>
+        ))}
+      </section>
+    );
   return (
     <section
       aria-label="Agent questions"

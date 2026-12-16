@@ -91,6 +91,14 @@ generate_api_client: schema
 # Number of parallel workers (auto = number of CPUs)
 WORKERS ?= auto
 test_args ?=
+SANDBOX_TEST_IMAGE ?= overmind-dev
+WORKSHOP_TEST_IMAGE ?= overmind-workshop-runtime-test
+RESEARCH_TEST_IMAGE ?= overmind-research-runtime-test
+
+.PHONY: test-agent-images
+test-agent-images:
+	SANDBOX_TEST_IMAGE=$(SANDBOX_TEST_IMAGE) WORKSHOP_TEST_IMAGE=$(WORKSHOP_TEST_IMAGE) \
+		RESEARCH_TEST_IMAGE=$(RESEARCH_TEST_IMAGE) uv run pytest tests/test_agent_runtime_images.py -q $(test_args)
 
 test: ## Run all tests in parallel (default)
 	uv run pytest tests/ -m 'not load' -n $(WORKERS) --dist worksteal -q $(test_args)

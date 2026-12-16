@@ -22,6 +22,8 @@ class McpConnection(models.Model):
     oauth_client_secret = EncryptedField(blank=True, default="")
     token_expires_at = models.DateTimeField(null=True, blank=True)
     tools = models.JSONField(default=list, blank=True)
+    enabled = models.BooleanField(default=True)
+    disabled_tools = models.JSONField(default=list, blank=True)
     connected_at = models.DateTimeField(default=timezone.now)
 
     class Meta:

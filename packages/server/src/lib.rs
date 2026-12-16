@@ -99,6 +99,12 @@ pub fn router_with_options(
             graph_store,
             graph_builder,
         )))
+        .with_route_limits(
+            "/api.v1.TraceService/PublishTraceImport",
+            connectrpc::Limits::default()
+                .with_max_request_body_size(32 * 1024 * 1024)
+                .with_max_message_size(32 * 1024 * 1024),
+        )
         .into_axum_service();
 
     let health_route = Router::new()
@@ -204,6 +210,7 @@ fn rpc_access(path: &str) -> ProjectAccess {
         "DeleteConnectorSpans",
         "RelabelCapabilitySpans",
         "ImportDemoState",
+        "PublishTraceImport",
     ];
     if WRITE.iter().any(|method| path.ends_with(method)) {
         ProjectAccess::Write
@@ -343,18 +350,22 @@ async fn ingest_traces(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
-    // Connector cursors advance only after the imported rows are durably queryable.
-    if headers
-        .get("x-overmind-ingest-sync")
-        .is_some_and(|value| value == "true")
-    {
-        return otel::ingest::traces(State(ctx.trace_store.clone()), headers, body).await;
-    }
-    match ctx.ingest_queue.clone() {
-        Some(queue) => otel::ingest::traces_buffered(State(queue), headers, body).await,
-        None => otel::ingest::traces(State(ctx.trace_store.clone()), headers, body).await,
-    }
+    tokio::spawn(async move {
+        ctx.mark_ingested();
+        // Connector cursors advance only after the imported rows are durably queryable.
+        if headers
+            .get("x-overmind-ingest-sync")
+            .is_some_and(|value| value == "true")
+        {
+            return otel::ingest::traces(State(ctx.trace_store.clone()), headers, body).await;
+        }
+        match ctx.ingest_queue.clone() {
+            Some(queue) => otel::ingest::traces_buffered(State(queue), headers, body).await,
+            None => otel::ingest::traces(State(ctx.trace_store.clone()), headers, body).await,
+        }
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn ingest_metrics(
@@ -371,11 +382,15 @@ async fn ingest_metrics(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
-    match ctx.ingest_queue.clone() {
-        Some(queue) => otel::ingest::metrics_buffered(State(queue), headers, body).await,
-        None => otel::ingest::metrics(State(ctx.trace_store.clone()), headers, body).await,
-    }
+    tokio::spawn(async move {
+        ctx.mark_ingested();
+        match ctx.ingest_queue.clone() {
+            Some(queue) => otel::ingest::metrics_buffered(State(queue), headers, body).await,
+            None => otel::ingest::metrics(State(ctx.trace_store.clone()), headers, body).await,
+        }
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn ingest_logs(
@@ -392,25 +407,36 @@ async fn ingest_logs(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
-    match ctx.ingest_queue.clone() {
-        Some(queue) => otel::ingest::logs_buffered(State(queue), headers, body).await,
-        None => otel::ingest::logs(State(ctx.trace_store.clone()), headers, body).await,
-    }
+    tokio::spawn(async move {
+        ctx.mark_ingested();
+        match ctx.ingest_queue.clone() {
+            Some(queue) => otel::ingest::logs_buffered(State(queue), headers, body).await,
+            None => otel::ingest::logs(State(ctx.trace_store.clone()), headers, body).await,
+        }
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn dispatch_rpc(
     State(state): State<MultiProjectState>,
     Extension(auth): Extension<AuthContext>,
-    req: Request<Body>,
+    mut req: Request<Body>,
 ) -> Response {
+    let imports = req.uri().path().ends_with("/PublishTraceImport");
     let access = rpc_access(req.uri().path());
     let ctx = match resolve_project_context(&state, &auth, access, None).await {
         Ok(ctx) => ctx,
         Err(err) => return connect_error(err),
     };
+    req.extensions_mut().insert(Arc::clone(&ctx));
     match ctx.rpc_service.clone().oneshot(req).await {
-        Ok(resp) => resp,
+        Ok(resp) => {
+            if imports && resp.status().is_success() {
+                ctx.mark_ingested();
+            }
+            resp
+        }
         Err(infallible) => match infallible {},
     }
 }

@@ -39,6 +39,7 @@ export interface ChatThreadProps<Message extends ThreadMessage> {
   id?: string;
   renderMessage: (message: Message, info: ChatThreadMessageInfo) => ReactNode;
   empty?: ReactNode;
+  footer?: ReactNode;
   onScrolledChange?: (scrolled: boolean) => void;
   jumpLabel?: string;
   label?: string;
@@ -194,6 +195,7 @@ export function ChatThread<Message extends ThreadMessage>({
   id,
   renderMessage,
   empty,
+  footer,
   onScrolledChange,
   jumpLabel = "Jump to latest",
   label = "Conversation",
@@ -391,6 +393,7 @@ export function ChatThread<Message extends ThreadMessage>({
 
   const tail = (
     <>
+      {footer}
       {waiting ? (
         <div
           aria-label="Thinking"

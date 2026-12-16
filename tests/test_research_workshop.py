@@ -2,17 +2,16 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from factories import make_project, make_user
 from fakes.responses_api import ResponsesAPI
-from test_research_experiments import setup_experiment, start
+from test_research_team import assignment as start_assignment
 from test_workshop_conversation import lose_stream
 
 from overbae.core.errors import InputValidationError
 from overbae.models import Cell, Dataset, DatasetPreparation
 from overbae.services import (
-    execution_mandates,
     research,
     research_agent,
-    research_experiments,
     research_tools,
     research_workshop,
 )
@@ -30,10 +29,25 @@ def wakes():
         yield
 
 
+def source_dataset():
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Workshop evidence")
+    land.land_rows(dataset, [{"input": "observation", "expected_output": "yes"}])
+    dataset.refresh_from_db()
+    return user, dataset
+
+
+def source_assignment():
+    user, dataset = source_dataset()
+    work, lead = start_assignment(
+        project=dataset.project, user=user, context_roots=[f"cell:{dataset.active_cell.pk}"]
+    )
+    return work, lead, dataset
+
+
 def test_home_delegation_pins_source_and_retains_downstream_context():
-    experiment, user, dataset = setup_experiment()
-    assignment = start(experiment, user)
-    lead = assignment.agents.get(parent__isnull=True)
+    assignment, lead, dataset = source_assignment()
     source = dataset.active_cell
     action = research.claim(
         lead,
@@ -81,9 +95,7 @@ def delegate(lead, key, source):
 
 def test_a_new_delegation_replaces_one_whose_model_provider_stopped_answering(monkeypatch):
     monkeypatch.setenv("WORKSHOP_AGENT_MODEL", "test")
-    experiment, user, dataset = setup_experiment()
-    assignment = start(experiment, user)
-    lead = assignment.agents.get(parent__isnull=True)
+    assignment, lead, dataset = source_assignment()
     first, _ = delegate(lead, "prepare", dataset.active_cell)
     stopped = research_workshop.owned(assignment).get()
     with (
@@ -106,11 +118,9 @@ def test_a_new_delegation_replaces_one_whose_model_provider_stopped_answering(mo
 
 
 def test_delegation_answers_when_another_session_is_preparing_the_dataset():
-    experiment, user, dataset = setup_experiment()
-    assignment = start(experiment, user)
-    lead = assignment.agents.get(parent__isnull=True)
+    assignment, lead, dataset = source_assignment()
     lifecycle.start(
-        lifecycle.NativeGrant(assignment.project, user),
+        lifecycle.NativeGrant(assignment.project, assignment.created_by),
         StartTask(dataset=dataset.pk, objective="Remove duplicates", request_key="chat"),
     )
 
@@ -122,9 +132,7 @@ def test_delegation_answers_when_another_session_is_preparing_the_dataset():
 
 
 def test_workshop_delegation_refuses_a_sealed_source_and_a_foreign_task():
-    experiment, user, dataset = setup_experiment()
-    assignment = start(experiment, user)
-    lead = assignment.agents.get(parent__isnull=True)
+    assignment, lead, dataset = source_assignment()
     arguments = {
         "operation": "prepare",
         "source_cell": str(dataset.active_cell.pk),
@@ -145,27 +153,22 @@ def test_workshop_delegation_refuses_a_sealed_source_and_a_foreign_task():
 
 @pytest.mark.parametrize("source_kind", ["raw_ancestor", "unattached_project_dataset"])
 def test_preparation_uses_published_project_sources_beyond_the_attached_cell(source_kind):
-    experiment, user, dataset = setup_experiment()
+    user, dataset = source_dataset()
     raw = dataset.active_cell
     prepared = Cell.objects.create(
         dataset=dataset, position=1, title="Earlier preparation", state="ok", fingerprint="a" * 64
     )
-    assignment = research_experiments.start(
-        experiment,
-        user,
-        revision=experiment.version,
-        request_key="prepared-attachment",
-        budget={},
-        execution_mandate=execution_mandates.admission(roots=[f"cell:{prepared.pk}"]),
+    assignment, lead = start_assignment(
+        project=dataset.project, user=user, context_roots=[f"cell:{prepared.pk}"]
     )
     if source_kind == "unattached_project_dataset":
         other = Dataset.objects.create(
-            project=experiment.project, name="Unattached", intent="explore"
+            project=dataset.project,
+            name="Unattached",
         )
         land.land_rows(other, [{"input": "other", "expected_output": "yes"}])
         other.refresh_from_db()
         raw = other.active_cell
-    lead = assignment.agents.get(parent__isnull=True)
     _, result = delegate(lead, "selected-source", raw)
     task = research_workshop.owned(assignment).get(pk=result["task"])
     selected, _ = agent.pinned(task)

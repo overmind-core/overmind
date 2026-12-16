@@ -18,7 +18,10 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 def setup_plan(*, prepare=True, question_count=None, targets=None):
     project = Project.objects.create(name="Research", slug="research")
-    train = Dataset.objects.create(project=project, name="Training", intent="train")
+    train = Dataset.objects.create(
+        project=project,
+        name="Training",
+    )
     job = FinetuningJob.objects.create(
         project=project,
         dataset=train,
@@ -28,7 +31,10 @@ def setup_plan(*, prepare=True, question_count=None, targets=None):
     )
     cells = []
     for name in ("calibration", "final"):
-        dataset = Dataset.objects.create(project=project, name=name, intent="eval")
+        dataset = Dataset.objects.create(
+            project=project,
+            name=name,
+        )
         land.land_rows(
             dataset,
             [
@@ -240,6 +246,26 @@ def test_unknown_submission_is_not_repeated(tmp_path, settings):
     plan.refresh_from_db()
     assert plan.state == "submission_unknown"
     assert plan.calls["calibration_prepare"]["state"] == "submission_unknown"
+
+
+def test_missing_evaluation_worker_can_resume_after_deployment(tmp_path, settings, fake_modal):
+    settings.MEDIA_ROOT = tmp_path
+    plan = setup_plan()
+    plan.job.status = "succeeded"
+    plan.job.remote_job_id = "run:call"
+    plan.job.save()
+    native_evaluation.advance(plan.pk)
+    plan.refresh_from_db()
+    assert plan.calls["calibration_prepare"]["state"] == "failed"
+    assert not fake_modal.spawns()
+    with pytest.raises(ValueError, match="provider call ID"):
+        native_evaluation.resume(plan, stage="calibration_prepare", call_id="fc-unrelated")
+    fake_modal.deploy(
+        plan.config["runtime"]["app"], "prepare", lambda *_args, **_kwargs: {}, held=True
+    )
+    native_evaluation.resume(plan, stage="calibration_prepare")
+    native_evaluation.advance(plan.pk, stage="calibration_prepare")
+    assert fake_modal.spawns() == ["prepare"]
 
 
 def test_recovery_requires_existing_call_identity_and_does_not_submit_again(settings):

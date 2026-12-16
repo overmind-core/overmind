@@ -115,7 +115,6 @@ def test_retry_deployment_returns_named_deployment_job_receipt(monkeypatch):
     train = Dataset.objects.create(
         project=context.project,
         name="Train",
-        intent=Dataset.Intent.TRAIN,
     )
     job = FinetuningJob.objects.create(
         project=context.project,

@@ -7,11 +7,12 @@ import os
 import signal
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from queue import Empty
 from uuid import UUID, uuid4
@@ -19,6 +20,9 @@ from uuid import UUID, uuid4
 from jupyter_client import KernelManager
 
 MAX_OUTPUT = 16 * 1024 * 1024
+MAX_FILE = 10 * 1024 * 1024
+MAX_INPUT = 256 * 1024 * 1024
+MAX_REQUEST = 1024 * 1024
 TAIL_BYTES = 512 * 1024
 TAIL_CHARS = 12000
 MAX_JOBS = 4
@@ -63,6 +67,8 @@ def seal(root):
     work.mkdir(parents=True, exist_ok=True)
     context = root / "context"
     context.mkdir(exist_ok=True)
+    if not (work / "data").exists():
+        (root / "inputs").mkdir(exist_ok=True)
     for name in ("data", *CONTEXT_FILES):
         source = work / name
         target = root / "inputs" if name == "data" else context / name
@@ -75,15 +81,144 @@ def seal(root):
             for path in [*directory.rglob("*"), directory]:
                 if path.is_symlink():
                     raise ValueError("Staged sources must not contain symlinks")
-                path.chmod(0o555 if path.is_dir() else 0o444)
+                path.chmod(0o755 if path.is_dir() else 0o444)
+
+
+def relative_parts(path):
+    if not isinstance(path, str) or "\0" in path:
+        raise ValueError("File paths must be relative")
+    parts = path.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("File paths must be relative without empty or parent components")
+    return parts
+
+
+@contextmanager
+def parent_descriptor(root, path, *, create=False):
+    parts = relative_parts(path)
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(part, 0o755, dir_fd=descriptor)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        yield descriptor, parts[-1]
+    finally:
+        os.close(descriptor)
+
+
+def regular_bytes(descriptor, *, limit):
+    before = os.fstat(descriptor)
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise ValueError("Transfers require a regular file without hard links")
+    if before.st_size > limit:
+        raise ValueError("File exceeds the transfer limit")
+    with os.fdopen(os.dup(descriptor), "rb") as stream:
+        data = stream.read(limit + 1)
+    after = os.fstat(descriptor)
+    if len(data) > limit:
+        raise ValueError("File exceeds the transfer limit")
+    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+    ):
+        raise ValueError("File changed during transfer")
+    return data
+
+
+def stage_input(root, payload):
+    root = Path(root).resolve()
+    relative_parts(payload["path"])
+    digest = payload["sha256"]
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise ValueError("Input checksum is invalid")
+    directory = root / "inputs"
+    directory.mkdir(exist_ok=True)
+    transfer = "transfer-" + str(UUID(payload["transfer"]))
+    with parent_descriptor(root / ".session", transfer) as (private, name):
+        lock = os.open("stage.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=private)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=private)
+            try:
+                data = regular_bytes(descriptor, limit=MAX_INPUT)
+                if len(data) != payload["bytes"] or hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("Input checksum or size changed")
+                os.fchmod(descriptor, 0o444)
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            with parent_descriptor(directory, payload["path"], create=True) as (parent, leaf):
+                try:
+                    existing = os.open(
+                        leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
+                    )
+                except FileNotFoundError:
+                    # Only this root-owned publisher writes inputs; the lock makes rename exclusive.
+                    os.rename(name, leaf, src_dir_fd=private, dst_dir_fd=parent)
+                else:
+                    try:
+                        if regular_bytes(existing, limit=MAX_INPUT) != data:
+                            raise ValueError("Input identity conflict")
+                    finally:
+                        os.close(existing)
+                    os.unlink(name, dir_fd=private)
+                os.fsync(parent)
+        finally:
+            os.close(lock)
+    return {"path": payload["path"], "sha256": digest, "bytes": len(data)}
+
+
+def output_file(root, path):
+    with parent_descriptor(Path(root) / "work", path) as (parent, name):
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            data = regular_bytes(descriptor, limit=MAX_FILE)
+        finally:
+            os.close(descriptor)
+    return {
+        "base64": base64.b64encode(data).decode(),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
 
 
 def file_request(root, payload):
     root = Path(root).resolve()
+    if payload["operation"] == "log":
+        execution = str(UUID(payload["execution"]))
+        runs = root / ".session" / "runs"
+        record = json.loads((runs / f"{execution}.json").read_text())
+        if record["state"] in {"accepted", "running"}:
+            raise ValueError("Execution output is not terminal")
+        suffix = "log" if record.get("command") is not None else "jsonl"
+        with parent_descriptor(runs, f"{execution}.{suffix}") as (parent, name):
+            try:
+                descriptor = os.open(
+                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
+                )
+            except FileNotFoundError:
+                data = b""
+            else:
+                try:
+                    data = regular_bytes(descriptor, limit=MAX_OUTPUT)
+                finally:
+                    os.close(descriptor)
+        return {
+            "base64": base64.b64encode(data).decode(),
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
     if os.geteuid() == 0:
         os.setgroups([])
         os.setgid(KERNEL_UID)
         os.setuid(KERNEL_UID)
+    if payload["operation"] == "output":
+        return output_file(root, payload["path"])
     path = (root / "work" / payload["path"]).resolve()
     if not any(path.is_relative_to(root / area) for area in ("work", "inputs", "context")):
         raise ValueError(
@@ -264,10 +399,10 @@ class Session:
 
     def submit(self, execution, code, timeout=120):
         execution = str(UUID(execution))
-        if not isinstance(code, str) or not 1 <= len(code) <= 64000:
-            raise ValueError("Code must contain 1–64000 characters")
-        if type(timeout) is not int or not 1 <= timeout <= 900:
-            raise ValueError("Execution timeout must be 1–900 seconds")
+        if not isinstance(code, str) or not 1 <= len(code) <= 100000:
+            raise ValueError("Code must contain 1–100000 characters")
+        if type(timeout) is not int or not 1 <= timeout <= 1200:
+            raise ValueError("Execution timeout must be 1–1200 seconds")
         digest = hashlib.sha256(json.dumps([code, timeout]).encode()).hexdigest()
         with self.lock:
             path = self.record(execution)
@@ -543,13 +678,16 @@ class Session:
 
 
 def request(root, payload):
+    encoded = json.dumps(payload, ensure_ascii=False).encode() + b"\n"
+    if len(encoded) > MAX_REQUEST:
+        raise ValueError("Session request exceeds the transfer limit")
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(45)
         client.connect(str(Path(root) / ".session/socket"))
-        client.sendall(json.dumps(payload).encode() + b"\n")
+        client.sendall(encoded)
         with client.makefile("rb") as stream:
-            line = stream.readline(1024 * 1024)
-            if not line:
+            line = stream.readline(MAX_REQUEST + 1)
+            if not line or not line.endswith(b"\n") or len(line) > MAX_REQUEST:
                 raise ConnectionError("Supervisor disconnected before acknowledging the request")
             result = json.loads(line)
     if "transport_error" in result:
@@ -568,7 +706,10 @@ def serve(root):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             try:
-                payload = json.loads(self.rfile.readline(512 * 1024))
+                line = self.rfile.readline(MAX_REQUEST + 1)
+                if not line.endswith(b"\n") or len(line) > MAX_REQUEST:
+                    raise ValueError("Session request exceeds the transfer limit")
+                payload = json.loads(line)
                 result = session.handle(payload)
             except Exception as exc:
                 result = {"transport_error": str(exc)}
@@ -613,25 +754,23 @@ def ensure(root):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True)
-    parser.add_argument("operation", choices=["serve", "ensure", "request", "file"])
-    parser.add_argument("--payload")
+    parser.add_argument("operation", choices=["serve", "ensure", "request", "file", "stage"])
     args = parser.parse_args()
     if args.operation == "serve":
         serve(args.root)
-    elif args.operation == "file":
+    elif args.operation in {"file", "stage", "request"}:
         try:
-            result = file_request(args.root, json.loads(base64.b64decode(args.payload)))
-        except ValueError as refused:
+            data = sys.stdin.buffer.read(64 * 1024 * 1024 + 1)
+            if len(data) > 64 * 1024 * 1024:
+                raise ValueError("Workspace request exceeds the transfer limit")
+            handler = {"file": file_request, "stage": stage_input, "request": request}
+            result = handler[args.operation](args.root, json.loads(data))
+        except (ValueError, OSError) as refused:
             # A refused path is the caller's to correct: the reason alone, without a traceback.
             sys.exit(str(refused))
         print(json.dumps(result))
     else:
-        result = (
-            ensure(args.root)
-            if args.operation == "ensure"
-            else request(args.root, json.loads(base64.b64decode(args.payload)))
-        )
-        print(json.dumps(result))
+        print(json.dumps(ensure(args.root)))
 
 
 if __name__ == "__main__":

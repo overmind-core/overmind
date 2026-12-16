@@ -1,0 +1,3112 @@
+{
+  "assemble_dataset": {
+    "arguments": {
+      "$defs": {
+        "Source": {
+          "additionalProperties": false,
+          "properties": {
+            "cell": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+                  "type": "string"
+                }
+              ],
+              "title": "Cell"
+            },
+            "fingerprint": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Fingerprint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "cell",
+            "fingerprint"
+          ],
+          "title": "Source",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "controls": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "maxItems": 16,
+          "title": "Controls",
+          "type": "array"
+        },
+        "objective": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Objective",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "source",
+        "objective"
+      ],
+      "title": "Assembly",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "benchmark_checkpoint": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "held_out_cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "description": "Frozen, labeled native decision evaluation version",
+          "title": "Held Out Cell"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(training_run|finetune_job|finetune):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "description": "Completed native decision training job in this project",
+          "title": "Job"
+        },
+        "workload": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Verified workload receipt identifying the serving incumbent for a product comparison",
+          "title": "Workload"
+        }
+      },
+      "required": [
+        "job",
+        "held_out_cell"
+      ],
+      "title": "CheckpointBenchmark",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "capture_selection": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "additional_selections": {
+          "items": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+                "type": "string"
+              }
+            ]
+          },
+          "maxItems": 9,
+          "title": "Additional Selections",
+          "type": "array"
+        },
+        "model_actions": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+                    "type": "string"
+                  }
+                ]
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact observed call IDs on one or more role-scoped inspect_workload receipts. Combine selected failures and controls from the same scope and window. Captures the pre-response messages and tools as next-action cases.",
+          "title": "Model Actions"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "description": "Action ID from a trace selection, or inspect_trace_evidence with field=request_outcomes for request-level rows.",
+          "title": "Selection"
+        },
+        "trace_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 10000,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional exact members to retain from the authorized selections.",
+          "title": "Trace Ids"
+        }
+      },
+      "required": [
+        "selection"
+      ],
+      "title": "Selection",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "capture_signal_traces": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 50,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "signal_event": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Signal Event",
+          "type": "string"
+        }
+      },
+      "required": [
+        "signal_event"
+      ],
+      "title": "Capture",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "check_captured_tool_arguments": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Cell"
+        },
+        "limit": {
+          "default": 24,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "completed",
+            "failed",
+            "denied",
+            "unknown"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "tool": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell",
+        "tool",
+        "state"
+      ],
+      "title": "CapturedCalls",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": [
+      "query_dataset_version"
+    ]
+  },
+  "check_research_tool_arguments": {
+    "arguments": {
+      "$defs": {
+        "ResearchCall": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "title": "Arguments",
+              "type": "object"
+            },
+            "tool": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "arguments"
+          ],
+          "title": "ResearchCall",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/ResearchCall"
+          },
+          "maxItems": 24,
+          "minItems": 1,
+          "title": "Calls",
+          "type": "array"
+        }
+      },
+      "required": [
+        "calls"
+      ],
+      "title": "ResearchCalls",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "discover": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_name": {
+          "default": "",
+          "description": "Filter enabled bots by name and return only their IDs and roles.",
+          "maxLength": 255,
+          "title": "Bot Name",
+          "type": "string"
+        },
+        "collection": {
+          "anyOf": [
+            {
+              "enum": [
+                "bots",
+                "evaluation_sets",
+                "dataset_versions",
+                "models"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Return one collection in pages with exact IDs and names",
+          "title": "Collection"
+        },
+        "limit": {
+          "default": 12,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "query": {
+          "default": "",
+          "description": "Filter the selected collection by name before paging.",
+          "maxLength": 255,
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "title": "Discovery",
+      "type": "object"
+    },
+    "audience": "task",
+    "effect": "read",
+    "requires": []
+  },
+  "estimate_training_plan": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "base_model": {
+          "description": "Trainable catalogue ID used to initialize the candidate. The production comparison target is recorded separately by benchmark_checkpoint. Honor an explicitly requested foundation.",
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Base Model",
+          "type": "string"
+        },
+        "cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "description": "Published training dataset version",
+          "title": "Cell"
+        },
+        "epochs": {
+          "description": "Choose training exposure for the measured failure population, including synthetic variants.",
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Epochs",
+          "type": "integer"
+        },
+        "method": {
+          "default": "lora",
+          "description": "Training method supported by the chosen foundation and objective. Compare estimates against the independent evidence available.",
+          "enum": [
+            "lora",
+            "full"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "scale_rationale": {
+          "default": "",
+          "description": "Measured failure scope, controls, label source and why this foundation and training exposure fit it.",
+          "maxLength": 1200,
+          "title": "Scale Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell",
+        "base_model",
+        "epochs",
+        "name"
+      ],
+      "title": "Train",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "evaluate": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "description": "Immutable dataset version. To grade recorded replies, use input and output. For supervised generation supply expected_output. For unlabelled requests, criteria_only grades a single completion against self-contained criteria.",
+          "title": "Cell"
+        },
+        "eval_set": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(evaluation_set|eval_set):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Eval Set"
+        },
+        "generation_strategy": {
+          "default": "replay",
+          "description": "Use single_completion to grade the next response or tool call without executing tools. Use replay to grade the final outcome against recorded tool results.",
+          "enum": [
+            "replay",
+            "single_completion"
+          ],
+          "title": "Generation Strategy",
+          "type": "string"
+        },
+        "grading_reference": {
+          "default": "expected_output",
+          "description": "Use criteria_only for an unlabelled pre-response messages dataset, single_completion and frozen LLM criteria answerable from the request, declared tools and output alone.",
+          "enum": [
+            "expected_output",
+            "criteria_only"
+          ],
+          "title": "Grading Reference",
+          "type": "string"
+        },
+        "judge_model": {
+          "default": "",
+          "maxLength": 255,
+          "title": "Judge Model",
+          "type": "string"
+        },
+        "max_items": {
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "minimum_gain": {
+          "default": 0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Minimum Gain",
+          "type": "number"
+        },
+        "models": {
+          "description": "Models to score. A workload receipt identifies the observed incumbent regardless of list order. A verified captured workload also supplies the comparison reference when its incumbent is among the targets. For other datasets the first target is the comparison reference. Empty grades recorded outputs.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Models",
+          "type": "array"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Output-token ceiling per generated call, including reasoning. Increase it when a previous comparison truncated a response.",
+          "title": "Output Tokens"
+        },
+        "replicate": {
+          "default": 1,
+          "description": "Keep 1 unless an independent repeat is explicitly requested.",
+          "minimum": 1,
+          "title": "Replicate",
+          "type": "integer"
+        },
+        "workload": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For a product improvement verdict, cite the verified inspect_workload receipt and select its baseline and a held-out dataset.",
+          "title": "Workload"
+        }
+      },
+      "required": [
+        "name",
+        "cell",
+        "eval_set",
+        "max_items"
+      ],
+      "title": "Evaluate",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "inspect_agent_step": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 6000,
+          "maximum": 12000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "run": {
+          "format": "uuid",
+          "title": "Run",
+          "type": "string"
+        },
+        "section": {
+          "enum": [
+            "instructions",
+            "context",
+            "decision",
+            "arguments",
+            "result"
+          ],
+          "title": "Section",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "section"
+      ],
+      "title": "Step",
+      "type": "object"
+    },
+    "audience": "operator",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_agent_trace": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 50,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "task": {
+          "format": "uuid",
+          "title": "Task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "Trace",
+      "type": "object"
+    },
+    "audience": "operator",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_dataset_contract": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Check this exact project version against the consumer. Model evaluation also checks reference-free single-completion grading against a frozen rubric.",
+          "title": "Cell"
+        },
+        "consumer": {
+          "enum": [
+            "decision_train",
+            "decision_eval",
+            "chat_train",
+            "model_eval"
+          ],
+          "title": "Consumer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "consumer"
+      ],
+      "title": "ConsumerContract",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_deployments": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Checkpoint"
+        },
+        "days": {
+          "default": 7,
+          "maximum": 31,
+          "minimum": 1,
+          "title": "Days",
+          "type": "integer"
+        },
+        "deployment": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deployment"
+        },
+        "limit": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "title": "DeploymentQuery",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_evaluation_scores": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "criteria_offset": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read the grading predicates frozen at run creation, starting at this criterion offset. Uses limit for page size.",
+          "title": "Criteria Offset"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(evaluation_run|eval_run):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Run"
+        },
+        "view": {
+          "default": "detail",
+          "description": "Use group for compact case scores and served model IDs across every participant on the same pinned dataset. Use detail for one run's grading evidence and coverage for missing cases, criteria and linked repairs.",
+          "enum": [
+            "detail",
+            "group",
+            "coverage"
+          ],
+          "title": "View",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "ScorePage",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_evaluation_set": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "eval_set": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(evaluation_set|eval_set):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Eval Set"
+        },
+        "limit": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "eval_set"
+      ],
+      "title": "EvaluationSet",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_graph_memory": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 25,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "reference": {
+          "maxLength": 304,
+          "minLength": 3,
+          "title": "Reference",
+          "type": "string"
+        },
+        "view": {
+          "default": "history",
+          "enum": [
+            "history",
+            "interpretations"
+          ],
+          "title": "View",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference"
+      ],
+      "title": "Subject",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_handoff": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 10,
+          "maximum": 25,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "producer": {
+          "format": "uuid",
+          "title": "Producer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "producer"
+      ],
+      "title": "Handoff",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_platform_inventory": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "maxLength": 48,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "title": "Inventory",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_product_comparisons": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "invocation": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Invocation"
+        },
+        "limit": {
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Protocol"
+        },
+        "service": {
+          "default": "",
+          "description": "Select protocols frozen for this exact product service",
+          "maxLength": 255,
+          "title": "Service",
+          "type": "string"
+        }
+      },
+      "title": "ComparisonHistory",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_receipt": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Action"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "value_offset": {
+          "default": 0,
+          "description": "Character offset in the selected JSON value.",
+          "minimum": 0,
+          "title": "Value Offset",
+          "type": "integer"
+        },
+        "value_path": {
+          "anyOf": [
+            {
+              "maxLength": 600,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Field name or JSON Pointer inside the visible page, e.g. /rows/0/input. An empty pointer reads the whole page.",
+          "title": "Value Path"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "Receipt",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_signals": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "default": 7,
+          "maximum": 365,
+          "minimum": 1,
+          "title": "Days",
+          "type": "integer"
+        },
+        "eventId": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Eventid",
+          "type": "string"
+        },
+        "serviceName": {
+          "default": "",
+          "maxLength": 255,
+          "title": "Servicename",
+          "type": "string"
+        },
+        "severity": {
+          "default": "",
+          "maxLength": 40,
+          "title": "Severity",
+          "type": "string"
+        },
+        "signalType": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Signaltype",
+          "type": "string"
+        },
+        "sinceMs": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sincems"
+        }
+      },
+      "title": "Signals",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_trace": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 12,
+          "maximum": 40,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "trace_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Trace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "trace_id"
+      ],
+      "title": "Trace",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_trace_collection": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 10,
+          "maximum": 25,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Selection"
+        },
+        "serviceName": {
+          "default": "",
+          "description": "Optional service filter within the saved selection. Omit to keep its scope.",
+          "maxLength": 255,
+          "title": "Servicename",
+          "type": "string"
+        },
+        "signalType": {
+          "default": "",
+          "description": "Optional signal type within the saved selection. Omit to keep its scope.",
+          "maxLength": 128,
+          "title": "Signaltype",
+          "type": "string"
+        }
+      },
+      "required": [
+        "selection"
+      ],
+      "title": "CollectionPage",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_trace_evidence": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "completion": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact native finish action for a request_outcomes read.",
+          "title": "Completion"
+        },
+        "field": {
+          "default": "summary",
+          "enum": [
+            "summary",
+            "request_outcomes",
+            "tool_result",
+            "tool_arguments",
+            "model_input",
+            "model_output"
+          ],
+          "title": "Field",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "span_id": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Span Id",
+          "type": "string"
+        },
+        "trace_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Trace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "trace_id"
+      ],
+      "title": "TraceDetails",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "inspect_workload": {
+    "arguments": {
+      "$defs": {
+        "ToolOutcome": {
+          "additionalProperties": false,
+          "properties": {
+            "after_diagnostic": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Select a completed call whose input directly observes this diagnostic, including a different next tool. This records sequence, not whether the original problem was resolved.",
+              "title": "After Diagnostic"
+            },
+            "current_argument_status": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "accepted",
+                    "rejected"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Select recorded calls that pass or fail the current native parser. Use with registered_diagnostics_only. Completed, currently accepted calls provide candidate controls for the same behavior.",
+              "title": "Current Argument Status"
+            },
+            "diagnostic": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Use the diagnostic fingerprint for this specific validator failure, or its category for the whole error message.",
+              "title": "Diagnostic"
+            },
+            "error_type": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error Type"
+            },
+            "immediately_after_failure": {
+              "default": false,
+              "description": "Select successful executions of the same tool following a directly observed failed call in the model's input. These are examples of recovery in context.",
+              "title": "Immediately After Failure",
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "completed",
+                "failed",
+                "denied",
+                "unknown"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "tool": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tool"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "title": "ToolOutcome",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "action_tool": {
+          "default": "",
+          "description": "Exact invocation type from model_call_scopes.",
+          "maxLength": 128,
+          "title": "Action Tool",
+          "type": "string"
+        },
+        "capability": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Capability",
+          "type": "string"
+        },
+        "completion": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact native completion to reopen in the completed_requests view.",
+          "title": "Completion"
+        },
+        "days": {
+          "default": 7,
+          "description": "Rolling window ending at the triggering event; omit absolute dates for recent traffic.",
+          "maximum": 31,
+          "minimum": 1,
+          "title": "Days",
+          "type": "integer"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End"
+        },
+        "environment": {
+          "default": "",
+          "maxLength": 255,
+          "title": "Environment",
+          "type": "string"
+        },
+        "include_tool_outcomes": {
+          "default": false,
+          "description": "For a role and model operation, measure executed tool outcomes and exact failure diagnostics by distinct affected assignments. Follow next_diagnostic_offset for additional causes. Capture matching model actions to inspect failures and successful controls.",
+          "title": "Include Tool Outcomes",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 8,
+          "description": "Distinct assignment examples on a role-scoped read.",
+          "maximum": 32,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Assignment example offset for a role and action_tool read.",
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Select one measured tool/state/error_type group from tool_outcomes for paging or capturing exact model calls. Copy its outcome object. Omit tool or error_type for all matches."
+        },
+        "registered_diagnostics_only": {
+          "default": false,
+          "description": "For a current research-agent improvement, limit failure diagnostics to tools still registered in the native or project MCP catalogue. current_argument_status checks failed calls against today's parser. Each recovery has its own current_argument_status and currently_accepted_assignments when checked. Historical completions rejected today are unsuitable as current targets. Historical call counts are preserved. Catalogue membership does not establish role permission or unchanged behavior.",
+          "title": "Registered Diagnostics Only",
+          "type": "boolean"
+        },
+        "role": {
+          "default": "",
+          "description": "Exact actor role from model_call_scopes.",
+          "maxLength": 128,
+          "title": "Role",
+          "type": "string"
+        },
+        "service": {
+          "default": "",
+          "description": "Exact service; omit to discover recorded services.",
+          "maxLength": 255,
+          "title": "Service",
+          "type": "string"
+        },
+        "signal_selection": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(action):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Receipt from inspect_signals. Compare the selected traces to the role-scoped call population. Signal membership is an exposure marker, not a correction label.",
+          "title": "Signal Selection"
+        },
+        "stage": {
+          "default": "",
+          "description": "Exact name of a run, turn or model stage returned by workload discovery.",
+          "maxLength": 255,
+          "title": "Stage",
+          "type": "string"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start"
+        },
+        "view": {
+          "default": "overview",
+          "description": "For the native research service, delivery_attribution counts every completed request by observed serving model and attribution status in the selected window. completed_requests pages the delivery records directly, including the provider that issued the finish call when verified. Both delivery views take the native service and time window. Use overview for role, action_tool, stage, capability, environment or signal filters.",
+          "enum": [
+            "overview",
+            "completed_requests",
+            "delivery_attribution"
+          ],
+          "title": "View",
+          "type": "string"
+        }
+      },
+      "title": "Workload",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "partition_dataset": {
+    "arguments": {
+      "$defs": {
+        "HoldoutRule": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Field",
+              "type": "string"
+            },
+            "role": {
+              "enum": [
+                "train",
+                "development",
+                "calibration",
+                "final"
+              ],
+              "title": "Role",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "Values",
+              "type": "array"
+            }
+          },
+          "required": [
+            "field",
+            "values",
+            "role"
+          ],
+          "title": "HoldoutRule",
+          "type": "object"
+        },
+        "PartitionRecipe": {
+          "additionalProperties": false,
+          "properties": {
+            "fractions": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "propertyNames": {
+                "enum": [
+                  "train",
+                  "development",
+                  "calibration",
+                  "final"
+                ]
+              },
+              "title": "Fractions",
+              "type": "object"
+            },
+            "group_by": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "title": "Group By",
+              "type": "array"
+            },
+            "holdouts": {
+              "items": {
+                "$ref": "#/$defs/HoldoutRule"
+              },
+              "maxItems": 20,
+              "title": "Holdouts",
+              "type": "array"
+            },
+            "seed": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer"
+            },
+            "stratify_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Stratify By"
+            }
+          },
+          "required": [
+            "seed",
+            "fractions"
+          ],
+          "title": "PartitionRecipe",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "recipe": {
+          "$ref": "#/$defs/PartitionRecipe"
+        },
+        "source_cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Source Cell"
+        }
+      },
+      "required": [
+        "source_cell",
+        "name",
+        "recipe"
+      ],
+      "title": "Partition",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "prepare_dataset": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "preview",
+          "enum": [
+            "preview",
+            "publish"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "output_schema": {
+          "additionalProperties": {
+            "enum": [
+              "string",
+              "integer",
+              "number",
+              "boolean",
+              "object",
+              "array",
+              "null",
+              "any"
+            ],
+            "type": "string"
+          },
+          "examples": [
+            {
+              "label": "string",
+              "source_row": "integer"
+            }
+          ],
+          "maxProperties": 100,
+          "minProperties": 1,
+          "title": "Output Schema",
+          "type": "object"
+        },
+        "public_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact ordered columns to publish and export. Workshop stores lineage separately. For a user-defined source_row, use _overmind_row_id or _overmind_parent_rows for lineage.",
+          "title": "Public Columns"
+        },
+        "python": {
+          "description": "Isolated Workshop script. Read JSONL from sys.argv[1], write JSONL to sys.argv[2]. Only rows written to sys.argv[2] appear in the result. Write small selected fields there for an inspectable preview. For each split or aggregate write _overmind_parent_rows with every contributing runtime row ID. Use _overmind_row_id when present, otherwise source_row. No network.",
+          "examples": [
+            "import json, sys\n\nwith open(sys.argv[1], encoding='utf-8') as source, open(sys.argv[2], 'w', encoding='utf-8') as output:\n    for line in source:\n        row = json.loads(line)\n        # Author the requested transformation here; retain source_row.\n        output.write(json.dumps(row, ensure_ascii=False) + '\\n')\n"
+          ],
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Python",
+          "type": "string"
+        },
+        "source_cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Source Cell"
+        },
+        "source_fingerprint": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Source Fingerprint",
+          "type": "string"
+        },
+        "validate_for": {
+          "anyOf": [
+            {
+              "enum": [
+                "decision_train",
+                "decision_eval",
+                "chat_train",
+                "model_eval"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Check the transformed rows against a Workshop consumer format during this run. Omit for general data transformations.",
+          "title": "Validate For"
+        }
+      },
+      "required": [
+        "source_cell",
+        "source_fingerprint",
+        "name",
+        "python",
+        "output_schema"
+      ],
+      "title": "Preparation",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "propose_evaluation": {
+    "arguments": {
+      "$defs": {
+        "EvalCriterion": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            },
+            "options": {
+              "description": "Required for llm: 2 to 20 answers, each with its score from 0 to 1.",
+              "items": {
+                "$ref": "#/$defs/JudgeOption"
+              },
+              "maxItems": 20,
+              "title": "Options",
+              "type": "array"
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "yes_no",
+                    "multiple_choice"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required for llm. yes_no takes the options Yes and No.",
+              "title": "Output"
+            },
+            "source": {
+              "description": "Deterministic: define evaluate(span) and return a score from 0 to 1. span.input and span.output are text; parse structured values with the provided json.loads(span.output). span.expected holds reference text when available. Imports and type() are disabled. LLM: one grading question of at most 1000 characters.",
+              "maxLength": 20000,
+              "minLength": 1,
+              "title": "Source",
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "deterministic",
+                "llm"
+              ],
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "type",
+            "source"
+          ],
+          "title": "EvalCriterion",
+          "type": "object"
+        },
+        "JudgeOption": {
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Label",
+              "type": "string"
+            },
+            "score": {
+              "maximum": 1,
+              "minimum": 0,
+              "title": "Score",
+              "type": "number"
+            }
+          },
+          "required": [
+            "label",
+            "score"
+          ],
+          "title": "JudgeOption",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "criteria": {
+          "items": {
+            "$ref": "#/$defs/EvalCriterion"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Criteria",
+          "type": "array"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "criteria"
+      ],
+      "title": "EvaluationDesign",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "publish_evaluation_set": {
+    "arguments": {
+      "$defs": {
+        "EvalCriterion": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            },
+            "options": {
+              "description": "Required for llm: 2 to 20 answers, each with its score from 0 to 1.",
+              "items": {
+                "$ref": "#/$defs/JudgeOption"
+              },
+              "maxItems": 20,
+              "title": "Options",
+              "type": "array"
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "yes_no",
+                    "multiple_choice"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required for llm. yes_no takes the options Yes and No.",
+              "title": "Output"
+            },
+            "source": {
+              "description": "Deterministic: define evaluate(span) and return a score from 0 to 1. span.input and span.output are text; parse structured values with the provided json.loads(span.output). span.expected holds reference text when available. Imports and type() are disabled. LLM: one grading question of at most 1000 characters.",
+              "maxLength": 20000,
+              "minLength": 1,
+              "title": "Source",
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "deterministic",
+                "llm"
+              ],
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "type",
+            "source"
+          ],
+          "title": "EvalCriterion",
+          "type": "object"
+        },
+        "JudgeOption": {
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Label",
+              "type": "string"
+            },
+            "score": {
+              "maximum": 1,
+              "minimum": 0,
+              "title": "Score",
+              "type": "number"
+            }
+          },
+          "required": [
+            "label",
+            "score"
+          ],
+          "title": "JudgeOption",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "criteria": {
+          "items": {
+            "$ref": "#/$defs/EvalCriterion"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Criteria",
+          "type": "array"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "criteria"
+      ],
+      "title": "EvaluationDesign",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "publish_graph_interpretation": {
+    "arguments": {
+      "$defs": {
+        "GraphCitation": {
+          "additionalProperties": false,
+          "properties": {
+            "fingerprint": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Fingerprint",
+              "type": "string"
+            },
+            "reference": {
+              "maxLength": 304,
+              "minLength": 3,
+              "title": "Reference",
+              "type": "string"
+            },
+            "snapshot": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Pin the cited facts to a retained context snapshot. Omit for a claim about current conditions.",
+              "title": "Snapshot"
+            }
+          },
+          "required": [
+            "reference",
+            "fingerprint"
+          ],
+          "title": "GraphCitation",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Claim",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/GraphCitation"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "limitations": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Limitations",
+          "type": "string"
+        },
+        "subject": {
+          "maxLength": 304,
+          "minLength": 3,
+          "title": "Subject",
+          "type": "string"
+        },
+        "supersedes": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supersedes"
+        }
+      },
+      "required": [
+        "subject",
+        "claim",
+        "evidence"
+      ],
+      "title": "Publication",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "author",
+    "requires": []
+  },
+  "query_dataset_version": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Cell"
+        },
+        "describe_column": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Inspect nested JSON keys and types in this column. Optional SQL selects the input rows and can alias the column. Returns sample and parseable row counts.",
+          "title": "Describe Column"
+        },
+        "field_offset": {
+          "default": 0,
+          "description": "Offset into child fields of a large sampled schema.",
+          "minimum": 0,
+          "title": "Field Offset",
+          "type": "integer"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional assertion against this immutable version. The read returns its stored fingerprint.",
+          "title": "Fingerprint"
+        },
+        "limit": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "shape_path": {
+          "default": "",
+          "description": "JSON Pointer into the sampled schema returned by describe_column. Array element schemas use /0. Large objects return child field names and types.",
+          "maxLength": 1024,
+          "pattern": "^(?:/.*)?$",
+          "title": "Shape Path",
+          "type": "string"
+        },
+        "sql": {
+          "anyOf": [
+            {
+              "maxLength": 6000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "One read-only SELECT over table t.",
+          "examples": [
+            "SELECT COUNT(*) AS rows FROM t"
+          ],
+          "title": "Sql"
+        }
+      },
+      "required": [
+        "cell"
+      ],
+      "title": "CellQuery",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "read_project_records": {
+    "arguments": {
+      "$defs": {
+        "RecordKind": {
+          "enum": [
+            "capability",
+            "dataset",
+            "cell",
+            "transformation_run",
+            "data_profile",
+            "evaluation_set",
+            "evaluator",
+            "evaluation_run",
+            "training_run",
+            "native_evaluation",
+            "checkpoint",
+            "training_preparation",
+            "model",
+            "deployment",
+            "inference_request",
+            "activation",
+            "connector_sync",
+            "agent_task",
+            "bot"
+          ],
+          "title": "RecordKind",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "after_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pass next_after_id with the same selection to continue in ascending ID order.",
+          "title": "After Id"
+        },
+        "exclude_states": {
+          "description": "Exclude these exact lifecycle states, for example terminal states.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Exclude States",
+          "type": "array"
+        },
+        "fields": {
+          "description": "Select public facts. id and reference are always returned. state selects the lifecycle field under its recorded name.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Fields",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact record ID within kind and project.",
+          "title": "Id"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "query": {
+          "default": "",
+          "description": "Substring of the public name, title, label or model ID.",
+          "maxLength": 250,
+          "title": "Query",
+          "type": "string"
+        },
+        "reference": {
+          "default": "",
+          "description": "Typed reference returned by a record or relationship. Supply it alone for exact lookup.",
+          "maxLength": 304,
+          "title": "Reference",
+          "type": "string"
+        },
+        "states": {
+          "description": "Include these exact lifecycle states. An unfiltered page reports state_counts.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "States",
+          "type": "array"
+        }
+      },
+      "title": "RecordQuery",
+      "type": "object",
+      "x-readable-fields": {
+        "activation": [
+          "stage",
+          "generation",
+          "started_at",
+          "completed_at"
+        ],
+        "agent_task": [
+          "state",
+          "completed_at"
+        ],
+        "bot": [
+          "name",
+          "enabled",
+          "specialty",
+          "goal"
+        ],
+        "capability": [
+          "name",
+          "model",
+          "status",
+          "entrypoint_fn"
+        ],
+        "cell": [
+          "title",
+          "position",
+          "state",
+          "fingerprint",
+          "rows",
+          "dataset_id"
+        ],
+        "checkpoint": [
+          "state",
+          "step",
+          "attempt",
+          "selected",
+          "identity",
+          "job_id"
+        ],
+        "connector_sync": [
+          "status",
+          "mode",
+          "started_at",
+          "finished_at",
+          "traces_seen",
+          "spans_created"
+        ],
+        "data_profile": [
+          "task_type",
+          "task_type_source",
+          "sample_count",
+          "extracted_at"
+        ],
+        "dataset": [
+          "name",
+          "source_kind",
+          "state",
+          "capability_id",
+          "active_id"
+        ],
+        "deployment": [
+          "model_id",
+          "status",
+          "base_model_id",
+          "gpu_type",
+          "is_lora"
+        ],
+        "evaluation_run": [
+          "name",
+          "status",
+          "is_baseline",
+          "mode",
+          "model_name",
+          "model_ref_id",
+          "cell_id",
+          "eval_set_id",
+          "group",
+          "completed_at"
+        ],
+        "evaluation_set": [
+          "name",
+          "capability_id"
+        ],
+        "evaluator": [
+          "name",
+          "type",
+          "enabled",
+          "span_type"
+        ],
+        "inference_request": [
+          "state",
+          "deployment_id",
+          "error_code",
+          "completed_at"
+        ],
+        "model": [
+          "label",
+          "provider",
+          "model_id"
+        ],
+        "native_evaluation": [
+          "name",
+          "state",
+          "job_id"
+        ],
+        "training_preparation": [
+          "state",
+          "signature",
+          "cell_id",
+          "validation_cell_id"
+        ],
+        "training_run": [
+          "name",
+          "base_model",
+          "status",
+          "output_model_name",
+          "artifact_identity",
+          "cell_id",
+          "validation_cell_id",
+          "eval_cell_id",
+          "started_at",
+          "completed_at"
+        ],
+        "transformation_run": [
+          "mode",
+          "state",
+          "dataset_id",
+          "source_id",
+          "artifact_id",
+          "output_id",
+          "updated_at"
+        ]
+      }
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "repair_evaluation_cells": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "regrade",
+          "enum": [
+            "regrade",
+            "regenerate_missing"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "row_index": {
+          "minimum": 0,
+          "title": "Row Index",
+          "type": "integer"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(evaluation_run|eval_run):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Run"
+        }
+      },
+      "required": [
+        "run",
+        "row_index"
+      ],
+      "title": "RepairCells",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "resolve_resource": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "reference": {
+          "description": "Use a project record UUID or a typed reference, such as research_artifact:UUID or cell:UUID. Inspect collector trace IDs with inspect_trace_evidence.",
+          "maxLength": 255,
+          "minLength": 3,
+          "title": "Reference",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference"
+      ],
+      "title": "Resource",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "search_inference_models": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "query": {
+          "default": "",
+          "maxLength": 255,
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "title": "ModelSearch",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "search_tools": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "default": "",
+          "maxLength": 80,
+          "title": "Domain",
+          "type": "string"
+        },
+        "limit": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "query": {
+          "default": "",
+          "maxLength": 250,
+          "title": "Query",
+          "type": "string"
+        },
+        "schema_offset": {
+          "default": 0,
+          "description": "Character offset for a bounded schema_path excerpt.",
+          "minimum": 0,
+          "title": "Schema Offset",
+          "type": "integer"
+        },
+        "schema_path": {
+          "anyOf": [
+            {
+              "maxLength": 600,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "JSON Pointer into the exact contract, e.g. /input_schema/properties/limit. An empty pointer selects the full contract.",
+          "title": "Schema Path"
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "enum": [
+                "mcp",
+                "native"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Surface"
+        },
+        "tool_id": {
+          "default": "",
+          "description": "Exact ID from search for its wire schemas",
+          "maxLength": 160,
+          "title": "Tool Id",
+          "type": "string"
+        }
+      },
+      "title": "CatalogQuery",
+      "type": "object"
+    },
+    "audience": "catalogue",
+    "effect": "read",
+    "requires": []
+  },
+  "search_training_models": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "anyOf": [
+            {
+              "enum": [
+                "chat",
+                "decision"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Family"
+        },
+        "has_tool_calling": {
+          "default": false,
+          "title": "Has Tool Calling",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "max_context": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 10000000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum input capacity required of an enabled training method, in tokens.",
+          "title": "Max Context"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "query": {
+          "default": "",
+          "description": "Search model identity or display name across chat and decision models.",
+          "maxLength": 200,
+          "title": "Query",
+          "type": "string"
+        },
+        "trainable_only": {
+          "default": false,
+          "description": "Require at least one available training method.",
+          "title": "Trainable Only",
+          "type": "boolean"
+        }
+      },
+      "title": "Catalog",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "select_trace_cases": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "default": 7,
+          "maximum": 31,
+          "minimum": 1,
+          "title": "Days",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "name": {
+          "default": "",
+          "description": "Span name contains this text",
+          "maxLength": 255,
+          "title": "Name",
+          "type": "string"
+        },
+        "page_token": {
+          "default": "",
+          "maxLength": 2048,
+          "title": "Page Token",
+          "type": "string"
+        },
+        "service": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Service",
+          "type": "string"
+        },
+        "status_code": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "OTLP unset, OK, or error",
+          "title": "Status Code"
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "title": "TraceSearch",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  },
+  "summarize_agent_performance": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "default": 7,
+          "maximum": 90,
+          "minimum": 1,
+          "title": "Days",
+          "type": "integer"
+        },
+        "end_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End At"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "request",
+                "direct",
+                "schedule",
+                "webhook",
+                "signal",
+                "workflow_completion",
+                "chat"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "title": "PerformanceWindow",
+      "type": "object"
+    },
+    "audience": "operator",
+    "effect": "read",
+    "requires": []
+  },
+  "train_model": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "base_model": {
+          "description": "Trainable catalogue ID used to initialize the candidate. The production comparison target is recorded separately by benchmark_checkpoint. Honor an explicitly requested foundation.",
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Base Model",
+          "type": "string"
+        },
+        "cell": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "pattern": "^(cell):[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            }
+          ],
+          "description": "Published training dataset version",
+          "title": "Cell"
+        },
+        "epochs": {
+          "description": "Choose training exposure for the measured failure population, including synthetic variants.",
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Epochs",
+          "type": "integer"
+        },
+        "method": {
+          "default": "lora",
+          "description": "Training method supported by the chosen foundation and objective. Compare estimates against the independent evidence available.",
+          "enum": [
+            "lora",
+            "full"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "scale_rationale": {
+          "default": "",
+          "description": "Measured failure scope, controls, label source and why this foundation and training exposure fit it.",
+          "maxLength": 1200,
+          "title": "Scale Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell",
+        "base_model",
+        "epochs",
+        "name"
+      ],
+      "title": "Train",
+      "type": "object"
+    },
+    "audience": "bot",
+    "effect": "propose",
+    "requires": []
+  },
+  "traverse_platform_graph": {
+    "arguments": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cursor"
+        },
+        "direction": {
+          "default": "both",
+          "enum": [
+            "both",
+            "incoming",
+            "outgoing"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "maxLength": 48,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "reference": {
+          "maxLength": 304,
+          "minLength": 3,
+          "title": "Reference",
+          "type": "string"
+        },
+        "relationship": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relationship"
+        }
+      },
+      "required": [
+        "reference"
+      ],
+      "title": "Neighborhood",
+      "type": "object"
+    },
+    "audience": "project",
+    "effect": "read",
+    "requires": []
+  }
+}

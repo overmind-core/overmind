@@ -173,6 +173,14 @@ class TrainingMonitorCallback(TrainerCallback):
             receipt["state"] = "applied"
         except Exception as exc:  # noqa: BLE001 — a change that fails is reported, not fatal
             receipt.update(state="rejected", error=str(exc))
+        if receipt["state"] == "applied" and command["operation"] in {
+            "set_learning_rate",
+            "set_clip_norm",
+            "restore_checkpoint",
+        }:
+            decision = self.monitor.schedule.follow_up(step)
+            if decision:
+                self.monitor.data["schedule_decisions"].append(decision)
         self.monitor.data.setdefault("controls", []).append(receipt)
         self.monitor.publish()
 

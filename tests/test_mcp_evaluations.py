@@ -47,7 +47,10 @@ def _read(context: MCPContext, uri: str) -> dict:
 
 
 def _dataset(context: MCPContext, rows: int = 2) -> Dataset:
-    dataset = Dataset.objects.create(project=context.project, name="Eval", intent="eval")
+    dataset = Dataset.objects.create(
+        project=context.project,
+        name="Eval",
+    )
     cell = Cell.objects.create(
         dataset=dataset,
         position=0,
@@ -224,7 +227,10 @@ def test_native_workshop_dataset_rejects_chat_generation_in_rest_and_mcp():
     from overbae.services.datasets.examples import prepare_examples
 
     context = _writer()
-    dataset = Dataset.objects.create(project=context.project, name="Native", intent="eval")
+    dataset = Dataset.objects.create(
+        project=context.project,
+        name="Native",
+    )
     land.land_rows(
         dataset,
         [{"state": "", "question": "Choose", "kind": "noul", "options": [], "target": [0.7]}],

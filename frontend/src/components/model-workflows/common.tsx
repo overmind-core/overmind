@@ -118,7 +118,6 @@ export function useVersions(projectId: string) {
               .map((cell) => ({
                 cell,
                 dataset: dataset.id,
-                intent: dataset.intent,
                 label: `${dataset.name} · ${cell.version} · ${cell.rows.toLocaleString()} rows`,
                 value: cell.id,
               }))

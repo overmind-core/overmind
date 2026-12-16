@@ -1,7 +1,7 @@
 import uuid
 
 import pytest
-from test_research_experiments import case, setup_experiment, start
+from factories import make_project, make_user
 
 from overbae.core.errors import InputValidationError
 from overbae.models import Cell, DataExploration, DataPartitionPlan, Dataset, DatasetPipelineRun
@@ -11,13 +11,45 @@ from overbae.services.datasets import land, partition_plans
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("privacy")]
 
 
+def case(index, answer="yes"):
+    return {
+        "input": f"case {index}",
+        "expected_output": answer,
+        "messages": [
+            {"role": "user", "content": f"case {index}"},
+            {"role": "assistant", "content": answer},
+        ],
+    }
+
+
+def source_dataset():
+    user = make_user()
+    dataset = Dataset.objects.create(project=make_project(member=user), name="Research input")
+    land.land_rows(dataset, [case(i) for i in range(40)])
+    dataset.refresh_from_db()
+    return user, dataset
+
+
+def setup_research():
+    user, dataset = source_dataset()
+    assignment = research.create(
+        dataset.project,
+        user=user,
+        request_key="inspect",
+        objective="Inspect the selected data",
+        task={"deliverable": "Source evidence"},
+        context_roots=[f"cell:{dataset.active_cell.pk}"],
+        budget={},
+    )
+    return assignment, dataset
+
+
 @pytest.mark.parametrize("reference", ["action", "typed_mandate"])
 @pytest.mark.parametrize("lineage", ["pipeline", "derivation"])
 def test_completion_partitions_follow_exact_inputs_without_collecting_sibling_experiments(
     reference, lineage
 ):
-    experiment, user, dataset = setup_experiment()
-    assignment = start(experiment, user)
+    assignment, dataset = setup_research()
     plans = []
     for seed in (12, 13, 14):
         plan = partition_plans.request_plan(
@@ -30,7 +62,10 @@ def test_completion_partitions_follow_exact_inputs_without_collecting_sibling_ex
         partition_plans.build(plan.pk)
         plans.append(plan)
     selected = plans[0].members.select_related("cell").get(role="train").cell
-    derived = Dataset.objects.create(project=assignment.project, name="Derived", intent="train")
+    derived = Dataset.objects.create(
+        project=assignment.project,
+        name="Derived",
+    )
     land.land_rows(derived, [case(20), case(21)])
     derived.refresh_from_db()
     pipeline = DatasetPipelineRun.objects.create(
@@ -81,7 +116,7 @@ def test_completion_partitions_follow_exact_inputs_without_collecting_sibling_ex
         {"cell": str(derived.active_cell.pk), "partition": str(plans[1].pk)},
     )
     research.complete(attempted, {"error": "Unavailable alternative"}, state="failed", cost=0)
-    _, _, foreign = setup_experiment()
+    _, foreign = source_dataset()
     alien = partition_plans.request_plan(
         foreign.project,
         name="Other project",
@@ -124,8 +159,7 @@ def inspect(run, cell):
 
 @pytest.mark.parametrize("partition", [False, True])
 def test_completion_preserves_explicit_incomplete_lineage_beyond_inspection_limit(partition):
-    experiment, user, dataset = setup_experiment()
-    assignment = start(experiment, user)
+    assignment, dataset = setup_research()
     parent = dataset.active_cell.fingerprint
     chain = []
     for position in range(1, 202):
@@ -163,8 +197,7 @@ def test_completion_preserves_explicit_incomplete_lineage_beyond_inspection_limi
 
 
 def test_project_data_stays_readable_after_partitioning_except_the_final_holdout():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
+    run, dataset = setup_research()
     plan = partition_plans.request_plan(
         run.project,
         name="Evaluation roles",
@@ -202,24 +235,25 @@ def test_project_data_stays_readable_after_partitioning_except_the_final_holdout
 
 
 def test_unattached_project_data_is_readable_but_another_project_is_not():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    extra = Dataset.objects.create(project=run.project, name="Other project input", intent="train")
+    run, _ = setup_research()
+    extra = Dataset.objects.create(
+        project=run.project,
+        name="Other project input",
+    )
     land.land_rows(extra, [case(100), case(101)])
     extra.refresh_from_db()
     assert inspect(run, extra.active_cell)["rows"][0]["input"] == "case 100"
-    _, _, foreign = setup_experiment()
+    _, foreign = source_dataset()
     with pytest.raises(InputValidationError, match="unavailable in this project"):
         inspect(run, foreign.active_cell)
 
 
 @pytest.mark.parametrize("availability", ["published", "pending", "foreign"])
 def test_dataset_identity_mistakes_direct_reads_to_exact_project_cells(availability):
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
+    run, _ = setup_research()
     project = run.project
     if availability == "foreign":
-        _, _, foreign = setup_experiment()
+        _, foreign = source_dataset()
         project = foreign.project
     dataset = Dataset.objects.create(project=project, name="hermes-function-calling.json")
     if availability != "pending":
@@ -246,15 +280,13 @@ def test_dataset_identity_mistakes_direct_reads_to_exact_project_cells(availabil
 
 
 def test_final_result_payload_is_not_redacted_by_evaluation_role():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
+    run, _ = setup_research()
     payload = {"phase": "final", "access": "final_data", "rows": [{"answer": 42}]}
     assert research_evidence.visible(run, payload) == payload
 
 
 def test_old_sealed_inspection_replays_as_a_readable_source():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
+    run, dataset = setup_research()
     cell = dataset.active_cell
     action = research.claim(
         run.agents.get(parent__isnull=True),
@@ -272,9 +304,12 @@ def test_old_sealed_inspection_replays_as_a_readable_source():
 @pytest.mark.covers("lineage")
 @pytest.mark.parametrize("broken_parent", ["foreign", "cycle", "unknown_receipt"])
 def test_source_identity_uses_retained_parents_and_marks_missing_inputs_incomplete(broken_parent):
-    _, _, dataset = setup_experiment()
+    _, dataset = source_dataset()
     source = dataset.active_cell
-    other = Dataset.objects.create(project=dataset.project, name="Second input", intent="explore")
+    other = Dataset.objects.create(
+        project=dataset.project,
+        name="Second input",
+    )
     land.land_rows(other, [case(99)])
     other.refresh_from_db()
     unrelated = Cell.objects.create(
@@ -316,7 +351,7 @@ def test_source_identity_uses_retained_parents_and_marks_missing_inputs_incomple
         str(source.pk),
         str(other.active_cell.pk),
     }
-    _, _, foreign = setup_experiment()
+    _, foreign = source_dataset()
     if broken_parent == "unknown_receipt":
         unknown = other.active_cell
         unknown.review = {"kind": "unrecognized_transform", "receipt": "missing"}

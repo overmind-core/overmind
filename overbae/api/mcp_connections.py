@@ -20,12 +20,14 @@ from overbae.services.agent_mcp import PRESETS
 class McpToolSerializer(serializers.Serializer):
     name = serializers.CharField()
     description = serializers.CharField()
+    enabled = serializers.BooleanField()
 
 
 class McpConnectionSerializer(serializers.Serializer):
     provider = serializers.CharField()
     label = serializers.CharField()
     connected = serializers.BooleanField()
+    enabled = serializers.BooleanField()
     tool_count = serializers.IntegerField()
     tools = McpToolSerializer(many=True)
 
@@ -44,6 +46,12 @@ class McpAuthorizeSerializer(serializers.Serializer):
 
 class McpDisconnectSerializer(serializers.Serializer):
     provider = serializers.ChoiceField(choices=sorted(PRESETS))
+
+
+class McpSetEnabledSerializer(serializers.Serializer):
+    provider = serializers.ChoiceField(choices=sorted(PRESETS))
+    enabled = serializers.BooleanField()
+    tool = serializers.CharField(required=False)
 
 
 class McpConnectionViewSet(viewsets.GenericViewSet):
@@ -83,6 +91,17 @@ class McpConnectionViewSet(viewsets.GenericViewSet):
         body = McpDisconnectSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         result = agent_mcp.disconnect(self.get_object(), body.validated_data["provider"])
+        return Response(McpConnectionSerializer(result).data)
+
+    @extend_schema(request=McpSetEnabledSerializer, responses=McpConnectionSerializer)
+    @action(detail=True, methods=["post"], url_path="set-enabled")
+    def set_enabled(self, request, pk=None):
+        body = McpSetEnabledSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            result = agent_mcp.set_enabled(self.get_object(), **body.validated_data)
+        except InputValidationError as exc:
+            raise ValidationError(exc.detail) from None
         return Response(McpConnectionSerializer(result).data)
 
 

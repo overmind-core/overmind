@@ -2,6 +2,7 @@ from pathlib import Path
 
 from overbae.services.datasets import lineage, store
 
+ROW_ID = "_overmind_row_id"
 PARENT_ROWS = "_overmind_parent_rows"
 # Identity columns an output row keeps from its parents when every parent agrees.
 INHERITED = ("trace_id", "source_trace_id", "conversation_id", store.EVIDENCE)
@@ -87,14 +88,17 @@ class Parents:
                     self.values[source_row] = next(values)
 
 
-def carry(records, parents: Parents, inherited: list[lineage.Keys]):
+def carry(
+    records, parents: Parents, inherited: list[lineage.Keys], *, public_columns=(), source_ids=None
+):
     """Output rows with their identity resolved against ``parents``. Appends each row's
     inherited lineage keys to ``inherited`` in output order."""
     next_id = max(parents.keys, default=0) + 1
     assigned = set()
     for row in records:
         explicit = row.pop(PARENT_ROWS, None)
-        identity = row.get(store.SOURCE_ROW)
+        public_identity = row.get(store.SOURCE_ROW)
+        identity = row.pop(ROW_ID, public_identity)
         parent_ids = explicit if explicit is not None else [identity]
         if not isinstance(parent_ids, list) or not parent_ids or len(parent_ids) > 10000:
             raise ValueError(
@@ -127,7 +131,13 @@ def carry(records, parents: Parents, inherited: list[lineage.Keys]):
                 row.pop(column, None)
         row.pop("human_reviewed", None)
         inherited.append(frozenset(keys))
-        yield row
+        if public_columns:
+            source_ids.append(identity)
+            if store.SOURCE_ROW in public_columns:
+                row[store.SOURCE_ROW] = public_identity
+            yield {key: row[key] for key in public_columns}
+        else:
+            yield row
 
 
 def check_consumer(report: dict, consumer: str) -> dict:

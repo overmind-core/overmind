@@ -198,7 +198,10 @@ def decision_data():
     project = make_project(member=user)
     cells = {}
     for role in ("train", "development"):
-        dataset = Dataset.objects.create(project=project, name=f"Decisions {role}", intent="train")
+        dataset = Dataset.objects.create(
+            project=project,
+            name=f"Decisions {role}",
+        )
         land.land_rows(
             dataset,
             [

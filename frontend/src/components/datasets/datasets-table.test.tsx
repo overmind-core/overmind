@@ -31,7 +31,6 @@ const dataset = (fields: Partial<Dataset>): Dataset =>
     capabilityName: null,
     cells: [],
     id: crypto.randomUUID(),
-    intent: "pending",
     name: "rows",
     roles: [],
     rows: 10,
@@ -66,7 +65,6 @@ describe("datasets table", () => {
   it("shows every row's role, count and source in one shape", () => {
     const row = table([
       dataset({
-        intent: "train",
         name: "Tickets",
         roles: ["training"],
         rows: 48_213,
@@ -80,7 +78,7 @@ describe("datasets table", () => {
       dataset({ name: "Split source", roles: ["training", "evaluation"] }),
     ]);
 
-    expect(row("Tickets").getByText("Train · SFT")).toBeTruthy();
+    expect(row("Tickets").getByText("Train")).toBeTruthy();
     expect(row("Tickets").getByText("48.2K")).toBeTruthy();
     expect(row("Tickets").getByText("a.csv")).toBeTruthy();
     expect(row("Tickets").getByText("+2")).toBeTruthy();

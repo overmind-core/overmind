@@ -43,16 +43,13 @@ def _trace_preference(source: dict, capability_id) -> dict:
     }
 
 
-def stage_dataset(
-    project, user, name: str, source: dict, intent: str | None, capability, brief=""
-) -> Dataset:
+def stage_dataset(project, user, name: str, source: dict, capability, brief="") -> Dataset:
     refuse_deleted_capability(capability)
-    dataset = Dataset.objects.create(
+    return Dataset.objects.create(
         project=project,
         capability=capability,
         name=(name or "").strip(),
         brief=brief.strip(),
-        intent=intent or Dataset.Intent.PENDING,
         source_kind=(
             Dataset.SourceKind.LLM_CALLS
             if source.get("llm_calls") is not None
@@ -65,8 +62,6 @@ def stage_dataset(
         state=Dataset.State.LANDING if source else Dataset.State.IDLE,
         created_by=user if getattr(user, "pk", None) else None,
     )
-    dataset.refresh_from_db()
-    return dataset
 
 
 @transaction.atomic
@@ -77,9 +72,10 @@ def create_dataset(
     name: str,
     source: dict | None = None,
     brief: str = "",
-    intent: str | None = None,
     capability=None,
     infer_capability: bool = True,
+    agent_action=None,
+    workshop_action=None,
 ) -> Dataset:
     """Land one trace selection, row collection, upload or ordered upload collection."""
     source = source or {}
@@ -88,12 +84,7 @@ def create_dataset(
         raise DatasetError("Describe what you want to do or add source data.", code="source")
     if source:
         _check_source(source)
-    if source.get("llm_calls") is not None and intent not in (
-        Dataset.Intent.TRAIN,
-        Dataset.Intent.EVAL,
-    ):
-        raise DatasetError("Choose train or eval.", code="intent")
-    dataset = stage_dataset(project, user, name, source, intent, capability, brief)
+    dataset = stage_dataset(project, user, name, source, capability, brief)
     if not source:
         return dataset
     imports.enqueue(
@@ -103,6 +94,8 @@ def create_dataset(
             "source": source,
             "user_id": _user_id(user),
             "infer_capability": infer_capability,
+            **({"agent_action": str(agent_action)} if agent_action else {}),
+            **({"workshop_action": str(workshop_action)} if workshop_action else {}),
         },
     )
     return dataset
@@ -220,12 +213,8 @@ def create_split(
     if len(name) > 249:
         raise DatasetError("Split names must be at most 249 characters.", code="split")
     with transaction.atomic():
-        train = stage_dataset(
-            project, user, f"{name} train", source, Dataset.Intent.TRAIN, capability, brief
-        )
-        evaluation = stage_dataset(
-            project, user, f"{name} eval", source, Dataset.Intent.EVAL, capability, brief
-        )
+        train = stage_dataset(project, user, f"{name} train", source, capability, brief)
+        evaluation = stage_dataset(project, user, f"{name} eval", source, capability, brief)
     imports.enqueue(
         train,
         {

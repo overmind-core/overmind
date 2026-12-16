@@ -274,6 +274,7 @@ def generate_decision(
     reasoning_effort: str | None = None,
     project_id: str | None = None,
     max_tokens: int = 5000,
+    output_tokens: int | None = None,
     before_call: Callable | None = None,
     after_call: Callable | None = None,
 ) -> RunResult:
@@ -289,6 +290,7 @@ def generate_decision(
             messages=messages,
             tools=tool_defs,
             project_id=project_id,
+            output_tokens=output_tokens,
         )
     ]
     if before_call:
@@ -302,6 +304,7 @@ def generate_decision(
             tools=tool_defs or None,
             reasoning_effort=reasoning_effort,
             max_tokens=max_tokens,
+            request_kwargs={"max_tokens": output_tokens} if output_tokens is not None else None,
         )
     except SoftTimeLimitExceeded:
         raise
@@ -345,6 +348,7 @@ def run_capability(
     project_id: str | None = None,
     check_active: Callable[[], None] | None = None,
     max_tokens: int = 5000,
+    output_tokens: int | None = None,
     before_call: Callable | None = None,
     after_call: Callable | None = None,
 ) -> RunResult:
@@ -394,6 +398,7 @@ def run_capability(
                 messages=working,
                 tools=None if is_final_turn else tool_defs,
                 project_id=project_id,
+                output_tokens=output_tokens,
             )
         )
         if before_call:
@@ -407,6 +412,7 @@ def run_capability(
                 tools=None if is_final_turn else (tool_defs or None),
                 reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens,
+                request_kwargs={"max_tokens": output_tokens} if output_tokens is not None else None,
             )
         except SoftTimeLimitExceeded:
             raise

@@ -140,7 +140,6 @@ class ListWorkflowsInput(MCPModel):
         "data_exploration",
         "data_partition",
         "native_evaluation",
-        "training_experiment",
         "training_plan",
         "decision_performance",
     ]

@@ -635,6 +635,26 @@ def admit(experiment, *, controller, admission, revision, execution_fingerprint)
         return admission or {"kind": "configured_rerun" if prior.exists() else "initial"}
     assignment = controller.agent.assignment
     require_adaptive(assignment)
+    if controller.tool == "managed_workflow":
+        from overbae.services import (
+            managed_agent_tasks,  # Persistent controllers use scientific admission.
+        )
+
+        version = experiment.revisions.get(number=revision)
+        if (
+            not managed_agent_tasks.authorizes(assignment, controller, version)
+            or not admission
+            or admission.get("kind") != "configured_rerun"
+            or admission.get("parent_run") is not None
+            or admission.get("decision") is not None
+            or set(assignment.execution_mandate["families"]) - {"read", "author", "prepare"}
+        ):
+            raise InputValidationError("The agent task does not authorize this configured workflow")
+        return {
+            "kind": "configured_rerun" if prior.exists() else "initial",
+            "managed_agent": assignment.specification["task"]["managed_agent"],
+            "execution_fingerprint": execution_fingerprint,
+        }
     if not prior.exists() and (not admission or admission.get("kind") == "initial"):
         return {"kind": "initial"}
     previous = prior.select_related("execution").order_by("-created_at", "-pk").first()

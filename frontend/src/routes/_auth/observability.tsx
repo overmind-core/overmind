@@ -2,7 +2,7 @@ import { newWorkspaceTab, retainWorkspaceTab } from "@/lib/workspace-navigation"
 // Filter params follow django-filter conventions (`field` eq, `field__lookup`
 // otherwise), so the URL doubles as the DRF query.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { createFileRoute, Outlet, useMatches } from "@tanstack/react-router";
 import type { OnChangeFn, RowSelectionState, VisibilityState } from "@tanstack/react-table";
@@ -10,6 +10,7 @@ import type { OnChangeFn, RowSelectionState, VisibilityState } from "@tanstack/r
 import { NewDatasetDialog } from "@/components/datasets/new-dataset-dialog";
 import { ObservabilitySetupDialog } from "@/components/observability-setup-dialog";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
+import { TraceDockContext } from "@/components/traces/contexts/TraceDockContext";
 import {
   parseFiltersFromSearchParams,
   serializeFiltersToSearchParams,
@@ -31,6 +32,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
+import { ResizeHandle } from "@/components/ui/resize-handle";
 import {
   Sheet,
   SheetBody,
@@ -86,7 +88,29 @@ function TracesPage() {
   const traceMatch = matches.find((m) => m.routeId === "/_auth/observability/$traceId");
   const traceId = traceMatch?.params?.traceId as string | undefined;
 
+  const [pinnedTab, setPinnedTab] = useState<string | null>(null);
+  const split = useRef<HTMLDivElement>(null);
+  const divider = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+  const [splitWidth, setSplitWidth] = useState(0);
+  const [panelFraction, setPanelFraction] = useState(0.5);
   const search = Route.useSearch();
+  const activeTab = search.workspaceTab ?? "observability";
+  const pinned = !!traceId && pinnedTab === activeTab;
+  useEffect(() => {
+    if (!pinned || !split.current) return;
+    const element = split.current;
+    const measure = () =>
+      setSplitWidth(Math.max(0, element.clientWidth - (divider.current?.offsetWidth ?? 0)));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [pinned]);
+  const setPinned = (value: boolean) => setPinnedTab(value ? activeTab : null);
+  useEffect(() => {
+    if (!traceId || pinnedTab !== activeTab) setPinnedTab(null);
+  }, [activeTab, traceId, pinnedTab]);
   const {
     projectId,
     page,
@@ -427,179 +451,218 @@ function TracesPage() {
   };
 
   return (
-    <PageShell header={header} variant="full">
-      {isSessionsView ? (
-        <DataTable<SessionRow>
-          columns={sessionsColumns}
-          columnVisibility={runColumns}
-          data={sessionsData}
-          emptyState={<SessionsEmptyState />}
-          error={sessionsError}
-          getRowId={(row) => row.id}
-          hasActiveFilters={hasActiveFilters}
-          // `isFetched`, not `isLoading`: a disabled or unstarted query reports
-          // isLoading false while holding no rows, which would render the empty
-          // state over data still on its way.
-          isLoading={!sessionsFetched}
-          isRowActive={(row) => session === row.id}
-          onClearFilters={handleResetAll}
-          onColumnVisibilityChange={setRunColumns}
-          onOrderingChange={(next) =>
-            setSearch({
-              ordering: nextOrdering(next, sessionOrdering, DEFAULT_SESSIONS_ORDERING),
-              page: 1,
-            })
+    <TraceDockContext.Provider value={{ pinned, setPinned }}>
+      <div className="flex h-full min-h-0 min-w-0 flex-1" ref={split}>
+        <PageShell
+          className={
+            pinned && traceId ? "min-w-0 rounded-md border border-border bg-card p-3" : "min-w-0"
           }
-          onPageChange={(p) => setSearch({ page: p })}
-          onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
-          onRetry={() => refetchSessions()}
-          onRowClick={(row) => setSearch({ detailExpanded: false, session: row.id })}
-          onRowOpenInTab={(row) =>
-            navigate({
-              search: {
-                ...search,
-                detailExpanded: false,
-                session: row.id,
-                workspaceTab: newWorkspaceTab("/observability"),
-              },
-              to: "/observability",
-            })
-          }
-          ordering={sessionOrdering}
-          page={page}
-          pageSize={pageSize}
-          storageKey="traces:sessions-cols"
-          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} />}
-        />
-      ) : (
-        <DataTable<TraceRow>
-          banner={
-            session ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="chip-label inline-flex h-7 max-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-primary/40 bg-primary/5 px-2.5 text-xs text-primary">
-                  <Icon.session className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    Session:{" "}
-                    {sessionDetail?.name || sessionDetail?.externalId || `${session.slice(0, 8)}…`}
-                  </span>
-                  <button
-                    aria-label="Clear session filter"
-                    className="-mr-1 shrink-0 rounded-sm p-0.5 hover:bg-primary/20"
-                    onClick={() => setSearch({ page: 1, session: undefined })}
-                    type="button"
-                  >
-                    <Icon.close className="size-3" />
-                  </button>
-                </span>
-              </div>
-            ) : null
-          }
-          columns={tracesColumns}
-          columnVisibility={columnVisibility}
-          data={data}
-          // Keyed so a project switch remounts it and the cached-key lookup re-runs.
-          emptyState={<TracesEmptyState key={projectId} />}
-          enableRowSelection
-          error={error}
-          getRowId={(row) => row.spanId || row.traceId}
-          hasActiveFilters={hasActiveFilters}
-          // See the sessions table above: settledness is `isFetched`, not `isLoading`.
-          isLoading={!isFetched}
-          isRowActive={(row) => !!traceId && row.traceId === traceId}
-          onClearFilters={handleResetAll}
-          onColumnVisibilityChange={setColumnVisibility}
-          onOrderingChange={(next) =>
-            setSearch({
-              ordering: nextOrdering(next, tracesOrdering, DEFAULT_TRACES_ORDERING),
-              page: 1,
-            })
-          }
-          onPageChange={(p) => setSearch({ page: p })}
-          onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
-          onRetry={() => refetch()}
-          onRowClick={(row) => handleTraceClick(row.traceId)}
-          onRowOpenInTab={(row) => handleTraceClick(row.traceId, true)}
-          onRowSelectionChange={handleRowSelectionChange}
-          ordering={tracesOrdering}
-          page={page}
-          pageSize={pageSize}
-          rowSelection={rowSelection}
-          storageKey="traces:table-cols"
-          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} />}
-        />
-      )}
+          header={header}
+          variant="full"
+        >
+          {isSessionsView ? (
+            <DataTable<SessionRow>
+              columns={sessionsColumns}
+              columnVisibility={runColumns}
+              data={sessionsData}
+              emptyState={<SessionsEmptyState />}
+              error={sessionsError}
+              getRowId={(row) => row.id}
+              hasActiveFilters={hasActiveFilters}
+              // `isFetched`, not `isLoading`: a disabled or unstarted query reports
+              // isLoading false while holding no rows, which would render the empty
+              // state over data still on its way.
+              isLoading={!sessionsFetched}
+              isRowActive={(row) => session === row.id}
+              onClearFilters={handleResetAll}
+              onColumnVisibilityChange={setRunColumns}
+              onOrderingChange={(next) =>
+                setSearch({
+                  ordering: nextOrdering(next, sessionOrdering, DEFAULT_SESSIONS_ORDERING),
+                  page: 1,
+                })
+              }
+              onPageChange={(p) => setSearch({ page: p })}
+              onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
+              onRetry={() => refetchSessions()}
+              onRowClick={(row) => setSearch({ detailExpanded: false, session: row.id })}
+              onRowOpenInTab={(row) =>
+                navigate({
+                  search: {
+                    ...search,
+                    detailExpanded: false,
+                    session: row.id,
+                    workspaceTab: newWorkspaceTab("/observability"),
+                  },
+                  to: "/observability",
+                })
+              }
+              ordering={sessionOrdering}
+              page={page}
+              pageSize={pageSize}
+              storageKey="traces:sessions-cols"
+              toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} />}
+            />
+          ) : (
+            <DataTable<TraceRow>
+              banner={
+                session ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="chip-label inline-flex h-7 max-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-primary/40 bg-primary/5 px-2.5 text-xs text-primary">
+                      <Icon.session className="size-3.5 shrink-0" />
+                      <span className="truncate">
+                        Session:{" "}
+                        {sessionDetail?.name ||
+                          sessionDetail?.externalId ||
+                          `${session.slice(0, 8)}…`}
+                      </span>
+                      <button
+                        aria-label="Clear session filter"
+                        className="-mr-1 shrink-0 rounded-sm p-0.5 hover:bg-primary/20"
+                        onClick={() => setSearch({ page: 1, session: undefined })}
+                        type="button"
+                      >
+                        <Icon.close className="size-3" />
+                      </button>
+                    </span>
+                  </div>
+                ) : null
+              }
+              columns={tracesColumns}
+              columnVisibility={columnVisibility}
+              data={data}
+              // Keyed so a project switch remounts it and the cached-key lookup re-runs.
+              emptyState={<TracesEmptyState key={projectId} />}
+              enableRowSelection
+              error={error}
+              getRowId={(row) => row.spanId || row.traceId}
+              hasActiveFilters={hasActiveFilters}
+              // See the sessions table above: settledness is `isFetched`, not `isLoading`.
+              isLoading={!isFetched}
+              isRowActive={(row) => !!traceId && row.traceId === traceId}
+              onClearFilters={handleResetAll}
+              onColumnVisibilityChange={setColumnVisibility}
+              onOrderingChange={(next) =>
+                setSearch({
+                  ordering: nextOrdering(next, tracesOrdering, DEFAULT_TRACES_ORDERING),
+                  page: 1,
+                })
+              }
+              onPageChange={(p) => setSearch({ page: p })}
+              onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
+              onRetry={() => refetch()}
+              onRowClick={(row) => handleTraceClick(row.traceId)}
+              onRowOpenInTab={(row) => handleTraceClick(row.traceId, true)}
+              onRowSelectionChange={handleRowSelectionChange}
+              ordering={tracesOrdering}
+              page={page}
+              pageSize={pageSize}
+              rowSelection={rowSelection}
+              storageKey="traces:table-cols"
+              toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} />}
+            />
+          )}
 
-      {!isSessionsView && (
-        <TraceSelectionBar
-          allPagesSelected={allPagesSelection != null}
-          onAddToDataset={featureFlags.datasets ? () => setShowAddToDataset(true) : undefined}
-          onClear={handleClearSelection}
-          onSelectAllPages={handleSelectAllAcrossPages}
-          selectedCount={selectionCount}
-          totalCount={activeCount}
-        />
-      )}
+          {!isSessionsView && (
+            <TraceSelectionBar
+              allPagesSelected={allPagesSelection != null}
+              onAddToDataset={featureFlags.datasets ? () => setShowAddToDataset(true) : undefined}
+              onClear={handleClearSelection}
+              onSelectAllPages={handleSelectAllAcrossPages}
+              selectedCount={selectionCount}
+              totalCount={activeCount}
+            />
+          )}
 
-      {featureFlags.datasets && (
-        <NewDatasetDialog
-          initialCapabilityId={sharedCapabilityId}
-          initialSelection={allPagesSelection?.selection ?? null}
-          initialSelectionCount={allPagesSelection?.total}
-          initialTraceIds={selectedTraceRefs.map((ref) => ref.id)}
-          onDone={() => {
-            setRowSelection({});
-            setSelectedRefsById({});
-            setAllPagesSelection(null);
-          }}
-          onOpenChange={setShowAddToDataset}
-          open={showAddToDataset}
-          projectId={projectId!}
-        />
-      )}
+          {featureFlags.datasets && (
+            <NewDatasetDialog
+              initialCapabilityId={sharedCapabilityId}
+              initialSelection={allPagesSelection?.selection ?? null}
+              initialSelectionCount={allPagesSelection?.total}
+              initialTraceIds={selectedTraceRefs.map((ref) => ref.id)}
+              onDone={() => {
+                setRowSelection({});
+                setSelectedRefsById({});
+                setAllPagesSelection(null);
+              }}
+              onOpenChange={setShowAddToDataset}
+              open={showAddToDataset}
+              projectId={projectId!}
+            />
+          )}
 
-      {/* Outside interaction is suppressed so picking another row doesn't
+          {/* Outside interaction is suppressed so picking another row doesn't
           dismiss the panel, which leaves Escape and the close button as the
           only ways out — the close button is not optional here. */}
-      <Sheet
-        modal={false}
-        onOpenChange={(next) => {
-          if (!next) closeInspector();
-        }}
-        open={!!traceId || runOpen}
-      >
-        <SheetContent
-          blurBackgroundOnHover
-          className={traceId ? undefined : "max-w-full"}
-          onEscapeKeyDown={closeInspector}
-          onInteractOutside={(e) => e.preventDefault()}
-          showCloseButton={false}
-          showOverlay={false}
-          side="right"
-          size={traceId ? (detailExpanded ? "viewport" : "inspector") : "md"}
-        >
-          <SheetTitle className="sr-only">{traceId ? "Trace detail" : "Run detail"}</SheetTitle>
-          <SheetDescription className="sr-only">
-            {traceId
-              ? "Spans, timings and payloads for the selected trace."
-              : "Recorded traces for the selected run."}
-          </SheetDescription>
-          <SheetBody className="flex flex-col overflow-hidden p-0">
-            {runOpen && session && projectId && (
-              <div className={traceId ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
-                <RunDetail
-                  key={session}
-                  onClose={() => setSearch({ session: undefined })}
-                  onOpenTrace={handleTraceClick}
-                  projectId={projectId}
-                  sessionId={session}
-                />
-              </div>
-            )}
-            {traceId && <Outlet />}
-          </SheetBody>
-        </SheetContent>
-      </Sheet>
-    </PageShell>
+          <Sheet
+            modal={false}
+            onOpenChange={(next) => {
+              if (!next) closeInspector();
+            }}
+            open={!pinned && (!!traceId || runOpen)}
+          >
+            <SheetContent
+              blurBackgroundOnHover
+              className={traceId ? undefined : "max-w-full"}
+              onEscapeKeyDown={closeInspector}
+              onInteractOutside={(e) => e.preventDefault()}
+              showCloseButton={false}
+              showOverlay={false}
+              side="right"
+              size={traceId ? (detailExpanded ? "viewport" : "inspector") : "md"}
+            >
+              <SheetTitle className="sr-only">{traceId ? "Trace detail" : "Run detail"}</SheetTitle>
+              <SheetDescription className="sr-only">
+                {traceId
+                  ? "Spans, timings and payloads for the selected trace."
+                  : "Recorded traces for the selected run."}
+              </SheetDescription>
+              <SheetBody className="flex flex-col overflow-hidden p-0">
+                {runOpen && session && projectId && (
+                  <div className={traceId ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+                    <RunDetail
+                      key={session}
+                      onClose={() => setSearch({ session: undefined })}
+                      onOpenTrace={handleTraceClick}
+                      projectId={projectId}
+                      sessionId={session}
+                    />
+                  </div>
+                )}
+                {traceId && !pinned && <Outlet />}
+              </SheetBody>
+            </SheetContent>
+          </Sheet>
+        </PageShell>
+        {pinned && traceId && (
+          <>
+            <ResizeHandle
+              className="trace-panel-resizer"
+              controls={panelId}
+              getDragSize={() => splitWidth * panelFraction}
+              label="Resize pinned trace panel"
+              max={Math.round(splitWidth * 0.75)}
+              min={Math.round(splitWidth * 0.25)}
+              onReset={() => setPanelFraction(0.5)}
+              onResize={(width) => {
+                if (splitWidth > 0) setPanelFraction(width / splitWidth);
+              }}
+              ref={divider}
+              reverse
+              value={Math.round(splitWidth * panelFraction)}
+            />
+            <section
+              aria-label="Pinned trace"
+              className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-md border border-border bg-card"
+              id={panelId}
+              style={{ width: splitWidth ? splitWidth * panelFraction : "50%" }}
+            >
+              <Outlet />
+            </section>
+          </>
+        )}
+      </div>
+    </TraceDockContext.Provider>
   );
 }
 

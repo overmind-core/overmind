@@ -175,23 +175,27 @@ def test_export_streams_a_version_raw_without_using_it():
     assert res.status_code == 200
 
 
-def test_patch_sets_capability_intent_and_active_cell():
+def test_patch_sets_capability_and_active_cell():
     project = _project()
     client = _client(project)
     capability = Capability.objects.create(project=project, name="KB", slug="kb")
-    dataset = _create(client, project)
+    dataset = _create(client, project, capability=None)
     keep = import_version(
         dataset,
-        [dict(r, source_row=i) for i, r in enumerate(ROWS) if r["tag"] == "keep"],
+        [
+            {"input": r["question"], "expected_output": r["answer"], "source_row": i}
+            for i, r in enumerate(ROWS)
+            if r["tag"] == "keep"
+        ],
         name="Keep",
     )
     res = client.patch(
         f"/api/datasets/{dataset.id}/",
-        {"capability": str(capability.id), "intent": "eval", "active": str(dataset.source.id)},
+        {"capability": str(capability.id), "active": str(dataset.source.id)},
         format="json",
     )
     assert res.status_code == 200, res.content
-    assert str(res.data["capability"]) == str(capability.id) and res.data["intent"] == "eval"
+    assert str(res.data["capability"]) == str(capability.id)
     assert res.data["active_version"] == "1.0"
     dataset.refresh_from_db()
     assert dataset.active_cell == dataset.source
@@ -282,11 +286,14 @@ def test_another_project_reads_and_writes_nothing():
     assert Dataset.objects.filter(pk=dataset.pk, name="ds").exists()
 
 
-def test_an_intent_only_patch_keeps_the_training_format():
+def test_retired_intent_cannot_change_the_training_format():
     project = _project()
     client = _client(project)
     dataset = _create(client, project)
     url = f"/api/datasets/{dataset.id}/"
-    client.patch(url, {"intent": "train", "train_format": "decision"}, format="json")
-    assert client.patch(url, {"intent": "train"}, format="json").data["train_format"] == "decision"
-    assert client.patch(url, {"intent": "eval"}, format="json").data["train_format"] == ""
+    assert client.patch(url, {"train_format": "decision"}, format="json").status_code == 200
+    response = client.patch(url, {"intent": "eval"}, format="json")
+    assert response.status_code == 200
+    assert "intent" not in response.data
+    dataset.refresh_from_db()
+    assert dataset.train_format == "decision"

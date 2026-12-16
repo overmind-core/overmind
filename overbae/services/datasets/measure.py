@@ -26,6 +26,7 @@ def describe_frame(
     path: Path,
     *,
     inherited: Iterable[lineage.Keys] | None = None,
+    source_ids: Iterable[int] | None = None,
     on_progress: Callable[[int], None] | None = None,
 ) -> dict:
     """The cell fields for the frame at ``path``. Writes its key file: each row's own
@@ -38,6 +39,7 @@ def describe_frame(
     examples = {name: [] for name in names if not name.startswith("_overmind_")}
     keys = lineage.Writer(path)
     inherited = iter(inherited) if inherited is not None else itertools.repeat(lineage.NONE)
+    source_ids = iter(source_ids) if source_ids is not None else None
     capability = []
     # Each batch's decision-column problems, when this pass checked that exact value.
     problems = []
@@ -55,7 +57,10 @@ def describe_frame(
                     problems_off()
                 else:
                     problems.append(problem)
-            keys.add(row.get(store.SOURCE_ROW), lineage.own_keys(row) | next(inherited))
+            keys.add(
+                next(source_ids) if source_ids is not None else row.get(store.SOURCE_ROW),
+                lineage.own_keys(row) | next(inherited),
+            )
             for name, found in examples.items():
                 if len(found) < EXAMPLES and not missing(value := row.get(name)):
                     text = value if isinstance(value, str) else store.json_dumps(value)
@@ -82,7 +87,15 @@ def describe_frame(
             df = store.frame(batch, manifest)
             if dataset.capability_id is not None:
                 capability.append(
-                    alignment.capability_contract(dataset.capability, df, dataset.intent)
+                    alignment.capability_contract(
+                        dataset.capability,
+                        df,
+                        "eval"
+                        if "input" in df.columns and "expected_output" in df.columns
+                        else "train"
+                        if "messages" in df.columns or "decision" in df.columns
+                        else "",
+                    )
                 )
             checked = problems if "decision" in df.columns else None
             problems = []
@@ -155,6 +168,7 @@ def frame(
     path: Path,
     *,
     inherited: Iterable[lineage.Keys] | None = None,
+    source_ids: Iterable[int] | None = None,
     **fields,
 ) -> Cell:
     Cell.objects.filter(pk=cell.pk).update(
@@ -180,7 +194,15 @@ def capability_only(dataset: Dataset) -> None:
         report = (
             _merged(
                 [
-                    alignment.capability_contract(dataset.capability, df, dataset.intent)
+                    alignment.capability_contract(
+                        dataset.capability,
+                        df,
+                        "eval"
+                        if "input" in df.columns and "expected_output" in df.columns
+                        else "train"
+                        if "messages" in df.columns or "decision" in df.columns
+                        else "",
+                    )
                     for df in store.iter_frames(path)
                 ]
             )

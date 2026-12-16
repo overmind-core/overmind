@@ -894,7 +894,8 @@ class TestFinetuningValidationSerializer:
             )
 
         assert r.status_code == 400
-        assert "train" in str(r.json()["validation_dataset"]).lower()
+        assert r.json()["validation_dataset"]
+        assert not FinetuningJob.objects.filter(project=p).exists()
 
     def test_serializer_rejects_invalid_validation_split_ratio(self):
         u, p, a = _setup()

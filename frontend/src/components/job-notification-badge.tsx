@@ -17,7 +17,7 @@ export function JobNotificationBadge({
     <span
       aria-hidden
       className={cn(
-        "flex h-[18px] min-w-[18px] items-center justify-center rounded-sm px-0.5 text-sm font-bold leading-none tabular-nums",
+        "platform-chip flex h-[18px] min-w-[18px] items-center justify-center rounded-sm px-0.5 text-sm font-bold leading-none tabular-nums",
         tone === "success"
           ? "bg-success text-success-foreground"
           : "bg-primary text-primary-foreground",

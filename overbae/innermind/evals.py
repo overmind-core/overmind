@@ -6,12 +6,15 @@ import logging
 import threading
 from abc import ABC, abstractmethod
 
+from overbae.core import execution_guard
 from overbae.core.decisions import ChoiceQuestion, DecisionError, decide
 from overbae.core.llms import call_llm
 from overbae.core.model_registry import TaskType, decision_model, model_chain
 from overbae.innermind import deterministic, evidence
 from overbae.innermind.metrics import REASON_BELOW, Metric
 from overbae.models import EvalMatrix, Span
+from overbae.services.judging import decisions as rubric_decisions
+from overbae.services.judging import funnel
 from overbae.services.transcripts.envelope import MAX_EXPECTATIONS
 
 logger = logging.getLogger(__name__)
@@ -78,23 +81,6 @@ def judges(judge_model: str = "") -> dict:
     }
 
 
-def fit(state: dict, limit: int = JEV_STATE_LIMIT) -> dict:
-    """Halve the longest text field, keeping its head and tail, until the state fits."""
-    state = dict(state)
-    while len(json.dumps(state, ensure_ascii=False).encode()) > limit:
-        key = max(
-            (k for k, v in state.items() if isinstance(v, str)),
-            key=lambda k: len(state[k]),
-            default=None,
-        )
-        if key is None or len(state[key]) < 200:
-            break
-        text = state[key]
-        keep = len(text) // 4
-        state[key] = f"{text[:keep]} …[clipped]… {text[-keep:]}"
-    return state
-
-
 class Evaluator(ABC):
     """Scores one eval matrix row on a span."""
 
@@ -115,7 +101,13 @@ class OvermindEvaluator(Evaluator):
         if result.get("outcome") != "scored":
             return Metric(row.name, error=reason or "script error")
         score = float(result["score"])
-        return Metric(row.name, score=score, verdict=self.verdicts.get(score, ""), reason=reason)
+        return Metric(
+            row.name,
+            score=score,
+            verdict=self.verdicts.get(score, ""),
+            reason=reason,
+            grader={"method": "script", "raw_score": score, "domain": [0, 1]},
+        )
 
 
 class JevEvaluator(Evaluator):
@@ -163,19 +155,53 @@ class JevEvaluator(Evaluator):
         state = self.evidence(span, expectation)
         if "output" not in state:
             return Metric(expectation, verdict="abstain", reason="no output")
+        if model := self.judges.get("rubric_model"):
+            outcome = await asyncio.to_thread(
+                throttled,
+                rubric_decisions.resolve_questions,
+                state,
+                {"meets": question or self.question},
+                project_id=self.project_id,
+                judge=funnel.resolve_judge(model, self.project_id),
+            )
+            verdict = outcome.parsed.answers["meets"].choice
+            served = outcome.stats.get("served_model")
+            measured = {
+                "method": "categorical_rubric",
+                "option_values": dict(values or self.values),
+                "requested_model": model,
+                "served_model": served,
+            }
+            if verdict is None or not served:
+                return Metric(
+                    expectation,
+                    verdict="abstain",
+                    reason=outcome.stats.get("error_kind") or "No verified rubric verdict",
+                    grader=measured,
+                )
+            return Metric(
+                expectation,
+                score=(values or self.values)[verdict],
+                verdict=verdict,
+                grader=measured,
+            )
         metric = await self.judge(state, expectation, question, values)
         if metric.score is not None and metric.score < REASON_BELOW:
             metric.reason = await self.explain(state, metric)
         return metric
 
     def evidence(self, span: Span, expectation: str) -> dict:
+        output = evidence.read_output(span)
+        declared = (span.attributes or {}).get("overmind.declared_tools")
         state = {
             "intent": span.eval_attributes.get("intent"),
             "expectation": expectation,
             "input": evidence.read_input(span),
-            "output": evidence.read_output(span),
+            "output": evidence.grading_output(output, declared),
             "reference": evidence.read_expected(span),
         }
+        if self.judges.get("rubric_model") and declared:
+            state["declared_tools"] = declared
         return {key: value for key, value in state.items() if value}
 
     async def judge(
@@ -186,7 +212,10 @@ class JevEvaluator(Evaluator):
         values: dict[str, float] | None = None,
     ) -> Metric:
         """Raises on transient transport failures so the caller retries on its next pass."""
-        state = fit(state)
+        if len(json.dumps(state, ensure_ascii=False).encode()) > JEV_STATE_LIMIT:
+            return Metric(
+                expectation, verdict="abstain", reason="Evidence exceeds the judge input limit"
+            )
         try:
             result = await asyncio.to_thread(
                 throttled,
@@ -199,20 +228,36 @@ class JevEvaluator(Evaluator):
                 model=self.judges["decision_model"],
             )
         except DecisionError as exc:
+            if exc.reason == "context_budget":
+                return Metric(
+                    expectation,
+                    verdict="abstain",
+                    reason="Evidence and criteria exceed the judge input limit",
+                )
             if exc.reason in RETRYABLE or exc.reason.startswith("provider_http_5"):
                 raise
             return Metric(expectation, error=f"Jev: {exc.reason}")
         answer = result.answers["meets"]
         values = values or self.values
         score = sum(values[choice] * p for choice, p in answer.probabilities.items())
-        return Metric(expectation, score=score, verdict=answer.choice)
+        return Metric(
+            expectation,
+            score=score,
+            verdict=answer.choice,
+            grader={
+                "method": "probability_weighted_options",
+                "model": self.judges["decision_model"],
+                "option_values": dict(values),
+                "probabilities": dict(answer.probabilities),
+            },
+        )
 
     async def explain(self, state: dict, metric: Metric) -> str:
         prompt = (
             f"An evaluator scored this {metric.score:.2f} out of 1 against its expectation.\n"
             "In one or two sentences, state the specific reason the output falls short. "
             "Name what is missing or wrong; do not restate the expectation.\n\n"
-            + json.dumps(fit(state), ensure_ascii=False, indent=1)
+            + json.dumps(state, ensure_ascii=False, indent=1)
         )
         first, *fallbacks = self.judges["explanation_models"]
         try:
@@ -225,6 +270,8 @@ class JevEvaluator(Evaluator):
                 max_tokens=EXPLAIN_MAX_TOKENS,
                 max_attempts=LLM_ATTEMPTS,
             )
+        except execution_guard.ExecutionStoppedError:
+            raise
         except Exception as exc:  # noqa: BLE001 — a missing reason never blocks the score
             logger.warning("Explanation failed: %s", exc)
             return f"(reason unavailable: {type(exc).__name__})"

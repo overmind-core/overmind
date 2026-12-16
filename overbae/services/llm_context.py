@@ -55,13 +55,14 @@ def request_context(
     messages: list,
     tools: list | None,
     project_id=None,
+    output_tokens: int | None = None,
 ) -> dict:
     name = model_spec.model_id if model_spec else model or ""
     output = (model_spec.params or {}).get("max_tokens") if model_spec else None
     return assess_context(
         model=name,
         inputs=[estimate_input_tokens({"messages": messages, "tools": tools or []})],
-        output_tokens=output,
+        output_tokens=output_tokens if output_tokens is not None else output,
         limits=model_limits(
             name, project_id=project_id, custom=bool(model_spec and model_spec.provider == "custom")
         ),

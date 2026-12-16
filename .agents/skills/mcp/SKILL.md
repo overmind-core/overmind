@@ -109,6 +109,8 @@ Bound tool responses losslessly: page large results, or fail with a typed error 
 
 ## Resources, jobs and local files
 
+`overmind_task` accepts exactly one task or objective selector for inspection/cancellation. Pause, resume and ownership transfer require an objective, request key and expected authority revision. Recovery/reconciliation require a task. Runtime artifacts and workspace receipts remain readable through resource links; readback never starts work.
+
 - Resources are durable, read-only state, not a second mutation API. Implement the project-filtered payload in `resources.py`, register its template, and build links with `resource_link`.
 - `safe_json` is the resource serialization boundary. It drops keys that name a token, secret, password, cookie, credential, authorization, API key or private key (numeric token counts stay), and it truncates strings at 12,000 characters and collections at 100 entries. `safe_finetune_progress` also removes presigned and checkpoint URLs.
 - Reads never invoke a worker or a provider. Operational, monitoring and evaluation evidence come from receipts that background controllers saved.

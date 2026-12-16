@@ -148,6 +148,7 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "overbae.wsgi.application"
+ASGI_DATABASE_POOL_SIZE = int(os.environ.get("ASGI_DATABASE_POOL_SIZE", 8))
 
 DATABASES = {
     "default": {
@@ -354,7 +355,6 @@ SPECTACULAR_SETTINGS = {
     "SCHEMA_PATH_PREFIX": r"/api/",
     "ENUM_NAME_OVERRIDES": {
         "BackendEnum": [("modal", "modal")],
-        "IntentEnum": "overbae.models.datasets.Dataset.Intent",
         "CellStateEnum": "overbae.models.datasets.Cell.State",
         # Lane provenance shares the field name with finetuning evidence; pinned so
         # neither enum is hash-renamed in the generated client.
@@ -438,6 +438,7 @@ LIVE_SCORING_MAX_IN_FLIGHT = int(os.environ.get("LIVE_SCORING_MAX_IN_FLIGHT", "1
 LIVE_SCORING_MAX_PER_PROJECT = int(os.environ.get("LIVE_SCORING_MAX_PER_PROJECT", "2"))
 
 CELERY_TASK_ROUTES = {
+    "overbae.tasks.platform_graph.project_changes": {"queue": "io"},
     "overbae.tasks.slack.deliver_notifications": {"queue": "io"},
     "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
     "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
@@ -445,6 +446,7 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.training_agent.send_controls": {"queue": "io"},
     "overbae.tasks.training_agent.review_check": {"queue": "interactive"},
     "overbae.tasks.training_campaigns.reconcile": {"queue": "io"},
+    "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs": {"queue": "io"},
     "overbae.tasks.training_campaigns.advance": {"queue": "batch"},
     "overbae.tasks.data_exploration.run": {"queue": "batch"},
     "overbae.tasks.data_partitions.build_plan": {"queue": "batch"},
@@ -464,12 +466,16 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
     "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
     "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
+    "overbae.tasks.agents.dispatch": {"queue": "control"},
+    "overbae.tasks.agents.export_traces": {"queue": "io"},
+    "overbae.tasks.agents.scan": {"queue": "io"},
     "overbae.tasks.research.dispatch_wakes": {"queue": "control"},
     "overbae.tasks.research.fire_triggers": {"queue": "control"},
     "overbae.tasks.research.settle_stop": {"queue": "control"},
     "overbae.tasks.research.advance": {"queue": "control"},
     "overbae.tasks.research.advance_flow": {"queue": "interactive"},
     "overbae.tasks.research.qualify": {"queue": "batch"},
+    "overbae.tasks.research.reconcile": {"queue": "batch"},
     "overbae.tasks.research.predict_row": {"queue": "batch"},
     "overbae.tasks.research.execute_component": {"queue": "batch"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
@@ -494,6 +500,11 @@ CELERY_TASK_ROUTES = {
 }
 
 CELERY_BEAT_SCHEDULE = {
+    "project-platform-graph-changes": {
+        "task": "overbae.tasks.platform_graph.project_changes",
+        "schedule": 10.0,
+        "options": {"expires": 9.0},
+    },
     "slack-notifications": {
         "task": "overbae.tasks.slack.deliver_notifications",
         "schedule": 30.0,
@@ -613,13 +624,13 @@ CELERY_BEAT_SCHEDULE = {
         "task": "overbae.tasks.inference_controller.reconcile_deployments",
         "schedule": 15.0,
     },
+    "agent-wakes": {"task": "overbae.tasks.agents.dispatch", "schedule": 10.0},
+    "agent-traces": {"task": "overbae.tasks.agents.export_traces", "schedule": 10.0},
+    "agent-triggers": {"task": "overbae.tasks.agents.scan", "schedule": 30.0},
     "research-assignments": {
         "task": "overbae.tasks.research.reconcile",
         "schedule": 5.0,
-    },
-    "research-triggers": {
-        "task": "overbae.tasks.research.fire_triggers",
-        "schedule": 60.0,
+        "options": {"expire_seconds": 5},
     },
     "resume-lost-assistant-turns": {
         "task": "overbae.tasks.assistant.resume_lost_turns",

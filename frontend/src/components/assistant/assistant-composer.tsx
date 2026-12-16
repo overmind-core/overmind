@@ -1,4 +1,4 @@
-import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
@@ -16,7 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { activeCellOf, invalidateDataset } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { useDatasetUploads } from "@/hooks/use-uploads";
-import { type MentionRange, serializeMentions } from "@/lib/entity-mentions";
+import { type MentionEntity, type MentionRange, serializeMentions } from "@/lib/entity-mentions";
 import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 import type { Dataset } from "@/openapi";
@@ -46,14 +46,22 @@ export function AssistantComposer({
   datasets,
   onRemoveDataset,
   onAddDataset,
+  onMentionAgent,
+  banner,
   onStarted,
+  sendMessage,
+  placeholder = "What do you want to work on?",
 }: {
   ref?: Ref<ComposerHandle>;
   projectId: string;
   datasets: Dataset[];
   onRemoveDataset: (id: string) => void;
   onAddDataset: (dataset: Dataset) => void;
+  onMentionAgent?: (agent: MentionEntity) => void;
+  banner?: ReactNode;
   onStarted: (experimentId: string) => void;
+  placeholder?: string;
+  sendMessage?: (message: string, sources: string[]) => Promise<string>;
 }) {
   const qc = useQueryClient();
   const lifetime = useRef(new AbortController());
@@ -130,16 +138,8 @@ export function AssistantComposer({
           return cell.id;
         })
       );
-      const experiment = await apiClient.researchExperiments.researchExperimentsCreate({
-        experimentCreateRequest: {
-          cells: sources,
-          name: message.split("\n")[0].slice(0, 120),
-          objective: message,
-          project: projectId,
-          requestKey: step.key,
-        },
-      });
-      return experiment.id;
+      if (!sendMessage) throw new Error("Agent request handler unavailable.");
+      return sendMessage(message, sources);
     },
   });
 
@@ -187,6 +187,7 @@ export function AssistantComposer({
           submit();
         }}
       >
+        {banner}
         <AttachmentsTray
           datasets={datasets}
           files={upload.files}
@@ -245,7 +246,7 @@ export function AssistantComposer({
             />
           </div>
           <PromptInput
-            aria-label="What do you want to work on?"
+            aria-label={placeholder}
             containerClassName={
               expanded ? "col-span-3 col-start-1 row-start-1" : "col-start-2 row-start-1"
             }
@@ -260,6 +261,10 @@ export function AssistantComposer({
               }
             }}
             onMention={guard(async (entity) => {
+              if (entity.group === "Agents") {
+                onMentionAgent?.(entity);
+                return;
+              }
               if (entity.group === "Datasets") {
                 try {
                   onAddDataset(await apiClient.datasets.datasetsRetrieve({ id: entity.id }));
@@ -276,7 +281,7 @@ export function AssistantComposer({
             }}
             onReferencesChange={setReferences}
             onValueChange={setText}
-            placeholder="What do you want to work on?"
+            placeholder={placeholder}
             projectId={projectId}
             references={references}
             value={text}

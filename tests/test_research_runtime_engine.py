@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler
@@ -8,20 +9,19 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.utils import timezone
-from temporalio.exceptions import ApplicationError
-from test_experiment_engine import flow
-from test_experiment_operator import supervised
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
 from test_research_team import assignment
 
 from overbae.core.errors import InputValidationError
 from overbae.services import (
-    experiment_checkpoints,
     research,
     research_agent,
     research_orchestration,
     research_runtime,
     research_sdk,
 )
+from workflows.research import TASK_QUEUE, ResearchAgentWorkflow
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("recovery")]
 
@@ -230,19 +230,15 @@ def test_transport_exits_do_not_exhaust_permanent_failure_recovery(engine):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("interruption", ["resume", "lease_expired"])
-def test_interrupted_operator_restarts_without_waiting_for_changed_evidence(engine, interruption):
-    with experiment_checkpoints.store() as store:
-        store.setup()
-    experiment, user = flow()
-    _, agent = supervised(experiment, user)
+def test_interrupted_research_restarts_without_waiting_for_changed_evidence(engine, interruption):
+    work, agent = assignment()
     research_sdk.advance(agent.pk)
     agent.refresh_from_db()
     launch = agent.checkpoint_manifest["launch"]
-    assert launch["evidence"]
     conversation = agent.sdk_conversation_id
     if interruption == "resume":
-        research_sdk.failed(agent, "Interrupted operator")
-        research.resume(agent.assignment, request_key="retry-operator", instructions="Resume")
+        research_sdk.failed(agent, "Interrupted research")
+        research.resume(agent.assignment, request_key="retry-research", instructions="Resume")
     else:
         agent.lease_expires_at = timezone.now() - timedelta(seconds=1)
         agent.save(update_fields=["lease_expires_at"])
@@ -255,17 +251,47 @@ def test_interrupted_operator_restarts_without_waiting_for_changed_evidence(engi
     assert not research_sdk.waiting(agent)
 
 
-def test_permanent_launch_failure_fences_its_actual_admitted_epoch(engine):
+@pytest.mark.django_db(transaction=True)
+def test_permanent_launch_failure_fences_its_actual_admitted_epoch(engine, tmp_path):
     work, agent = assignment()
     engine["create_status"] = 404
-    for _ in range(4):
-        with pytest.raises(ApplicationError) as failure:
-            research_orchestration.advance(agent.pk)
-    agent.refresh_from_db()
-    assert failure.value.details[0] == agent.execution_epoch
-    assert research_orchestration.fence(agent.pk, failure.value.type, failure.value.details[0]) == {
-        "state": "end"
-    }
+
+    async def scenario():
+        async with (
+            await WorkflowEnvironment.start_time_skipping(
+                identity="agent-runtime-test-client"
+            ) as env,
+            Worker(
+                env.client,
+                identity="agent-runtime-test-worker",
+                task_queue=TASK_QUEUE,
+                workflows=[ResearchAgentWorkflow],
+                activities=[
+                    research_orchestration.advance_activity,
+                    research_orchestration.fence_activity,
+                ],
+            ),
+        ):
+            handle = await env.client.start_workflow(
+                ResearchAgentWorkflow.run,
+                str(agent.pk),
+                id=f"research-retry:{agent.pk}",
+                task_queue=TASK_QUEUE,
+            )
+            async with asyncio.timeout(60):
+                assert await handle.result() == {"state": "end"}
+            history = await handle.fetch_history()
+            (tmp_path / "research-retry.json").write_text(history.to_json())
+            failed = [
+                event
+                for event in history.events
+                if event.HasField("activity_task_started_event_attributes")
+            ]
+            assert (
+                max(event.activity_task_started_event_attributes.attempt for event in failed) == 4
+            )
+
+    asyncio.run(scenario())
     work.refresh_from_db()
     assert work.state == "blocked"
 

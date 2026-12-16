@@ -44,7 +44,6 @@ def test_create_dataset_with_traces_lands_and_queues(monkeypatch):
     source = {"traces": {"trace_ids": ["abc"]}}
     dataset = dispatch.create_dataset(project=project, user=user, name="from traces", source=source)
     assert dataset.state == Dataset.State.LANDING
-    assert dataset.intent == Dataset.Intent.PENDING
     assert dataset.source_kind == Dataset.SourceKind.TRACES
     assert len(queued) == 1
     assert queued[0]["dataset_id"] == str(dataset.id)

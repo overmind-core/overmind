@@ -1,10 +1,14 @@
 import json
+import os
 from unittest.mock import Mock, patch
 
 import pytest
+from conftest import frozen_dataset
+from factories import make_project, make_user
 from test_decision_provider_recovery import fixture, payload
 
 from modal_shared.decision_inference import input_digest
+from overbae.core.model_registry import PROVIDERS
 from overbae.models import DecisionPerformanceRequest, DecisionPerformanceRun
 from overbae.services import decision_performance, native_evaluation
 from overbae.services.decision_performance import validate_response
@@ -276,3 +280,76 @@ def test_performance_acknowledges_before_scanning_frozen_workload():
     run.refresh_from_db()
     assert run.state == "completed"
     assert len(run.workload["inputs"]) == 1
+
+
+def test_native_serving_measurement_is_registered_and_reuses_its_request(scripted, settings):
+    settings.CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": os.environ.get("TEST_PROVIDER_REDIS_URL", "redis://localhost:6379/15"),
+        }
+    }
+    scripted(PROVIDERS["openrouter"].base_url).reply(
+        json_body={
+            "id": "measurement",
+            "model": "typesafe/jev-1.13-20260917",
+            "provider": "TypeSafe",
+            "answers": {
+                "decision": {"type": "choice", "choice": "0", "probabilities": {"0": 0.8, "1": 0.2}}
+            },
+            "usage": {"input_tokens": 8, "output_tokens": 2, "cost": 0.002},
+        }
+    )
+    user = make_user()
+    project = make_project(member=user)
+    decision = {"state": "Evidence", "question": "Pick", "kind": "choice", "options": ["a", "b"]}
+    dataset = frozen_dataset(
+        project,
+        [{"input": {"decision": decision}, "expected_output": {"probabilities": [1, 0]}}],
+        contract="eval",
+    )
+    plan = native_evaluation.create_plan(
+        project,
+        name="Qualified decisions",
+        request_key="evaluation",
+        final_cell=dataset.active_cell,
+        participants=[
+            {
+                "key": "external",
+                "name": "External",
+                "kind": "external",
+                "model": "typesafe/jev-1.13",
+                "served_model": "typesafe/jev-1.13-20260917",
+            }
+        ],
+        baseline="external",
+    )
+    native_evaluation.seal_suite(plan, "final")
+    plan.state = "completed"
+    plan.save()
+    workload = {
+        "sample_size": 1,
+        "repetitions": 1,
+        "concurrency": 1,
+        "seed": 12,
+        "questions_per_request": 1,
+    }
+    measured = decision_performance.create(
+        plan, name="Serving", request_key="measure", workload=workload
+    )
+    assert (
+        decision_performance.create(
+            plan, name="Serving", request_key="measure", workload=workload
+        ).pk
+        == measured.pk
+    )
+    decision_performance.advance(measured.pk)
+    decision_performance.advance(measured.pk)
+    measured.refresh_from_db()
+    assert measured.state == "completed"
+    assert measured.requests.count() == 1
+    assert list(measured.requests.values_list("error", flat=True)) == [""]
+    report = measured.results["participants"]["external"]
+    assert report["valid_decisions"] == 1
+    assert report["recorded_cost_usd"] == pytest.approx(0.002)
+    assert DecisionPerformanceRun.objects.count() == 1

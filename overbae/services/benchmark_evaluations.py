@@ -2,7 +2,6 @@ from collections import defaultdict
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F, Q
 
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import PROVIDERS, openrouter_configured
@@ -15,31 +14,10 @@ from overbae.services import (
     research_evidence,
 )
 from overbae.services.datasets import use
-from overbae.services.datasets.contract import public_intent, stored_intents
 
 
 def check_data(cell, *, freeze=False):
     dataset = cell.dataset
-    evaluation_partition = (
-        public_intent(dataset.intent) == "train"
-        and cell.partition_memberships.filter(
-            Q(plan__source_cell__dataset__intent__in=stored_intents("eval"))
-            | Q(
-                plan__source_cell__intent_report__eval__ok=True,
-                plan__source_cell__intent_report__train__ok=False,
-            ),
-            role="development",
-            plan__state="completed",
-            plan__project_id=dataset.project_id,
-            plan__source_cell__dataset__project_id=dataset.project_id,
-            plan__source_cell__fingerprint=F("plan__source_fingerprint"),
-        ).exists()
-    )
-    if evaluation_partition:
-        cell = use.check_content(dataset, "eval", cell=cell)
-        if freeze:
-            use.freeze(cell)
-        return cell
     if freeze:
         return use.use(dataset, "eval", cell=cell)
     return use.check(dataset, "eval", cell=cell)

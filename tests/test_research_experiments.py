@@ -33,7 +33,6 @@ from overbae.models import (
 from overbae.services import (
     context_graph,
     deployment,
-    experiment_checkpoints,
     experiment_compiler,
     experiment_conversation,
     experiment_engine,
@@ -75,7 +74,10 @@ def case(index, answer="yes"):
 def setup_experiment():
     user = make_user()
     project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Experiment input", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Experiment input",
+    )
     land.land_rows(dataset, [case(i) for i in range(40)])
     dataset.refresh_from_db()
     experiment = research_experiments.create(
@@ -114,7 +116,10 @@ def test_chat_attachment_grants_the_selected_canvas_source(partitioned):
     run = start(experiment, user)
     lead = run.agents.get(parent__isnull=True)
     lead.messages = research_agent.messages(lead)
-    extra = Dataset.objects.create(project=experiment.project, name="More cases", intent="train")
+    extra = Dataset.objects.create(
+        project=experiment.project,
+        name="More cases",
+    )
     land.land_rows(extra, [case(i) for i in range(10)])
     extra.refresh_from_db()
     if partitioned:
@@ -250,8 +255,6 @@ def continuation(run, parent):
 
 
 def execute_saved(run, revision, *, admission=None):
-    with experiment_checkpoints.store() as store:
-        store.setup()
     receipt = invoke(run, "run", revision=revision, max_seconds=600, admission=admission)
     assert "run" in receipt, receipt
     child = ResearchAssignment.objects.get(pk=receipt["run"])
@@ -504,7 +507,10 @@ def test_a_qualify_stage_of_a_trained_model_reads_its_partitions_final_data():
 def test_a_train_stage_on_rows_no_trainer_reads_is_told_when_it_is_written():
     user = make_user()
     project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Applications", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Applications",
+    )
     land.land_rows(dataset, [{"age": 30 + i, "approved": i % 2} for i in range(40)])
     dataset.refresh_from_db()
     experiment = research_experiments.create(
@@ -609,10 +615,16 @@ def test_partition_creation_does_not_revoke_access_to_original_training_data():
 def test_a_train_stage_whose_rows_are_held_out_for_its_final_evaluation_is_told_so():
     user = make_user()
     project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Experiment input", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Experiment input",
+    )
     land.land_rows(dataset, [case(i) for i in range(40)])
     # A "subset" drawn from every row instead of from the partition's train output.
-    subset = Dataset.objects.create(project=project, name="Subset", intent="train")
+    subset = Dataset.objects.create(
+        project=project,
+        name="Subset",
+    )
     land.land_rows(subset, [case(i) for i in range(39)])
     experiment = research_experiments.create(
         project,
@@ -1309,7 +1321,10 @@ def test_a_final_benchmark_of_a_trained_model_is_admitted_once_per_sealed_cell(m
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     _, trials = selected_campaign(run, user, dataset)
-    final = Dataset.objects.create(project=run.project, name="Sealed decisions", intent="eval")
+    final = Dataset.objects.create(
+        project=run.project,
+        name="Sealed decisions",
+    )
     land.land_rows(
         final,
         [
@@ -1716,11 +1731,14 @@ def test_home_send_starts_once_and_rejects_changed_retry(
         "objective": "Train and compare this data",
         "cells": [str(dataset.active_cell.pk)],
         "request_key": "home-send",
+        "icon": "models",
     }
     with django_capture_on_commit_callbacks(execute=True):
         response = client.post("/api/research-experiments/", body, format="json")
     assert response.status_code == 201, response.data
     identifier = response.data["id"]
+    assert response.data["icon"] == "models"
+    assert client.get(f"/api/research-experiments/{identifier}/").data["record"]["icon"] == "models"
     assert response.data["state"] == "running"
     assert len(sent) == 1
     assert response.data["messages"][0]["text"] == body["objective"]
@@ -1729,6 +1747,9 @@ def test_home_send_starts_once_and_rejects_changed_retry(
     assert repeated.data["id"] == identifier
     assert ResearchAssignment.objects.count() == 1
     assert ResearchAssignment.objects.get().user_messages.count() == 1
+    body["icon"] = "dataset"
+    assert client.post("/api/research-experiments/", body, format="json").status_code == 400
+    body["icon"] = "models"
     sent_objective = body["objective"]
     body["objective"] = "Changed request"
     rejected = client.post("/api/research-experiments/", body, format="json")
@@ -2568,8 +2589,6 @@ def test_flow_executes_once_after_model_cost_without_a_money_allocation():
         child.pk
     )
     assert lead.actions.filter(tool="flow_allocation").count() == 1
-    with experiment_checkpoints.store() as store:
-        store.setup()
     experiment_engine.advance(child.pk)
     partition_plans.build(DataPartitionPlan.objects.get().pk)
     experiment_engine.advance(child.pk)
@@ -2689,7 +2708,10 @@ def test_chat_can_read_duplicate_sources_and_partitions_despite_unknown_provenan
         recipe={"seed": 12, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
     )
     partition_plans.build(partition.pk)
-    duplicate = Dataset.objects.create(project=dataset.project, name="Reimport", intent="train")
+    duplicate = Dataset.objects.create(
+        project=dataset.project,
+        name="Reimport",
+    )
     land.land_rows(duplicate, [case(i) for i in range(40)])
     duplicate.refresh_from_db()
     assert duplicate.active_cell.fingerprint == dataset.active_cell.fingerprint
@@ -2904,7 +2926,10 @@ def test_reading_workbench_schema_does_not_hide_saved_training_configuration():
     stage = next(item for item in recovered["stages"] if item["id"] == "train")
     assert stage["settings"]["use_case"] == settings["use_case"]
 
-    foreign = Dataset.objects.create(project=make_project(), name="Unrelated", intent="train")
+    foreign = Dataset.objects.create(
+        project=make_project(),
+        name="Unrelated",
+    )
     land.land_rows(foreign, [case(0)])
     foreign.refresh_from_db()
     receipt.payload["source_cells"] = [str(foreign.active_cell.pk), "string"]

@@ -4,9 +4,6 @@ from django.db import transaction
 from django.db.models import CharField, Exists, OuterRef
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast
-from django.utils import timezone
-from pydantic import ValidationError
-from rest_framework.exceptions import ValidationError as ServiceValidationError
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
@@ -16,12 +13,10 @@ from overbae.models import (
     ExperimentNodeExecution,
     PredictionAttempt,
     ResearchAction,
-    TrainingCampaign,
 )
 from overbae.services import (
     benchmark_evaluations,
     context_graph,
-    execution_mandates,
     experiment_artifacts,
     experiment_native,
     experiment_native_contract,
@@ -35,75 +30,9 @@ from overbae.services import (
     research_workspace,
     serving_lease,
 )
-from overbae.services.datasets.rows import RowStoreError
 from overbae.services.experiment_catalog import resolved
 from overbae.services.experiment_interfaces import bound_arguments
 from overbae.services.experiment_settings import benchmark_participants
-
-
-def submit(agent, revision, node, inputs, *, key, node_receipt=None):
-    # The domain dispatcher imports experiment services for agent-authored operations.
-    from overbae.services import experiment_preflight, research_tools
-
-    payload = arguments(node, inputs)
-    if node["operation"]["tool"] == "workspace":
-        payload["code"] = experiment_artifacts.execution_code(payload["code"], key)
-    previous = agent.actions.filter(request_key=key).exclude(state="pending").first()
-    if previous is not None:
-        receipt = research.claim(agent, key, node["operation"]["tool"], payload)
-        if (
-            receipt.experiment_revision_id != revision.pk
-            or receipt.experiment_node != node["id"]
-            or receipt.experiment_inputs != inputs
-        ):
-            raise InputValidationError("This request key already binds a different node execution")
-        return receipt
-    experiment_preflight.validate_resolved(agent.assignment.project, node, inputs)
-    validate_native_bindings(agent.assignment, node["operation"]["tool"], payload, inputs)
-    receipt = research.claim(agent, key, node["operation"]["tool"], payload)
-    with transaction.atomic():
-        receipt = (
-            ResearchAction.objects.select_for_update()
-            .select_related("agent__assignment")
-            .get(pk=receipt.pk)
-        )
-        if receipt.state != "pending":
-            return receipt
-        receipt.experiment_revision = revision
-        receipt.experiment_node = node["id"]
-        receipt.experiment_inputs = inputs
-        receipt.state = "running"
-        receipt.started_at = timezone.now()
-        receipt.save(
-            update_fields=[
-                "experiment_revision",
-                "experiment_node",
-                "experiment_inputs",
-                "state",
-                "started_at",
-            ]
-        )
-        if node_receipt is not None:
-            if (
-                node_receipt.execution_id != agent.assignment_id
-                or node_receipt.node != node["id"]
-                or key != f"flow:{node_receipt.pk}"
-            ):
-                raise InputValidationError("The operation must retain its exact flow receipt")
-            ExperimentNodeExecution.objects.filter(pk=node_receipt.pk).update(action=receipt)
-    try:
-        result = invoke_native(receipt)
-    except (InputValidationError, ValidationError, ValueError, RowStoreError) as exc:
-        research.complete(receipt, research_tools.argument_failure(exc), state="failed", cost=0)
-        raise
-    except Exception:
-        research.complete(
-            receipt, {"error": "Node operation outcome requires reconciliation"}, state="unknown"
-        )
-        raise
-    else:
-        research.complete(receipt, result, cost=0)
-    return receipt
 
 
 def retained_node(action):
@@ -177,36 +106,6 @@ def admitted_node(action):
     return node
 
 
-def owns_action(action):
-    owned = (
-        bool(action.experiment_node)
-        or bool(action.experiment_inputs)
-        or action.request_key.startswith("flow:")
-        or ExperimentNodeExecution.objects.filter(action=action).exists()
-    )
-    if owned:
-        admitted_node(action)
-    return owned
-
-
-def invoke_native(action, *, workspace=None):
-    # The native dispatcher imports graph execution for experiment tools.
-    from overbae.services import research_tools
-
-    with execution_mandates.continuing_node(action):
-        if action.tool == "workspace":
-            for value in action.experiment_inputs.values():
-                for binding in value if isinstance(value, list) else [value]:
-                    if binding.get("artifact"):
-                        research_workspace.stage_artifact(
-                            action.agent,
-                            binding["artifact"],
-                            fingerprint=binding["fingerprint"],
-                            sandbox=workspace,
-                        )
-        return research_tools.invoke(action, workspace=workspace)
-
-
 def cell_output(cell, *, sealed=False):
     return {
         "kind": "data",
@@ -237,140 +136,6 @@ def execution_result(action):
         if status:
             return status.result
     return action.result
-
-
-def poll(action):
-    if action.tool != "workspace" or action.arguments.get("operation") != "python":
-        return
-    if action.result.get("state") in {"completed", "failed"}:
-        return
-    sandbox = research_workspace.existing(action.agent)
-    if sandbox is None:
-        return
-    result = research_workspace.checked_rpc(
-        action.agent, sandbox, {"operation": "status", "execution": str(action.pk)}
-    )
-    action.result = result
-    action.save(update_fields=["result"])
-    if result.get("state") == "completed":
-        research_workspace.checkpoint(action.agent, sandbox, covered=str(action.pk))
-    if result.get("state") in {"accepted", "running", "completed"} and action.state in {
-        "unknown",
-        "running",
-    }:
-        research.complete(action, result, cost=0)
-
-
-def reconcile(action):
-    # Domain admission persists its idempotent request before queuing provider work.
-    from overbae.services import research_tools
-
-    if action.state not in {"running", "unknown"}:
-        return
-    key = f"research:{action.pk}"
-    project = action.agent.assignment.project
-    record = None
-    result = None
-    replayable_admission = False
-    workspace = None
-    if action.tool == "component" and action.arguments.get("operation") == "run":
-        from overbae.models import ComponentExecution
-        from overbae.services import component_execution
-
-        replayable_admission = True
-        record = ComponentExecution.objects.filter(action=action).first()
-        if record:
-            result = component_execution.describe(record)
-    if action.tool in {"prediction", "score"}:
-        from overbae.models import PredictionEvaluation, PredictionSet
-        from overbae.services import experiment_predictions, experiment_scoring
-
-        replayable_admission = action.arguments.get("operation") == "run"
-        if action.tool == "prediction":
-            record = PredictionSet.objects.filter(project=project, request_key=key).first()
-            if record:
-                result = experiment_predictions.describe(record)
-        else:
-            record = (
-                PredictionEvaluation.objects.filter(run__project=project, request_key=key)
-                .select_related("run", "suite")
-                .first()
-            )
-            if record:
-                result = experiment_scoring.describe(record)
-    if action.tool == "platform" and action.arguments.get("name") == "create_data_partition":
-        replayable_admission = True
-        record = DataPartitionPlan.objects.filter(project=project, request_key=key).first()
-        if record:
-            result = {"workflow": {"id": str(record.pk)}}
-    elif (
-        action.tool == "platform"
-        and action.arguments.get("name") in research_services.PIPELINE_RUNS
-    ):
-        replayable_admission = True
-        record = DatasetPipelineRun.objects.filter(
-            dataset__project=project, request_key=key
-        ).first()
-        if record:
-            result = {"run": {"id": str(record.pk)}}
-    elif action.tool == "benchmark":
-        replayable_admission = action.arguments.get("operation") == "run"
-        if action.arguments.get("eval_set") or action.arguments.get("suite"):
-            cohort = list(
-                benchmark_evaluations.records(action.agent.assignment).filter(group=action.pk)
-            )
-            if cohort:
-                result = benchmark_evaluations.describe(cohort)
-        else:
-            record = (
-                research_benchmarks.plans(action.agent.assignment).filter(request_key=key).first()
-            )
-            if record:
-                result = research_benchmarks.describe(record)
-    elif action.tool == "training" and action.arguments.get("operation") == "create":
-        replayable_admission = True
-        record = TrainingCampaign.objects.filter(
-            project=action.agent.assignment.project,
-            request_key=experiment_training.request_key(action.agent.assignment, action),
-        ).first()
-        if record:
-            result = {"campaign": experiment_training.describe(record)}
-    elif action.tool == "workspace" and action.arguments.get("operation") == "python":
-        action.agent.refresh_from_db()
-        # Submit deduplicates in the original kernel. A lost sandbox must not replay
-        # an uncertain execution against an older filesystem snapshot.
-        workspace = research_workspace.existing(action.agent)
-        replayable_admission = not action.agent.workspace.get("sandbox") or workspace is not None
-    if (
-        action.tool == "platform"
-        and action.arguments.get("name") in experiment_native_contract.WRITES
-    ):
-        replayable_admission = True
-    if action.tool == "serving" and action.arguments.get("operation") == "infer":
-        from overbae.models import InferenceRequest
-        from overbae.services import inference_requests
-
-        inference = InferenceRequest.objects.filter(project=project, request_key=key).first()
-        if inference:
-            result = inference_requests.describe(inference)
-        else:
-            replayable_admission = True
-    if result is None and replayable_admission:
-        ResearchAction.objects.filter(pk=action.pk, state="unknown").update(state="running")
-        try:
-            result = invoke_native(action, workspace=workspace)
-        except (
-            InputValidationError,
-            ValidationError,
-            ServiceValidationError,
-            ValueError,
-            RowStoreError,
-        ) as exc:
-            research.complete(action, research_tools.argument_failure(exc), state="failed", cost=0)
-            return
-    if result is not None:
-        research.complete(action, result, cost=0)
-    poll(action)
 
 
 def observe(action):
@@ -466,7 +231,7 @@ def observe(action):
         }
     if action.tool == "platform":
         name = action.arguments.get("name")
-        if name in experiment_native_contract.WRITES:
+        if name in experiment_native_contract.WRITES or name in experiment_native_contract.ARCHIVED:
             return experiment_native.observe(action) or {"state": "unverified", "outputs": {}}
         if name in research_services.PIPELINE_RUNS:
             run = (

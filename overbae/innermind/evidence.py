@@ -12,6 +12,11 @@ import json
 from contextlib import suppress
 from typing import Any
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+
 from overbae.models import Span
 from overbae.models.traces import is_tool_operation
 from overbae.services.transcripts import chatml
@@ -127,6 +132,59 @@ def read_output(span: Span) -> str:
 
 def read_expected(span: Span) -> str:
     return as_text(chatml.pick(span.attributes or {}, EXPECTED_KEYS))
+
+
+def grading_output(output, declared_tools=None):
+    """Project semantic calls for graders while retaining the actual output for wire-level checks."""
+    value = chatml.maybe_parse_json(output)
+    turns = value if isinstance(value, list) else [value]
+    tools = chatml.maybe_parse_json(declared_tools)
+    tools = tools if isinstance(tools, list) else None
+    projected = []
+    schemas = {}
+    for tool in tools or []:
+        if isinstance(tool, dict):
+            spec = tool.get("function", tool)
+            if isinstance(spec, dict) and isinstance(spec.get("name"), str):
+                schemas[spec["name"]] = spec.get("parameters")
+    found = False
+    for turn in turns:
+        projected.append(turn)
+        if not isinstance(turn, dict) or turn.get("role", "assistant") != "assistant":
+            continue
+        calls = turn.get("tool_calls")
+        if not isinstance(calls, list) or not calls:
+            continue
+        found = True
+        evidence = []
+        projected[-1] = {**turn, "tool_calls": evidence}
+        for call in calls:
+            if not isinstance(call, dict):
+                evidence.append({"valid": False, "reason": "Malformed tool call"})
+                continue
+            fn = call.get("function", call)
+            if not isinstance(fn, dict):
+                evidence.append({"valid": False, "reason": "Malformed tool function"})
+                continue
+            name = fn.get("name")
+            args = chatml.maybe_parse_json(fn.get("arguments"))
+            item = {"name": name, "arguments": args, "valid": None}
+            if not isinstance(name, str) or not isinstance(args, dict):
+                item.update(valid=False, reason="Expected a function name and argument object")
+            elif tools is not None and name not in schemas:
+                item.update(valid=False, reason="Function absent from declared tools")
+            elif schemas.get(name) is not None:
+                try:
+                    schema = schemas[name]
+                    Draft202012Validator.check_schema(schema)
+                    validator = Draft202012Validator(schema, registry=Registry())
+                    item["valid"] = validator.is_valid(args)
+                except (SchemaError, Unresolvable, RecursionError):
+                    item["reason"] = "Declared schema could not be validated"
+            evidence.append(item)
+    if not found:
+        return output
+    return projected if isinstance(value, list) else projected[0]
 
 
 def declared_constraints(span: Span) -> list[str]:

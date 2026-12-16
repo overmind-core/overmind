@@ -52,7 +52,6 @@ def _dataset(context: MCPContext, name: str = "Eval", **kwargs) -> Dataset:
     defaults = {
         "project": context.project,
         "name": name,
-        "intent": Dataset.Intent.EVAL,
         "source_kind": Dataset.SourceKind.TRACES,
         "state": Dataset.State.IDLE,
     }
@@ -78,13 +77,13 @@ def test_list_datasets_is_project_scoped_filtered_paginated_and_uses_uuids():
     context = _context()
     capability = Capability.objects.create(project=context.project, name="Support", slug="support")
     first = _dataset(context, "Alpha", capability=capability)
-    _dataset(context, "Beta", intent=Dataset.Intent.TRAIN)
+    _dataset(context, "Beta")
     other = Project.objects.create(name="Other", slug=f"other-{uuid.uuid4().hex[:8]}")
     Dataset.objects.create(project=other, name="Alpha foreign")
 
     result = _call(
         "list_datasets",
-        {"capability": str(capability.id), "intent": "eval", "search": "Alpha", "limit": 1},
+        {"capability": str(capability.id), "search": "Alpha", "limit": 1},
         context,
     )
 
@@ -204,24 +203,14 @@ def test_trace_creation_refuses_unknown_filters_mixed_sources_and_empty_selectio
     assert Dataset.objects.filter(project=context.project).count() == 0
 
 
-def test_list_and_inspect_map_legacy_ft_intent():
+def test_inspect_dataset_reports_version_fit_without_a_declared_purpose():
     context = _context()
-    dataset = _dataset(context, name="Old train", intent="ft")
-
-    listed = _call("list_datasets", {}, context)
-    assert listed.isError is False
-    row = next(
-        item for item in listed.structuredContent["datasets"] if item["id"] == str(dataset.id)
-    )
-    assert row["intent"] == "train"
-
-    filtered = _call("list_datasets", {"intent": "train"}, context)
-    assert filtered.isError is False
-    assert str(dataset.id) in {item["id"] for item in filtered.structuredContent["datasets"]}
-
-    inspected = _call("inspect_dataset", {"dataset": str(dataset.id)}, context)
-    assert inspected.isError is False
-    assert inspected.structuredContent["intent"] == "train"
+    dataset = _dataset(context)
+    cell = _ran_cell(dataset)
+    reply = _call("inspect_dataset", {"dataset": str(dataset.pk)}, context)
+    assert not reply.isError, reply.structuredContent
+    assert "intent" not in reply.structuredContent
+    assert cell.fits("eval")[0]
 
 
 def _llm_span(project, capability, text="hello"):
@@ -277,7 +266,6 @@ def test_llm_call_creation_lands_one_row_per_call():
             "name": "Calls",
             "capability": capability.slug,
             "since": (timezone.now() - timedelta(hours=1)).isoformat(),
-            "intent": "eval",
         },
         context,
     )
@@ -285,7 +273,6 @@ def test_llm_call_creation_lands_one_row_per_call():
     assert result.structuredContent["calls"] == 1
     dataset = Dataset.objects.get(pk=result.structuredContent["dataset"]["id"])
     assert dataset.state == Dataset.State.IDLE, dataset.error
-    assert dataset.intent == Dataset.Intent.EVAL
     assert dataset.source_kind == Dataset.SourceKind.LLM_CALLS
     frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
     assert "trace_id" not in set(frame.columns)

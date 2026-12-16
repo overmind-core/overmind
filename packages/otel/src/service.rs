@@ -5,6 +5,8 @@ use buffa_types::google::protobuf::{ListValue, Struct, Timestamp, Value, value::
 use connectrpc::{
     ConnectError, ErrorCode, RequestContext, Response, ServiceRequest, ServiceResult,
 };
+use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
@@ -19,10 +21,10 @@ use crate::pb::{
     ListMetricsResponse, ListModelsRequest, ListModelsResponse, ListServicesRequest,
     ListServicesResponse, ListTraceScoresRequest, ListTraceScoresResponse, ListTracesRequest,
     ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint, MetricSeries,
-    MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, QueryMetricsRequest,
-    QueryMetricsResponse, RelabelCapabilitySpansRequest, RelabelCapabilitySpansResponse,
-    ServiceMetricSummary, Span, SpanEvent, SpanRow, TelemetryBucket, TraceScore, TraceService,
-    Usage,
+    MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, PublishTraceImportRequest,
+    PublishTraceImportResponse, QueryMetricsRequest, QueryMetricsResponse,
+    RelabelCapabilitySpansRequest, RelabelCapabilitySpansResponse, ServiceMetricSummary, Span,
+    SpanEvent, SpanRow, TelemetryBucket, TraceScore, TraceService, Usage,
 };
 use crate::store::{
     DemoSignalRow, LogEntry, MetricCatalogEntryData, MetricPoint as StoreMetricPoint,
@@ -61,9 +63,90 @@ impl TraceServer {
 
 #[allow(refining_impl_trait)]
 impl TraceService for TraceServer {
+    async fn publish_trace_import(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, PublishTraceImportRequest>,
+    ) -> ServiceResult<PublishTraceImportResponse> {
+        let req = request.to_owned_message();
+        let invalid = |message| ConnectError::new(ErrorCode::InvalidArgument, message);
+        if req.request_key.len() > 200
+            || req.fingerprint.len() != 64
+            || !req
+                .fingerprint
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || req.otlp_json.len() > 16 * 1024 * 1024
+        {
+            return Err(invalid("Invalid import key, fingerprint or payload size"));
+        }
+        let spans = if req.cancel {
+            if req.request_key.is_empty() || !req.otlp_json.is_empty() {
+                return Err(invalid("Cancellation requires a key and no payload"));
+            }
+            Vec::new()
+        } else {
+            if hex::encode(Sha256::digest(&req.otlp_json)) != req.fingerprint {
+                return Err(invalid("Import payload differs from its fingerprint"));
+            }
+            let export: ExportTraceServiceRequest = serde_json::from_slice(&req.otlp_json)
+                .map_err(|_| invalid("Import payload must be OTLP JSON"))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or_default();
+            let spans = crate::otlp::span_records(export, now);
+            let valid_id = |id: &str, length: usize| {
+                id.len() == length
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && id.bytes().any(|b| b != b'0')
+            };
+            let mut seen = std::collections::HashMap::new();
+            for span in &spans {
+                if !valid_id(&span.trace_id, 32)
+                    || !valid_id(&span.span_id, 16)
+                    || span
+                        .parent_span_id
+                        .as_deref()
+                        .is_some_and(|id| !valid_id(id, 16))
+                {
+                    return Err(invalid("Import contains an invalid span identity"));
+                }
+                if let Some(v) = span.attributes.get("connector.version")
+                    && v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                        .is_none()
+                {
+                    return Err(invalid("Connector version must be an integer"));
+                }
+                if let Some(prior) = seen.insert(&span.span_id, span)
+                    && prior != span
+                {
+                    return Err(invalid("Import contains conflicting duplicate span IDs"));
+                }
+            }
+            spans
+        };
+        let store = self.store.clone();
+        let key = req.request_key.clone();
+        let result = blocking(&ctx, move || {
+            store.publish_trace_import(&key, &req.fingerprint, spans, req.cancel)
+        })
+        .await?;
+        Response::ok(PublishTraceImportResponse {
+            request_key: req.request_key,
+            fingerprint: result.fingerprint,
+            state: result.state,
+            created_spans: result.created_spans,
+            observed_spans: result.observed_spans,
+            trace_ids: result.trace_ids,
+            ..Default::default()
+        })
+    }
+
     async fn list_traces(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListTracesRequest>,
     ) -> ServiceResult<ListTracesResponse> {
         let req = request.to_owned_message();
@@ -73,7 +156,7 @@ impl TraceService for TraceServer {
         let response = self
             .list_traces_cache
             .get_or_load(&self.read_semaphore, key, move || async move {
-                let page = blocking(move || store.list_spans(&req, offset, limit)).await?;
+                let page = blocking(&ctx, move || store.list_spans(&req, offset, limit)).await?;
                 Ok::<_, ConnectError>(ListTracesResponse {
                     next_page_token: next_token(offset, page.rows.len(), page.total_count),
                     total_count: page.total_count,
@@ -95,7 +178,7 @@ impl TraceService for TraceServer {
 
     async fn get_trace(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetTraceRequest>,
     ) -> ServiceResult<GetTraceResponse> {
         let req = request.to_owned_message();
@@ -107,7 +190,7 @@ impl TraceService for TraceServer {
         }
         let trace_id = req.trace_id.clone();
         let store = self.store.clone();
-        let spans = blocking(move || store.trace_spans(&trace_id)).await?;
+        let spans = blocking(&ctx, move || store.trace_spans(&trace_id)).await?;
         if spans.is_empty() {
             return Err(ConnectError::new(
                 ErrorCode::NotFound,
@@ -138,7 +221,7 @@ impl TraceService for TraceServer {
 
     async fn list_services(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         _request: ServiceRequest<'_, ListServicesRequest>,
     ) -> ServiceResult<ListServicesResponse> {
         let _permit = self
@@ -147,7 +230,7 @@ impl TraceService for TraceServer {
             .await
             .expect("read concurrency semaphore is never closed");
         let store = self.store.clone();
-        let service_names = blocking(move || store.service_names()).await?;
+        let service_names = blocking(&ctx, move || store.service_names()).await?;
         Response::ok(ListServicesResponse {
             service_names,
             ..Default::default()
@@ -156,7 +239,7 @@ impl TraceService for TraceServer {
 
     async fn list_models(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         _request: ServiceRequest<'_, ListModelsRequest>,
     ) -> ServiceResult<ListModelsResponse> {
         let _permit = self
@@ -165,7 +248,7 @@ impl TraceService for TraceServer {
             .await
             .expect("read concurrency semaphore is never closed");
         let store = self.store.clone();
-        let models = blocking(move || store.model_names()).await?;
+        let models = blocking(&ctx, move || store.model_names()).await?;
         Response::ok(ListModelsResponse {
             models,
             ..Default::default()
@@ -174,7 +257,7 @@ impl TraceService for TraceServer {
 
     async fn list_metrics(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListMetricsRequest>,
     ) -> ServiceResult<ListMetricsResponse> {
         let req = request.to_owned_message();
@@ -185,7 +268,7 @@ impl TraceService for TraceServer {
             .await
             .expect("read concurrency semaphore is never closed");
         let store = self.store.clone();
-        let page = blocking(move || store.list_metrics(&req, offset, limit)).await?;
+        let page = blocking(&ctx, move || store.list_metrics(&req, offset, limit)).await?;
         Response::ok(ListMetricsResponse {
             next_page_token: next_token(offset, page.points.len(), page.total_count),
             total_count: page.total_count,
@@ -196,7 +279,7 @@ impl TraceService for TraceServer {
 
     async fn list_events(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListEventsRequest>,
     ) -> ServiceResult<ListEventsResponse> {
         let req = request.to_owned_message();
@@ -207,7 +290,7 @@ impl TraceService for TraceServer {
             .await
             .expect("read concurrency semaphore is never closed");
         let store = self.store.clone();
-        let page = blocking(move || store.list_events(&req, offset, limit)).await?;
+        let page = blocking(&ctx, move || store.list_events(&req, offset, limit)).await?;
         Response::ok(ListEventsResponse {
             next_page_token: next_token(offset, page.events.len(), page.total_count),
             total_count: page.total_count,
@@ -218,7 +301,7 @@ impl TraceService for TraceServer {
 
     async fn list_logs(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListLogsRequest>,
     ) -> ServiceResult<ListLogsResponse> {
         let req = request.to_owned_message();
@@ -229,7 +312,7 @@ impl TraceService for TraceServer {
             .await
             .expect("read concurrency semaphore is never closed");
         let store = self.store.clone();
-        let page = blocking(move || store.list_logs(&req, offset, limit)).await?;
+        let page = blocking(&ctx, move || store.list_logs(&req, offset, limit)).await?;
         Response::ok(ListLogsResponse {
             next_page_token: next_token(offset, page.logs.len(), page.total_count),
             total_count: page.total_count,
@@ -240,7 +323,7 @@ impl TraceService for TraceServer {
 
     async fn get_telemetry_metrics(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetTelemetryMetricsRequest>,
     ) -> ServiceResult<GetTelemetryMetricsResponse> {
         let req = request.to_owned_message();
@@ -249,7 +332,7 @@ impl TraceService for TraceServer {
         let response = self
             .telemetry_metrics_cache
             .get_or_load(&self.read_semaphore, key, move || async move {
-                let data = blocking(move || store.telemetry_metrics(&req)).await?;
+                let data = blocking(&ctx, move || store.telemetry_metrics(&req)).await?;
                 Ok::<_, ConnectError>(GetTelemetryMetricsResponse {
                     total_traces: data.total_traces,
                     total_spans: data.total_spans,
@@ -321,7 +404,7 @@ impl TraceService for TraceServer {
 
     async fn query_metrics(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, QueryMetricsRequest>,
     ) -> ServiceResult<QueryMetricsResponse> {
         let req = request.to_owned_message();
@@ -330,7 +413,7 @@ impl TraceService for TraceServer {
         let response = self
             .query_metrics_cache
             .get_or_load(&self.read_semaphore, key, move || async move {
-                let data = blocking(move || store.query_metrics(&req)).await?;
+                let data = blocking(&ctx, move || store.query_metrics(&req)).await?;
                 Ok::<_, ConnectError>(QueryMetricsResponse {
                     catalog: data.catalog.into_iter().map(catalog_entry_to_pb).collect(),
                     selected_metric: data.selected_metric.map(catalog_entry_to_pb).into(),
@@ -398,12 +481,15 @@ impl TraceService for TraceServer {
 
     async fn list_trace_scores(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListTraceScoresRequest>,
     ) -> ServiceResult<ListTraceScoresResponse> {
         let req = request.to_owned_message();
         let store = self.store.clone();
-        let scores = blocking(move || store.list_trace_scores(&req.trace_id, &req.span_id)).await?;
+        let scores = blocking(&ctx, move || {
+            store.list_trace_scores(&req.trace_id, &req.span_id)
+        })
+        .await?;
         Response::ok(ListTraceScoresResponse {
             scores: scores
                 .into_iter()
@@ -424,7 +510,7 @@ impl TraceService for TraceServer {
 
     async fn get_capability_health(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetCapabilityHealthRequest>,
     ) -> ServiceResult<GetCapabilityHealthResponse> {
         let req = request.to_owned_message();
@@ -432,7 +518,10 @@ impl TraceService for TraceServer {
         let since_ns = (chrono_now_ms() - days * 86_400_000) * 1_000_000;
         let capability_id = req.capability_id.clone();
         let store = self.store.clone();
-        let health = blocking(move || store.capability_health(&capability_id, since_ns)).await?;
+        let health = blocking(&ctx, move || {
+            store.capability_health(&capability_id, since_ns)
+        })
+        .await?;
         let error_rate = if health.traces > 0 {
             Some(health.errors as f64 / health.traces as f64)
         } else {
@@ -471,7 +560,7 @@ impl TraceService for TraceServer {
 
     async fn list_failures(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListFailuresRequest>,
     ) -> ServiceResult<ListFailuresResponse> {
         let req = request.to_owned_message();
@@ -480,7 +569,10 @@ impl TraceService for TraceServer {
         let limit = i64::from(req.limit.clamp(1, 200));
         let capability_id = req.capability_id.clone();
         let store = self.store.clone();
-        let rows = blocking(move || store.list_failures(&capability_id, since_ns, limit)).await?;
+        let rows = blocking(&ctx, move || {
+            store.list_failures(&capability_id, since_ns, limit)
+        })
+        .await?;
         Response::ok(ListFailuresResponse {
             failures: rows
                 .into_iter()
@@ -498,11 +590,11 @@ impl TraceService for TraceServer {
 
     async fn get_project_trace_stats(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         _request: ServiceRequest<'_, GetProjectTraceStatsRequest>,
     ) -> ServiceResult<GetProjectTraceStatsResponse> {
         let store = self.store.clone();
-        let stats = blocking(move || store.project_trace_stats()).await?;
+        let stats = blocking(&ctx, move || store.project_trace_stats()).await?;
         Response::ok(GetProjectTraceStatsResponse {
             span_count: stats.span_count,
             trace_count: stats.trace_count,
@@ -514,7 +606,7 @@ impl TraceService for TraceServer {
 
     async fn get_session(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetSessionRequest>,
     ) -> ServiceResult<GetSessionResponse> {
         let req = request.to_owned_message();
@@ -526,7 +618,7 @@ impl TraceService for TraceServer {
         }
         let conversation_id = req.conversation_id.clone();
         let store = self.store.clone();
-        let summary = blocking(move || store.session_summary(&conversation_id)).await?;
+        let summary = blocking(&ctx, move || store.session_summary(&conversation_id)).await?;
         let Some(summary) = summary else {
             return Err(ConnectError::new(
                 ErrorCode::NotFound,
@@ -545,12 +637,15 @@ impl TraceService for TraceServer {
 
     async fn delete_connector_spans(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, DeleteConnectorSpansRequest>,
     ) -> ServiceResult<DeleteConnectorSpansResponse> {
         let req = request.to_owned_message();
         let store = self.store.clone();
-        let deleted = blocking(move || store.delete_connector_spans(&req.credential_id)).await?;
+        let deleted = blocking(&ctx, move || {
+            store.delete_connector_spans(&req.credential_id)
+        })
+        .await?;
         Response::ok(DeleteConnectorSpansResponse {
             deleted,
             ..Default::default()
@@ -559,12 +654,12 @@ impl TraceService for TraceServer {
 
     async fn relabel_capability_spans(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, RelabelCapabilitySpansRequest>,
     ) -> ServiceResult<RelabelCapabilitySpansResponse> {
         let req = request.to_owned_message();
         let store = self.store.clone();
-        let updated = blocking(move || {
+        let updated = blocking(&ctx, move || {
             store.relabel_capability_spans(&req.credential_id, &req.capability_id)
         })
         .await?;
@@ -576,7 +671,7 @@ impl TraceService for TraceServer {
 
     async fn import_demo_state(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ImportDemoStateRequest>,
     ) -> ServiceResult<ImportDemoStateResponse> {
         let req = request.to_owned_message();
@@ -610,7 +705,7 @@ impl TraceService for TraceServer {
             .collect();
         let store = self.store.clone();
         let (scores, signal_events) =
-            blocking(move || store.import_demo_state(&scores, &events)).await?;
+            blocking(&ctx, move || store.import_demo_state(&scores, &events)).await?;
         Response::ok(ImportDemoStateResponse {
             scores,
             signal_events,
@@ -658,11 +753,27 @@ fn next_token(offset: i64, count: usize, total_count: i64) -> String {
 }
 
 async fn blocking<T: Send + 'static>(
+    context: &RequestContext,
     work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, ConnectError> {
-    match tokio::task::spawn_blocking(work).await {
+    let context = context.clone();
+    match tokio::task::spawn_blocking(move || {
+        let _context = context;
+        work()
+    })
+    .await
+    {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => {
+            if error
+                .downcast_ref::<crate::store::ImportConflict>()
+                .is_some()
+            {
+                return Err(ConnectError::new(
+                    ErrorCode::AlreadyExists,
+                    "Import key identifies different bytes",
+                ));
+            }
             tracing::error!(?error, "rpc failed");
             Err(ConnectError::new(ErrorCode::Internal, "internal error"))
         }
@@ -824,5 +935,47 @@ fn to_value(value: serde_json::Value) -> Value {
     Value {
         kind: Some(kind),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    struct Pin(tokio::sync::oneshot::Sender<()>);
+    impl Drop for Pin {
+        fn drop(&mut self) {
+            let (replacement, _) = tokio::sync::oneshot::channel();
+            let _ = std::mem::replace(&mut self.0, replacement).send(());
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_rpc_retains_project_until_blocking_work_finishes() {
+        let (finished, observed_finish) = tokio::sync::oneshot::channel();
+        let pin = Arc::new(Pin(finished));
+        let weak = Arc::downgrade(&pin);
+        let mut context = RequestContext::default();
+        context.extensions_mut().insert(pin);
+        let (started, observed_start) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let caller = tokio::spawn(async move {
+            blocking(&context, move || {
+                let _ = started.send(());
+                released.recv().unwrap();
+                Ok(())
+            })
+            .await
+        });
+        observed_start.await.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(weak.upgrade().is_some());
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), observed_finish)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(weak.upgrade().is_none());
     }
 }

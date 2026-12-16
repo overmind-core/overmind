@@ -42,7 +42,10 @@ def test_missing_query_admission_backend_is_retryable_and_does_not_change_the_so
 
 
 def _landing_queries(rows):
-    dataset = Dataset.objects.create(project=make_project(), name="t", intent="train")
+    dataset = Dataset.objects.create(
+        project=make_project(),
+        name="t",
+    )
     with CaptureQueriesContext(connection) as queries:
         land.land_rows(dataset, rows)
     return len(queries)

@@ -7,7 +7,7 @@ from django.db import connection, transaction
 
 from overbae.api.serializers import ConnectorCapabilityMappingWriteSerializer
 from overbae.core.errors import InputValidationError
-from overbae.models import Capability, ConnectorCredential
+from overbae.models import Capability, ConnectorCredential, Project
 from overbae.services.connectors import (
     capabilities_for,
     capability_source_error,
@@ -28,6 +28,9 @@ from overbae.services.connectors.profiling import profile_capability_candidates
 from overbae.services.connectors.sync import (
     enqueue_connector_sync,
     import_projects,
+    needs_credentials,
+    needs_mapping_approval,
+    needs_source_project,
     will_recarve,
 )
 from overbae.services.mcp.context import MCPContext, accessible_projects
@@ -182,31 +185,12 @@ def _mapping_action() -> ConnectorHumanAction:
     )
 
 
-def _needs_mapping_approval(connector: ConnectorCredential) -> bool:
-    return bool(connector.pending_capability_mapping) or not connector.capability_mapping_confirmed
-
-
-def _needs_credentials(connector: ConnectorCredential) -> bool:
-    if not connector.is_active or not connector.api_key:
-        return True
-    capabilities = capabilities_for(connector.connector_type)
-    return bool(capabilities and capabilities.needs_secret and not connector.api_secret)
-
-
-def _needs_source_project(connector: ConnectorCredential) -> bool:
-    capabilities = capabilities_for(connector.connector_type)
-    if not capabilities or not capabilities.needs_source_project:
-        return False
-    config = connector.active_config()
-    return config is None or not (config.source_project_id or "").strip()
-
-
 def _inspect_action(connector: ConnectorCredential) -> ConnectorHumanAction | None:
-    if _needs_credentials(connector):
+    if needs_credentials(connector):
         return _cli_setup_action(connector.connector_type)
     if connector.active_config() is None:
         return _config_action()
-    if _needs_mapping_approval(connector):
+    if needs_mapping_approval(connector):
         return _mapping_action()
     return None
 
@@ -313,7 +297,7 @@ def _safe_mapping_preview(
     source_project_id: str | None = None,
     lookback_days: int | None = None,
 ) -> tuple[list[dict], list[dict], list[str]]:
-    if _needs_credentials(connector):
+    if needs_credentials(connector):
         return [], [], []
     source, lookback = _preview_source_and_lookback(
         connector, source_project_id=source_project_id, lookback_days=lookback_days
@@ -339,7 +323,7 @@ def _should_sample_mapping(
     preview: bool,
     preview_source_project_id: str | None,
 ) -> bool:
-    if _needs_credentials(connector):
+    if needs_credentials(connector):
         return False
     config = connector.active_config()
     source = preview_source_project_id or (config.source_project_id if config is not None else "")
@@ -372,7 +356,7 @@ def _safe_provider_data(
 ) -> tuple[list[dict[str, str]], bool, int | None, str]:
     if not (include_source_projects or preview):
         return [], False, None, "not_requested"
-    if _needs_credentials(connector):
+    if needs_credentials(connector):
         return [], False, None, "setup_required"
 
     try:
@@ -524,13 +508,13 @@ def _inspect_connectors_sync(
     ]
     if not connectors:
         action = _cli_setup_action()
-    elif any(_needs_credentials(connector) for connector in connectors):
+    elif any(needs_credentials(connector) for connector in connectors):
         action = _cli_setup_action(
-            next(c.connector_type for c in connectors if _needs_credentials(c))
+            next(c.connector_type for c in connectors if needs_credentials(c))
         )
     elif any(connector.active_config() is None for connector in connectors):
         action = _config_action()
-    elif any(_needs_mapping_approval(connector) for connector in connectors):
+    elif any(needs_mapping_approval(connector) for connector in connectors):
         action = _mapping_action()
     else:
         action = None
@@ -550,7 +534,7 @@ def _configure_connector_sync(
 ) -> ConfigureConnectorOutput:
     connector = _resolve_connector(context, payload.connector)
     link = resource_link("connectors", str(connector.id), connector.name)
-    if _needs_credentials(connector):
+    if needs_credentials(connector):
         details = _details(context, connector)
         return ConfigureConnectorOutput(
             summary="Connector setup is required.",
@@ -610,6 +594,8 @@ def _configure_connector_sync(
     creating_first = connector.active_config() is None
     apply_mapping = False
     with transaction.atomic():
+        Project.objects.lock(connector.project_id)
+        ConnectorCredential.objects.select_for_update().get(pk=connector.pk)
         if normalized_mapping is not None:
             connector.pending_capability_mapping = normalized_mapping
             connector.save(update_fields=["pending_capability_mapping", "updated_at"])
@@ -642,7 +628,7 @@ def _configure_connector_sync(
             save_sync_config(connector, **config_kwargs)
     connector.refresh_from_db()
     details = _details(context, connector)
-    mapping_pending = _needs_mapping_approval(connector)
+    mapping_pending = needs_mapping_approval(connector)
     options = _mapping_options(context)
     preview = {
         "observation_shapes": _observation_shapes(shapes),
@@ -689,7 +675,7 @@ def _sync_connector_sync(payload: SyncConnectorInput, context: MCPContext) -> Sy
     connector = _resolve_connector(context, payload.connector)
     link = resource_link("connectors", str(connector.id), connector.name)
     traces_url = _console_traces_url(context.project)
-    if _needs_credentials(connector):
+    if needs_credentials(connector):
         return SyncConnectorOutput(
             summary="Connector setup is required.",
             queued=False,
@@ -711,7 +697,7 @@ def _sync_connector_sync(payload: SyncConnectorInput, context: MCPContext) -> Sy
         )
     if connector.connector_type not in registered_sources():
         raise MCPError("connector_unsupported", "This connector type cannot be synced.")
-    if _needs_source_project(connector):
+    if needs_source_project(connector):
         return SyncConnectorOutput(
             summary="A source project is required.",
             queued=False,
@@ -721,7 +707,7 @@ def _sync_connector_sync(payload: SyncConnectorInput, context: MCPContext) -> Sy
             human_action=_source_action(),
             resource_links=[link],
         )
-    if _needs_mapping_approval(connector):
+    if needs_mapping_approval(connector):
         return SyncConnectorOutput(
             summary="Capability mapping must be approved before import.",
             queued=False,

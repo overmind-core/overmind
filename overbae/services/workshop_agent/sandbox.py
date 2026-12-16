@@ -16,8 +16,9 @@ from django.utils import timezone
 
 from overbae.core.errors import DatasetError
 from overbae.models import WorkshopTask
-from overbae.services import research_workspace
+from overbae.services.agents import workspaces
 from overbae.services.workshop_agent import lifecycle
+from workshop_runtime.image import image, inspect_runtime, recipe_id
 
 APP = "overmind-workshop"
 SECONDS = 3600
@@ -27,15 +28,11 @@ SETTLE_SECONDS = 120
 UNCONFIRMED_SECONDS = SECONDS + 900
 
 
-def image():
-    """The research workspace's image, with the readers a consumer's rows are checked with."""
-    return research_workspace.image().add_local_python_source("modal_shared", copy=True)
-
-
 def existing(task):
     saved = task.workspace
     if not saved.get("sandbox") or saved.get("stopped_at"):
         return None
+    workspaces.require_runtime(saved)
     sandbox = modal.Sandbox.from_id(saved["sandbox"])
     exit_code = sandbox.poll()
     if exit_code is None:
@@ -54,9 +51,10 @@ def reserve(task):
             saved = {
                 "generation": generation,
                 "name": f"workshop-{task.pk}-{generation}",
-                "environment": research_workspace.environment(),
+                "environment": workspaces.environment(),
                 "creation_started": False,
                 "staged": [],
+                "runtime_recipe": recipe_id(),
             }
             locked.workspace = saved
             locked.save(update_fields=["workspace"])
@@ -70,7 +68,7 @@ def attach(task):
     task.refresh_from_db()
     sandbox = existing(task)
     if sandbox is not None:
-        research_workspace.rpc(sandbox, operation="ensure")
+        workspaces.rpc(sandbox, operation="ensure")
         return sandbox
     saved = reserve(task)
     try:
@@ -108,8 +106,11 @@ def attach(task):
             secrets=[],
             include_oidc_identity_token=False,
         )
+    workspaces.require_runtime(saved)
     record(task, sandbox=sandbox.object_id, started_at=timezone.now().isoformat())
-    research_workspace.rpc(sandbox, operation="ensure")
+    runtime = inspect_runtime(sandbox)
+    record(task, runtime=runtime)
+    workspaces.rpc(sandbox, operation="ensure")
     return sandbox
 
 
@@ -133,30 +134,30 @@ def stage(task, sandbox, path, source):
     staged = task.workspace.get("staged", [])
     if path in staged:
         return
-    research_workspace.stage(None, path, source.read_bytes(), sandbox=sandbox)
+    workspaces.stage(sandbox, path, source.read_bytes())
     record(task, staged=[*staged, path])
 
 
 def python(sandbox, execution, code, *, timeout=SETTLE_SECONDS, stopped=lambda: False):
     """Run ``code`` in the task's kernel and wait for it. Variables and files stay for the
     next call. A program still running at the deadline is interrupted."""
-    result = research_workspace.rpc(
+    result = workspaces.rpc(
         sandbox,
         {"operation": "submit", "execution": execution, "code": code, "timeout": timeout},
     )
     deadline = time.monotonic() + timeout + 5
     while result.get("state") in {"accepted", "running"}:
         if stopped() or time.monotonic() > deadline:
-            return research_workspace.rpc(
+            return workspaces.rpc(
                 sandbox, {"operation": "interrupt", "execution": execution, "offset": 0}
             )
         time.sleep(0.2)
-        result = research_workspace.rpc(sandbox, {"operation": "status", "execution": execution})
+        result = workspaces.rpc(sandbox, {"operation": "status", "execution": execution})
     return result
 
 
 def read(sandbox, path):
-    result = research_workspace.rpc(sandbox, {"operation": "read", "path": path}, operation="file")
+    result = workspaces.rpc(sandbox, {"operation": "read", "path": path}, operation="file")
     return base64.b64decode(result["base64"], validate=True)
 
 
@@ -179,7 +180,7 @@ def stop(task):
                 return True
             record(task, sandbox=sandbox.object_id)
         sandbox = modal.Sandbox.from_id(task.workspace["sandbox"])
-        exit_code = research_workspace.terminate(sandbox)
+        exit_code = workspaces.terminate(sandbox)
         if exit_code is None:
             return False
     except modal.exception.Error:

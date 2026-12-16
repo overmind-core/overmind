@@ -67,8 +67,8 @@ def selection_snapshot(project, selection, design_identity, metric):
             "Select a completed post-update development check from a quality pilot"
         )
     job = check.job
-    experiment = TrainingExperiment.objects.filter(project=project, pk=job.group_id).first()
-    binding = (experiment.protocol.get("training_plan") or {}) if experiment else {}
+    configuration = job.requested_configuration or {}
+    binding = configuration.get("training_plan") or {}
     if binding.get("design_identity") != design_identity or binding.get("stage") != "pilot":
         raise InputValidationError(
             "The pilot does not match this task, prepared data and partition"
@@ -112,21 +112,25 @@ def selection_snapshot(project, selection, design_identity, metric):
         or checkpoint.verification.get("reload_verified") is not True
     ):
         raise InputValidationError("The selected pilot check has no verified retained checkpoint")
-    variant = next(
-        (
-            v
-            for index, v in enumerate(experiment.variants)
-            if job.request_key == f"experiment:{experiment.pk}:{index}"
-        ),
-        None,
-    )
-    if variant is None:
-        raise InputValidationError("The selected pilot has no matching saved candidate recipe")
+    variant = binding.get("recipe")
+    if not variant and job.group_id:
+        # Archived pilots kept the requested recipe on the group before job-level bindings.
+        archived = TrainingExperiment.objects.filter(project=project, pk=job.group_id).first()
+        if archived:
+            variant = next(
+                (
+                    v
+                    for i, v in enumerate(archived.variants)
+                    if job.request_key == f"experiment:{archived.pk}:{i}"
+                ),
+                None,
+            )
+    if not variant:
+        raise InputValidationError("The pilot has no retained candidate recipe")
     return {
         **selection,
         "measurement": {
             "job": str(job.pk),
-            "experiment": str(experiment.pk),
             "check": str(check.pk),
             "receipt_fingerprint": check.receipt_fingerprint,
             "sample_fingerprint": check.sample_fingerprint,
@@ -188,7 +192,7 @@ def save(project, *, user, **values):
         for member in partition.members.select_related("cell__dataset"):
             if member.role in {"train", "development"}:
                 try:
-                    use.check(member.cell.dataset, "train", cell=member.cell, verify=False)
+                    use.check(member.cell.dataset, member.role, cell=member.cell, verify=False)
                 except ValueError as exc:
                     raise InputValidationError(str(exc)) from exc
             bindings["roles"][member.role] = pin(member.cell)
@@ -281,7 +285,7 @@ def require_current(plan):
         )
 
 
-def bind_experiment(project, identifier, stage, variants):
+def bind_recipe(project, identifier, stage, variant):
     if identifier is None:
         if stage != "exploratory":
             raise InputValidationError("Pilot and full stages require a saved training plan")
@@ -296,41 +300,41 @@ def bind_experiment(project, identifier, stage, variants):
         raise InputValidationError(
             "Record the audit, baseline and sanity check before full training"
         )
-    for variant in variants:
-        if any(
-            str(variant.get(field)) != plan.bindings["roles"][role]["cell"]
-            for field, role in (("cell", "train"), ("development_cell", "development"))
-        ):
+    if any(
+        str(variant.get(field)) != plan.bindings["roles"][role]["cell"]
+        for field, role in (("cell", "train"), ("development_cell", "development"))
+    ):
+        raise InputValidationError(
+            "Candidates must use the plan's exact train and development roles"
+        )
+    hp = variant["hyperparameters"]
+    if hp.get("runtime_profile"):
+        raise InputValidationError("Hardware profiling is separate from quality-pilot evidence")
+    if hp.get("monitoring", {}).get("selection") != "development_loss":
+        raise InputValidationError(
+            "Plan-bound training requires explicit development-loss checkpoint selection"
+        )
+    if stage == "pilot" and (
+        type(hp.get("max_steps")) is not int or not 1 <= hp["max_steps"] <= 2048
+    ):
+        raise InputValidationError(
+            "Quality pilots require an explicit max_steps bound from 1 to 2048"
+        )
+    if stage == "full" and plan.specification.get("selection"):
+        selected = plan.specification["selection"]
+        recipe = selected["recipe"]
+        excluded = set(selected["budget_fields"])
+        if variant["base_model"] != recipe["base_model"] or {
+            k: v for k, v in hp.items() if k not in excluded
+        } != {k: v for k, v in recipe["hyperparameters"].items() if k not in excluded}:
             raise InputValidationError(
-                "Candidates must use the plan's exact train and development roles"
+                "The full recipe differs from its selected pilot beyond declared training-budget changes"
             )
-        hp = variant["hyperparameters"]
-        if hp.get("runtime_profile"):
-            raise InputValidationError("Hardware profiling is separate from quality-pilot evidence")
-        if hp.get("monitoring", {}).get("selection") != "development_loss":
-            raise InputValidationError(
-                "Plan-bound training requires explicit development-loss checkpoint selection"
-            )
-        if stage == "pilot" and (
-            type(hp.get("max_steps")) is not int or not 1 <= hp["max_steps"] <= 2048
-        ):
-            raise InputValidationError(
-                "Quality pilots require an explicit max_steps bound from 1 to 2048"
-            )
-        if stage == "full" and plan.specification.get("selection"):
-            selected = plan.specification["selection"]
-            recipe = selected["recipe"]
-            excluded = set(selected["budget_fields"])
-            if variant["base_model"] != recipe["base_model"] or {
-                k: v for k, v in hp.items() if k not in excluded
-            } != {k: v for k, v in recipe["hyperparameters"].items() if k not in excluded}:
-                raise InputValidationError(
-                    "The full recipe differs from its selected pilot beyond declared training-budget changes"
-                )
     return {
         "id": str(plan.pk),
         "design_identity": plan.design_identity,
         "stage": stage,
+        "recipe": {"base_model": variant["base_model"], "hyperparameters": hp},
         "bindings": plan.bindings,
         "selection": plan.specification["selection"],
         "unresolved": plan.specification["unresolved"],
@@ -348,7 +352,7 @@ def describe(plan):
         **plan.specification,
         "missing_evidence": missing_evidence(plan.specification),
         "semantic_quality": "Not certified; evidence and selection remain attributable",
-        "next_actions": ["create_training_experiment"]
+        "next_actions": ["start_finetune"]
         if plan.partition_id
         else ["explore_dataset", "save_dataset_pipeline"],
     }

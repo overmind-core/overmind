@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from overbae.core import model_registry
 from overbae.core.errors import InputValidationError
 from overbae.models import EvalSet, ExperimentAsset, Project
-from overbae.services import context_graph, research_evidence
+from overbae.services import context_graph, model_catalog, research_evidence
 from overbae.services.datasets import package_contract
 from overbae.services.experiment_asset_contract import (
     CandidateDefinition,
@@ -137,13 +137,22 @@ def definition(project, kind, specification):
             model = model_registry.model(data["model"]) or next(
                 (item for item in model_registry.CATALOG if item.slug == data["model"]), None
             )
-            if model is None:
-                raise InputValidationError("Select an available catalogue model")
-            if model_registry.is_decision_model(model.name):
+            identity = model.name if model else data["model"]
+            if model_registry.is_decision_model(identity):
                 raise InputValidationError(
                     "Decision models require the native decision benchmark adapter"
                 )
-            data["model"] = model.name
+            if model is None:
+                catalog, available = model_catalog.fetch_model_catalog()
+                if not available:
+                    raise InputValidationError(
+                        "OpenRouter catalogue unavailable. Retry candidate preparation."
+                    )
+                if not any(entry["id"] == identity for entry in catalog):
+                    raise InputValidationError(
+                        "Select an available catalogue model by its exact ID"
+                    )
+            data["model"] = identity
             data["runtime"] = runtime_identity()
         elif data["kind"] == "component":
             component = get(project, data["component"], "component")

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from overbae.services.connectors.base import Capabilities, ConnectorAdapter
 
-_AdapterFactory = Callable[[Any], "ConnectorAdapter"]
+_AdapterFactory = Callable[..., "ConnectorAdapter"]
 
 _REGISTRY: dict[str, _AdapterFactory] = {}
 
@@ -17,11 +17,11 @@ def register(source: str, factory: _AdapterFactory) -> None:
     _REGISTRY[source] = factory
 
 
-def get_adapter(credential) -> ConnectorAdapter:
+def get_adapter(credential, *, config=None) -> ConnectorAdapter:
     factory = _REGISTRY.get(credential.connector_type)
     if factory is None:
         raise ValueError(f"No connector adapter registered for '{credential.connector_type}'")
-    return factory(credential)
+    return factory(credential, config=config)
 
 
 def registered_sources() -> frozenset[str]:

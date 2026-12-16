@@ -303,6 +303,8 @@ For larger files, upload the output as a separate dataset, inspect its cell and
 pass `artifact_cell` plus `artifact_fingerprint`. Both datasets must belong to
 the same project. The run retains that artifact.
 
+For a fixed export schema, set `public_columns` on the final script step to the ordered output fields. Workshop keeps row lineage in a separate file. On a subsequent transform read the internal `_overmind_row_id` when present. A public `source_row` can contain a source-system identifier.
+
 Every output row retains its original `source_row`, or declares
 `_overmind_parent_rows` containing all contributing source-row identities.
 For uploaded artifacts prefer explicit parent arrays: upload row positions are
@@ -395,3 +397,6 @@ File transfer retries up to five transient chunk-transport interruptions with
 smaller chunks and bounded backoff, retaining the same transfer and byte offset.
 Confirmed network permission denial is never retried. If retries are exhausted,
 repeat the identical upload command; do not create another transfer key.
+
+
+`execute_workspace` computes over exact authorized inputs in a network-blocked, credential-free sandbox and publishes immutable `AgentArtifact` outputs. It requires no dataset or experiment. Artifacts retain checksum, size, source references and owner action. An artifact is not itself a validated dataset version, trained checkpoint or scored evaluation.

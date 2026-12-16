@@ -6,6 +6,7 @@
  */
 import { DiscordIcon } from "./discord";
 import { glyph } from "./glyph";
+import { LoaderIcon } from "./loader";
 import {
   BarbellVertical,
   DesktopTower,
@@ -84,7 +85,7 @@ export const Icon = {
   link: glyph("link"),
   list: glyph("bulletlist"),
   listBox: glyph("list-box"),
-  loader: glyph("loader"), // prefer the <Spinner> component; this is for icon slots only
+  loader: LoaderIcon, // prefer the <Spinner> component; this is for icon slots only
   lock: glyph("lock"),
   login: glyph("login"),
   logout: glyph("logout"),

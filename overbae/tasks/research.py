@@ -1,9 +1,11 @@
 import logging
 
+from billiard.exceptions import SoftTimeLimitExceeded
 from celery import shared_task
 from temporalio.service import RPCError
 
-from overbae.models import ExperimentExecution, ResearchAgent, ResearchAssignment
+from overbae.models import ResearchAgent, ResearchAssignment
+from overbae.tasks.utils.task_lock import with_task_lock
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +30,10 @@ def advance(agent_id, wake=True):
 
     # A wake reaches the agent's workflow at once. Without one, a workflow that is already
     # running is left asleep and only a missing one is started.
-    (research_orchestration.nudge if wake else research_orchestration.ensure)(agent_id)
+    if ResearchAgent.objects.filter(
+        pk=agent_id, assignment__in=ResearchAssignment.objects.independent().filter(state="running")
+    ).exists():
+        (research_orchestration.nudge if wake else research_orchestration.ensure)(agent_id)
 
 
 @shared_task(acks_late=True, time_limit=240, soft_time_limit=220)
@@ -50,17 +55,8 @@ def settle_stop(assignment_id, attempt=0):
 
 @shared_task
 def fire_triggers():
-    from overbae.services import research_triggers
-
-    experiments = research_triggers.configured_experiments()
-    matched = research_triggers.match_events(experiments=experiments)
-    considered = research_triggers.reconcile(experiments=experiments)
-    if (
-        matched >= research_triggers.PAGE
-        or considered >= research_triggers.PAGE
-        or research_triggers.pending_due(experiments=experiments)
-    ):
-        fire_triggers.delay()
+    # A beat database or broker may still contain the retired task name.
+    return
 
 
 @shared_task
@@ -70,7 +66,8 @@ def dispatch_wakes():
     research_wakes.deliver()
 
 
-@shared_task
+@shared_task(time_limit=240, soft_time_limit=220)
+@with_task_lock("research_reconcile", timeout=60, renew=True)
 def reconcile():
     from overbae.services import (
         research_agent,  # Training services import API serializers.
@@ -79,19 +76,22 @@ def reconcile():
     )
 
     research_wakes.deliver()
-    for assignment in ResearchAssignment.objects.select_related("project", "created_by").iterator(
-        chunk_size=100
+    for assignment in (
+        ResearchAssignment.objects.filter(cleanup_completed_at__isnull=True)
+        .select_related("project", "created_by")
+        .iterator(chunk_size=100)
     ):
         try:
             research_agent.reconcile(assignment)
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception("Research reconciliation failed for assignment %s", assignment.pk)
-    for identifier in ExperimentExecution.objects.filter(assignment__state="running").values_list(
-        "pk", flat=True
-    ):
-        advance_flow.delay(str(identifier))
     for agent in (
-        ResearchAgent.objects.filter(assignment__state="running", state__in=["ready", "waiting"])
+        ResearchAgent.objects.filter(
+            assignment__in=ResearchAssignment.objects.independent().filter(state="running"),
+            state__in=["ready", "waiting"],
+        )
         .select_related("assignment__project", "assignment__created_by")
         .iterator(chunk_size=100)
     ):

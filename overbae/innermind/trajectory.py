@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections import Counter
 from dataclasses import asdict, replace
@@ -11,7 +10,7 @@ from asgiref.sync import sync_to_async
 from django.utils import timezone
 
 from overbae.innermind import evidence
-from overbae.innermind.evals import JEV_STATE_LIMIT, JevEvaluator
+from overbae.innermind.evals import JevEvaluator
 from overbae.innermind.metrics import (
     FAIL_BELOW,
     REASON_BELOW,
@@ -123,7 +122,6 @@ class PathJudgeEvaluator(TrajectoryEvaluator):
         "Each step moves toward the intent, no step is unnecessary or out of order, "
         "and the agent recovers sensibly from errors."
     )
-    step_chars = 300
 
     async def score(self, spans: list[Span]) -> Metric | None:
         root = roots_of(spans)[0]
@@ -136,23 +134,18 @@ class PathJudgeEvaluator(TrajectoryEvaluator):
                 "type": span.span_type,
                 "status": evidence.status(span),
                 "score": score_of(span),
-                "input": evidence.read_input(span)[: self.step_chars],
-                "output": evidence.read_output(span)[: self.step_chars],
+                "input": evidence.read_input(span),
+                "output": evidence.read_output(span),
             }
             for span in spans
             if span is not root
         ]
-        while True:
-            state = {
-                "intent": intent,
-                "expectation": self.expectation,
-                "input": json.dumps(steps, ensure_ascii=False),
-                "output": evidence.read_output(root),
-            }
-            # Keep the first and last steps; the middle of a long run is the least telling.
-            if len(json.dumps(state).encode()) <= JEV_STATE_LIMIT or len(steps) <= 2:
-                break
-            del steps[len(steps) // 2]
+        state = {
+            "intent": intent,
+            "expectation": self.expectation,
+            "input": steps,
+            "output": evidence.read_output(root),
+        }
         judge = JevEvaluator(root.project_id)
         metric = await judge.judge(state, self.expectation)
         if metric.score is not None and metric.score < REASON_BELOW:

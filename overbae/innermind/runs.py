@@ -18,9 +18,11 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core import async_loop, telemetry
-from overbae.innermind import classes, comparison, dataset, evals, generation
+from overbae.core.model_registry import default_judge_model
+from overbae.innermind import classes, comparison, dataset, deterministic, evals, generation
 from overbae.innermind.metrics import FAIL_BELOW
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalSet, FinetuningJob
+from overbae.services import research_wakes
 from overbae.services.activity import update_task
 from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
@@ -57,6 +59,14 @@ def freeze_matrix(*, eval_set: EvalSet | None = None, capability=None, project=N
     return [row.snapshot() for row in rows.order_by("name")]
 
 
+def _check_scripts(matrix):
+    for criterion in matrix:
+        if criterion["type"] == EvalMatrix.Type.DETERMINISTIC and (
+            error := deterministic.audit(criterion["source"])
+        ):
+            raise RunError(f"{criterion['name']}: {error}")
+
+
 def create_run(
     *, cell, mode: str, matrix: list[dict], judges: dict | None = None, **fields: Any
 ) -> EvalRun:
@@ -64,6 +74,7 @@ def create_run(
         raise RunError("A run needs a pinned dataset version.")
     if not matrix:
         raise RunError("A run needs at least one enabled eval matrix row.")
+    _check_scripts(matrix)
     if mode == EvalRun.Mode.GENERATE:
         from overbae.services.datasets.contract import evaluation_generation_error
 
@@ -78,9 +89,44 @@ def create_run(
         **(judges or evals.judges(fields.get("judge_model", ""))),
         "intent": capability.description if capability else "",
     }
+    if params.get("grading_reference") == "criteria_only":
+        fields["judge_context"]["rubric_model"] = fields.get("judge_model") or default_judge_model()
     if mode == EvalRun.Mode.GENERATE and "system_prompt" not in params and capability:
         params["system_prompt"] = system_prompt(capability)
-    return EvalRun.objects.create(cell=cell, mode=mode, matrix=matrix, params=params, **fields)
+    run = EvalRun(cell=cell, mode=mode, matrix=matrix, params=params, **fields)
+    if cell is not None and (run.max_items or 0 < run.sampling < 1):
+        run.selected_indices = [r.index for r in selected_rows(run)]
+    run.save()
+    return run
+
+
+def repair_row(original, row_index, *, regenerate, request_key, user, matrix):
+    """The caller holds the source run lock. Never reseed the original predictions."""
+    mode = EvalRun.Mode.GENERATE if regenerate else EvalRun.Mode.PROVIDED
+    _check_scripts(matrix)
+    repair = EvalRun.objects.create(
+        project=original.project,
+        cell=original.cell,
+        dataset=original.dataset,
+        mode=mode,
+        matrix=matrix,
+        eval_set=original.eval_set,
+        judge_model=original.judge_model,
+        judge_context=original.judge_context,
+        model_ref=original.model_ref,
+        model_name=original.model_name,
+        params=original.params,
+        triggered_by=user,
+        repair_source=original,
+        repair_row=row_index,
+        name=f"Repair row {row_index} · {original.name}"[:255],
+        request_key=request_key,
+    )
+    if not regenerate:
+        retained = original.rows.get(row_index=row_index)
+        provide_outputs(repair, {row_index: (retained.output, retained.source_trace_id)})
+    launch(repair)
+    return repair
 
 
 def launch(run: EvalRun) -> None:
@@ -102,7 +148,11 @@ def launch(run: EvalRun) -> None:
 
 def relaunch(run: EvalRun) -> bool:
     """Re-runs a terminal run from its frozen inputs."""
+    _check_scripts(run.matrix)
     with transaction.atomic():
+        run = EvalRun.objects.select_for_update().get(pk=run.pk)
+        if run.repair_source_id or run.repairs.exists():
+            raise RunError("This run is pinned by an evaluation repair.")
         if not EvalRun.objects.filter(pk=run.pk, status__in=EvalRun.TERMINAL).update(
             status=EvalRun.Status.PENDING,
             summary={},
@@ -119,6 +169,10 @@ def relaunch(run: EvalRun) -> bool:
 
 
 def selected_rows(run: EvalRun) -> list[row_store.DatasetRow]:
+    if run.repair_source_id:
+        return list(row_store.rows(run.cell, [run.repair_row]))
+    if run.selected_indices is not None:
+        return row_store.rows(run.cell, run.selected_indices)
     fraction = run.sampling if 0 < run.sampling <= 1 else 1.0
     return select_rows(run.cell, limit=run.max_items or None, fraction=fraction)
 
@@ -154,7 +208,7 @@ def seed_rows(run: EvalRun) -> int:
         for row in chunk:
             entry = EvalRunRow(run=run, row_index=row.index, source_trace_id=row.source_trace_id)
             if run.mode == EvalRun.Mode.RECORDED:
-                entry.output = generation.recorded_output(generation.prepared(row))
+                entry.output = generation.prepared(row).recorded_output()
                 entry.state = EvalRunRow.State.DONE
                 entry.finished_at = now
                 if entry.output in (None, "", []):
@@ -177,10 +231,11 @@ def start(run_id) -> str:
             ):
                 return ""
             run = EvalRun.objects.select_related("cell", "model_ref").get(pk=run_id)
+            generation.ensure_run_active(run.pk)
             row_store.verify(run.cell)
             if not seed_rows(run):
                 raise RunError("Nothing to score: the dataset version has no rows.")
-    except (RunError, row_store.RowStoreError, OSError) as exc:
+    except (RunError, row_store.RowStoreError, OSError, generation.GenerationStoppedError) as exc:
         fail(run_id, str(exc))
         return ""
     if run.mode == EvalRun.Mode.GENERATE:
@@ -258,10 +313,12 @@ def aggregate(run: EvalRun) -> dict:
     }
 
 
+@transaction.atomic
 def finish(run: EvalRun, *, where: Q = Q()) -> None:
     """Completes the run, then wires its consumers explicitly on fresh rows: the
     status flip is a queryset update, so no model signal fires. ``where`` must still
     hold when the status flips."""
+    generation.ensure_run_active(run.pk)
     summary = aggregate(run)
     if found := classes.class_metrics(run):
         summary["class_metrics"] = found
@@ -280,7 +337,7 @@ def finish(run: EvalRun, *, where: Q = Q()) -> None:
 
 
 def on_terminal(run: EvalRun) -> None:
-
+    research_wakes.evaluation_finished(run)
     update_task(run.project_id, "eval_run", run.pk, run.status)
     # finetuning_eval imports this module to create its runs.
     from overbae.services.finetuning_eval import sync_eval_scores  # noqa: PLC0415

@@ -29,6 +29,10 @@ from overbae.settings import *  # noqa: E402, F403
 # against tests/fakes here and against Modal itself in the Workspaces workflow.
 WORKSPACE_PROVIDER = "native"
 
+# Only a separately spawned load-test API owns its database connections.
+if not os.environ.get("OVERMIND_LOAD_WORKER_DATABASE"):
+    ASGI_DATABASE_POOL_SIZE = 0
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",

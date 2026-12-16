@@ -13,13 +13,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import type { EvalCriterion } from "@/openapi";
+import type { EvalCriterion, EvalRun } from "@/openapi";
 import { AnswerType, AutoHeight, RemoveCriterion } from "./criteria-motion";
 import styles from "./eval-components.module.css";
 import { PythonEditor } from "./python-editor";
-import { type RunSummary, ScoreChip } from "./run-comparison";
+import { asRunSummary, ScoreChip } from "./run-comparison";
 
 export const yesNo = [
   { label: "Yes", score: 1 },
@@ -64,13 +72,25 @@ export function saveBlocker(name: string, criteria: EvalCriterion[]) {
   return null;
 }
 
+function ResultScore({ value }: { value: number | null | undefined }) {
+  return (
+    <TableCell>
+      {value == null ? (
+        <span className="text-xs text-muted-foreground">Not scored</span>
+      ) : (
+        <ScoreChip value={value} />
+      )}
+    </TableCell>
+  );
+}
+
 export function CriteriaCard({
   name,
   criteria,
   onChange,
   actions,
   online = false,
-  summary,
+  runs,
   description,
   onNameChange,
   footer,
@@ -84,7 +104,7 @@ export function CriteriaCard({
   onChange?: (criteria: EvalCriterion[]) => void;
   actions?: React.ReactNode;
   online?: boolean;
-  summary?: RunSummary;
+  runs?: Pick<EvalRun, "id" | "label" | "summary">[];
   description?: string;
 }) {
   const id = useId();
@@ -157,14 +177,41 @@ export function CriteriaCard({
             <span className="truncate text-sm font-medium">{name}</span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {summary && <ScoreChip value={summary.score} />}
-          {actions}
-        </div>
+        <div className="flex shrink-0 items-center gap-2">{actions}</div>
       </div>
       {description && <p className="px-2 pb-2 text-xs text-muted-foreground">{description}</p>}
       {online && <p className="px-2 pb-2 text-xs text-muted-foreground">Online · Read only</p>}
       <CardContent className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-fade-y p-0">
+        {runs && (
+          <Table aria-label="Model scores">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Model</TableHead>
+                <TableHead>Overall</TableHead>
+                {criteria.map((criterion) => (
+                  <TableHead key={criterion.name}>{criterion.name}</TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {runs.map((run) => {
+                const summary = asRunSummary(run.summary);
+                return (
+                  <TableRow key={run.id}>
+                    <TableCell>{run.label}</TableCell>
+                    <ResultScore value={summary.score} />
+                    {criteria.map((criterion) => (
+                      <ResultScore
+                        key={criterion.name}
+                        value={summary.metrics?.[criterion.name]?.mean}
+                      />
+                    ))}
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
         {!criteria.length && (
           <div className="px-2 py-6 text-center text-sm text-muted-foreground">No criteria</div>
         )}
@@ -213,7 +260,6 @@ export function CriteriaCard({
                               : criterion.source || "No question"}
                           </span>
                         </span>
-                        {summary && <ScoreChip value={summary.metrics?.[criterion.name]?.mean} />}
                         <span className="shrink-0 text-xs text-muted-foreground">{kind}</span>
                       </button>
                     ) : (

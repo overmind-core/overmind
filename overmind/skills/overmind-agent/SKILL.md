@@ -10,8 +10,7 @@ account connection, pass its `project_id` on every project tool and resource
 URI query; follow returned links. Project API keys retain their narrower access.
 
 Turn the Agent surface into an evidence-based account of the project's capabilities,
-their contracts and the next improvement to make. The agent is the project;
-capabilities are its nodes, not separate agents.
+their contracts and the next improvement to make. The sidebar Agent map represents the project; capabilities are its nodes.
 
 ## Establish the map
 
@@ -92,3 +91,24 @@ mutation tools only for the user's requested selection.
 Return the capability identities, observed coverage, provenance limitations and
 the next useful action. For a visual view, open the project's `console_url`;
 for one capability use `capabilities/{id}`, preserving its base and `projectId`.
+
+## Set up a persistent agent
+
+New projects include four persistent, project-owned specialists. A guest workspace acquires them when it is claimed. For an existing project, call `install_project_specialists` with its project ID. Repeated installation preserves agent IDs and enabled state. Tracing investigates evidence, Data publishes validated versions and partitions, Training produces checkpoints, and Benchmarking owns comparisons. Use `submit_agent_task` to call one directly, or let Overmind delegate through the existing task runtime. Each specialist can inspect evidence under the current task grant. Its remit limits the operations it can execute. Installing specialists starts no tasks or subscriptions.
+
+Create an agent with `save_agent_setup` using its name, icon, goal and a project-scoped request key. Use `configure_agent` to edit a role. Each admitted task keeps the instructions it received. `inspect_agent_setup` returns the current identity and recent tasks.
+
+Submit through `overmind_task` or directly through `submit_agent_task`. The receipt identifies the continuing objective and its current task. Overmind owns a continuing objective and a versioned plan of assignments and output obligations. Tasks are bounded decision episodes. Independent ready assignments run concurrently; dependent work requires accepted predecessor evidence. Specialists choose operations within objective authority, assignment scope and role policy. Native actions retain their own permits, source identities, request keys and deadlines; a native job may outlive its originating episode.
+
+Pause, resume and ownership transfer use `objective_id`, `request_key` and `expected_authority_revision`. Task cancellation affects its logical branch; objective cancellation affects all assignments and permitted native work. A trigger can bind to an objective. Loss of owner membership pauses future admissions until explicit takeover.
+
+Create an `agent_triggers` subscription with an agent ID and objective. Stable source IDs deduplicate repeated deliveries. Loss of the owner's project membership pauses future admissions. A current member can take ownership subject to the same plan restrictions and limits.
+
+A bot can use `inspect_signals` and `inspect_trace_collection` to find evidence, `capture_selection` to capture the selected traces, and `prepare_dataset` to transform an exact source version. `evaluate` runs the resolved grading plan on a pinned dataset version and returns native evaluation jobs and measured scores. Include an `inspect_workload` receipt and held-out sessions for a scoped product verdict. Use `inspect_agent_trace` and `inspect_trace_evidence` to follow delegation, tool input, output and errors.
+
+`plan.assignments` describes specialist ownership, scope and prerequisites; `plan.obligations` describes required outputs and validators. Inspect revision history using `plan_cursor=0` and `plan_history.next_cursor`. Accepted receipts, not task status alone, establish completion.
+
+A completed specialist exposes a `handoff_read` in its predecessor or child result. Call `inspect_handoff` with the producer task ID and follow `next_read` until it is absent. Each source identifies its owner, receipt, observation time and visible outputs. Output reads open the current project record, its relationships, and evidence-linked interpretations when permitted. A decision checkpoint keeps its content fingerprint and the producing job. Independent reviewers cite their own inspections for exact obligation revisions. Accepted prerequisite evidence is exposed in `shared_plan.accepted_prerequisites`. To locate a named entity of unknown type, call `read_project_records` with `query` alone and reopen a returned reference.
+
+
+Discover `execute_workspace`, `inspect_workspace`, `inspect_agent_artifact`, `read_procedure` and `inspect_task_context` through the current catalogue. `execute_workspace` computes over exact authorized inputs in a network-blocked, credential-free sandbox and publishes immutable `AgentArtifact` outputs. It requires no dataset or experiment. Artifacts retain checksum, size, source references and owner action. An artifact is not itself a validated dataset version, trained checkpoint or scored evaluation. Procedures and recalled interpretations do not widen authority.

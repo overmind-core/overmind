@@ -18,7 +18,7 @@ import { navigateToJob, useRunningJobs } from "@/hooks/use-running-jobs";
 import { displayJobStatus, type RunningJobItem } from "@/lib/running-jobs";
 import type { Activity } from "@/openapi";
 
-const linkedTasks = new Set(["dataset_run", "finetune_job", "eval_run"]);
+const linkedTasks = new Set(["dataset_run", "finetune_job", "eval_run", "agent_chat", "bot"]);
 
 function dayLabel(date: Date) {
   if (isToday(date)) return "Today";

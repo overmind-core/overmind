@@ -4,9 +4,15 @@ Beat: every 15 s."""
 import logging
 
 from celery import shared_task
+from django.db.models import Q
 from django.utils import timezone
 
-from overbae.services import operational_progress, training_submission, training_transfer
+from overbae.services import (
+    operational_progress,
+    training_cancellation,
+    training_submission,
+    training_transfer,
+)
 from overbae.tasks.utils.task_lock import acquire_task_lock, with_task_lock
 
 logger = logging.getLogger(__name__)
@@ -47,6 +53,18 @@ def _reconcile() -> dict:
     from overbae.tasks.finetuning import observe_finetuning_job
 
     operational_progress.reconcile_training_terminals()
+    for cancelled in (
+        FinetuningJob.objects.filter(status="cancelled")
+        .filter(
+            Q(provider_submission__cancellation__cancellation_acknowledged__isnull=True)
+            | Q(provider_submission__cancellation__cancellation_acknowledged=False)
+        )
+        .iterator()
+    ):
+        try:
+            training_cancellation.cancel(cancelled)
+        except Exception:
+            logger.exception("Training cancellation remains unresolved for %s", cancelled.pk)
     celery_app = get_celery_app()
     inspect = celery_app.control.inspect(timeout=2)
 

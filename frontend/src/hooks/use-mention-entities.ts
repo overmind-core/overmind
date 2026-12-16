@@ -5,7 +5,7 @@ import { useQueries } from "@tanstack/react-query";
 import apiClient from "@/client";
 import type { MentionEntity } from "@/lib/entity-mentions";
 
-const groups = ["Evaluations", "Benchmarks", "Datasets", "Capabilities"];
+const groups = ["Agents", "Evaluations", "Benchmarks", "Datasets", "Capabilities"];
 
 export function useMentionEntities(project: string, query: string | null) {
   const [search, setSearch] = useState(query ?? "");
@@ -19,14 +19,37 @@ export function useMentionEntities(project: string, query: string | null) {
     id: string,
     label: string,
     path: string,
-    extra = {}
+    extra: Record<string, string> = {},
+    meta: Pick<MentionEntity, "icon" | "status" | "enabled"> = {}
   ): MentionEntity => ({
     group,
     href: `${path}?${new URLSearchParams({ projectId: project, ...extra })}`,
     id,
     label,
+    ...meta,
   });
   const queries: (() => Promise<MentionEntity[]>)[] = [
+    async () => {
+      const needle = search.trim().toLowerCase();
+      const response = await apiClient.managedAgents.managedAgentsCardsList({ page: 1, project });
+      return response.results
+        .filter((agent) => !needle || agent.name.toLowerCase().includes(needle))
+        .slice(0, 12)
+        .map((agent) =>
+          entity(
+            "Agents",
+            agent.id,
+            agent.name,
+            "/bots",
+            { bot: agent.id },
+            {
+              enabled: agent.enabled,
+              icon: agent.icon,
+              status: agent.activityState ?? (agent.enabled ? "ready" : "paused"),
+            }
+          )
+        );
+    },
     async () =>
       (await apiClient.evalRuns.evalRunsList(args)).results.map((d) =>
         entity("Evaluations", d.id, d.name || d.id, `/evaluations/runs/${d.id}`)
@@ -67,7 +90,7 @@ export function useMentionEntities(project: string, query: string | null) {
       enabled: !!project && query !== null,
       queryFn,
       queryKey: ["mention-entities", project, groups[index], search],
-      staleTime: 30000,
+      staleTime: index === 0 ? 5000 : 30000,
     })),
   });
   return {

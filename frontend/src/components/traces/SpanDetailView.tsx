@@ -727,12 +727,14 @@ export function TracePayload({
   badge,
   id,
   inline = false,
+  framed = true,
   title,
   value,
 }: {
   badge?: React.ReactNode;
   id?: string;
   inline?: boolean;
+  framed?: boolean;
   collapsible?: boolean;
   title: string;
   value: unknown;
@@ -749,7 +751,15 @@ export function TracePayload({
   const prettyJson = useMemo(() => JSON.stringify(parsedValue, null, 2) ?? "", [parsedValue]);
 
   const isStringValue = typeof parsedValue === "string";
-  const messageList = isMessageList(parsedValue) ? parsedValue : null;
+  const wrappedMessages =
+    parsedValue && typeof parsedValue === "object" && "messages" in parsedValue
+      ? parsedValue.messages
+      : null;
+  const messageList = isMessageList(parsedValue)
+    ? parsedValue
+    : isMessageList(wrappedMessages)
+      ? wrappedMessages
+      : null;
   const messageObject = !messageList && isMessageLike(parsedValue) ? parsedValue : null;
   const canMarkdown =
     isStringValue &&
@@ -769,6 +779,13 @@ export function TracePayload({
 
   if (value === null || value === undefined) {
     if (inline) return <p className="py-2 text-xs text-muted-foreground">Not captured</p>;
+    if (!framed)
+      return (
+        <section className="space-y-2 text-xs text-muted-foreground">
+          <h4>{title}</h4>
+          <p>Not captured</p>
+        </section>
+      );
     return (
       <Section label={title}>
         <Card className="bg-wash-subtle px-3 py-2">
@@ -801,6 +818,10 @@ export function TracePayload({
             <MessageRow msg={msg} />
           </div>
         ))}
+        {messageList === wrappedMessages &&
+          Object.entries(parsedValue)
+            .filter(([key]) => key !== "messages")
+            .map(([key, item]) => <JsonValue key={key} label={key} value={item} />)}
       </div>
     );
   } else if (messageObject) {
@@ -849,10 +870,19 @@ export function TracePayload({
             </div>
             <div className="min-w-0">{body}</div>
           </div>
-        ) : (
+        ) : framed ? (
           <Section actions={actions} badge={badge} id={id} label={title}>
             <Card className="min-w-0 bg-wash-subtle px-3 py-2">{body}</Card>
           </Section>
+        ) : (
+          <section className="min-w-0 space-y-2" id={id}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs text-muted-foreground">{title}</h4>
+              {badge}
+              {actions}
+            </div>
+            {body}
+          </section>
         );
       }}
       showLabel={collapsible}

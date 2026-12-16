@@ -77,9 +77,7 @@ dependencies = [
     "orjson>=3.13.0",
     "openpyxl>=3.1.5",
     "temporalio==1.35.0",
-    "langgraph>=1.2.22",
-    "langgraph-checkpoint-postgres>=3.2.1",
-    "psycopg[binary]>=3.3.9",
+    "psycopg[binary,pool]>=3.3.9",
 ]
 description = "Overbae — unified Django API for the Overclaw / Overmind platform"
 license = { text = "AGPL-3.0" }

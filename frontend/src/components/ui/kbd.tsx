@@ -6,9 +6,20 @@ export function Kbd({ className, ...props }: ComponentProps<"kbd">) {
   return (
     <kbd
       className={cn(
-        "inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/70 bg-muted px-0.5 font-mono text-xs text-muted-foreground",
+        "pointer-events-none select-none inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-muted px-1.5 font-mono text-xs font-normal text-foreground",
         className
       )}
+      data-slot="kbd"
+      {...props}
+    />
+  );
+}
+
+export function KbdGroup({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      className={cn("inline-flex items-center gap-1", className)}
+      data-slot="kbd-group"
       {...props}
     />
   );

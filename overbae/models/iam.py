@@ -259,7 +259,7 @@ class APIToken(models.Model):
         if not self.is_account_scoped:
             resource_ids = (self.scope or {}).get("resourceIds") or [self.project_id]
             memberships = memberships.filter(project_id__in=resource_ids)
-        return list(memberships.values_list("project_id", flat=True))
+        return memberships.values_list("project_id", flat=True)
 
     @staticmethod
     def hash_raw_key(raw: str) -> str:

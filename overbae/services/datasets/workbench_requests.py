@@ -134,7 +134,6 @@ class UpdateInput(DatasetInput):
         description="Future-import Tesseract codes (e.g. [eng, fra]); [] English. Set before upload. Published cells unchanged.",
     )
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    intent: Literal["train", "eval", "explore"] | None = None
     active: UUID | None = None
     capability: UUID | None = None
 
@@ -144,7 +143,7 @@ class UpdateInput(DatasetInput):
             raise ValueError("Supply a dataset change.")
         if any(
             field in self.model_fields_set and getattr(self, field) is None
-            for field in ("name", "intent", "ocr_languages")
+            for field in ("name", "ocr_languages")
         ):
-            raise ValueError("Name, intent and OCR languages cannot be null.")
+            raise ValueError("Name and OCR languages cannot be null.")
         return self

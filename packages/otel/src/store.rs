@@ -19,7 +19,38 @@ pub use trace_types::{
     LogEntry, MetricPoint, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
 };
 
+const IMPORT_MARKER: &str = "overmind.connector.import_page";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceImportReceipt {
+    pub fingerprint: String,
+    pub state: String,
+    pub created_spans: i64,
+    pub observed_spans: i64,
+    pub trace_ids: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct ImportConflict;
+
+impl std::fmt::Display for ImportConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The import key identifies different bytes")
+    }
+}
+
+impl std::error::Error for ImportConflict {}
+
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS trace_import_receipts (
+    request_key VARCHAR PRIMARY KEY,
+    fingerprint VARCHAR NOT NULL,
+    state VARCHAR NOT NULL,
+    created_spans BIGINT NOT NULL,
+    observed_spans BIGINT NOT NULL,
+    trace_ids JSON NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS spans (
     span_id VARCHAR NOT NULL,
     trace_id VARCHAR NOT NULL,
@@ -112,6 +143,12 @@ const SPAN_SELECT: &str = "span_id, trace_id, parent_span_id, name, kind, start_
     end_time_ns, duration_ns, status_code, status_message, service_name, \
     resource_attrs::VARCHAR, scope_name, scope_version, attributes::VARCHAR, events::VARCHAR, \
     links::VARCHAR, usage::VARCHAR, total_tokens, cost, cache_read_tokens, model, received_at_ms";
+
+// Fetch payload-bearing attributes one row at a time for provider response model fallback.
+const WORKLOAD_SELECT: &str = "span_id, trace_id, parent_span_id, name, kind, start_time_ns, \
+    end_time_ns, duration_ns, status_code, '', service_name, \
+    json_object('deployment.environment.name', json_extract(resource_attrs, '$.\"deployment.environment.name\"'))::VARCHAR, \
+    '', '', attributes::VARCHAR, '[]', '[]', NULL, total_tokens, cost, cache_read_tokens, model, received_at_ms";
 
 const SPAN_SELECT_S: &str = "s.span_id, s.trace_id, s.parent_span_id, s.name, s.kind, \
     s.start_time_ns, s.end_time_ns, s.duration_ns, s.status_code, s.status_message, \
@@ -694,6 +731,178 @@ impl Store {
             pool: &self.readers,
             max_size: self.read_pool_size,
         })
+    }
+
+    pub fn publish_trace_import(
+        &self,
+        key: &str,
+        fingerprint: &str,
+        spans: Vec<SpanRecord>,
+        cancel: bool,
+    ) -> Result<TraceImportReceipt> {
+        let mut latest = HashMap::new();
+        for span in spans {
+            if let Some(prior) = latest.insert(span.span_id.clone(), span.clone())
+                && prior != span
+            {
+                anyhow::bail!("Conflicting duplicate span IDs in an import");
+            }
+        }
+        let observed_ids: Vec<_> = latest.keys().cloned().collect();
+        let mut conn = lock(&self.writer);
+        if self.is_invalidated() {
+            anyhow::bail!("duckdb database has been fatally invalidated");
+        }
+        let tx = conn.transaction()?;
+        if !key.is_empty() {
+            let previous = tx
+                .query_row(
+                    "SELECT fingerprint, state, created_spans, observed_spans, trace_ids::VARCHAR
+                 FROM trace_import_receipts WHERE request_key = ?",
+                    [key],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, String>(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((saved, state, created_spans, observed_spans, traces)) = previous {
+                if saved != fingerprint {
+                    return Err(ImportConflict.into());
+                }
+                return Ok(TraceImportReceipt {
+                    fingerprint: saved,
+                    state,
+                    created_spans,
+                    observed_spans,
+                    trace_ids: serde_json::from_str(&traces)?,
+                });
+            }
+        }
+        let mut receipt = TraceImportReceipt {
+            fingerprint: fingerprint.into(),
+            state: if cancel { "cancelled" } else { "published" }.into(),
+            created_spans: 0,
+            observed_spans: 0,
+            trace_ids: Vec::new(),
+        };
+        if !cancel {
+            let ids: Vec<_> = latest.keys().cloned().collect();
+            let mut previous: HashMap<String, SpanRecord> = HashMap::new();
+            let mut markers: HashMap<String, String> = HashMap::new();
+            for chunk in ids.chunks(DELETE_CHUNK_SIZE) {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let mut query = tx.prepare(&format!(
+                    "SELECT {SPAN_SELECT} FROM spans WHERE span_id IN ({placeholders})"
+                ))?;
+                let rows = query.query_map(params_from_iter(chunk.iter()), read_span)?;
+                for row in rows {
+                    let span = row?;
+                    if let Some(marker) = span.attributes.get(IMPORT_MARKER).and_then(Value::as_str)
+                        && !marker.is_empty()
+                    {
+                        if let Some(old) = markers.insert(span.span_id.clone(), marker.into())
+                            && old != marker
+                        {
+                            anyhow::bail!("Stored span has conflicting import provenance");
+                        }
+                    }
+                    let rank = |value: &SpanRecord| -> Result<_> {
+                        Ok((
+                            value.received_at_ms,
+                            value.end_time_ns,
+                            serde_json::to_string(value)?,
+                        ))
+                    };
+                    if let Some(prior) = previous.get(&span.span_id)
+                        && rank(prior)? >= rank(&span)?
+                    {
+                        continue;
+                    }
+                    previous.insert(span.span_id.clone(), span);
+                }
+            }
+            let mut accepted = HashMap::new();
+            let mut traces = std::collections::BTreeSet::new();
+            for (id, mut incoming) in latest {
+                let attributes = incoming
+                    .attributes
+                    .as_object_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Span attributes must be an object"))?;
+                attributes.remove(IMPORT_MARKER);
+                if let Some(old) = previous.get(&id) {
+                    let repaired = old.attributes.get("connector.incomplete_ancestry")
+                        == Some(&Value::Bool(true))
+                        && attributes.get("connector.incomplete_ancestry")
+                            != Some(&Value::Bool(true));
+                    let version = |value: Option<&Value>| -> Result<Option<i64>> {
+                        value
+                            .map(|v| {
+                                v.as_i64()
+                                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!("Connector version must be an integer")
+                                    })
+                            })
+                            .transpose()
+                    };
+                    let old_version =
+                        version(old.attributes.get("connector.version"))?.unwrap_or(0);
+                    let newer = version(attributes.get("connector.version"))?
+                        .is_some_and(|n| n > old_version);
+                    if !repaired && !newer {
+                        traces.insert(old.trace_id.clone());
+                        continue;
+                    }
+                    if let Some(marker) = markers.get(&id) {
+                        attributes.insert(IMPORT_MARKER.into(), Value::String(marker.clone()));
+                    }
+                } else {
+                    receipt.created_spans += 1;
+                    if !key.is_empty() {
+                        attributes.insert(IMPORT_MARKER.into(), Value::String(key.into()));
+                    }
+                }
+                traces.insert(incoming.trace_id.clone());
+                accepted.insert(id, incoming);
+            }
+            receipt.observed_spans = ids.len() as i64;
+            receipt.trace_ids = traces.into_iter().collect();
+            let replace_ids: Vec<_> = accepted
+                .keys()
+                .filter(|id| previous.contains_key(*id))
+                .map(String::as_str)
+                .collect();
+            replace_spans(&tx, &accepted, &replace_ids)?;
+        }
+        if !key.is_empty() {
+            tx.execute(
+                "INSERT INTO trace_import_receipts VALUES (?, ?, ?, ?, ?, ?)",
+                params![
+                    key,
+                    receipt.fingerprint,
+                    receipt.state,
+                    receipt.created_spans,
+                    receipt.observed_spans,
+                    serde_json::to_string(&receipt.trace_ids)?,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        if !observed_ids.is_empty() {
+            let mut recent = lock(&self.recent_span_ids);
+            for id in observed_ids {
+                recent.record(&id);
+            }
+            self.simple_roots
+                .store(SIMPLE_ROOTS_FALSE, Ordering::Release);
+        }
+        Ok(receipt)
     }
 
     /// Upserts by `span_id`; a span exported twice keeps its latest copy and events.
@@ -1431,6 +1640,11 @@ impl Store {
                 });
             }
 
+            let columns = if req.workload_identity_only {
+                WORKLOAD_SELECT
+            } else {
+                SPAN_SELECT
+            };
             let order_sql = list_order_for(req, false);
             let mut page_args = args;
             page_args.push(SqlValue::BigInt(limit));
@@ -1443,15 +1657,19 @@ impl Store {
                      ORDER BY {order_sql}
                      LIMIT ? OFFSET ?
                  )
-                 SELECT {SPAN_SELECT}, total_tokens, cost, cache_read_tokens, model
+                 SELECT {columns}, total_tokens, cost, cache_read_tokens, model
                  FROM spans
                  WHERE span_id IN (SELECT span_id FROM page_ids)
                  ORDER BY {order_sql}"
             ))?;
             let rows = stmt
                 .query_map(params_from_iter(page_args.iter()), |row| {
+                    let mut span = read_span(row)?;
+                    if req.workload_identity_only {
+                        retain_workload_attributes(&mut span.attributes);
+                    }
                     Ok((
-                        read_span(row)?,
+                        span,
                         UsageTotals {
                             total_tokens: row.get(23)?,
                             total_cost: row.get(24)?,
@@ -2748,6 +2966,17 @@ fn insert_batch_replace(
     extra_events: &[SpanEventRecord],
 ) -> Result<(usize, usize, usize, usize)> {
     let tx = conn.transaction()?;
+    replace_spans(&tx, latest, delete_ids)?;
+    append_non_span_batches(&tx, metrics, logs, extra_events)?;
+    tx.commit()?;
+    Ok((latest.len(), metrics.len(), logs.len(), extra_events.len()))
+}
+
+fn replace_spans(
+    tx: &duckdb::Transaction<'_>,
+    latest: &HashMap<String, SpanRecord>,
+    delete_ids: &[&str],
+) -> Result<()> {
     if !latest.is_empty() {
         let has_evals: bool = tx.query_row(
             "SELECT count(*) > 0 FROM information_schema.tables WHERE table_name = 'span_evals'",
@@ -2755,12 +2984,16 @@ fn insert_batch_replace(
             |row| row.get(0),
         )?;
         if has_evals {
-            for span in latest.values().filter(|span| {
-                span.attributes
-                    .get("connector.incomplete_ancestry")
-                    .and_then(Value::as_bool)
-                    != Some(true)
-            }) {
+            for span in delete_ids
+                .iter()
+                .filter_map(|id| latest.get(*id))
+                .filter(|span| {
+                    span.attributes
+                        .get("connector.incomplete_ancestry")
+                        .and_then(Value::as_bool)
+                        != Some(true)
+                })
+            {
                 tx.execute(
                     "UPDATE span_evals SET has_score = FALSE, score = NULL, metrics = '{}'::JSON,
                         partial = '{}'::JSON, claimed_at_ms = NULL
@@ -2787,12 +3020,10 @@ fn insert_batch_replace(
                 params_from_iter(args.iter()),
             )?;
         }
-        append_spans_to_table(&tx, "spans", latest)?;
-        append_span_inline_events(&tx, latest)?;
+        append_spans_to_table(tx, "spans", latest)?;
+        append_span_inline_events(tx, latest)?;
     }
-    append_non_span_batches(&tx, metrics, logs, extra_events)?;
-    tx.commit()?;
-    Ok((latest.len(), metrics.len(), logs.len(), extra_events.len()))
+    Ok(())
 }
 
 fn fetch_trace_usage(
@@ -3193,6 +3424,41 @@ fn list_order_for(req: &ListTracesRequest, use_usage_alias: bool) -> String {
 fn parse_json(row: &Row<'_>, idx: usize) -> duckdb::Result<Value> {
     let text: String = row.get(idx)?;
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+fn retain_workload_attributes(value: &mut Value) {
+    let Some(attrs) = value.as_object_mut() else {
+        return;
+    };
+    attrs.retain(|key, value| match key.as_str() {
+        "gen_ai.request.model"
+        | "genai.model"
+        | "gen_ai.response.model"
+        | "genai.response.model"
+        | "gen_ai.operation.name"
+        | "overmind.span.type"
+        | "overmind.unit_kind"
+        | "overmind.capability.id"
+        | "research.agent.role"
+        | "research.assignment.id"
+        | "overmind.orchestration.kind"
+        | "overmind.delivery" => true,
+        "outputs" | "overmind.output" | "overmind.output.data" => {
+            let envelope = match value.take() {
+                Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::Null),
+                object => object,
+            };
+            let Some(model) = envelope.pointer("/body/model").and_then(Value::as_str) else {
+                return false;
+            };
+            *value = serde_json::json!({
+                "status": envelope.get("status"),
+                "body": {"model": model, "object": envelope.pointer("/body/object")},
+            });
+            true
+        }
+        _ => false,
+    });
 }
 
 fn read_span(row: &Row<'_>) -> duckdb::Result<SpanRecord> {

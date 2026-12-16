@@ -22,6 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from sandbox import packages, script_io
+from workshop_runtime.environment import LIB, PYTHON, ROOT
 
 GIB = 1024**3
 EXTRACT_CPU_SECONDS = 1200
@@ -435,14 +436,14 @@ def confinement(home: Path, uid: int | None, extra: dict[str, str] | None = None
     return {
         "cwd": home,
         "env": {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": f"{PYTHON.parent}:/usr/local/bin:/usr/bin:/bin",
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONNOUSERSITE": "1",
             "OMP_NUM_THREADS": "2",
             "MALLOC_ARENA_MAX": "2",
             "HOME": str(home),
             "TMPDIR": str(home),
-            "TIKTOKEN_CACHE_DIR": "/opt/sandbox/tiktoken",
+            "TIKTOKEN_CACHE_DIR": str(ROOT / "tokenizers"),
             **(extra or {}),
         },
         "umask": 0o077,
@@ -457,6 +458,7 @@ class Child:
     noun: str
     cpu_seconds: int
     wall_seconds: int
+    interpreter: str = sys.executable
     env: dict[str, str] | None = None
     scratch_bytes: int | None = None
 
@@ -477,7 +479,7 @@ def spawn(
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-I", *child.argv[:1], json.dumps(rlimits), *child.argv[1:]],
+                [child.interpreter, "-I", *child.argv[:1], json.dumps(rlimits), *child.argv[1:]],
                 stdout=out,
                 stderr=err,
                 **confinement(scratch, uid, child.env),
@@ -665,7 +667,8 @@ def run(
         if "memory_mb" in limits:
             slot.limit = min(slot.limit, limits["memory_mb"] * 1024**2)
         child = Child(
-            argv=[str(Path(__file__).with_name("package_child.py"))],
+            argv=[str(LIB / "sandbox/package_child.py")],
+            interpreter=str(PYTHON),
             noun="package",
             cpu_seconds=limits.get("seconds", 300) * limits.get("cpus", 2),
             wall_seconds=limits.get("seconds", 300),
@@ -684,6 +687,7 @@ def run(
         wall_seconds=EXTRACT_WALL_SECONDS,
         # Any process can read another's command line; only its own uid can read its environment.
         env={
+            "PATH": f"{Path(sys.executable).parent}:/usr/local/bin:/usr/bin:/bin",
             "SANDBOX_FILENAME": header["filename"],
             "SANDBOX_OCR_LANGUAGES": json.dumps(header.get("ocr_languages", ["eng"])),
             "SANDBOX_EXTRACTION_MEMORY": str(slot.limit - 3 * header.get("cache_bytes", 0)),

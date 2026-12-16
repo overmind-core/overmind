@@ -6,7 +6,15 @@ import { Icon } from "@/components/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { notify } from "@/lib/notify";
 
-export function MessageActions({ text, onQuote }: { text: string; onQuote?: () => void }) {
+export function MessageActions({
+  text,
+  onQuote,
+  copyLabel = "Copy response",
+}: {
+  text: string;
+  onQuote?: () => void;
+  copyLabel?: string;
+}) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -18,7 +26,8 @@ export function MessageActions({ text, onQuote }: { text: string; onQuote?: () =
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
-            aria-label={copied ? "Copied" : "Copy response"}
+            aria-label={copied ? "Copied" : copyLabel}
+            className="text-muted-foreground hover:text-foreground"
             disabled={!text.trim()}
             onClick={async () => {
               try {
@@ -34,7 +43,7 @@ export function MessageActions({ text, onQuote }: { text: string; onQuote?: () =
             {copied ? <Icon.success className="text-success" /> : <Icon.copy />}
           </Button>
         </TooltipTrigger>
-        <TooltipContent>{copied ? "Copied" : "Copy response"}</TooltipContent>
+        <TooltipContent>{copied ? "Copied" : copyLabel}</TooltipContent>
       </Tooltip>
       {onQuote && (
         <Tooltip>

@@ -47,7 +47,7 @@ for detailed contracts. This reference covers cross-stage failure boundaries.
   In particular, omitted context after explicit preparation may resolve to a different
   setup. Check requested/effective settings and promote the matching setup.
 - Use prepare_training_data for model-specific tokenization and inspect its exact
-  report. It is distinct from prepare_training_experiment, which verifies/forecasts.
+  report. Verify the dataset and training forecast before submitting a training job.
 - For native comparisons, create a draft native evaluation with frozen calibration/
   final cells and base/alternate participants. Bind it to the training experiment;
   launch schedules the trained candidate comparison. Do not independently dispatch

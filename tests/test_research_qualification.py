@@ -86,7 +86,10 @@ def qualification_provider(fake_modal, monkeypatch):
 def qualification_case(*, state="completed"):
     user = make_user()
     project = make_project(member=user)
-    data = Dataset.objects.create(project=project, name="Independent final cases", intent="train")
+    data = Dataset.objects.create(
+        project=project,
+        name="Independent final cases",
+    )
     land.land_rows(
         data, [{"input": f"example-{i}", "expected_output": str(i % 2)} for i in range(4)]
     )

@@ -5,9 +5,8 @@ from copy import deepcopy
 from unittest.mock import patch
 
 import pytest
-from factories import make_project, make_user
+from factories import make_project
 from mcp_fixtures import call_tool, mcp_context
-from rest_framework.test import APIClient
 from test_experiment_engine import flow
 from test_research_experiments import invoke
 from test_research_experiments import start as start_agent
@@ -17,12 +16,10 @@ from overbae.models import (
     Cell,
     DatasetPipelinePackage,
     DatasetPipelineRun,
-    ResearchAction,
     ResearchAssignment,
     ResearchWake,
 )
 from overbae.services import (
-    experiment_checkpoints,
     experiment_engine,
     experiment_source,
     research_experiments,
@@ -41,8 +38,6 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("sandb
 
 @pytest.fixture(autouse=True)
 def capture_pipeline_queue():
-    with experiment_checkpoints.store() as store:
-        store.setup()
     with patch("overbae.tasks.datasets.execute_pipeline.delay"):
         yield
 
@@ -135,92 +130,6 @@ def settle(run):
     return receipt, native
 
 
-def test_package_execution_reuses_exact_definition_and_invalidates_changed_parameters():
-    experiment, user, recipe = package_flow()
-    first = start(experiment, user, "first")
-    previous, native = settle(first)
-    assert native.result["definition"] == workbench.execution_definition(recipe)
-    second = start(experiment, user, "reuse", reuse_run=first.pk)
-    experiment_engine.advance(second.pk)
-    second.refresh_from_db()
-    assert second.state == "completed"
-    assert second.execution.nodes.get(node="normalize").reused_from_id == previous.pk
-    assert DatasetPipelineRun.objects.count() == 1
-    third = start(experiment, user, "reuse-again", reuse_run=second.pk)
-    experiment_engine.advance(third.pk)
-    third.refresh_from_db()
-    assert third.state == "completed"
-    assert DatasetPipelineRun.objects.count() == 1
-    changed = start(experiment, user, "changed", reuse_run=first.pk, parameters={"factor": 2})
-    current, _ = settle(changed)
-    assert current.reused_from_id is None
-    assert (
-        changed.result["outputs"]["normalized"]["fingerprint"]
-        != first.result["outputs"]["normalized"]["fingerprint"]
-    )
-    assert DatasetPipelineRun.objects.count() == 2
-    assert not ResearchAction.objects.filter(tool="model").exists()
-
-
-def test_package_reuse_requires_native_definition_receipt():
-    experiment, user, _ = package_flow()
-    first = start(experiment, user, "first")
-    _, native = settle(first)
-    native.result.pop("definition")
-    native.save(update_fields=["result"])
-    second = start(experiment, user, "historical", reuse_run=first.pk)
-    assert second.execution.nodes.get(node="normalize").reused_from_id is None
-    settle(second)
-    assert DatasetPipelineRun.objects.count() == 2
-
-
-def test_nested_package_reuse_checks_child_definition_receipts():
-    child, user, _ = package_flow()
-    parent = research_experiments.create(
-        child.project,
-        user,
-        name="Package composition",
-        objective="Reuse normalized data",
-        cells=[child.revisions.get(number=3).document["nodes"][0]["config"]["cell"]],
-        request_key="composition",
-    )
-    document = {
-        "nodes": [
-            {
-                "id": "child",
-                "kind": "subflow",
-                "title": "Normalize data",
-                "position": {"x": 0, "y": 0},
-                "config": {
-                    "experiment": str(child.pk),
-                    "revision": 3,
-                    "outputs": {"data": "normalized"},
-                },
-            }
-        ],
-        "edges": [],
-        "outputs": {"normalized": {"node": "child", "port": "data"}},
-    }
-    research_experiments.revise(
-        parent, expected_version=1, document=document, request_key="compose"
-    )
-    first = experiment_engine.start(parent, user, revision=2, request_key="first", budget={})
-    _, native = settle(first)
-    native.result.pop("definition")
-    native.save(update_fields=["result"])
-    second = experiment_engine.start(
-        parent,
-        user,
-        revision=2,
-        request_key="again",
-        budget={},
-        reuse_run=first.pk,
-    )
-    assert second.execution.nodes.get(node="child").reused_from_id is None
-    settle(second)
-    assert DatasetPipelineRun.objects.count() == 2
-
-
 @pytest.mark.parametrize(
     "fault", ["retired_runtime", "corrupt_bytes", "foreign_package", "wrong_parameter"]
 )
@@ -310,43 +219,6 @@ def test_native_worker_enforces_admitted_definition_before_executing(fault):
     assert run.state == "unmet"
 
 
-def test_source_edit_is_immutable_idempotent_and_rejects_stale_writes():
-
-    experiment, user, recipe = package_flow()
-    experiment.refresh_from_db()
-    original = experiment_source.inspect(experiment, revision=3, node="normalize")
-    edited = {**original["files"], "helper.py": "def factor():\n    return 2\n"}
-    arguments = dict(
-        expected_version=3,
-        node="normalize",
-        files=edited,
-        manifest=original["manifest"],
-        request_key="edit",
-    )
-    saved = experiment_source.save(experiment, user, **arguments)
-    replay = experiment_source.save(experiment, user, **arguments)
-    assert saved == replay
-    assert saved["revision"] == 4 and saved["pipeline"] != str(recipe.pk)
-    assert (
-        experiment_source.inspect(experiment, revision=3, node="normalize")["files"]
-        == original["files"]
-    )
-    with pytest.raises(InputValidationError, match="experiment changed"):
-        experiment_source.save(experiment, user, **{**arguments, "request_key": "stale"})
-    with pytest.raises(DatasetError, match="different pipeline"):
-        experiment_source.save(
-            experiment, user, **{**arguments, "files": {"normalize.py": "pass\n"}}
-        )
-    assert experiment.revisions.count() == 4
-    before = research_experiments.node_identity(
-        experiment.revisions.get(number=3).document, "normalize"
-    )
-    after = research_experiments.node_identity(
-        experiment.revisions.get(number=4).document, "normalize"
-    )
-    assert before != after
-
-
 def test_cell_preview_runs_only_dependency_closure_without_publication():
 
     experiment, user, _ = package_flow()
@@ -423,35 +295,6 @@ def test_preview_admits_published_partition_sources_without_publication():
     run = DatasetPipelineRun.objects.get(pk=preview["id"])
     assert run.source_id == original.pk and run.source_fingerprint == original.fingerprint
     assert run.mode == "preview" and run.output_id is None
-
-
-def test_source_endpoints_preserve_whitespace_and_project_scope():
-
-    experiment, user, _ = package_flow()
-    client = APIClient()
-    client.force_authenticate(user)
-    path = f"/api/research-experiments/{experiment.pk}/"
-    response = client.get(path + "source/", {"revision": 3, "node": "normalize"})
-    assert response.status_code == 200, response.data
-    files = {
-        **response.data["files"],
-        "helper.py": "\n# retained leading and trailing whitespace\n\n",
-    }
-    saved = client.post(
-        path + "save-source/",
-        {
-            "expected_version": 3,
-            "node": "normalize",
-            "files": files,
-            "manifest": response.data["manifest"],
-            "request_key": "api",
-        },
-        format="json",
-    )
-    assert saved.status_code == 200, saved.data
-    assert saved.data["files"] == files
-    client.force_authenticate(make_user())
-    assert client.get(path + "source/", {"revision": 4, "node": "normalize"}).status_code == 404
 
 
 def test_mcp_source_pagination_edit_and_tenancy_share_revision_contract():

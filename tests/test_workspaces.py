@@ -22,7 +22,7 @@ from sandbox import server
 
 pytestmark = pytest.mark.covers("workspaces")
 
-CONTAINED = sys.platform == "darwin" or os.environ.get("SANDBOX_CONTAINER_TESTS") == "1"
+CONTAINED = sys.platform == "darwin" or os.environ.get("SANDBOX_CONTAINER_TESTS", "1") == "1"
 contained = pytest.mark.skipif(
     not CONTAINED, reason="Requires the root sandbox container on an internal network"
 )
@@ -134,6 +134,15 @@ def test_a_modal_sandbox_starts_anywhere_when_the_region_has_no_room(modal_works
     (tried,) = [s for s in fake_modal.sandboxes.values() if s is not used]
     assert tried.region == ["eu"] and tried.ended_at is not None and used.region is None
     assert WorkspaceSandbox.objects.get().sandbox_id == used.object_id
+
+
+def test_a_modal_workspace_with_invalid_profile_cannot_serve_cells(modal_workspaces, fake_modal):
+    fake_modal.runtime_ready = False
+    project = str(uuid.uuid4())
+    with pytest.raises(WorkspaceUnavailableError, match="manifest"):
+        modal_workspaces.run(project, "cell", "open('output.txt', 'w').write('executed')", 20)
+    assert not fake_modal.running(f"overmind-ws-{uuid.UUID(project).hex}")
+    assert all(not sandbox.tags.get("runtime") for sandbox in fake_modal.sandboxes.values())
 
 
 def test_a_modal_sandbox_of_an_earlier_release_is_replaced_with_its_files(

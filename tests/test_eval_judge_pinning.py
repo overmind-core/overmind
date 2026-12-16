@@ -25,7 +25,7 @@ def test_relaunched_run_scores_with_the_judges_and_intent_it_was_created_with(
     project = make_project()
     capability = make_capability(project, description="Answer billing questions.")
     dataset = frozen_dataset(
-        project, [{"input": "q", "expected_output": "a"}], capability=capability
+        project, [{"input": "q", "output": "reply", "expected_output": "a"}], capability=capability
     )
     run = runs.create_run(
         project=project,

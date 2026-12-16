@@ -18,7 +18,10 @@ REQUEST = {"state": "Evidence", "question": "Choose", "kind": "choice", "options
 
 
 def suite(project, intent, row):
-    dataset = Dataset.objects.create(project=project, name=intent, intent=intent)
+    dataset = Dataset.objects.create(
+        project=project,
+        name=intent,
+    )
     land.land_rows(dataset, [row(i) for i in range(3)])
     dataset.refresh_from_db()
     return dataset.active_cell
@@ -38,7 +41,10 @@ def training_row(i):
 @pytest.fixture
 def job():
     project = Project.objects.create(name="Variants", slug="variants")
-    train = Dataset.objects.create(project=project, name="Train", intent="train")
+    train = Dataset.objects.create(
+        project=project,
+        name="Train",
+    )
     return FinetuningJob.objects.create(
         project=project,
         dataset=train,
@@ -94,8 +100,11 @@ def test_development_reads_training_decisions_and_final_refuses_them(job, tmp_pa
     settings.MEDIA_ROOT = tmp_path
     training = suite(job.project, "train", training_row)
 
-    with pytest.raises(InputValidationError, match="evaluation dataset"):
+    with pytest.raises(InputValidationError):
         plan(job, training)
+    assert not NativeEvaluationPlan.objects.filter(
+        project=job.project, final_cell=training
+    ).exists()
     development = plan(job, training, purpose="development")
 
     assert development.config["purpose"] == "development"

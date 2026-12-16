@@ -58,16 +58,24 @@ def require_available(plan):
 
 
 @transaction.atomic
-def request_cancel(plan, *, user):
-    """Marks the plan cancelling; its next advance stops the provider calls and ends it."""
+def request_cancel(plan, *, user=None, reason=None):
+    Project.objects.lock(plan.project_id)
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
     require_available(plan)
-    if plan.state in {"completed", "cancelling", "cancelled"}:
+    if (
+        plan.state == "cancelling"
+        or plan.state in {"completed", "cancelled"}
+        and execution_resolved(plan)
+    ):
         return plan
     plan.state = "cancelling"
     plan.config = {
         **plan.config,
-        "cancellation": {"requested_at": timezone.now().isoformat(), "by": str(user.pk)},
+        "cancellation": {
+            "requested_at": timezone.now().isoformat(),
+            **({"by": str(user.pk)} if user else {}),
+            **({"reason": reason} if reason else {}),
+        },
     }
     plan.save()
     # The task module imports this service; a top-level import would be circular.
@@ -77,25 +85,99 @@ def request_cancel(plan, *, user):
     return plan
 
 
-def stop_calls(plan) -> None:
-    """Cancels every unfinished provider call, best effort: a failed stop is recorded on the
-    call and the plan still ends, so a cancel can never hang on the provider."""
-    calls = {}
-    for stage, call in plan.calls.items():
-        if call.get("state") in {"completed", "failed", "cancelled"}:
-            calls[stage] = call
-            continue
-        stopped = {**call, "state": "cancelled"}
+def cancellation_confirmed(call):
+    if call.get("remote_acknowledged") is True:
+        return True
+    if stage_held(call):
+        return False
+    if call.get("not_dispatched") and not call.get("id"):
+        return True
+    receipt = call.get("receipt")
+    return (
+        call.get("state") == "completed"
+        and receipt is not None
+        and not (isinstance(receipt, dict) and receipt.get("partial"))
+    )
+
+
+def execution_resolved(plan):
+    return (
+        all(
+            cancellation_confirmed(call)
+            or stage in {"verify_inputs", "fit_calibration", "score"}
+            and call.get("state") in {"failed", "completed"}
+            and not stage_held(call)
+            for stage, call in plan.calls.items()
+        )
+        and not plan.requests.filter(state__in=["submitting", "submission_unknown"]).exists()
+    )
+
+
+def stop_calls(plan):
+    with transaction.atomic():
+        Project.objects.lock(plan.project_id)
+        locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
+        if locked.state not in {"cancelling", "cancelled"}:
+            return
+        pending = {}
+        for stage, original in locked.calls.items():
+            if cancellation_confirmed(original):
+                continue
+            until = original.get("cancellation_lease_until")
+            if until and datetime.fromisoformat(until) > timezone.now():
+                continue
+            token = uuid.uuid4().hex
+            call = {
+                **original,
+                "cancellation_token": token,
+                "cancellation_lease_until": (timezone.now() + timedelta(seconds=60)).isoformat(),
+            }
+            locked.calls = {**locked.calls, stage: call}
+            pending[stage] = call
+        locked.save(update_fields=["calls", "updated_at"])
+    for stage, call in pending.items():
+        acknowledged, error = None, None
         if call.get("id"):
             try:
                 modal.FunctionCall.from_id(call["id"]).cancel(terminate_containers=True)
-            except Exception as exc:  # noqa: BLE001 — recorded on the call, never blocks the cancel
+                acknowledged = True
+            except Exception as exc:
                 logger.warning("Provider call %s did not confirm cancellation: %s", call["id"], exc)
-                stopped["cancellation_error"] = str(exc)[:500]
-        calls[stage] = stopped
-    plan.calls = calls
-    plan.state = "cancelled"
-    plan.save()
+                acknowledged, error = False, str(exc)[:500]
+        elif not stage_held(call) and call.get("state") not in {
+            "submitting",
+            "running",
+            "submission_unknown",
+            "cancel_requested",
+        }:
+            acknowledged = True
+        with transaction.atomic():
+            Project.objects.lock(plan.project_id)
+            locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
+            current = locked.calls.get(stage, {})
+            if current.get("cancellation_token") != call["cancellation_token"] or current.get(
+                "id"
+            ) != call.get("id"):
+                continue
+            stopped = {
+                **current,
+                "state": "cancelled" if acknowledged else "cancel_requested",
+                "remote_acknowledged": acknowledged,
+            }
+            stopped.pop("cancellation_lease_until", None)
+            if error:
+                stopped["cancellation_error"] = error
+            else:
+                stopped.pop("cancellation_error", None)
+            locked.calls = {**locked.calls, stage: stopped}
+            locked.state = "cancelled" if execution_resolved(locked) else "cancelling"
+            locked.save(update_fields=["calls", "state", "updated_at"])
+    with transaction.atomic():
+        Project.objects.lock(plan.project_id)
+        locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
+        if execution_resolved(locked):
+            locked.state = "cancelled"
+            locked.save(update_fields=["state", "updated_at"])
 
 
 @transaction.atomic
@@ -110,7 +192,7 @@ def delete(plan):
     if (
         plan.state != "completed"
         and TrainingExperiment.objects.filter(evaluation=plan)
-        .exclude(state__in=["completed", "failed"])
+        .exclude(state__in=["completed", "failed", "retired"])
         .exists()
     ):
         raise InputValidationError("An unfinished training experiment still needs this evaluation.")
@@ -149,8 +231,6 @@ def check_suite(cell, purpose):
     development one also reads decision training rows, whose targets are the references."""
     if purpose == "development" and training_decisions(cell):
         return
-    if purpose == "final" and cell.dataset.intent != "eval":
-        raise InputValidationError("A final evaluation reads an evaluation dataset")
     if not cell.fits("eval")[0]:
         raise InputValidationError("Select a technically readable evaluation version")
     evaluation = (cell.intent_report or {}).get("eval", {})
@@ -632,10 +712,25 @@ def fit_calibration(plan):
     return plan.calibration
 
 
-def submit(plan, stage):
+class UnsubmittedEvaluationError(InputValidationError):
+    pass
+
+
+def prepare_submission(plan, stage):
     require_execution_authority(plan)
     role, participant, preparing, group = provider_stage(plan, stage)
     selected = plan.config["runtime"]
+    name = "prepare" if preparing else "predict"
+    function = modal.Function.from_name(
+        selected["app"], name, environment_name=selected["environment"]
+    )
+    try:
+        # Modal resolves functions lazily. Distinguish an absent release from a lost spawn acknowledgement.
+        function.info()
+    except modal.exception.NotFoundError as exc:
+        raise UnsubmittedEvaluationError(
+            f"The pinned evaluation worker {selected['app']}/{name} is unavailable in {selected['environment']}."
+        ) from exc
     evaluation_id = f"{plan.id}-{role}" + ("" if group == "prepare" else "-" + group)
     model = None
     if participant.get("job"):
@@ -646,32 +741,43 @@ def submit(plan, stage):
     if preparing:
         source = seal_suite(plan, role)
         volume = modal.Volume.from_name("overmind-sft", environment_name=selected["environment"])
-        with volume.batch_upload() as upload:
+        with volume.batch_upload(force=True) as upload:
             upload.put_file(source, f"/decision-evaluations/{evaluation_id}/inputs.jsonl")
-        function = modal.Function.from_name(
-            selected["app"], "prepare", environment_name=selected["environment"]
-        )
-        require_execution_authority(plan)
-        return function.spawn(
-            evaluation_id,
-            model_run,
-            digest_file(source),
-            foundation=None if model else participant,
-            inference={
-                **plan.config["inference"],
-                "instructions": participant.get("instructions", ""),
+        return (
+            function,
+            (evaluation_id, model_run, digest_file(source)),
+            {
+                "foundation": None if model else participant,
+                "inference": {
+                    **plan.config["inference"],
+                    "instructions": participant.get("instructions", ""),
+                },
             },
-        ).object_id
-    function = modal.Function.from_name(
-        selected["app"], "predict", environment_name=selected["environment"]
+        )
+    return (
+        function,
+        (evaluation_id, model_run),
+        {
+            "base_only": participant["kind"] == "foundation",
+            "inference": plan.config["inference"],
+        },
     )
-    require_execution_authority(plan)
-    return function.spawn(
-        evaluation_id,
-        model_run,
-        base_only=participant["kind"] == "foundation",
-        inference=plan.config["inference"],
-    ).object_id
+
+
+def submit(plan, stage):
+    try:
+        function, args, kwargs = prepare_submission(plan, stage)
+        require_execution_authority(plan)
+    except UnsubmittedEvaluationError:
+        raise
+    except Exception as exc:
+        detail = (
+            exc.detail
+            if isinstance(exc, InputValidationError)
+            else "Evaluation input or worker preparation failed before dispatch."
+        )
+        raise UnsubmittedEvaluationError(detail) from exc
+    return function.spawn(*args, **kwargs).object_id
 
 
 def collect(plan, stage, receipt):
@@ -1004,12 +1110,13 @@ def resume(plan, *, stage=None, call_id=None, user=None):
         if (
             local
             or external
+            or call.get("not_dispatched")
             or not call_id.startswith("fc-")
             or (call.get("id") and call["id"] != call_id)
         ):
             raise InputValidationError("Supply the existing native provider call ID")
         call.update(id=call_id, state="running")
-    elif not local and not external and not call.get("id"):
+    elif not local and not external and not call.get("id") and not call.get("not_dispatched"):
         raise InputValidationError(
             "An unresolved native submission requires its existing provider call ID"
         )
@@ -1026,7 +1133,7 @@ def resume(plan, *, stage=None, call_id=None, user=None):
     call.pop("observe_started_at", None)
     call.pop("lease", None)
     call.pop("lease_until", None)
-    if local or external:
+    if local or external or (not call_id and call.pop("not_dispatched", False)):
         plan.calls = {k: v for k, v in plan.calls.items() if k != pending}
     else:
         call["state"] = "running"
@@ -1256,6 +1363,9 @@ def settle(plan):
 
 
 def record_failure(call, exc, *, can_retry):
+    if isinstance(exc, (UnsubmittedEvaluationError, NativeSubmissionRejectedError)):
+        call.update(state="failed", not_dispatched=True, error=exc.detail)
+        return
     transient = isinstance(
         exc,
         (
@@ -1309,6 +1419,9 @@ def advance(plan_id, *, stage=None):
     )
 
     with transaction.atomic():
+        Project.objects.lock(
+            NativeEvaluationPlan.objects.values_list("project_id", flat=True).get(pk=plan_id)
+        )
         plan = (
             NativeEvaluationPlan.objects.select_for_update(of=("self",))
             .select_related(
@@ -1316,10 +1429,10 @@ def advance(plan_id, *, stage=None):
             )
             .get(pk=plan_id)
         )
-        if plan.deleted_at is not None or plan.state == "cancelled":
+        if plan.deleted_at is not None or plan.state == "paused":
             return
-        if plan.state == "cancelling":
-            stop_calls(plan)
+        if plan.state in {"cancelling", "cancelled"}:
+            transaction.on_commit(lambda: stop_calls(plan))
             return
         try:
             require_execution_authority(plan)
@@ -1330,7 +1443,7 @@ def advance(plan_id, *, stage=None):
                 "cancellation": {"requested_at": timezone.now().isoformat(), "reason": exc.detail},
             }
             plan.save(update_fields=["state", "config", "updated_at"])
-            stop_calls(plan)
+            transaction.on_commit(lambda: stop_calls(plan))
             return
         failed_jobs = {
             str(job.pk): job.status
@@ -1424,6 +1537,7 @@ def advance(plan_id, *, stage=None):
                 role, participant, _, _ = provider_stage(plan, stage)
                 receipt = external_step(plan, role, participant)
             elif preparation_unavailable:
+                call["not_dispatched"] = True
                 receipt = retain_partial(plan, stage)
                 receipt["issues"] = [
                     {"error": "Required input preparation could not be collected."}
@@ -1463,9 +1577,23 @@ def advance(plan_id, *, stage=None):
                         "Live worker progress is unavailable; retained results remain available."
                     )
         except Exception as exc:
-            logger.exception("Native evaluation stage failed: %s %s", plan_id, stage)
-            record_failure(call, exc, can_retry=local or external or reused or bool(call.get("id")))
-        if call["state"] == "failed" and not local:
+            if plan.state == "paused" and isinstance(
+                exc,
+                (
+                    NativeSubmissionRejectedError,
+                    UnsubmittedEvaluationError,
+                    RetryableEvaluationError,
+                ),
+            ):
+                call.update(state="retrying")
+                if not call.get("id"):
+                    call["not_dispatched"] = True
+            else:
+                logger.exception("Native evaluation stage failed: %s %s", plan_id, stage)
+                record_failure(
+                    call, exc, can_retry=local or external or reused or bool(call.get("id"))
+                )
+        if call["state"] == "failed" and not local and not call.get("not_dispatched"):
             if not external and not reused and call.get("id"):
                 try:
                     collect_progress(plan, stage, call)
@@ -1495,6 +1623,7 @@ def advance(plan_id, *, stage=None):
             )
             call.update(state="completed", receipt={"partial": True})
         with transaction.atomic():
+            Project.objects.lock(plan.project_id)
             locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
             if locked.calls.get(stage, {}).get("lease") != lease:
                 return
@@ -1508,8 +1637,22 @@ def advance(plan_id, *, stage=None):
             call.pop("enqueued_at", None)
             call.pop("lease", None)
             call.pop("lease_until", None)
+            previous = locked.calls.get(stage, {})
+            cancelling = locked.state in {"cancelling", "cancelled"}
+            if cancelling:
+                # Retain late submission identity without restoring execution authority.
+                call = {**previous, **call}
+                call.pop("lease", None)
+                call.pop("lease_until", None)
+                if call.get("id") != previous.get("id"):
+                    call.pop("remote_acknowledged", None)
+                    call.pop("cancellation_token", None)
+                    call.pop("cancellation_lease_until", None)
             locked.calls = {**locked.calls, stage: call}
-            if (
+            if cancelling:
+                locked.state = "cancelling"
+                transaction.on_commit(lambda: stop_calls(locked))
+            elif (
                 stage == "verify_inputs"
                 and preparing_only
                 and call["state"] == "completed"
@@ -1575,8 +1718,6 @@ def decision_rows(cell):
 def validate_suite(project, cell, *, purpose):
     if cell.dataset.project_id != project.pk:
         raise InputValidationError("Evaluation suites must belong to this project.")
-    if purpose == "final" and cell.dataset.intent != "eval":
-        raise InputValidationError("Final qualification requires an evaluation dataset")
     readable, reason = cell.fits("eval")
     if not readable and purpose == "development" and decision_rows(cell):
         return
@@ -1685,8 +1826,20 @@ def prediction_snapshot(plan, participant):
 
 
 def require_execution_authority(plan):
-    """A research run's evaluation submits provider work only while that run may still
-    evaluate. Evaluations a person started are not checked here."""
+    plan.refresh_from_db(fields=["config", "state", "deleted_at"])
+    if plan.deleted_at is not None or plan.state in {"paused", "cancelling", "cancelled"}:
+        raise NativeSubmissionRejectedError("Evaluation execution authority ended")
+    if not Project.objects.filter(pk=plan.project_id, is_active=True).exists():
+        raise NativeSubmissionRejectedError("Evaluation project is inactive")
+    if (plan.request_key or "").startswith("agent-checkpoint:"):
+        from overbae.services.platform_operations import (
+            training,
+        )  # Managed qualification calls this evaluator.
+
+        try:
+            training.require_comparison_authority(plan)
+        except InputValidationError as exc:
+            raise NativeSubmissionRejectedError(str(exc)) from exc
     owner_id = (plan.config.get("research") or {}).get("assignment")
     if not owner_id:
         return

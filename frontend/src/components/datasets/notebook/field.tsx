@@ -16,7 +16,7 @@ export function Field({
 }) {
   return (
     <span
-      className="inline-flex h-6 min-w-0 items-center overflow-hidden rounded-sm border border-border/70 bg-card text-xs"
+      className="platform-chip inline-flex h-6 min-w-0 items-center overflow-hidden rounded-sm border border-border/70 bg-card text-xs"
       title={title}
     >
       <span className="pixel-label flex h-full shrink-0 items-center border-r border-border/70 px-2 text-muted-foreground">

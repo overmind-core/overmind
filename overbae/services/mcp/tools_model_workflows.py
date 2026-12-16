@@ -12,17 +12,14 @@ from overbae.services import (
     model_workflows,
     native_evaluation,
     native_evaluation_monitor,
-    training_experiments,
     training_plans,
 )
 from overbae.services.datasets import exploration, partition_plans, workbench
 from overbae.services.decision_providers import catalog
 from overbae.services.mcp.contracts.model_workflows import (
     CreateComparisonInput,
-    CreateExperimentInput,
     CreatePartitionInput,
     CreatePerformanceInput,
-    CreateProfileInput,
     DecisionCatalogInput,
     DecisionCatalogOutput,
     DeriveDatasetInput,
@@ -30,9 +27,7 @@ from overbae.services.mcp.contracts.model_workflows import (
     InspectComparisonInput,
     InspectComparisonOutput,
     LaunchComparisonInput,
-    LaunchExperimentInput,
     ListWorkflowsInput,
-    PrepareExperimentInput,
     ResumeComparisonInput,
     ResumePerformanceInput,
     RetryPartitionInput,
@@ -161,17 +156,6 @@ def resume_comparison(payload, context):
     return output("native_evaluation", plan)
 
 
-def create_experiment(payload, context):
-    values = payload.model_dump(mode="json", exclude_none=True, exclude={"evaluation"})
-    experiment = training_experiments.create(
-        context.project,
-        user=context.user,
-        evaluation=workflow(context, "native_evaluation", payload.evaluation)
-        if payload.evaluation
-        else None,
-        **values,
-    )
-    return output("training_experiment", experiment)
 
 
 def save_training_plan(payload, context):
@@ -181,33 +165,10 @@ def save_training_plan(payload, context):
     )
 
 
-def launch_experiment(payload, context):
-    require_credits(context.project)
-    experiment = training_experiments.launch(
-        workflow(context, "training_experiment", payload.experiment),
-        user=context.user,
-        quote_id=payload.quote_id,
-    )
-    return output("training_experiment", experiment)
 
 
-def prepare_experiment(payload, context):
-    require_credits(context.project)
-    return output(
-        "training_experiment",
-        training_experiments.request_preparation(
-            workflow(context, "training_experiment", payload.experiment)
-        ),
-    )
 
 
-def create_profile(payload, context):
-    return output(
-        "training_experiment",
-        training_experiments.create_profile(
-            context.project, user=context.user, **payload.model_dump(mode="json", exclude_none=True)
-        ),
-    )
 
 
 def prepare_comparison(payload, context):
@@ -384,28 +345,6 @@ def register_model_workflow_tools(catalog):
             "overmind:evaluate",
         ),
         (
-            "prepare_training_experiment",
-            "Forecast saved experiment",
-            "Save a recipe-bound planning forecast from measured evidence. Unknown costs stay unknown. Does not submit training, tokenization or profiling; get_job exposes the quote and its evidence.",
-            PrepareExperimentInput,
-            WorkflowOutput,
-            prepare_experiment,
-            False,
-            "compute",
-            "overmind:train",
-        ),
-        (
-            "create_training_profile",
-            "Draft runtime qualification",
-            "Save source/recipe training profile with optimizer-step and provider-attempt time limits; no automatic retry. Launch via launch_training_experiment. Bounds cover GPU attempt, not preprocessing or total billed spend.",
-            CreateProfileInput,
-            WorkflowOutput,
-            create_profile,
-            False,
-            "compute",
-            "overmind:train",
-        ),
-        (
             "pause_native_evaluation",
             "Pause comparison submission",
             "Pause future stages. Claimed batches/provider calls may finish; receipts persist. Does not terminate provider work or external monitors. Resume via resume_native_evaluation.",
@@ -538,31 +477,9 @@ def register_model_workflow_tools(catalog):
             "overmind:evaluate",
         ),
         (
-            "create_training_experiment",
-            "Save training experiment",
-            "Save recipes/frozen data with training_plan. stage=full validates task/data/partition and audit/baseline/sanity evidence; no pilot required. stage=pilot is an explicitly requested bounded quality experiment. Optional pilot selection restricts recipe edits to declared budgets; hardware profiles are separate. Does not launch training.",
-            CreateExperimentInput,
-            WorkflowOutput,
-            create_experiment,
-            False,
-            "compute",
-            "overmind:train",
-        ),
-        (
-            "launch_training_experiment",
-            "Launch training experiment",
-            "Launch the saved candidate set once using existing training preparation and qualification. Records requested/effective differences; never activates a model.",
-            LaunchExperimentInput,
-            WorkflowOutput,
-            launch_experiment,
-            False,
-            "gpu",
-            "overmind:train",
-        ),
-        (
             "list_model_workflows",
             "List model workflows",
-            "Discover this project's data partitions, native comparisons and saved training experiments; use get_job for status, result summaries and complete report downloads.",
+            "Discover this project's data partitions, training plans and native comparisons; use get_job for status, result summaries and complete report downloads.",
             ListWorkflowsInput,
             WorkflowListOutput,
             list_workflows,

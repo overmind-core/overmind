@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import { HelpTip } from "@/components/finetuning/finetuning-chrome";
 import type { MetricSeries } from "@/components/finetuning/loss-chart";
 import {
   type MetricKind,
@@ -8,16 +7,15 @@ import {
   MetricSummaryValues,
 } from "@/components/finetuning/metric-summary";
 import { Card } from "@/components/ui/card";
-import { Icon } from "@/components/ui/icons";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 export function MonitorChartCard({
   title,
   subtitle,
+  description,
   children,
   emptyHint,
-  help,
   isLoading,
   className,
   headerValue,
@@ -26,6 +24,7 @@ export function MonitorChartCard({
 }: {
   title: string;
   subtitle?: string;
+  description?: string;
   children: ReactNode;
   emptyHint: string;
   help: string;
@@ -37,23 +36,25 @@ export function MonitorChartCard({
 }) {
   const hasContent = children != null && children !== false && children !== true;
   return (
-    <Card className={cn("flex min-w-0 flex-col", className)}>
+    <Card
+      className={cn(
+        "flex min-w-0 flex-col has-[[data-slot=quality-trend]]:grid has-[[data-slot=quality-trend]]:grid-cols-[minmax(0,1fr)_auto] has-[[data-slot=quality-trend]]:items-center",
+        className
+      )}
+    >
       <div
         className={cn(
-          "flex min-h-11 items-center gap-2 border-b border-border/70 px-3 py-2.5",
+          "flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3",
           headerValue && "flex-wrap"
         )}
       >
-        <Icon.chart className="size-4 shrink-0 text-muted-foreground" />
         <h3 className="shrink-0 text-sm leading-none">{title}</h3>
         {subtitle && (
           <span className="truncate text-xs leading-none text-muted-foreground">{subtitle}</span>
         )}
         {headerValue && <div className="ml-auto min-w-0">{headerValue}</div>}
-        <span className={cn("flex shrink-0 items-center", !headerValue && "ml-auto")}>
-          <HelpTip label={title} text={help} />
-        </span>
       </div>
+      {description && <p className="px-3 pt-3 text-xs text-muted-foreground">{description}</p>}
       {isLoading ? (
         <Skeleton className="h-52 rounded-none" />
       ) : hasContent ? (

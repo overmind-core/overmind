@@ -199,7 +199,6 @@ it("waits for all files and landed source, then retries the same agent request w
   await waitFor(() => expect(calls.retrieve).toHaveBeenCalled());
   expect(calls.create.mock.calls[0][0].datasetCreateRequest).toMatchObject({
     brief: "Prepare a decision dataset",
-    intent: "pending",
     project: "project",
     source: { uploads: ["first.csv", "second.csv"] },
   });

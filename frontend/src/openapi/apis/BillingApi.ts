@@ -16,6 +16,9 @@
 import * as runtime from '../runtime';
 import type {
   BillingAccount,
+  BillingBudget,
+  BillingBudgetRequestRequest,
+  BillingUsage,
   CheckoutSessionResponse,
   CreditTopUpConfirmRequestRequest,
   CreditTopUpConfirmation,
@@ -25,6 +28,12 @@ import type {
 import {
     BillingAccountFromJSON,
     BillingAccountToJSON,
+    BillingBudgetFromJSON,
+    BillingBudgetToJSON,
+    BillingBudgetRequestRequestFromJSON,
+    BillingBudgetRequestRequestToJSON,
+    BillingUsageFromJSON,
+    BillingUsageToJSON,
     CheckoutSessionResponseFromJSON,
     CheckoutSessionResponseToJSON,
     CreditTopUpConfirmRequestRequestFromJSON,
@@ -36,6 +45,10 @@ import {
     PaginatedBillingTelemetryListFromJSON,
     PaginatedBillingTelemetryListToJSON,
 } from '../models/index';
+
+export interface BillingBudgetUpdateRequest {
+    billingBudgetRequestRequest: BillingBudgetRequestRequest;
+}
 
 export interface BillingLedgerListRequest {
     causeId?: string;
@@ -56,6 +69,10 @@ export interface BillingTopupConfirmCreateRequest {
 
 export interface BillingTopupCreateRequest {
     creditTopUpRequestRequest: CreditTopUpRequestRequest;
+}
+
+export interface BillingUsageRetrieveRequest {
+    days?: BillingUsageRetrieveDaysEnum;
 }
 
 /**
@@ -109,6 +126,110 @@ export class BillingApi extends runtime.BaseAPI {
      */
     async billingAccountRetrieve(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<BillingAccount> {
         const response = await this.billingAccountRetrieveRaw(initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async billingBudgetRetrieveRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<BillingBudget>> {
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/billing/budget/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => BillingBudgetFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async billingBudgetRetrieve(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<BillingBudget> {
+        const response = await this.billingBudgetRetrieveRaw(initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async billingBudgetUpdateRaw(requestParameters: BillingBudgetUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<BillingBudget>> {
+        if (requestParameters['billingBudgetRequestRequest'] == null) {
+            throw new runtime.RequiredError(
+                'billingBudgetRequestRequest',
+                'Required parameter "billingBudgetRequestRequest" was null or undefined when calling billingBudgetUpdate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/billing/budget/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'PUT',
+            headers: headerParameters,
+            query: queryParameters,
+            body: BillingBudgetRequestRequestToJSON(requestParameters['billingBudgetRequestRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => BillingBudgetFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async billingBudgetUpdate(requestParameters: BillingBudgetUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<BillingBudget> {
+        const response = await this.billingBudgetUpdateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 
@@ -319,4 +440,65 @@ export class BillingApi extends runtime.BaseAPI {
         return await response.value();
     }
 
+    /**
+     */
+    async billingUsageRetrieveRaw(requestParameters: BillingUsageRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<BillingUsage>> {
+        const queryParameters: any = {};
+
+        if (requestParameters['days'] != null) {
+            queryParameters['days'] = requestParameters['days'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/billing/usage/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => BillingUsageFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async billingUsageRetrieve(requestParameters: BillingUsageRetrieveRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<BillingUsage> {
+        const response = await this.billingUsageRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
 }
+
+/**
+ * @export
+ */
+export const BillingUsageRetrieveDaysEnum = {
+    NUMBER_7: 7,
+    NUMBER_30: 30,
+    NUMBER_90: 90
+} as const;
+export type BillingUsageRetrieveDaysEnum = typeof BillingUsageRetrieveDaysEnum[keyof typeof BillingUsageRetrieveDaysEnum];

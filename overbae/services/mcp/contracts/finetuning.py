@@ -36,6 +36,10 @@ class FinetuneSelectionInput(MCPModel):
 
 class InspectTrainingProgressInput(MCPModel):
     job: UUID
+    include_logs: bool = Field(
+        default=False,
+        description="Read provider log output without starting compute.",
+    )
     probe: Literal["development", "training_reference", "generation"] | None = None
     check: UUID | None = Field(
         default=None, description="Optional check ID for retained example evidence"
@@ -91,6 +95,16 @@ class ControlTrainingOutput(MCPModel):
     resource: ResourceLinkContract
 
 
+class SetTrainingSupervisionInput(MCPModel):
+    job: UUID
+    enabled: bool
+
+
+class SetTrainingSupervisionOutput(MCPModel):
+    agent: dict[str, Any]
+    resource: ResourceLinkContract
+
+
 class StartTrainingCampaignInput(MCPModel):
     run: dict[str, Any] = Field(
         description="The start_finetune arguments every run shares, without request_key. "
@@ -122,7 +136,6 @@ class CheckFinetuneReadinessInput(FinetuneSelectionInput):
 class FineTuneDatasetReadiness(MCPModel):
     id: str
     name: str
-    intent: Literal["train"] | None
     cell: DatasetCellContract | None = None
     validation: dict[str, Any]
 
@@ -130,7 +143,6 @@ class FineTuneDatasetReadiness(MCPModel):
 class FineTuneEvalDatasetReadiness(MCPModel):
     id: str
     name: str
-    intent: Literal["eval"]
     cell: DatasetCellContract | None = None
 
 
@@ -254,6 +266,11 @@ class PrepareTrainingOutput(MCPModel):
 
 
 class StartFinetuneInput(MCPModel):
+    training_plan: UUID | None = Field(
+        default=None,
+        description="Optional saved training plan binding the exact train and development versions",
+    )
+    stage: Literal["exploratory", "pilot", "full"] = "exploratory"
     monitoring: TrainingMonitoringPolicy | None = None
     execution_limits: dict[str, Any] | None = Field(
         default=None,

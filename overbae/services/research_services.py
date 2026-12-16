@@ -27,19 +27,6 @@ from overbae.services.training_plan_contract import TrainingPlanRequest
 from overbae.tasks.data_partitions import build_plan
 
 
-class Catalog(Contract):
-    query: str = Field(
-        default="",
-        max_length=200,
-        description="Search model identity or display name across chat and decision models.",
-    )
-    family: Literal["chat", "decision"] | None = None
-    offset: int = Field(default=0, ge=0)
-    limit: int = Field(default=20, ge=1, le=20)
-    has_tool_calling: bool = False
-    max_context: int | None = Field(default=None, gt=0, le=10000000)
-
-
 class DatasetInspect(InspectInput):
     dataset: str = Field(min_length=1, max_length=255)
 
@@ -47,7 +34,6 @@ class DatasetInspect(InspectInput):
 class DatasetUpdate(Contract):
     dataset: str = Field(min_length=1, max_length=255)
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    intent: Literal["train", "eval", "explore"] | None = None
 
 
 class Job(Contract):
@@ -94,7 +80,7 @@ class Partition(Contract):
 READS = {
     **experiment_native_contract.READS,
     "get_model_catalog": (
-        Catalog,
+        research_model_catalog.Catalog,
         "Find training models across chat and decision families, including Clef. Search by query, filter family, and follow next_offset. Returns exact model identities, availability, methods and limits; does not launch work.",
     ),
     "inspect_dataset_workbench": (
@@ -112,7 +98,7 @@ READS = {
 }
 WRITES = {
     **experiment_native_contract.WRITES,
-    "update_dataset": (DatasetUpdate, "Set an approved dataset's name or explicit intent."),
+    "update_dataset": (DatasetUpdate, "Set an approved dataset's name."),
     "save_dataset_pipeline": (
         SaveInput,
         "Save an executable pipeline revision from a retained package.",
@@ -228,12 +214,12 @@ def invoke(
         return workbench.describe(dataset, project=assignment.project, **args)
     if name == "update_dataset":
         if not args or any(value is None for value in args.values()):
-            raise InputValidationError("Supply a non-null dataset name or intent")
+            raise InputValidationError("Supply a non-null dataset name")
         with transaction.atomic():
             if action is not None:
                 research_team.current_turn(action.agent)
             updated = workbench.update_dataset(dataset, **args)
-        return {"dataset": str(updated.pk), "name": updated.name, "intent": updated.intent}
+        return {"dataset": str(updated.pk), "name": updated.name}
     if name == "save_dataset_pipeline":
         with transaction.atomic():
             if action is not None:

@@ -20,13 +20,6 @@ import {
     SplitPositionEnumToJSON,
     SplitPositionEnumToJSONTyped,
 } from './SplitPositionEnum';
-import type { TransferInputIntentEnum } from './TransferInputIntentEnum';
-import {
-    TransferInputIntentEnumFromJSON,
-    TransferInputIntentEnumFromJSONTyped,
-    TransferInputIntentEnumToJSON,
-    TransferInputIntentEnumToJSONTyped,
-} from './TransferInputIntentEnum';
 import type { TransferFileInputRequest } from './TransferFileInputRequest';
 import {
     TransferFileInputRequestFromJSON,
@@ -97,12 +90,6 @@ export interface TransferInputRequest {
     capability?: string;
     /**
      *
-     * @type {TransferInputIntentEnum}
-     * @memberof TransferInputRequest
-     */
-    intent?: TransferInputIntentEnum;
-    /**
-     *
      * @type {string}
      * @memberof TransferInputRequest
      */
@@ -151,7 +138,6 @@ export function TransferInputRequestFromJSONTyped(json: any, ignoreDiscriminator
         'files': json['files'] == null ? undefined : ((json['files'] as Array<any>).map(TransferFileInputRequestFromJSON)),
         'dataset': json['dataset'] == null ? undefined : json['dataset'],
         'capability': json['capability'] == null ? undefined : json['capability'],
-        'intent': json['intent'] == null ? undefined : TransferInputIntentEnumFromJSON(json['intent']),
         'brief': json['brief'] == null ? undefined : json['brief'],
         'split': json['split'] == null ? undefined : json['split'],
         'splitPosition': json['split_position'] == null ? undefined : SplitPositionEnumFromJSON(json['split_position']),
@@ -178,7 +164,6 @@ export function TransferInputRequestToJSONTyped(value?: TransferInputRequest | n
         'files': value['files'] == null ? undefined : ((value['files'] as Array<any>).map(TransferFileInputRequestToJSON)),
         'dataset': value['dataset'],
         'capability': value['capability'],
-        'intent': TransferInputIntentEnumToJSON(value['intent']),
         'brief': value['brief'],
         'split': value['split'],
         'split_position': SplitPositionEnumToJSON(value['splitPosition']),

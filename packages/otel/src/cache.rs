@@ -100,7 +100,9 @@ impl<V: Clone> ReadCache<V> {
             return Ok(hit);
         }
         let value = load().await?;
-        self.insert(key, value.clone());
+        if !self.ttl.is_zero() {
+            self.insert(key, value.clone());
+        }
         Ok(value)
     }
 }

@@ -28,7 +28,7 @@ from overbae.models import (
     DatasetPipelineRun,
     Project,
 )
-from overbae.services.datasets import dispatch, files, imports, workbench
+from overbae.services.datasets import admission, dispatch, files, imports, workbench
 from overbae.tasks import datasets as dataset_tasks
 from overbae.tasks.cleanup_tmp import cleanup_uploads
 
@@ -56,7 +56,6 @@ def create_import(imported_source):
         user=None,
         name="Passengers",
         source={"uploads": [upload_id]},
-        intent="train",
     )
     run = DatasetImport.objects.get(dataset=dataset)
     return dataset, run
@@ -678,3 +677,40 @@ def test_cancelling_a_landing_dataset_cancels_its_pipeline_runs(imported_source)
     run.refresh_from_db()
     pipeline_run.refresh_from_db()
     assert (run.state, pipeline_run.state) == ("cancelled", "cancelled")
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+@pytest.mark.parametrize("worker_lost", [True, False])
+def test_landing_failure_before_import_claim_has_bounded_recovery(
+    imported_source, recovers, worker_lost
+):
+    dataset, run = create_import(imported_source)
+    work = admission.enqueue(run.inputs, run.pk)
+    messages = []
+    admission.dispatch(lambda **message: messages.append(message))
+    for _ in range(1 if recovers else imports.MAX_ATTEMPTS):
+        work.refresh_from_db()
+        assert work.finished_at is None
+        assert admission.claim(work.pk, work.owner)
+        if worker_lost:
+            DatasetLandingWork.objects.filter(pk=work.pk).update(
+                lease_until=timezone.now() - timedelta(seconds=1)
+            )
+        else:
+            admission.finish(work.pk, work.owner)
+        messages.clear()
+        admission.reconcile(lambda **message: messages.append(message))
+    if recovers:
+        assert len(messages) == 1 and messages[0]["task_id"] == str(run.pk)
+        result = dataset_tasks.land.apply(
+            kwargs=messages[0]["kwargs"],
+            task_id=messages[0]["task_id"],
+            headers=messages[0]["headers"],
+        ).get()
+        assert result == {"status": "ok", "rows": 2}
+        assert dataset.cells.count() == 1
+    else:
+        assert not messages
+        run.refresh_from_db()
+        assert run.state == "blocked" and run.failure_code == "attempts_exhausted"
+        assert not dataset.cells.exists()

@@ -7,11 +7,13 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.models import ConnectorCredential, Project
 from overbae.services.connectors.sync import restart_connector_import
 
 _UNSET = object()
 
 
+@transaction.atomic
 def save_sync_config(
     credential,
     *,
@@ -25,6 +27,8 @@ def save_sync_config(
     nothing returns the config in force, and the import carries on."""
     from overbae.models import ConnectorSyncConfig
 
+    Project.objects.lock(credential.project_id)
+    credential = ConnectorCredential.objects.select_for_update().get(pk=credential.pk)
     prev = credential.active_config()
     values = {
         "source_project_id": source_project_id or (prev.source_project_id if prev else ""),

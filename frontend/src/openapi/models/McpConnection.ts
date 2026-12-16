@@ -47,6 +47,12 @@ export interface McpConnection {
     connected: boolean;
     /**
      *
+     * @type {boolean}
+     * @memberof McpConnection
+     */
+    enabled: boolean;
+    /**
+     *
      * @type {number}
      * @memberof McpConnection
      */
@@ -66,6 +72,7 @@ export function instanceOfMcpConnection(value: object): value is McpConnection {
     if (!('provider' in value) || value['provider'] === undefined) return false;
     if (!('label' in value) || value['label'] === undefined) return false;
     if (!('connected' in value) || value['connected'] === undefined) return false;
+    if (!('enabled' in value) || value['enabled'] === undefined) return false;
     if (!('toolCount' in value) || value['toolCount'] === undefined) return false;
     if (!('tools' in value) || value['tools'] === undefined) return false;
     return true;
@@ -84,6 +91,7 @@ export function McpConnectionFromJSONTyped(json: any, ignoreDiscriminator: boole
         'provider': json['provider'],
         'label': json['label'],
         'connected': json['connected'],
+        'enabled': json['enabled'],
         'toolCount': json['tool_count'],
         'tools': ((json['tools'] as Array<any>).map(McpToolFromJSON)),
     };
@@ -103,6 +111,7 @@ export function McpConnectionToJSONTyped(value?: McpConnection | null, ignoreDis
         'provider': value['provider'],
         'label': value['label'],
         'connected': value['connected'],
+        'enabled': value['enabled'],
         'tool_count': value['toolCount'],
         'tools': ((value['tools'] as Array<any>).map(McpToolToJSON)),
     };

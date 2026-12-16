@@ -43,7 +43,6 @@ class TransferInputSerializer(TransferFileInputSerializer):
     files = TransferFileInputSerializer(many=True, required=False, min_length=1, max_length=100)
     dataset = serializers.UUIDField(required=False)
     capability = serializers.UUIDField(required=False)
-    intent = serializers.ChoiceField(choices=["train", "eval"], required=False)
     brief = serializers.CharField(default="", allow_blank=True, max_length=10000)
     split = serializers.IntegerField(min_value=1, max_value=99, required=False)
     split_position = serializers.ChoiceField(choices=["head", "tail", "random"], default="tail")
@@ -60,12 +59,8 @@ class TransferInputSerializer(TransferFileInputSerializer):
                     "Provide filename, size and sha256, or an ordered files list."
                 )
             super().validate(data)
-        if data.get("dataset") and any(
-            data.get(key) for key in ("capability", "intent", "brief", "split")
-        ):
+        if data.get("dataset") and any(data.get(key) for key in ("capability", "brief", "split")):
             raise ValidationError("An attachment preserves its destination's settings.")
-        if data.get("split") and data.get("intent"):
-            raise ValidationError("A split fixes train and eval intents.")
         return data
 
 

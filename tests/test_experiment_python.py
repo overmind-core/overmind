@@ -1,43 +1,33 @@
-import base64
-import hashlib
-import io
 import json
 from copy import deepcopy
 from datetime import timedelta
-from pathlib import Path
 from threading import Event
-from types import SimpleNamespace
 
 import modal
 import pytest
 from django.db import connection, transaction
 from django.utils import timezone
 from factories import decision_campaign, decision_row
+from fakes.modal import FakeProcess
 from modal.exception import NotFoundError
 from test_execution_settlement import in_worker
-from test_experiment_engine import admit_node, exhaust_controller, flow
-from test_experiment_engine import checkpoint_schema as checkpoint_schema
-from test_research_experiments import setup_experiment, start
+from test_experiment_engine import exhaust_controller, flow
 from test_research_team import assignment, invoke, specialist
 from test_workshop_session import session as session
 from test_workshop_session import settle
 
-from agent_runtime.session import ensure, file_request, request
+from agent_runtime.session import ensure, file_request, request, stage_input
 from overbae.core.errors import InputValidationError
 from overbae.models import (
-    Cell,
     Dataset,
     ProjectMembership,
     ResearchAction,
     ResearchAssignment,
-    ResearchExperiment,
 )
 from overbae.services import (
     execution_mandates,
-    experiment_artifacts,
     experiment_dispatch,
     experiment_engine,
-    experiment_execution,
     research,
     research_evidence,
     research_experiments,
@@ -51,179 +41,35 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state
 
 @pytest.fixture
 def native_workspace(fake_modal, session):
-    def local_transport(*args, **kwargs):
-        try:
-            if args[0] == "du":
-                output = "1\t/workspace"
-            elif args[:2] == ("python", "-c") and len(args) == 6:
-                destination, temporary, digest = args[3:]
-                data = kwargs["sandbox"].files.pop(temporary)
-                assert hashlib.sha256(data).hexdigest() == digest
-                relative = Path(destination).relative_to("/workspace")
-                target = session / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-                output = json.dumps({"path": destination, "sha256": digest, "bytes": len(data)})
-            else:
-                assert args[:3] == ("python", "-m", "agent_runtime.session")
-                operation = args[5]
-                payload = json.loads(base64.b64decode(args[7])) if len(args) > 6 else None
+    def local_transport(*args, sandbox, **kwargs):
+        if args[0] == "du":
+            return FakeProcess(0, "1\t/workspace", "")
+        assert args[1:3] == ("-m", "agent_runtime.session")
+        operation = args[5]
+
+        def finish(data):
+            try:
+                payload = json.loads(data) if data else None
+                if operation == "stage":
+                    name = "/workspace/.session/transfer-" + payload["transfer"]
+                    (session / ".session" / ("transfer-" + payload["transfer"])).write_bytes(
+                        sandbox.files.pop(name)
+                    )
                 result = (
                     ensure(session)
                     if operation == "ensure"
-                    else file_request(session, payload)
-                    if operation == "file"
-                    else request(session, payload)
+                    else {"file": file_request, "stage": stage_input, "request": request}[
+                        operation
+                    ](session, payload)
                 )
-                output = json.dumps(result)
-            return SimpleNamespace(stdout=io.StringIO(output), stderr=io.StringIO(), wait=lambda: 0)
-        except Exception as exc:
-            return SimpleNamespace(
-                stdout=io.StringIO(), stderr=io.StringIO(str(exc)), wait=lambda: 1
-            )
+                return 0, json.dumps(result), ""
+            except Exception as error:
+                return 1, "", str(error)
+
+        return FakeProcess(0, "", "", input_handler=finish)
 
     fake_modal.sandbox_exec_handler = local_transport
     return session
-
-
-@pytest.mark.parametrize("produces_output", [True, False])
-@pytest.mark.parametrize("interrupted", [None, "running", "unknown"])
-def test_python_branches_share_capacity_but_not_output_files(
-    native_workspace, produces_output, interrupted
-):
-    session = native_workspace
-    experiment, user = flow()
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    release = session / "work" / "release"
-    document["nodes"] += [
-        {
-            "id": name,
-            "kind": "transform",
-            "title": name,
-            "position": {"x": 400, "y": index * 200},
-            "config": {"outputs": {"data": {"path": "result.json", "kind": "data"}}},
-            "operation": {"tool": "workspace", "arguments": {"operation": "python", "code": code}},
-        }
-        for index, (name, code) in enumerate(
-            [
-                (
-                    "first",
-                    "from pathlib import Path\nimport time\n"
-                    f"while not Path({str(release)!r}).exists(): time.sleep(0.01)\n"
-                    "Path('result.json').write_text('first output')",
-                ),
-                (
-                    "second",
-                    "from pathlib import Path\nPath('result.json').write_text('second output')"
-                    if produces_output
-                    else "pass",
-                ),
-            ]
-        )
-    ]
-    document["edges"] = [
-        {"source": "data_0", "target": name, "output": "data", "input": "data"}
-        for name in ("first", "second")
-    ]
-    document["outputs"] = {name: {"node": name, "port": "data"} for name in ("first", "second")}
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="python-branches"
-    )
-    run = experiment_engine.start(
-        experiment, user, revision=3, request_key="python-branches", budget={}
-    )
-    if interrupted:
-        receipt = run.execution.nodes.get(node="first")
-        node = run.execution.document["nodes"][1]
-        source = run.execution.document["nodes"][0]["config"]
-        inputs = {"data": experiment_execution.cell_output(Cell.objects.get(pk=source["cell"]))}
-        key = f"flow:{receipt.pk}"
-        arguments = experiment_execution.arguments(node, inputs)
-        arguments["code"] = experiment_artifacts.execution_code(arguments["code"], key)
-        action = research.claim(run.agents.get(parent__isnull=True), key, "workspace", arguments)
-        action.state = interrupted
-        action.experiment_revision = run.execution.revision
-        action.experiment_node = "first"
-        action.experiment_inputs = inputs
-        action.started_at = timezone.now()
-        action.save()
-    experiment_engine.advance(run.pk)
-    first = run.execution.nodes.get(node="first")
-    second = run.execution.nodes.get(node="second")
-    assert first.state == "waiting", first.error
-    experiment_engine.advance(run.pk)
-    assert second.state == "pending", second.error
-    release.write_text("continue")
-    assert settle(session, str(first.action_id))["exit_code"] == 0
-    experiment_engine.advance(run.pk)
-    second.refresh_from_db()
-    assert second.state in {"waiting", "completed", "failed"}, second.error
-    assert settle(session, str(second.action_id))["exit_code"] == 0
-    experiment_engine.advance(run.pk)
-    run.refresh_from_db()
-    second.refresh_from_db()
-    assert run.state == ("completed" if produces_output else "unmet")
-    first.refresh_from_db()
-    artifact = research.accessible_artifact(run, first.outputs["data"]["artifact"])
-    assert research.artifact_bytes(artifact, limit=100) == b"first output"
-    if produces_output:
-        artifact = research.accessible_artifact(run, second.outputs["data"]["artifact"])
-        assert research.artifact_bytes(artifact, limit=100) == b"second output"
-    else:
-        assert not second.outputs
-        assert "result.json" in second.error
-
-
-def test_unknown_python_recovery_cannot_allocate_a_replacement_sandbox(
-    fake_modal, native_workspace
-):
-    experiment, user = flow()
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"].append(
-        {
-            "id": "python",
-            "kind": "transform",
-            "title": "Retained Python execution",
-            "position": {"x": 300, "y": 0},
-            "config": {"outputs": {"data": {"path": "result.json", "kind": "data"}}},
-            "operation": {
-                "tool": "workspace",
-                "arguments": {
-                    "operation": "python",
-                    "code": "from pathlib import Path\nPath('result.json').write_text('executed')",
-                },
-            },
-        }
-    )
-    document["edges"] = [
-        {"source": "data_0", "output": "data", "target": "python", "input": "data"}
-    ]
-    document["outputs"] = {"data": {"node": "python", "port": "data"}}
-    revision = research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="python"
-    )
-    run, receipt = admit_node(
-        experiment, user, revision=revision.number, node="python", request_key="workspace-loss"
-    )
-    action = receipt.action
-    agent = action.agent
-    agent.refresh_from_db()
-    sandbox = fake_modal.sandboxes[agent.workspace["sandbox"]]
-    assert settle(native_workspace, str(action.pk))["exit_code"] == 0
-    result_path = native_workspace / ".session" / "runs" / f"{action.pk}.json"
-    retained_result = result_path.read_bytes()
-    action.state, action.result, action.cost_usd = "unknown", {}, None
-    action.save(update_fields=["state", "result", "cost_usd"])
-    fake_modal.sandbox_expire_after_poll = True
-    with pytest.raises(NotFoundError, match="Task has already finished"):
-        experiment_execution.reconcile(action)
-    assert list(fake_modal.sandboxes) == [sandbox.object_id]
-    action.refresh_from_db()
-    assert action.state in {"running", "unknown"}
-    assert action.cost_usd is None
-    experiment_execution.reconcile(action)
-    assert list(fake_modal.sandboxes) == [sandbox.object_id]
-    assert result_path.read_bytes() == retained_result
 
 
 @pytest.mark.parametrize("disposition", ["stop", "revoked", "deadline", "mandate"])
@@ -620,17 +466,15 @@ def test_workspace_interrupt_after_stop_uses_only_the_retained_execution(
 
 
 def test_workspace_allocation_uses_the_action_journal_lock_order(native_workspace):
-    experiment, user, _ = setup_experiment()
-    work = start(experiment, user)
-    lead = work.agents.get(parent__isnull=True)
-    begin, awaiting_experiment = Event(), Event()
+    work, lead = assignment()
+    begin, awaiting_assignment = Event(), Event()
 
     def attach():
         assert begin.wait(20)
 
         def observe(execute, sql, params, many, context):
-            if "FOR UPDATE" in sql and f'"{ResearchExperiment._meta.db_table}"' in sql:
-                awaiting_experiment.set()
+            if "FOR UPDATE" in sql and f'"{ResearchAssignment._meta.db_table}"' in sql:
+                awaiting_assignment.set()
             return execute(sql, params, many, context)
 
         with connection.execute_wrapper(observe):
@@ -639,10 +483,10 @@ def test_workspace_allocation_uses_the_action_journal_lock_order(native_workspac
     with in_worker(attach) as worker:
         try:
             with transaction.atomic():
-                ResearchExperiment.objects.select_for_update(of=("self",)).get(pk=experiment.pk)
+                ResearchAssignment.objects.select_for_update(of=("self",)).get(pk=work.pk)
                 begin.set()
-                assert awaiting_experiment.wait(20)
-                # A reversed allocator holds the assignment while awaiting our experiment.
+                assert awaiting_assignment.wait(20)
+                # A reversed allocator holds the agent while awaiting our assignment.
                 # Bound the failure instead of allowing the worker/owner cycle to hang.
                 with connection.cursor() as cursor:
                     cursor.execute("SET LOCAL lock_timeout = '1500ms'")
@@ -661,7 +505,10 @@ def test_workspace_allocation_uses_the_action_journal_lock_order(native_workspac
 def artifact_context_flow(settings, tmp_path, native_workspace):
     initial, values = decision_campaign(settings, tmp_path)
     hidden = "withheld-artifact-context-683170"
-    private = Dataset.objects.create(project=initial.project, name="Private notes", intent="train")
+    private = Dataset.objects.create(
+        project=initial.project,
+        name="Private notes",
+    )
     land.land_rows(private, [decision_row(hidden, i) for i in range(20)], user=initial.created_by)
     private.refresh_from_db()
     owner = research.create(

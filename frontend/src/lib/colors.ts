@@ -9,13 +9,11 @@ export type StatusTone = "success" | "warning" | "info" | "error" | "neutral";
 
 /** Matches `Badge`'s variants so a bare element and a `<Badge>` look identical. */
 export const TONE_CHIP: Record<StatusTone, string> = {
-  error: "border-destructive/40 bg-destructive/10 text-destructive",
-  info: "border-info/40 bg-info/10 text-info",
-  // Tinted from `--muted-foreground`, NOT `--border`: that token lands at
-  // 1.25:1 against this chip's own fill, so the edge disappears.
-  neutral: "border-muted-foreground/50 bg-wash-raised text-muted-foreground",
-  success: "border-success/40 bg-success/10 text-success",
-  warning: "border-warning/40 bg-warning/10 text-warning",
+  error: "platform-chip border-destructive/40 bg-destructive/10 text-destructive",
+  info: "platform-chip border-info/40 bg-info/10 text-info",
+  neutral: "platform-chip border-muted-foreground/50 bg-wash-raised text-muted-foreground",
+  success: "platform-chip border-success/40 bg-success/10 text-success",
+  warning: "platform-chip border-warning/40 bg-warning/10 text-warning",
 };
 
 const TONE_TEXT: Record<StatusTone, string> = {

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { CodingAgentIcon } from "@/components/coding-agent-icon";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -54,6 +55,14 @@ function chooseAgent(value: string) {
   window.dispatchEvent(new Event(preferenceEvent));
 }
 
+export function useCodingAgentPreference(defaultAgent?: string | null) {
+  return useSyncExternalStore(subscribePreference, readPreference, () => null) ?? defaultAgent;
+}
+
+export function codingAgentLabel(id: string) {
+  return agents.find((agent) => agent.id === id)?.label ?? "Coding agent";
+}
+
 export function PromptAgentActions({
   prompt,
   defaultAgent,
@@ -72,8 +81,8 @@ export function PromptAgentActions({
   onCopyFailed?: () => void;
   onOpenClicked?: (agent: string) => void;
 }) {
-  const selectedAgent = useSyncExternalStore(subscribePreference, readPreference, () => null);
-  const agent = agents.find((option) => option.id === (selectedAgent ?? defaultAgent));
+  const selectedAgent = useCodingAgentPreference(defaultAgent);
+  const agent = agents.find((option) => option.id === selectedAgent);
   // Agent links open desktop apps, so a phone can only copy.
   const mobile = isMobileBrowser();
   const href = !mobile && agent?.url ? agent.url + encodeURIComponent(prompt) : undefined;
@@ -86,7 +95,8 @@ export function PromptAgentActions({
     : inverted
       ? "border-l-primary/40"
       : "border-l-primary-foreground/40";
-  const variant = quiet ? "outline" : undefined;
+  const variant = quiet ? "ghost" : undefined;
+  const Group = quiet ? ButtonGroup : "div";
 
   async function copyPrompt() {
     try {
@@ -100,7 +110,7 @@ export function PromptAgentActions({
   }
 
   return (
-    <div aria-label="Coding agent actions" className="inline-flex shrink-0" role="group">
+    <Group aria-label="Coding agent actions" className="inline-flex shrink-0" role="group">
       {url && agent ? (
         <>
           <Button
@@ -166,6 +176,6 @@ export function PromptAgentActions({
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-    </div>
+    </Group>
   );
 }

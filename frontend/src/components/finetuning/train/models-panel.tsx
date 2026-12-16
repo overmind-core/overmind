@@ -587,7 +587,7 @@ export function ModelsPanel({ wizard }: { wizard: TrainWizard }) {
           )}
 
           {drafts.length > 0 && (
-            <ul aria-label="Experiments" className="flex flex-col gap-3">
+            <ul aria-label="Training jobs" className="flex flex-col gap-3">
               {drafts.map((draft) => (
                 <ModelRow
                   canRemove={drafts.length > 1}

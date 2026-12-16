@@ -650,7 +650,7 @@ def _call_tree(nodes):
         yield from _call_tree(node.children)
 
 
-def cancel_operation(call_id: str) -> bool:
+def cancel_operation(call_id: str) -> bool | None:
     call = modal.FunctionCall.from_id(call_id)
     try:
         graph = _bounded(call.get_call_graph.aio)
@@ -670,8 +670,10 @@ def cancel_operation(call_id: str) -> bool:
         _bounded(cancel_calls)
         graph = _bounded(call.get_call_graph.aio)
     except modal.exception.NotFoundError:
-        return True
-    return bool(graph) and all(node.status != InputStatus.PENDING for node in _call_tree(graph))
+        return None
+    if not graph:
+        return None
+    return all(node.status != InputStatus.PENDING for node in _call_tree(graph))
 
 
 def _claim(deployment_id) -> DeployedModel | None:

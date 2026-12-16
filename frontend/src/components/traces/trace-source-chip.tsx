@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
-import Langfuse from "@lobehub/icons/es/Langfuse/components/Mono";
+import Langfuse from "@lobehub/icons/es/Langfuse/components/Color";
 
 import galileoLogo from "@/assets/galileo.png";
 import { Badge } from "@/components/ui/badge";
@@ -20,11 +20,6 @@ type TraceSourceChipProps = {
   className?: string;
 };
 
-/**
- * Path from `@/assets/braintrust.svg`; @lobehub/icons ships no Braintrust mark.
- * Inked with currentColor rather than their blue, which goes muddy at 14px on
- * both washes and cannot invert with the theme.
- */
 function Braintrust({ className }: { className?: string }) {
   return (
     <svg
@@ -76,7 +71,7 @@ function LangSmith({ className }: { className?: string }) {
 }
 
 function Galileo({ className }: { className?: string }) {
-  return <img alt="" className={cn("brightness-0 invert", className)} src={galileoLogo} />;
+  return <img alt="" className={className} src={galileoLogo} />;
 }
 
 export function integrationLogo(source: string, className = "size-3.5 shrink-0"): ReactNode | null {
@@ -85,7 +80,8 @@ export function integrationLogo(source: string, className = "size-3.5 shrink-0")
   if (key === "galileo") return <Galileo className={className} />;
   if (key === "langfuse") return <Langfuse className={className} />;
   if (key === "langsmith") return <LangSmith className={className} />;
-  if (key === "overmind") return <Icon.overmind className={className} />;
+  if (key === "overmind")
+    return <img alt="" className={cn("object-contain", className)} src="/favicon.png" />;
   return null;
 }
 
@@ -94,11 +90,17 @@ function SourceGlyph({ source }: { source: string }) {
 }
 
 export function TraceSourceChip({ source, className }: TraceSourceChipProps) {
-  const label = SOURCE_LABEL[source] ?? source;
+  const key = source.trim().toLowerCase();
+  const label = SOURCE_LABEL[key] ?? source;
   return (
     <Badge
-      className={cn("max-w-full gap-1.5 overflow-hidden bg-wash-raised", className)}
+      className={cn("trace-source-chip max-w-full gap-1.5 overflow-hidden", className)}
       size="chip"
+      style={
+        {
+          "--source-color": SOURCE_LABEL[key] ? `var(--source-${key})` : "var(--muted-foreground)",
+        } as CSSProperties
+      }
       title={label}
       variant="outline"
     >

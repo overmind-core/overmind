@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from asgiref.sync import sync_to_async
 from django.utils import timezone
+from modal.exception import Error, NotFoundError
 from temporalio import activity
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
@@ -12,7 +13,7 @@ from test_workshop_agent import local_sandbox as local_sandbox
 from test_workshop_agent import passengers
 from test_workshop_session import session as session
 
-from overbae.management.commands.workshop_agent_worker import dispatch
+from overbae.management.commands.workshop_agent_worker import DatabaseInterceptor, dispatch
 from overbae.models import WorkshopTask
 from overbae.services.workshop_agent import agent, lifecycle, sandbox
 from workflows.workshop import TASK_QUEUE, WorkshopTaskWorkflow
@@ -28,7 +29,9 @@ def drive(outcome):
     supervised, fenced = [], []
 
     async def scenario():
-        async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with await WorkflowEnvironment.start_time_skipping(
+            identity="agent-runtime-test-client"
+        ) as env:
 
             @activity.defn(name="supervise_run")
             async def supervise(task: str) -> dict:
@@ -46,6 +49,7 @@ def drive(outcome):
 
             async with Worker(
                 env.client,
+                identity="agent-runtime-test-worker",
                 task_queue=TASK_QUEUE,
                 workflows=[WorkshopTaskWorkflow],
                 activities=[supervise, fence],
@@ -157,4 +161,54 @@ def test_dispatch_recovers_a_settled_task_with_an_unsettled_provider(
     assert task.workspace["stopped_at"] and workspace.poll() is not None
     asyncio.run(dispatch(TemporalClient()))
     assert calls == [str(task.pk)]
+    assert not fake_llm.requests
+
+
+@pytest.mark.django_db(transaction=True)
+def test_cancelled_task_reconciles_unknown_workspace_through_durable_timer(
+    fake_modal, fake_llm, tmp_path
+):
+    grant, task = passengers()
+    fake_modal.sandbox_create_error = Error("Acknowledgement lost")
+    with pytest.raises(Error):
+        sandbox.attach(task)
+    fake_modal.sandbox_create_error = None
+    fake_modal.sandbox_lookup_error = NotFoundError("Not discoverable yet")
+    lifecycle.control(grant.project, task.pk, "cancel")
+
+    async def scenario():
+        async with (
+            await WorkflowEnvironment.start_time_skipping(
+                identity="agent-runtime-test-client"
+            ) as env,
+            Worker(
+                env.client,
+                identity="agent-runtime-test-worker",
+                task_queue=TASK_QUEUE,
+                workflows=[WorkshopTaskWorkflow],
+                activities=[agent.supervise_run, agent.fence_run],
+                interceptors=[DatabaseInterceptor()],
+            ),
+        ):
+            handle = await env.client.start_workflow(
+                WorkshopTaskWorkflow.run,
+                str(task.pk),
+                id=f"workshop-settlement:{task.pk}",
+                task_queue=TASK_QUEUE,
+            )
+            async with asyncio.timeout(30):
+                while not any(
+                    event.HasField("timer_started_event_attributes")
+                    for event in (await handle.fetch_history()).events
+                ):
+                    await asyncio.sleep(0.05)
+                fake_modal.sandbox_lookup_error = None
+                assert (await handle.result())["state"] == "cancelled"
+            (tmp_path / "workshop-settlement.json").write_text(
+                (await handle.fetch_history()).to_json()
+            )
+
+    asyncio.run(scenario())
+    task.refresh_from_db()
+    assert task.state == "cancelled" and task.workspace["stopped_at"]
     assert not fake_llm.requests

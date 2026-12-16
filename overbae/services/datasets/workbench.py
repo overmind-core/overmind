@@ -27,6 +27,7 @@ from overbae.models import (
     WorkshopTask,
 )
 from overbae.services import activity, operational_progress, research_wakes
+from overbae.services.agents import tasks as agent_tasks
 from overbae.services.datasets import (
     events,
     heartbeat,
@@ -34,6 +35,7 @@ from overbae.services.datasets import (
     lineage,
     measure,
     operations,
+    package_contract,
     paths,
     pipeline_execution,
     pipeline_graph,
@@ -169,13 +171,13 @@ def save_pipeline(
 
 # A run or partition whose key carries one of these is authorized as that Research action's
 # or Workshop task's own work, so REST and MCP callers may not choose them.
-PLATFORM_KEY_PREFIXES = ("research:", "workshop:")
+PLATFORM_KEY_PREFIXES = ("research:", "workshop:", "agent-preparation:")
 
 
 def caller_key(request_key: str) -> str:
     if request_key.startswith(PLATFORM_KEY_PREFIXES):
         raise DatasetError(
-            "Request keys starting with research: or workshop: are reserved.", code="request_key"
+            "This request key prefix is reserved for native execution.", code="request_key"
         )
     return request_key
 
@@ -287,7 +289,7 @@ def submit(
                     "Supply exactly the package's declared parameters.", code="parameters"
                 )
             try:
-                list(pipeline_packages.check_rows([parameters], contract))
+                list(package_contract.check_rows([parameters], contract))
             except ValueError as exc:
                 raise DatasetError(str(exc), code="parameters") from exc
         elif parameters:
@@ -360,9 +362,19 @@ def _enqueue(run, task):
         fail(run.pk, "The work could not be queued. Submit a new request key to retry.")
 
 
+def wake_agent(run):
+    if action := (run.specification.get("context") or {}).get("agent_action"):
+        agent_tasks.wake_for_receipt(run.dataset.project_id, action, "data_preparation")
+
+
 def authorize_execution(run):
     """A run that Research or a Workshop task started executes only while that owner may
     still prepare data from the run's source."""
+    if identifier := (run.specification.get("context") or {}).get("agent_action"):
+        # Managed preparation submits work through this service.
+        from overbae.services.platform_operations import preparation
+
+        preparation.require_owner(run, identifier)
     owners = set()
     action = None
     project_id = run.dataset.project_id
@@ -655,12 +667,28 @@ def execute(run_id, *, script_executor=None):
         step_inputs = {"source": input_path}
         outputs = []
         group_by = run.dataset.source_spec.get("split", {}).get("group_by", [])
-        # Outputs are measured for the intent publication gives the dataset.
-        pinned = (run.dataset.intent, run.dataset.capability_id)
-        for field, value in declared_intent(run.dataset, steps[-1].get("consumer")).items():
-            setattr(run.dataset, field, value)
+        pinned = run.dataset.capability_id
         # A preview reads only the key rows of its sample.
         step_keys = {"source": lineage.head(run.source, store.row_count(input_path))}
+        if run.source.stats.get("public_columns") or run.source.stats.get("public_row_identity"):
+            source_input = directory / "execution-source.parquet"
+
+            def execution_rows():
+                for row, (identity, _) in zip(
+                    store.iter_rows(input_path), step_keys["source"], strict=True
+                ):
+                    row.setdefault(store.SOURCE_ROW, identity)
+                    row[pipeline_execution.ROW_ID] = identity
+                    yield row
+
+            manifest = {c["name"]: c for c in store.read_manifest(input_path)}
+            manifest.setdefault(store.SOURCE_ROW, {"name": store.SOURCE_ROW, "type": "integer"})
+            manifest[pipeline_execution.ROW_ID] = {
+                "name": pipeline_execution.ROW_ID,
+                "type": "integer",
+            }
+            store.write_rows(source_input, execution_rows(), list(manifest.values()))
+            step_inputs["source"] = source_input
         for index, step in enumerate(steps):
             node = flow["nodes"][index]
             parent_paths = [step_inputs[identity] for identity in node["inputs"]]
@@ -750,7 +778,7 @@ def execute(run_id, *, script_executor=None):
                     package_files,
                     lambda index=index: progress(f"step_{index + 1}_executing", heartbeat=True),
                 )
-                records = pipeline_packages.check_rows(
+                records = package_contract.check_rows(
                     external_rows(records), step.get("output_schema", {})
                 )
                 script = package_files[step["entrypoint"]]
@@ -762,11 +790,34 @@ def execute(run_id, *, script_executor=None):
                 )
                 script = ""
             inherited = []
-            store.write_rows(
-                output, pipeline_execution.carry(written(records, index), parents, inherited)
+            public = step.get("public_columns", [])
+            source_ids = [] if public else None
+            carried = pipeline_execution.carry(
+                written(records, index),
+                parents,
+                inherited,
+                public_columns=public,
+                source_ids=source_ids,
             )
+            store.write_rows(output, carried)
+            if public:
+                kinds = {column["name"]: column["type"] for column in store.read_manifest(output)}
+                declared = step["output_schema"]
+                manifest = [
+                    {
+                        "name": name,
+                        "type": kinds.get(name)
+                        or (
+                            declared[name]
+                            if declared[name] in {"string", "integer", "number", "boolean"}
+                            else "json"
+                        ),
+                    }
+                    for name in public
+                ]
+                store.write_rows(output, store.iter_rows(output), manifest)
             count = store.row_count(output)
-            if not count:
+            if not count and not public:
                 store.write_rows(
                     output,
                     [],
@@ -826,8 +877,11 @@ def execute(run_id, *, script_executor=None):
                 run.dataset,
                 output,
                 inherited=inherited,
+                source_ids=source_ids,
                 on_progress=lambda done, index=index: counting(f"step_{index + 1}_measuring", done),
             )
+            if public:
+                measured["stats"]["public_columns"] = public
             if step.get("consumer"):
                 receipt["consumer_check"] = pipeline_execution.check_consumer(
                     measured["intent_report"], step["consumer"]
@@ -847,6 +901,7 @@ def execute(run_id, *, script_executor=None):
         if run.mode == "preview":
             with transaction.atomic():
                 Dataset.objects.select_for_update().get(pk=run.dataset_id)
+                authorize_execution(run)
                 if not progress("completed"):
                     return
                 if DatasetPipelineRun.objects.filter(
@@ -857,6 +912,7 @@ def execute(run_id, *, script_executor=None):
                     result=run.result,
                     updated_at=timezone.now(),
                 ):
+                    wake_agent(run)
                     Dataset.objects.filter(pk=run.dataset_id).update(
                         state=Dataset.State.IDLE, updated_at=timezone.now()
                     )
@@ -871,7 +927,7 @@ def execute(run_id, *, script_executor=None):
                         pk=run.binding_id
                     )
                 dataset = Dataset.objects.select_for_update().get(pk=run.dataset_id)
-                if (dataset.intent, dataset.capability_id) != pinned:
+                if dataset.capability_id != pinned:
                     raise ValueError(
                         "The dataset settings changed during publication. Run the pinned recipe again."
                     )
@@ -936,8 +992,8 @@ def execute(run_id, *, script_executor=None):
                     state=Dataset.State.IDLE,
                     error="",
                     updated_at=timezone.now(),
-                    **declared_intent(dataset, steps[-1].get("consumer")),
                 )
+                wake_agent(run)
                 activity.prepared(dataset)
                 if binding:
                     binding.checkpoint = run.specification["binding_checkpoint"]
@@ -963,24 +1019,6 @@ def execute(run_id, *, script_executor=None):
             path.unlink(missing_ok=True)
         local_files.close()
         research_wakes.native_request(run.request_key)
-
-
-CONSUMER_INTENTS = {
-    "chat_train": (Dataset.Intent.TRAIN, Dataset.TrainFormat.SFT),
-    "decision_train": (Dataset.Intent.TRAIN, Dataset.TrainFormat.DECISION),
-    "model_eval": (Dataset.Intent.EVAL, ""),
-    "decision_eval": (Dataset.Intent.EVAL, ""),
-}
-
-
-def declared_intent(dataset, consumer) -> dict:
-    """The intent a published consumer states, for a dataset no person has given one."""
-    if consumer not in CONSUMER_INTENTS or dataset.intent != Dataset.Intent.PENDING:
-        return {}
-    if dataset.frozen_before >= 0:
-        return {}
-    intent, train_format = CONSUMER_INTENTS[consumer]
-    return {"intent": intent, "train_format": train_format}
 
 
 def bounded_sample(path):
@@ -1033,6 +1071,7 @@ def cancel_run(project, run_id):
             pk=run.pk, state__in=["queued", "running"]
         ).update(state="cancelled", lease_until=None, updated_at=timezone.now())
         if changed:
+            wake_agent(run)
             Dataset.objects.filter(pk=run.dataset_id).update(
                 state=Dataset.State.IDLE, updated_at=timezone.now()
             )
@@ -1083,6 +1122,7 @@ def fail(run_id, error, *, expired_before=None, attempt=None):
                 activity.update_task(
                     run.dataset.project_id, "dataset_preparation", run.dataset_id, "failed"
                 )
+            wake_agent(run)
             research_wakes.native_request(run.request_key)
             transaction.on_commit(
                 lambda: events.publish(run.dataset_id, {"type": "dataset_changed"})
@@ -1163,11 +1203,8 @@ def update_dataset(dataset, **fields):
         dataset.save(update_fields=["ocr_languages", "updated_at"])
     if "name" in fields:
         lifecycle.rename(dataset, fields["name"])
-    if "intent" in fields or "train_format" in fields:
-        intent = fields.get("intent", dataset.intent)
-        # A format survives a request that keeps the intent train and does not name one.
-        kept = dataset.train_format if intent == Dataset.Intent.TRAIN else ""
-        lifecycle.set_intent(dataset, intent, fields.get("train_format", kept))
+    if "train_format" in fields:
+        lifecycle.set_train_format(dataset, fields["train_format"])
     if "capability" in fields:
         lifecycle.set_capability(dataset, fields["capability"])
     if "active" in fields:
@@ -1411,7 +1448,7 @@ def resolve_pipeline(project, pipeline, *, parameters):
     if set(parameters) != set(contract):
         raise DatasetError("Supply exactly the package's declared parameters.", code="parameters")
     try:
-        list(pipeline_packages.check_rows([parameters], contract))
+        list(package_contract.check_rows([parameters], contract))
     except ValueError as exc:
         raise DatasetError(str(exc), code="parameters") from exc
     return recipe

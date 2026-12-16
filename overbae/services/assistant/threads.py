@@ -64,7 +64,6 @@ def brief(thread) -> dict:
         "dataset": {
             "id": str(dataset.pk),
             "name": dataset.name,
-            "intent": dataset.intent,
             "train_format": dataset.train_format,
         },
         "versions": len(names),
@@ -86,7 +85,6 @@ def brief(thread) -> dict:
             "sibling": {
                 "id": str(sibling.pk),
                 "name": sibling.name,
-                "intent": sibling.intent,
                 "source_cell": str(sibling.source.pk) if sibling.source else None,
             },
         }
@@ -160,19 +158,13 @@ def capability_contract(capability) -> dict:
     return out
 
 
-FIRST_PASS = {
-    Dataset.Intent.TRAIN: "Prepare this dataset for training.",
-    Dataset.Intent.EVAL: "Prepare this dataset for evaluation.",
-    Dataset.Intent.PENDING: "Prepare this dataset for the use its rows fit best.",
-}
 SPLIT_PASS = "Prepare this dataset for training and its evaluation split for evaluation."
 FIRST_PASS_KEY = "first-pass:"
 
 
 def queue_first_pass(dataset: Dataset, user, *, split: bool = False) -> AssistantInput:
-    """The first message of a dataset made with an intent or a brief: its turn starts once
-    the source lands. A split prepares both halves in one conversation, with one script."""
-    text = SPLIT_PASS if split else FIRST_PASS[dataset.intent]
+    """A requested preparation starts once the source lands. A split prepares both halves in one conversation, with one script."""
+    text = SPLIT_PASS if split else "Prepare this dataset for the use its rows fit best."
     if dataset.brief.strip():
         text = f"{text}\n\n{dataset.brief.strip()}"
     return send(open_thread(dataset), user, request_key=f"{FIRST_PASS_KEY}{dataset.pk}", text=text)

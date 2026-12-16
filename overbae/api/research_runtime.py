@@ -126,16 +126,14 @@ async def model_completion(request):
         try:
             response = await openrouter_client().chat.completions.create(**upstream, **options)
         except openai.APIStatusError as exc:
-            await settle(
-                action, generation=None, usage=None, model=upstream["model"], error=str(exc)
-            )
+            await settle(action, generation=None, usage=None, served_model=None, error=str(exc))
             return model_error(exc.status_code, "The model provider refused the request")
         except openai.OpenAIError as exc:
-            await settle(
-                action, generation=None, usage=None, model=upstream["model"], error=str(exc)
-            )
+            await settle(action, generation=None, usage=None, served_model=None, error=str(exc))
             return model_error(502, "The model provider did not answer")
-        await settle(action, generation=response.id, usage=response.usage, model=response.model)
+        await settle(
+            action, generation=response.id, usage=response.usage, served_model=response.model
+        )
         return HttpResponse(
             response.model_dump_json(exclude_none=True), content_type="application/json"
         )
@@ -158,7 +156,7 @@ async def model_completion(request):
                 action,
                 generation=generation,
                 usage=usage,
-                model=served or upstream["model"],
+                served_model=served,
                 error=error,
             )
 

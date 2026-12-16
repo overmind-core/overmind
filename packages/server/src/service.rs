@@ -57,7 +57,7 @@ impl SignalServer {
 impl SignalService for SignalServer {
     async fn list_signal_events(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListSignalEventsRequest>,
     ) -> ServiceResult<ListSignalEventsResponse> {
         let req = request.to_owned_message();
@@ -82,7 +82,7 @@ impl SignalService for SignalServer {
             since_ms: req.since_ms,
         };
         let store = self.store.clone();
-        let page = blocking(move || store.list_events(&filter, offset, limit)).await?;
+        let page = blocking(&ctx, move || store.list_events(&filter, offset, limit)).await?;
         Response::ok(ListSignalEventsResponse {
             next_page_token: next_token(offset, page.events.len(), page.total_count),
             total_count: page.total_count,
@@ -94,7 +94,7 @@ impl SignalService for SignalServer {
 
     async fn get_signal_insights(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetSignalInsightsRequest>,
     ) -> ServiceResult<GetSignalInsightsResponse> {
         let req = request.to_owned_message();
@@ -106,7 +106,7 @@ impl SignalService for SignalServer {
             .insights_cache
             .get_or_load(&self.read_semaphore, key, move || async move {
                 let summary =
-                    blocking(move || store.insights(days, service_name.as_deref())).await?;
+                    blocking(&ctx, move || store.insights(days, service_name.as_deref())).await?;
                 Ok::<_, ConnectError>(GetSignalInsightsResponse {
                     insights: summary.insights.into_iter().map(insight_to_pb).collect(),
                     total_events: summary.total_events,
@@ -121,13 +121,13 @@ impl SignalService for SignalServer {
 
     async fn list_signal_catalog(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListSignalCatalogRequest>,
     ) -> ServiceResult<ListSignalCatalogResponse> {
         let req = request.to_owned_message();
         let service_name = req.service_name.trim().to_string();
         let store = self.store.clone();
-        let (catalog_items, subs) = blocking(move || {
+        let (catalog_items, subs) = blocking(&ctx, move || {
             let items = store.all_catalog_items()?;
             let subs = store.list_subscriptions(None)?;
             Ok((items, subs))
@@ -156,14 +156,14 @@ impl SignalService for SignalServer {
 
     async fn set_signal_subscription(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, SetSignalSubscriptionRequest>,
     ) -> ServiceResult<SetSignalSubscriptionResponse> {
         let req = request.to_owned_message();
         let signal_type = req.signal_type.trim().to_string();
         let store_check = self.store.clone();
         let check_type = signal_type.clone();
-        let exists = blocking(move || store_check.has_signal_type(&check_type)).await?;
+        let exists = blocking(&ctx, move || store_check.has_signal_type(&check_type)).await?;
         if signal_type.is_empty() || !exists {
             return Err(ConnectError::new(
                 ErrorCode::InvalidArgument,
@@ -183,7 +183,7 @@ impl SignalService for SignalServer {
             updated_at_ms: now_ms(),
         };
         let store = self.store.clone();
-        let saved = blocking(move || store.upsert_subscription(&sub)).await?;
+        let saved = blocking(&ctx, move || store.upsert_subscription(&sub)).await?;
         Response::ok(SetSignalSubscriptionResponse {
             subscription: Some(subscription_to_pb(saved)).into(),
             ..Default::default()
@@ -192,7 +192,7 @@ impl SignalService for SignalServer {
 
     async fn mark_signals_seen(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, MarkSignalsSeenRequest>,
     ) -> ServiceResult<MarkSignalsSeenResponse> {
         let req = request.to_owned_message();
@@ -201,7 +201,7 @@ impl SignalService for SignalServer {
         let ids = req.ids;
         let mark_all = req.mark_all;
         let store = self.store.clone();
-        let updated_count = blocking(move || {
+        let updated_count = blocking(&ctx, move || {
             store.mark_seen(
                 &ids,
                 mark_all,
@@ -220,11 +220,11 @@ impl SignalService for SignalServer {
 
     async fn run_signals(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         _request: ServiceRequest<'_, RunSignalsRequest>,
     ) -> ServiceResult<RunSignalsResponse> {
         let runner = Arc::clone(&self.runner);
-        let created = blocking(move || runner.run_once()).await?;
+        let created = blocking(&ctx, move || runner.run_once()).await?;
         self.insights_cache.clear();
         Response::ok(RunSignalsResponse {
             created_count: created as i64,
@@ -234,7 +234,7 @@ impl SignalService for SignalServer {
 
     async fn create_custom_signal(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, CreateCustomSignalRequest>,
     ) -> ServiceResult<CreateCustomSignalResponse> {
         let req = request.to_owned_message();
@@ -253,7 +253,7 @@ impl SignalService for SignalServer {
             updated_at_ns: now,
         };
         let store = self.store.clone();
-        let saved = blocking(move || store.create_custom_signal(&def)).await?;
+        let saved = blocking(&ctx, move || store.create_custom_signal(&def)).await?;
         let item = saved.to_catalog_item();
         let enabled = saved.enabled;
         Response::ok(CreateCustomSignalResponse {
@@ -269,7 +269,7 @@ impl SignalService for SignalServer {
 
     async fn update_custom_signal(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, UpdateCustomSignalRequest>,
     ) -> ServiceResult<UpdateCustomSignalResponse> {
         let req = request.to_owned_message();
@@ -282,7 +282,7 @@ impl SignalService for SignalServer {
         let description = req.description.trim().to_string();
         let remedy = req.remedy.trim().to_string();
 
-        let (saved, _) = blocking(move || {
+        let (saved, _) = blocking(&ctx, move || {
             let existing = store.get_custom_signal(&signal_type)?.ok_or_else(|| {
                 CustomSignalError::NotFound(format!("custom signal `{signal_type}` not found"))
             })?;
@@ -316,7 +316,7 @@ impl SignalService for SignalServer {
 
     async fn delete_custom_signal(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, DeleteCustomSignalRequest>,
     ) -> ServiceResult<DeleteCustomSignalResponse> {
         let req = request.to_owned_message();
@@ -328,7 +328,7 @@ impl SignalService for SignalServer {
             ));
         }
         let store = self.store.clone();
-        let deleted = blocking(move || store.delete_custom_signal(&signal_type)).await?;
+        let deleted = blocking(&ctx, move || store.delete_custom_signal(&signal_type)).await?;
         Response::ok(DeleteCustomSignalResponse {
             deleted,
             ..Default::default()
@@ -337,7 +337,7 @@ impl SignalService for SignalServer {
 
     async fn test_custom_signal(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, TestCustomSignalRequest>,
     ) -> ServiceResult<TestCustomSignalResponse> {
         let req = request.to_owned_message();
@@ -361,7 +361,7 @@ impl SignalService for SignalServer {
             updated_at_ns: 0,
         };
         let runner = Arc::clone(&self.runner);
-        let res = blocking(move || runner.test_custom_signal(&def, window_days)).await?;
+        let res = blocking(&ctx, move || runner.test_custom_signal(&def, window_days)).await?;
         Response::ok(TestCustomSignalResponse {
             matched_groups: res.matched_groups as i32,
             scanned_groups: res.scanned_groups as i32,
@@ -480,9 +480,16 @@ fn next_token(offset: i64, count: usize, total_count: i64) -> String {
 }
 
 async fn blocking<T: Send + 'static>(
+    context: &RequestContext,
     work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, ConnectError> {
-    match tokio::task::spawn_blocking(work).await {
+    let context = context.clone();
+    match tokio::task::spawn_blocking(move || {
+        let _context = context;
+        work()
+    })
+    .await
+    {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => {
             if let Some(custom_err) = error.downcast_ref::<CustomSignalError>() {

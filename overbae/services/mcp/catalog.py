@@ -224,9 +224,10 @@ ToolHandler = Callable[[BaseModel, MCPContext], BaseModel | Awaitable[BaseModel]
 
 
 class CatalogEntry:
-    __slots__ = ("definition", "handler")
+    __slots__ = ("definition", "handler", "domain")
 
     def __init__(self, definition: ToolDefinition, handler: ToolHandler) -> None:
+        self.domain = "platform"
         self.definition = definition
         self.handler = handler
 
@@ -244,6 +245,23 @@ class ToolCatalog:
             raise CatalogError("tool handler must be callable")
         self._entries[definition.name] = CatalogEntry(definition, handler)
 
+    def register_group(self, domain, register):
+        existing = set(self._entries)
+        register(self)
+        for name in self._entries.keys() - existing:
+            self._entries[name].domain = domain
+
+    def visible_entries(self, context):
+        scope = context.token.scope if isinstance(context.token.scope, dict) else {}
+        permissions = frozenset(scope.get("permission", []))
+        feedback = agent_reports_allowed(context.user)
+        return [
+            entry
+            for entry in self._entries.values()
+            if self._visible(entry.definition, permissions)
+            and (feedback or entry.definition.name not in _AGENT_FEEDBACK_TOOLS)
+        ]
+
     def get(self, name: str) -> CatalogEntry | None:
         return self._entries.get(name)
 
@@ -251,11 +269,7 @@ class ToolCatalog:
         return tuple(entry.definition for entry in self._entries.values())
 
     def visible_to(self, context: MCPContext) -> list[types.Tool]:
-        scope = context.token.scope if isinstance(context.token.scope, dict) else {}
-        tools = self.tools(frozenset(scope.get("permission", [])))
-        if agent_reports_allowed(context.user):
-            return tools
-        return [tool for tool in tools if tool.name not in _AGENT_FEEDBACK_TOOLS]
+        return [entry.definition.as_mcp_tool() for entry in self.visible_entries(context)]
 
     def tools(self, permissions: frozenset[str]) -> list[types.Tool]:
         return [
@@ -387,80 +401,84 @@ CATALOG = ToolCatalog()
 
 from overbae.services.mcp.tools_projects import register_project_tools  # noqa: E402
 
-register_project_tools(CATALOG)
+CATALOG.register_group("platform", register_project_tools)
 
 from overbae.services.mcp.tools_observability import (  # noqa: E402
     register_observability_tools,
 )
 
-register_observability_tools(CATALOG)
+CATALOG.register_group("observability", register_observability_tools)
 
 from overbae.services.mcp.tools_datasets import register_dataset_tools  # noqa: E402
 
-register_dataset_tools(CATALOG)
+CATALOG.register_group("datasets", register_dataset_tools)
 
 from overbae.services.mcp.tools_workbench import register_workbench_tools  # noqa: E402
 
-register_workbench_tools(CATALOG)
+CATALOG.register_group("datasets", register_workbench_tools)
 
 from overbae.services.mcp.tools_evaluations import register_evaluation_tools  # noqa: E402
 
-register_evaluation_tools(CATALOG)
+CATALOG.register_group("evaluations", register_evaluation_tools)
 
 from overbae.services.mcp.tools_dedicated import register_dedicated_tools  # noqa: E402
 from overbae.services.mcp.tools_finetuning import register_finetuning_tools  # noqa: E402
 
-register_finetuning_tools(CATALOG)
-register_dedicated_tools(CATALOG)
+CATALOG.register_group("training", register_finetuning_tools)
+CATALOG.register_group("serving", register_dedicated_tools)
 
 from overbae.services.mcp.tools_model_catalog import (  # noqa: E402
     register_model_catalog_tools,
 )
 
-register_model_catalog_tools(CATALOG)
+CATALOG.register_group("models", register_model_catalog_tools)
 
 from overbae.services.mcp.tools_connectors import register_connector_tools  # noqa: E402
 
-register_connector_tools(CATALOG)
+CATALOG.register_group("integrations", register_connector_tools)
 
 from overbae.services.mcp.tools_instrumentation import (  # noqa: E402
     register_instrumentation_tools,
 )
 
-register_instrumentation_tools(CATALOG)
+CATALOG.register_group("observability", register_instrumentation_tools)
 
 from overbae.services.mcp.tools_model_workflows import register_model_workflow_tools  # noqa: E402
 
-register_model_workflow_tools(CATALOG)
+CATALOG.register_group("models", register_model_workflow_tools)
 
 from overbae.services.mcp.tools_signals import register_signal_tools  # noqa: E402
 
-register_signal_tools(CATALOG)
+CATALOG.register_group("observability", register_signal_tools)
 
 from overbae.services.mcp.tools_inventory import register_inventory_tools  # noqa: E402
 
-register_inventory_tools(CATALOG)
+CATALOG.register_group("platform", register_inventory_tools)
 
 from overbae.services.mcp.tools_monitoring import register_monitoring_tools  # noqa: E402
 
-register_monitoring_tools(CATALOG)
+CATALOG.register_group("observability", register_monitoring_tools)
 
 from overbae.services.mcp.tools_workshop_agent import register_workshop_agent_tools  # noqa: E402
 
-register_workshop_agent_tools(CATALOG)
+CATALOG.register_group("datasets", register_workshop_agent_tools)
 
 from overbae.services.mcp.tools_context import register_context_tools  # noqa: E402
 
-register_context_tools(CATALOG)
+CATALOG.register_group("platform", register_context_tools)
 
 from overbae.services.mcp.tools_research import register_research_tools  # noqa: E402
 
-register_research_tools(CATALOG)
-
-from overbae.services.mcp.tools_experiments import register_experiment_tools  # noqa: E402
-
-register_experiment_tools(CATALOG)
+CATALOG.register_group("orchestration", register_research_tools)
 
 from overbae.services.mcp.tools_feedback import register_feedback_tools  # noqa: E402
 
-register_feedback_tools(CATALOG)
+CATALOG.register_group("platform", register_feedback_tools)
+
+from overbae.services.mcp.tools_catalogue import register_catalogue_tools  # noqa: E402
+
+CATALOG.register_group("platform", register_catalogue_tools)
+
+from overbae.services.mcp.tools_managed_agents import register_managed_agent_tools  # noqa: E402
+
+CATALOG.register_group("orchestration", register_managed_agent_tools)

@@ -51,7 +51,7 @@ export function NewComparison({
     model: model.kind === "trained" ? undefined : model.id,
     value: `${model.kind}:${model.id}`,
   }));
-  const versionsOptions = versions.data?.filter((v) => v.intent === "eval") ?? [];
+  const versionsOptions = versions.data?.filter((v) => v.cell.fit?.eval.ok) ?? [];
   const create = useMutation({
     mutationFn: () => {
       const participants: DecisionParticipantRequest[] = selection.map((selected, index) => {

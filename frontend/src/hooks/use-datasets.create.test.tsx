@@ -39,7 +39,6 @@ it.each([
   await act(async () => {
     await result.current.mutateAsync({
       capabilityId,
-      intent: "eval",
       name: "Test",
       projectId: "project",
       source: { uploads: ["upload"] },
@@ -47,7 +46,6 @@ it.each([
   });
   expect(mocks.create.mock.calls[0][0].datasetCreateRequest).toEqual({
     capability: capabilityId,
-    intent: "eval",
     name: "Test",
     project: "project",
     source: { uploads: ["upload"] },

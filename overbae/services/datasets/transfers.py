@@ -214,12 +214,6 @@ def complete(transfer):
             transfer.user,
             name + (" train" if spec.get("split") else ""),
             source,
-            # A reservation made before intent lost "explore" lands with no intent.
-            "train"
-            if spec.get("split")
-            else spec.get("intent")
-            if spec.get("intent") in ("train", "eval")
-            else None,
             capability,
             spec.get("brief", ""),
         )
@@ -229,7 +223,6 @@ def complete(transfer):
                 transfer.user,
                 name + " eval",
                 source,
-                "eval",
                 capability,
                 spec.get("brief", ""),
             )

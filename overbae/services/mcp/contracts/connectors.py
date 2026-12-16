@@ -129,9 +129,10 @@ class ConnectorSyncRun(MCPModel):
     mode: str = Field(min_length=1, max_length=20)
     status: str = Field(min_length=1, max_length=20)
     config_version: int | None = Field(default=None, ge=1)
-    traces_seen: int = Field(ge=0)
-    spans_created: int = Field(ge=0)
-    spans_skipped: int = Field(ge=0)
+    counts_status: Literal["observed", "pending_readback", "unavailable"]
+    traces_seen: int | None = Field(ge=0)
+    spans_created: int | None = Field(ge=0)
+    spans_skipped: int | None = Field(ge=0)
     started_at: datetime
     finished_at: datetime | None = None
     has_error: bool = False

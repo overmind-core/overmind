@@ -21,12 +21,14 @@ import { Route as AuthSettingsRouteImport } from './routes/_auth/settings'
 import { Route as AuthObservabilityRouteImport } from './routes/_auth/observability'
 import { Route as AuthIntegrationsRouteImport } from './routes/_auth/integrations'
 import { Route as AuthInferenceRouteImport } from './routes/_auth/inference'
+import { Route as AuthAutomationsRouteImport } from './routes/_auth/automations'
 import { Route as AuthAgentRouteImport } from './routes/_auth/agent'
 import { Route as AuthTelemetryIndexRouteImport } from './routes/_auth/telemetry.index'
 import { Route as AuthProjectsIndexRouteImport } from './routes/_auth/projects.index'
 import { Route as AuthEvaluationsIndexRouteImport } from './routes/_auth/evaluations.index'
 import { Route as AuthDatasetsIndexRouteImport } from './routes/_auth/datasets.index'
 import { Route as AuthCapabilitiesIndexRouteImport } from './routes/_auth/capabilities.index'
+import { Route as AuthBotsIndexRouteImport } from './routes/_auth/bots.index'
 import { Route as AuthTelemetrySignalsRouteImport } from './routes/_auth/telemetry.signals'
 import { Route as AuthTelemetryReportingRouteImport } from './routes/_auth/telemetry.reporting'
 import { Route as AuthTelemetryMetricsRouteImport } from './routes/_auth/telemetry.metrics'
@@ -36,6 +38,7 @@ import { Route as AuthObservabilityTraceIdRouteImport } from './routes/_auth/obs
 import { Route as AuthInferenceModelIdRouteImport } from './routes/_auth/inference_.$modelId'
 import { Route as AuthExperimentsExperimentIdRouteImport } from './routes/_auth/experiments.$experimentId'
 import { Route as AuthCapabilitiesCapabilityIdRouteImport } from './routes/_auth/capabilities.$capabilityId'
+import { Route as AuthBotsNewRouteImport } from './routes/_auth/bots.new'
 import { Route as AuthProjectsProjectIdIndexRouteImport } from './routes/_auth/projects.$projectId.index'
 import { Route as AuthDatasetsDatasetIdIndexRouteImport } from './routes/_auth/datasets.$datasetId.index'
 import { Route as AuthEvaluationsRunsRunIdRouteImport } from './routes/_auth/evaluations.runs.$runId'
@@ -99,6 +102,11 @@ const AuthInferenceRoute = AuthInferenceRouteImport.update({
   path: '/inference',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthAutomationsRoute = AuthAutomationsRouteImport.update({
+  id: '/automations',
+  path: '/automations',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthAgentRoute = AuthAgentRouteImport.update({
   id: '/agent',
   path: '/agent',
@@ -127,6 +135,11 @@ const AuthDatasetsIndexRoute = AuthDatasetsIndexRouteImport.update({
 const AuthCapabilitiesIndexRoute = AuthCapabilitiesIndexRouteImport.update({
   id: '/capabilities/',
   path: '/capabilities/',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthBotsIndexRoute = AuthBotsIndexRouteImport.update({
+  id: '/bots/',
+  path: '/bots/',
   getParentRoute: () => AuthRoute,
 } as any)
 const AuthTelemetrySignalsRoute = AuthTelemetrySignalsRouteImport.update({
@@ -177,6 +190,11 @@ const AuthCapabilitiesCapabilityIdRoute =
     path: '/capabilities/$capabilityId',
     getParentRoute: () => AuthRoute,
   } as any)
+const AuthBotsNewRoute = AuthBotsNewRouteImport.update({
+  id: '/bots/new',
+  path: '/bots/new',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthProjectsProjectIdIndexRoute =
   AuthProjectsProjectIdIndexRouteImport.update({
     id: '/projects/$projectId/',
@@ -202,6 +220,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
   '/agent': typeof AuthAgentRoute
+  '/automations': typeof AuthAutomationsRoute
   '/inference': typeof AuthInferenceRoute
   '/integrations': typeof AuthIntegrationsRoute
   '/observability': typeof AuthObservabilityRouteWithChildren
@@ -209,6 +228,7 @@ export interface FileRoutesByFullPath {
   '/telemetry': typeof AuthTelemetryRouteWithChildren
   '/training': typeof AuthTrainingRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
+  '/bots/new': typeof AuthBotsNewRoute
   '/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
   '/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
@@ -218,6 +238,7 @@ export interface FileRoutesByFullPath {
   '/telemetry/metrics': typeof AuthTelemetryMetricsRoute
   '/telemetry/reporting': typeof AuthTelemetryReportingRoute
   '/telemetry/signals': typeof AuthTelemetrySignalsRoute
+  '/bots/': typeof AuthBotsIndexRoute
   '/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/datasets/': typeof AuthDatasetsIndexRoute
   '/evaluations/': typeof AuthEvaluationsIndexRoute
@@ -232,6 +253,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
   '/agent': typeof AuthAgentRoute
+  '/automations': typeof AuthAutomationsRoute
   '/inference': typeof AuthInferenceRoute
   '/integrations': typeof AuthIntegrationsRoute
   '/observability': typeof AuthObservabilityRouteWithChildren
@@ -239,6 +261,7 @@ export interface FileRoutesByTo {
   '/training': typeof AuthTrainingRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/': typeof AuthIndexRoute
+  '/bots/new': typeof AuthBotsNewRoute
   '/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
   '/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
@@ -248,6 +271,7 @@ export interface FileRoutesByTo {
   '/telemetry/metrics': typeof AuthTelemetryMetricsRoute
   '/telemetry/reporting': typeof AuthTelemetryReportingRoute
   '/telemetry/signals': typeof AuthTelemetrySignalsRoute
+  '/bots': typeof AuthBotsIndexRoute
   '/capabilities': typeof AuthCapabilitiesIndexRoute
   '/datasets': typeof AuthDatasetsIndexRoute
   '/evaluations': typeof AuthEvaluationsIndexRoute
@@ -264,6 +288,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
   '/_auth/agent': typeof AuthAgentRoute
+  '/_auth/automations': typeof AuthAutomationsRoute
   '/_auth/inference': typeof AuthInferenceRoute
   '/_auth/integrations': typeof AuthIntegrationsRoute
   '/_auth/observability': typeof AuthObservabilityRouteWithChildren
@@ -272,6 +297,7 @@ export interface FileRoutesById {
   '/_auth/training': typeof AuthTrainingRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/_auth/': typeof AuthIndexRoute
+  '/_auth/bots/new': typeof AuthBotsNewRoute
   '/_auth/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
   '/_auth/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/_auth/inference_/$modelId': typeof AuthInferenceModelIdRoute
@@ -281,6 +307,7 @@ export interface FileRoutesById {
   '/_auth/telemetry/metrics': typeof AuthTelemetryMetricsRoute
   '/_auth/telemetry/reporting': typeof AuthTelemetryReportingRoute
   '/_auth/telemetry/signals': typeof AuthTelemetrySignalsRoute
+  '/_auth/bots/': typeof AuthBotsIndexRoute
   '/_auth/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/_auth/datasets/': typeof AuthDatasetsIndexRoute
   '/_auth/evaluations/': typeof AuthEvaluationsIndexRoute
@@ -298,6 +325,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/onboarding'
     | '/agent'
+    | '/automations'
     | '/inference'
     | '/integrations'
     | '/observability'
@@ -305,6 +333,7 @@ export interface FileRouteTypes {
     | '/telemetry'
     | '/training'
     | '/oauth/authorize'
+    | '/bots/new'
     | '/capabilities/$capabilityId'
     | '/experiments/$experimentId'
     | '/inference/$modelId'
@@ -314,6 +343,7 @@ export interface FileRouteTypes {
     | '/telemetry/metrics'
     | '/telemetry/reporting'
     | '/telemetry/signals'
+    | '/bots/'
     | '/capabilities/'
     | '/datasets/'
     | '/evaluations/'
@@ -328,6 +358,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/onboarding'
     | '/agent'
+    | '/automations'
     | '/inference'
     | '/integrations'
     | '/observability'
@@ -335,6 +366,7 @@ export interface FileRouteTypes {
     | '/training'
     | '/oauth/authorize'
     | '/'
+    | '/bots/new'
     | '/capabilities/$capabilityId'
     | '/experiments/$experimentId'
     | '/inference/$modelId'
@@ -344,6 +376,7 @@ export interface FileRouteTypes {
     | '/telemetry/metrics'
     | '/telemetry/reporting'
     | '/telemetry/signals'
+    | '/bots'
     | '/capabilities'
     | '/datasets'
     | '/evaluations'
@@ -359,6 +392,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/onboarding'
     | '/_auth/agent'
+    | '/_auth/automations'
     | '/_auth/inference'
     | '/_auth/integrations'
     | '/_auth/observability'
@@ -367,6 +401,7 @@ export interface FileRouteTypes {
     | '/_auth/training'
     | '/oauth/authorize'
     | '/_auth/'
+    | '/_auth/bots/new'
     | '/_auth/capabilities/$capabilityId'
     | '/_auth/experiments/$experimentId'
     | '/_auth/inference_/$modelId'
@@ -376,6 +411,7 @@ export interface FileRouteTypes {
     | '/_auth/telemetry/metrics'
     | '/_auth/telemetry/reporting'
     | '/_auth/telemetry/signals'
+    | '/_auth/bots/'
     | '/_auth/capabilities/'
     | '/_auth/datasets/'
     | '/_auth/evaluations/'
@@ -480,6 +516,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthInferenceRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/automations': {
+      id: '/_auth/automations'
+      path: '/automations'
+      fullPath: '/automations'
+      preLoaderRoute: typeof AuthAutomationsRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/_auth/agent': {
       id: '/_auth/agent'
       path: '/agent'
@@ -520,6 +563,13 @@ declare module '@tanstack/react-router' {
       path: '/capabilities'
       fullPath: '/capabilities/'
       preLoaderRoute: typeof AuthCapabilitiesIndexRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/bots/': {
+      id: '/_auth/bots/'
+      path: '/bots'
+      fullPath: '/bots/'
+      preLoaderRoute: typeof AuthBotsIndexRouteImport
       parentRoute: typeof AuthRoute
     }
     '/_auth/telemetry/signals': {
@@ -585,6 +635,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthCapabilitiesCapabilityIdRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/bots/new': {
+      id: '/_auth/bots/new'
+      path: '/bots/new'
+      fullPath: '/bots/new'
+      preLoaderRoute: typeof AuthBotsNewRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/_auth/projects/$projectId/': {
       id: '/_auth/projects/$projectId/'
       path: '/projects/$projectId'
@@ -644,6 +701,7 @@ const AuthTelemetryRouteWithChildren = AuthTelemetryRoute._addFileChildren(
 
 interface AuthRouteChildren {
   AuthAgentRoute: typeof AuthAgentRoute
+  AuthAutomationsRoute: typeof AuthAutomationsRoute
   AuthInferenceRoute: typeof AuthInferenceRoute
   AuthIntegrationsRoute: typeof AuthIntegrationsRoute
   AuthObservabilityRoute: typeof AuthObservabilityRouteWithChildren
@@ -651,9 +709,11 @@ interface AuthRouteChildren {
   AuthTelemetryRoute: typeof AuthTelemetryRouteWithChildren
   AuthTrainingRoute: typeof AuthTrainingRoute
   AuthIndexRoute: typeof AuthIndexRoute
+  AuthBotsNewRoute: typeof AuthBotsNewRoute
   AuthCapabilitiesCapabilityIdRoute: typeof AuthCapabilitiesCapabilityIdRoute
   AuthExperimentsExperimentIdRoute: typeof AuthExperimentsExperimentIdRoute
   AuthInferenceModelIdRoute: typeof AuthInferenceModelIdRoute
+  AuthBotsIndexRoute: typeof AuthBotsIndexRoute
   AuthCapabilitiesIndexRoute: typeof AuthCapabilitiesIndexRoute
   AuthDatasetsIndexRoute: typeof AuthDatasetsIndexRoute
   AuthEvaluationsIndexRoute: typeof AuthEvaluationsIndexRoute
@@ -665,6 +725,7 @@ interface AuthRouteChildren {
 
 const AuthRouteChildren: AuthRouteChildren = {
   AuthAgentRoute: AuthAgentRoute,
+  AuthAutomationsRoute: AuthAutomationsRoute,
   AuthInferenceRoute: AuthInferenceRoute,
   AuthIntegrationsRoute: AuthIntegrationsRoute,
   AuthObservabilityRoute: AuthObservabilityRouteWithChildren,
@@ -672,9 +733,11 @@ const AuthRouteChildren: AuthRouteChildren = {
   AuthTelemetryRoute: AuthTelemetryRouteWithChildren,
   AuthTrainingRoute: AuthTrainingRoute,
   AuthIndexRoute: AuthIndexRoute,
+  AuthBotsNewRoute: AuthBotsNewRoute,
   AuthCapabilitiesCapabilityIdRoute: AuthCapabilitiesCapabilityIdRoute,
   AuthExperimentsExperimentIdRoute: AuthExperimentsExperimentIdRoute,
   AuthInferenceModelIdRoute: AuthInferenceModelIdRoute,
+  AuthBotsIndexRoute: AuthBotsIndexRoute,
   AuthCapabilitiesIndexRoute: AuthCapabilitiesIndexRoute,
   AuthDatasetsIndexRoute: AuthDatasetsIndexRoute,
   AuthEvaluationsIndexRoute: AuthEvaluationsIndexRoute,

@@ -5,7 +5,8 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 
 import httpx
-from openai import APIConnectionError, APIStatusError, OpenAI
+from django.utils import timezone
+from openai import APIConnectionError, APIError, APIStatusError, OpenAI
 from pydantic_core import from_json
 
 from overbae.core.model_registry import (
@@ -39,6 +40,8 @@ def transient(exc):
     """Whether the provider did not answer, or answered that it cannot serve the request now."""
     if isinstance(exc, APIStatusError):
         return exc.status_code in REFUSED_FOR_NOW or exc.status_code >= 500
+    if isinstance(exc, APIError) and not isinstance(exc, APIConnectionError):
+        return isinstance(exc.body, dict) and exc.body.get("code") in FAILED_FOR_NOW
     return isinstance(
         exc,
         (httpx.TransportError, APIConnectionError, UnknownResponseError, OSError, TimeoutError),
@@ -206,8 +209,26 @@ class ModelStream:
                 if number > ATTEMPTS:
                     # Attempts are counted across coordinators: a restart cannot send without end.
                     raise UnknownResponseError("Model request attempts are exhausted")
-                result = self.attempt(task, arguments, progress)
+                lifecycle.record_model_attempt(
+                    action.pk,
+                    number,
+                    state="calling",
+                    started_at=timezone.now().isoformat(),
+                )
+                result = self.attempt(task, arguments, progress, action=action, number=number)
             except Exception as exc:
+                if number <= ATTEMPTS:
+                    lifecycle.record_model_attempt(
+                        action.pk,
+                        number,
+                        state="rejected"
+                        if isinstance(exc, APIStatusError)
+                        else "failed"
+                        if isinstance(exc, APIError) and not isinstance(exc, APIConnectionError)
+                        else "unknown",
+                        error_type=type(exc).__name__,
+                        finished_at=timezone.now().isoformat(),
+                    )
                 if isinstance(exc, APIStatusError):
                     lifecycle.count(action.pk, "refused")
                 deadlines += isinstance(exc, DeadlineError)
@@ -221,6 +242,20 @@ class ModelStream:
                 if isinstance(exc, (httpx.TransportError, OSError, TimeoutError)):
                     raise UnknownResponseError("Model acknowledgement lost") from exc
                 raise
+            body = result.get("body") or {}
+            lifecycle.record_model_attempt(
+                action.pk,
+                number,
+                state="cancelled"
+                if result.get("cancelled")
+                else "completed"
+                if result.get("status") == 200
+                else "rejected",
+                finished_at=timezone.now().isoformat(),
+                response_id=body.get("id"),
+                model=body.get("model"),
+                usage=body.get("usage"),
+            )
             if result.get("cancelled"):
                 progress.settle("interrupted")
             elif result["status"] == 200:
@@ -238,7 +273,7 @@ class ModelStream:
                 return True
             time.sleep(min(0.2, remaining))
 
-    def attempt(self, task, arguments, progress):
+    def attempt(self, task, arguments, progress, *, action, number):
         started = time.monotonic()
         events = Queue(maxsize=64)
         stopped = Event()
@@ -284,7 +319,13 @@ class ModelStream:
                     raise event
                 first_event = first_event if first_event is not None else time.monotonic() - started
                 kind = event["type"]
-                if kind == "error":
+                if kind == "response.created":
+                    lifecycle.record_model_attempt(
+                        action.pk,
+                        number,
+                        response_id=(event.get("response") or {}).get("id"),
+                    )
+                elif kind == "error":
                     error = event.get("error", event)
                     status = event.get("status", 400)
                     code = error.get("code") if isinstance(error, dict) else None
@@ -313,13 +354,33 @@ class ModelStream:
                     progress.tool_arguments = event["arguments"]
                     progress.action()
                 elif kind == "response.failed":
-                    failure = (event.get("response") or {}).get("error") or {}
+                    body = event.get("response") or {}
+                    lifecycle.record_model_attempt(
+                        action.pk,
+                        number,
+                        state="failed",
+                        terminal_response=True,
+                        response_id=body.get("id"),
+                        model=body.get("model"),
+                        usage=body.get("usage"),
+                    )
+                    failure = body.get("error") or {}
                     if failure.get("code") in FAILED_FOR_NOW:
                         raise UnknownResponseError("The provider could not finish the response")
                     raise ValueError(
                         "The model response ended without a complete answer or action."
                     )
                 elif kind == "response.incomplete":
+                    body = event.get("response") or {}
+                    lifecycle.record_model_attempt(
+                        action.pk,
+                        number,
+                        state="incomplete",
+                        terminal_response=True,
+                        response_id=body.get("id"),
+                        model=body.get("model"),
+                        usage=body.get("usage"),
+                    )
                     raise ValueError(
                         "The model response ended without a complete answer or action."
                     )

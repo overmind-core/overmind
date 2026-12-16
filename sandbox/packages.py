@@ -1,10 +1,9 @@
 """Retained packages run inside the existing sandbox isolation boundary."""
 
-import hashlib
 import json
-import platform
-from functools import cache
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
+
+from workshop_runtime.environment import identity
 
 MAX_PACKAGE_BYTES = 20 * 1024**2
 MAX_OUTPUT_BYTES = 2 * 1024**3
@@ -14,23 +13,8 @@ MAX_BATCHES = 10_000
 IO = ("jsonl", "parquet")
 
 
-@cache
 def runtime_id():
-    """What a script can observe: its I/O contract, the interpreter, the libraries it can
-    import and the runner that confines it. A change to the server leaves it unchanged."""
-    root = Path(__file__).resolve().parent
-    # The interpreter's version, not its build string: one runtime on every host OS.
-    interpreter = f"{platform.python_implementation()} {platform.python_version()}"
-    digest = hashlib.sha256(b"overmind-sandbox-package-v3\0" + interpreter.encode() + b"\0")
-    for path in (
-        root.parent / "uv.lock",
-        root / "package_child.py",
-        root / "kernel.py",
-        root / "script_io.py",
-    ):
-        digest.update(path.relative_to(root.parent).as_posix().encode() + b"\0")
-        digest.update(path.read_bytes())
-    return "sha256:" + digest.hexdigest()
+    return identity()
 
 
 def validate(header):

@@ -3,10 +3,8 @@ import { toast } from "sonner";
 
 import { UsedVersionChip } from "@/components/datasets/badges";
 import { EntityRef } from "@/components/entity-ref";
-import { CriteriaCard } from "@/components/evaluations/criteria-card";
 import { GeneratedRunResults } from "@/components/evaluations/generated-run-results";
 import { ProbabilityEvaluationPage } from "@/components/evaluations/probability-evaluation-page";
-import { asRunSummary } from "@/components/evaluations/run-comparison";
 import { StatusBadge } from "@/components/evaluations/runs-table";
 import { HeaderStat } from "@/components/finetuning/finetuning-chrome";
 import { ModelProviderChip } from "@/components/model-provider-chip";
@@ -41,7 +39,6 @@ import { evaluationRunSearchSchema } from "@/lib/schemas";
 import { TITLE } from "@/lib/typography";
 import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import type { EvalRun, EvalRunDetail } from "@/openapi";
-import { EvalCriterionFromJSON } from "@/openapi";
 
 export const Route = createFileRoute("/_auth/evaluations/runs/$runId")({
   component: EvaluationRunPage,
@@ -78,7 +75,7 @@ function EvalRunDetailPage() {
   const { runId } = Route.useParams();
   const { projectId } = Route.useSearch();
   const { data: run, isLoading, error } = useEvalRunQuery(runId);
-  const group = useEvalRunGroupQuery(projectId, run?.group || undefined);
+  const group = useEvalRunGroupQuery(run?.project ?? projectId, run?.group || undefined);
 
   const header = <PageHeader title="Evaluations" variant="workspace" />;
 
@@ -103,7 +100,7 @@ function EvalRunDetailPage() {
     );
   }
 
-  if (isLoading || !run) {
+  if (isLoading || !run || group.isLoading) {
     return (
       <PageShell header={header} variant="full">
         <LoadingState fullPage label="Loading evaluation" />
@@ -130,11 +127,6 @@ function EvalRunDetailPage() {
           {group.error && (
             <DetailErrorState error={group.error} fallback="Couldn't load the other runs." />
           )}
-          <CriteriaCard
-            criteria={Array.isArray(run.matrix) ? run.matrix.map(EvalCriterionFromJSON) : []}
-            name="Benchmark results"
-            summary={asRunSummary(run.summary)}
-          />
           <GeneratedRunResults runs={runs} />
         </div>
       </PageShell>

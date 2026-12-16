@@ -31,7 +31,7 @@ export function DeltaChip({
     <span
       aria-label={label ?? (flat ? "No change" : `${up ? "Up" : "Down"} ${magnitude}%`)}
       className={cn(
-        "inline-flex items-center gap-0.5 rounded-sm border px-1 py-0.5 font-mono text-xs font-semibold leading-none tabular-nums",
+        "platform-chip inline-flex items-center gap-0.5 rounded-sm border px-1 py-0.5 font-mono text-xs font-semibold leading-none tabular-nums",
         flat
           ? "border-border bg-wash-raised text-muted-foreground"
           : up

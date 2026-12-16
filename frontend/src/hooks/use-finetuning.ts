@@ -211,14 +211,16 @@ export const useProjectDatasetsQuery = (projectId: string | undefined) =>
     enabled: !!projectId,
     queryFn: () =>
       apiClient.datasets.datasetsList({
-        intent: "train",
         pageSize: 200,
         project: projectId,
       }),
     queryKey: ["datasets", "list", projectId, "train"],
   });
 
-export const useCreateFinetuningJobsMutation = (projectId: string | undefined) => {
+export const useCreateFinetuningJobsMutation = (
+  projectId: string | undefined,
+  onCreated?: (created: number, total: number) => void
+) => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (inputs: FinetuningJobRequest[]) => {
@@ -227,6 +229,7 @@ export const useCreateFinetuningJobsMutation = (projectId: string | undefined) =
         created.push(
           await apiClient.finetuningJobs.finetuningJobsCreate({ finetuningJobRequest: input })
         );
+        onCreated?.(created.length, inputs.length);
       }
       return created;
     },

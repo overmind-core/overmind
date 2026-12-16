@@ -133,8 +133,7 @@ def charge_generation(
     )
 
 
-def generation_cost(generation: str) -> Decimal | None:
-    """What OpenRouter billed for a generation; None while it has not priced it yet."""
+def generation_metadata(generation: str) -> dict | None:
     response = httpx.get(
         f"{OPENROUTER_BASE_URL}/generation",
         params={"id": generation},
@@ -144,4 +143,9 @@ def generation_cost(generation: str) -> Decimal | None:
     if response.status_code == 404:
         return None
     response.raise_for_status()
-    return _cost(response.json()["data"].get("total_cost"))
+    return response.json()["data"]
+
+
+def generation_cost(generation: str) -> Decimal | None:
+    result = generation_metadata(generation)
+    return _cost(result.get("total_cost")) if result else None

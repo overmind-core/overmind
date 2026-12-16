@@ -50,6 +50,18 @@ import {
 export interface TrainingAgent {
     /**
      *
+     * @type {boolean}
+     * @memberof TrainingAgent
+     */
+    supervisionEnabled: boolean;
+    /**
+     *
+     * @type {string}
+     * @memberof TrainingAgent
+     */
+    supervisionUnavailable: string | null;
+    /**
+     *
      * @type {TrainingLimits}
      * @memberof TrainingAgent
      */
@@ -96,6 +108,8 @@ export interface TrainingAgent {
  * Check if a given object implements the TrainingAgent interface.
  */
 export function instanceOfTrainingAgent(value: object): value is TrainingAgent {
+    if (!('supervisionEnabled' in value) || value['supervisionEnabled'] === undefined) return false;
+    if (!('supervisionUnavailable' in value) || value['supervisionUnavailable'] === undefined) return false;
     if (!('limits' in value) || value['limits'] === undefined) return false;
     if (!('unavailable' in value) || value['unavailable'] === undefined) return false;
     if (!('learningRate' in value) || value['learningRate'] === undefined) return false;
@@ -116,6 +130,8 @@ export function TrainingAgentFromJSONTyped(json: any, ignoreDiscriminator: boole
     }
     return {
 
+        'supervisionEnabled': json['supervision_enabled'],
+        'supervisionUnavailable': json['supervision_unavailable'],
         'limits': TrainingLimitsFromJSON(json['limits']),
         'unavailable': json['unavailable'],
         'learningRate': json['learning_rate'],
@@ -137,6 +153,8 @@ export function TrainingAgentToJSONTyped(value?: TrainingAgent | null, ignoreDis
 
     return {
 
+        'supervision_enabled': value['supervisionEnabled'],
+        'supervision_unavailable': value['supervisionUnavailable'],
         'limits': TrainingLimitsToJSON(value['limits']),
         'unavailable': value['unavailable'],
         'learning_rate': value['learningRate'],

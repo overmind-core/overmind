@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import apiClient from "@/client";
 import { CreateApiKeyDialog } from "@/components/create-api-key-dialog";
+import { ProjectMembers } from "@/components/projects/project-members";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { useCopy } from "@/components/ui/block-actions";
@@ -16,19 +17,15 @@ import { TableRowMenu } from "@/components/ui/context-menu";
 import { DateTime } from "@/components/ui/datetime";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { SortableHeader } from "@/components/ui/sortable-header";
 import { LoadingState } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
-import { useOnboardingStatus, useProjectQuery } from "@/hooks/use-query";
+import { useProjectQuery } from "@/hooks/use-query";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { useDeleteToken, useTokensList } from "@/hooks/use-tokens";
-import { ApiError } from "@/lib/api-error";
 import { featureFlags } from "@/lib/feature-flags";
-import { notify } from "@/lib/notify";
 import { localStore } from "@/lib/storage";
 import { PROSE, TITLE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
@@ -103,10 +100,8 @@ function ProjectDetailPage() {
   return (
     <PageShell header={header} variant="scroll">
       <ProjectOverviewBand project={data} projectId={projectId} />
+      <ProjectMembers projectId={projectId} />
       <ProjectApiKeys projectId={projectId} />
-      <hr className="border-border/60" />
-      <ProjectMembersCard projectId={projectId} />
-      <hr className="border-border/60" />
       <DeleteProjectCard projectId={projectId} />
     </PageShell>
   );
@@ -452,10 +447,10 @@ function DeleteProjectCard({ projectId }: { projectId: string }) {
   const projectName = project?.name ?? "this project";
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3">
-      <div className="min-w-0 flex-1 space-y-0.5 text-destructive">
-        <p className="text-sm font-semibold">Danger zone</p>
-        <p className={`${PROSE} text-sm leading-snug`}>
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-md border border-border bg-card px-4 py-3">
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="text-sm">Delete project</p>
+        <p className={`${PROSE} text-xs leading-snug text-muted-foreground`}>
           Permanently delete this project and all associated data (capabilities, datasets, traces,
           API keys).
         </p>
@@ -469,323 +464,15 @@ function DeleteProjectCard({ projectId }: { projectId: string }) {
         title={`Delete ${projectName}?`}
         trigger={
           <Button
-            className="shrink-0"
+            className="shrink-0 text-destructive"
             disabled={deleteMutation.isPending}
             type="button"
-            variant="destructive"
+            variant="secondary"
           >
-            <Icon.skull />
             Delete project
           </Button>
         }
       />
     </div>
-  );
-}
-
-class MembershipInviteError extends Error {
-  constructor(
-    message: string,
-    readonly code: "user_not_found" | "other",
-    readonly email: string
-  ) {
-    super(message);
-    this.name = "MembershipInviteError";
-  }
-}
-
-function parseInviteMembershipError(err: unknown, email: string): MembershipInviteError {
-  if (err instanceof MembershipInviteError) return err;
-  // The client middleware rethrows every non-2xx response as ApiError; the
-  // generated ResponseError never reaches call sites.
-  if (err instanceof ApiError) {
-    const isNotFound =
-      err.code === "user_not_found" || err.message.toLowerCase().includes("no user found");
-    return new MembershipInviteError(err.message, isNotFound ? "user_not_found" : "other", email);
-  }
-  return new MembershipInviteError(
-    err instanceof Error ? err.message : "Failed to add member.",
-    "other",
-    email
-  );
-}
-
-function ProjectMembersCard({ projectId }: { projectId: string }) {
-  const { sort, onSort, sortRows } = useTableSort<"user">();
-  const queryClient = useQueryClient();
-  const [emailInput, setEmailInput] = useState("");
-  const [sentTo, setSentTo] = useState<string | null>(null);
-  const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim());
-  const meQuery = useOnboardingStatus();
-  const myUserId = meQuery.data?.id;
-
-  const {
-    data: membersData,
-    isLoading,
-    error,
-  } = useQuery({
-    queryFn: () => apiClient.projects.projectsMembershipsList({ projectId }),
-    queryKey: ["project-members", projectId],
-  });
-
-  const members = membersData?.results;
-  const canRemoveOthers = !!members && myUserId != null && members.some((m) => m.user !== myUserId);
-
-  const { data: invitesData } = useQuery({
-    queryFn: () => apiClient.projects.projectsInvitesList({ projectId }),
-    queryKey: ["project-invites", projectId],
-  });
-  const invites = invitesData?.results ?? [];
-  const [accessTarget, setAccessTarget] = useState<{
-    id: string;
-    kind: "member" | "invite";
-    email?: string | null;
-  } | null>(null);
-
-  const inviteMember = useMutation({
-    mutationFn: async (email: string) => {
-      try {
-        return await apiClient.projects.projectsMembershipsCreate({
-          projectId,
-          projectMembershipCreateRequest: { email },
-        });
-      } catch (err) {
-        throw parseInviteMembershipError(err, email);
-      }
-    },
-    onSuccess: () => {
-      setEmailInput("");
-      queryClient.invalidateQueries({ queryKey: ["project-members", projectId] });
-    },
-  });
-
-  // Second step behind an explicit CTA: sends the Clerk sign-up invitation for
-  // an email the membership endpoint rejected as unregistered.
-  const sendInvite = useMutation({
-    mutationFn: async (email: string) => {
-      try {
-        await apiClient.projects.projectsInvitesCreate({
-          projectId,
-          projectInviteCreateRequest: { email },
-        });
-        return email;
-      } catch (err) {
-        throw parseInviteMembershipError(err, email);
-      }
-    },
-    onError: (e) => notify.error(e, "Couldn't send invitation"),
-    onSuccess: (email) => {
-      setEmailInput("");
-      setSentTo(email);
-      inviteMember.reset();
-      queryClient.invalidateQueries({ queryKey: ["project-invites", projectId] });
-    },
-  });
-
-  const revokeInvite = useMutation({
-    mutationFn: (inviteId: string) =>
-      apiClient.projects.projectsInvitesDestroy({ id: inviteId, projectId }),
-    onError: (e) => notify.error(e, "Couldn't revoke invitation"),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["project-invites", projectId] });
-    },
-  });
-
-  const removeMember = useMutation({
-    mutationFn: (membershipId: string) =>
-      apiClient.projects.projectsMembershipsDestroy({
-        id: membershipId,
-        projectId,
-      }),
-    onError: (e) => notify.error(e, "Couldn't remove member"),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["project-members", projectId] });
-    },
-  });
-
-  const inviteError =
-    inviteMember.error instanceof MembershipInviteError ? inviteMember.error : null;
-
-  return (
-    <section aria-labelledby="members-heading" className="space-y-4">
-      <div>
-        <h2 className={TITLE.section} id="members-heading">
-          Members
-        </h2>
-        <p className={cn(PROSE, "mt-1 text-sm text-muted-foreground")}>
-          Add members by email. Emails without an account get a sign-up invitation. Every member can
-          access everything in this project.
-        </p>
-      </div>
-      <div className="space-y-4">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <div className="flex-1 space-y-1.5">
-            <Label htmlFor="add-user-email">Add by email</Label>
-            <Input
-              id="add-user-email"
-              inputMode="email"
-              onChange={(e) => {
-                setEmailInput(e.target.value);
-                setSentTo(null);
-                if (inviteMember.isError) inviteMember.reset();
-              }}
-              placeholder="user@example.com"
-              type="email"
-              value={emailInput}
-            />
-          </div>
-          <Button
-            className="gap-2"
-            disabled={!isValidEmail || inviteMember.isPending}
-            onClick={() => inviteMember.mutate(emailInput.trim())}
-          >
-            <Icon.addUser />
-            Add member
-          </Button>
-        </div>
-
-        {inviteError?.code === "user_not_found" ? (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-md border border-border bg-wash-raised px-4 py-3">
-            <p className="text-sm text-foreground">
-              <span className="font-mono">{inviteError.email}</span> is not registered yet.
-            </p>
-            <Button
-              disabled={sendInvite.isPending}
-              onClick={() => sendInvite.mutate(inviteError.email)}
-              size="sm"
-              type="button"
-            >
-              <Icon.addUser />
-              Send invitation
-            </Button>
-          </div>
-        ) : inviteMember.isError ? (
-          <Alert variant="destructive">
-            Failed to add member: {inviteError?.message ?? (inviteMember.error as Error).message}
-          </Alert>
-        ) : null}
-
-        {sentTo ? (
-          <div className="flex items-center gap-2 rounded-md border border-border bg-wash-raised px-4 py-3 text-sm text-foreground">
-            <Icon.success className="size-4 shrink-0 text-success" />
-            <p>
-              Invitation sent. Ask <span className="font-mono">{sentTo}</span> to accept it and log
-              in.
-            </p>
-          </div>
-        ) : null}
-
-        {isLoading ? (
-          <LoadingState className="min-h-24" label="Loading members" />
-        ) : error ? (
-          <Alert variant="destructive">Failed to load members: {(error as Error).message}</Alert>
-        ) : !members || members.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No members in this project yet.</p>
-        ) : (
-          <div className="overflow-hidden rounded-md border border-border">
-            <Table className="w-full [&_td:first-child]:pl-4 [&_th:first-child]:pl-4">
-              <TableHeader>
-                <TableRow>
-                  <SortableHeader
-                    className="h-8 py-1"
-                    label="User"
-                    onSort={onSort}
-                    sort={sort}
-                    sortKey="user"
-                  />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sortRows(members, (member) => member.userEmail ?? `User #${member.user}`).map(
-                  (member) => {
-                    const isSelf = myUserId != null && member.user === myUserId;
-                    return (
-                      <TableRowMenu
-                        actions={
-                          isSelf || !canRemoveOthers
-                            ? []
-                            : [
-                                {
-                                  destructive: true,
-                                  disabled: removeMember.isPending,
-                                  icon: <Icon.delete aria-hidden />,
-                                  label: "Remove member",
-                                  onSelect: () =>
-                                    setAccessTarget({
-                                      email: member.userEmail,
-                                      id: member.id,
-                                      kind: "member",
-                                    }),
-                                },
-                              ]
-                        }
-                        key={member.id}
-                      >
-                        <TableRow className="hover:bg-wash-raised">
-                          <TableCell className="py-1.5 font-mono text-sm">
-                            {member.userEmail ?? `User #${member.user}`}
-                          </TableCell>
-                        </TableRow>
-                      </TableRowMenu>
-                    );
-                  }
-                )}
-                {invites.map((invite) => (
-                  <TableRowMenu
-                    actions={[
-                      {
-                        destructive: true,
-                        disabled: revokeInvite.isPending,
-                        icon: <Icon.delete aria-hidden />,
-                        label: "Revoke invitation",
-                        onSelect: () =>
-                          setAccessTarget({ email: invite.email, id: invite.id, kind: "invite" }),
-                      },
-                    ]}
-                    key={invite.id}
-                  >
-                    <TableRow className="hover:bg-wash-raised">
-                      <TableCell className="py-1.5 font-mono text-sm">
-                        <span className="flex items-center gap-2">
-                          {invite.email}
-                          <Badge size="chip" variant="secondary">
-                            Invited
-                          </Badge>
-                        </span>
-                      </TableCell>
-                    </TableRow>
-                  </TableRowMenu>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </div>
-      {accessTarget && (
-        <ConfirmDialog
-          confirmLabel={accessTarget.kind === "invite" ? "Revoke invitation" : "Remove member"}
-          description={
-            accessTarget.kind === "invite"
-              ? `Revoke the invitation for ${accessTarget.email}? Their sign-up link stops granting access to this project.`
-              : `Remove ${accessTarget.email ?? "this member"} from the project? They will lose access.`
-          }
-          destructive
-          isPending={
-            accessTarget.kind === "invite" ? revokeInvite.isPending : removeMember.isPending
-          }
-          keepOpenOnError
-          onConfirm={() =>
-            accessTarget.kind === "invite"
-              ? revokeInvite.mutateAsync(accessTarget.id)
-              : removeMember.mutateAsync(accessTarget.id)
-          }
-          onOpenChange={(open) => {
-            if (!open) setAccessTarget(null);
-          }}
-          open
-          title={accessTarget.kind === "invite" ? "Revoke invitation?" : "Remove member?"}
-        />
-      )}
-    </section>
   );
 }

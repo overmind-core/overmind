@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from overbae.api import overmind_attrs as oc_attrs
 from overbae.api.span_usage import usage_span_attributes
 from overbae.services.connectors.capabilities import (
     assign_capability_keys,
@@ -114,9 +115,7 @@ def _usage_from_observation(obs: ObservationRecord) -> dict[str, Any]:
         },
         model=obs.model,
     )
-    # Non-generation rows report zero-filled usage rather than null, and a zero
-    # is not a measurement worth storing on every span in the trace.
-    return {k: v for k, v in attrs.items() if v not in (0, 0.0, "")}
+    return {k: v for k, v in attrs.items() if k == oc_attrs.LLM_COST or v not in (0, 0.0, "")}
 
 
 def _metadata_attrs(obs: ObservationRecord, conventions: SourceConventions) -> dict[str, Any]:
@@ -372,5 +371,5 @@ def _span_dict(
         "attributes": attrs,
         "events": [],
         "links": [],
-        "capability": capability,
+        "capability_id": str(capability.pk) if capability else None,
     }

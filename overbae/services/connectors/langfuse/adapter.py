@@ -57,8 +57,11 @@ class LangfuseAdapter:
     capabilities = LANGFUSE_CAPABILITIES
     conventions = LANGFUSE
 
-    def __init__(self, credential):
+    def __init__(self, credential, *, config=None):
         self.credential = credential
+        self.config = (
+            config if config is not None else getattr(credential, "active_config", lambda: None)()
+        )
         self._client = LangFuseClient(
             public_key=credential.api_key,
             secret_key=credential.api_secret,
@@ -152,7 +155,7 @@ class LangfuseAdapter:
 
     def _fetch_page(self, state: dict[str, Any]) -> Page:
         """Fetch one time window. Cursor keys match the pre-adapter shape."""
-        config = self.credential.active_config()
+        config = self.config
         lookback_days = config.lookback_days if config else None
         watermark = state.get("watermark")
         mode = state.get("mode") or ("live" if watermark else "backfill")

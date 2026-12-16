@@ -81,14 +81,13 @@ def test_upload_prompt_requires_local_path_and_keeps_optional_shape():
     arguments = {argument.name: argument for argument in prompt.as_mcp_prompt().arguments or []}
 
     assert arguments["path"].required is True
-    assert arguments["intent"].required is False
     assert arguments["project_id"].required is False
-    assert set(arguments) == {"path", "intent", "project_id"}
+    assert set(arguments) == {"path", "project_id"}
     rendered = get_prompt("upload-dataset-file", {"path": "rows.jsonl"})
     text = rendered.messages[0].content.text
     assert "`overmind dataset upload FILE --json`" in text
     assert "FILE with the exact local path supplied by MCP as one shell argument" in text
-    assert "--intent train|eval" in text
+    assert "--split PERCENT" in text
     assert "--project-id" in text
     assert "get_job(kind=dataset_run)" in text
     assert "inspect_dataset" in text

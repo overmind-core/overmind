@@ -154,6 +154,33 @@ def disconnect(project, provider: str) -> dict[str, Any]:
     return _status(provider, None)
 
 
+def set_enabled(project, provider: str, enabled: bool, tool: str | None = None) -> dict[str, Any]:
+    _preset(provider)
+    with transaction.atomic():
+        connection = (
+            McpConnection.objects.select_for_update().filter(project=project, name=provider).first()
+        )
+        if connection is None:
+            raise InputValidationError("Connect the server first.")
+        if tool is None:
+            connection.enabled = enabled
+            connection.save(update_fields=["enabled"])
+        else:
+            names = {item["name"] for item in connection.tools}
+            if tool != "*" and tool not in names:
+                raise InputValidationError("Select a tool on this server.")
+            disabled = set(connection.disabled_tools)
+            if tool == "*":
+                disabled = set() if enabled else names
+            elif enabled:
+                disabled.discard(tool)
+            else:
+                disabled.add(tool)
+            connection.disabled_tools = sorted(disabled)
+            connection.save(update_fields=["disabled_tools"])
+    return _status(provider, connection)
+
+
 def connected(project, provider: str) -> bool:
     connection = project.mcp_connections.filter(name=provider).first()
     return connection is not None and bool(connection.token)
@@ -176,8 +203,12 @@ def catalogue(project_id) -> list[dict[str, Any]]:
     """Function definitions for the model's tool list."""
     offered = []
     for connection in McpConnection.objects.filter(project_id=project_id).order_by("name"):
+        if not connection.enabled:
+            continue
         label = PRESETS.get(connection.name, {}).get("label", connection.name)
         for tool in connection.tools:
+            if tool["name"] in connection.disabled_tools:
+                continue
             schema = tool.get("input_schema")
             if not isinstance(schema, dict):
                 schema = {"type": "object", "properties": {}}
@@ -198,8 +229,11 @@ def names(project_id) -> list[str]:
     """Model-facing names of every stored tool in a project."""
     return [
         _qualified(connection.name, tool["name"])
-        for connection in McpConnection.objects.filter(project_id=project_id).only("name", "tools")
+        for connection in McpConnection.objects.filter(project_id=project_id, enabled=True).only(
+            "name", "tools", "disabled_tools"
+        )
         for tool in connection.tools
+        if tool["name"] not in connection.disabled_tools
     ]
 
 
@@ -209,7 +243,7 @@ def binding(project_id, name: str):
     if not separator or not _TOOL_NAME.match(remote):
         return None
     connection = (
-        McpConnection.objects.filter(project_id=project_id, name=prefix)
+        McpConnection.objects.filter(project_id=project_id, name=prefix, enabled=True)
         .only(
             "name",
             "endpoint",
@@ -219,12 +253,20 @@ def binding(project_id, name: str):
             "oauth_client_secret",
             "token_expires_at",
             "tools",
+            "disabled_tools",
         )
         .first()
     )
     if connection is None:
         return None
-    tool = next((item for item in connection.tools if item["name"] == remote), None)
+    tool = next(
+        (
+            item
+            for item in connection.tools
+            if item["name"] == remote and remote not in connection.disabled_tools
+        ),
+        None,
+    )
     if tool is None:
         return None
     return connection, remote
@@ -242,6 +284,12 @@ def call(bound, arguments: dict) -> dict[str, Any]:
     connection, remote = bound
     if not isinstance(arguments, dict):
         raise InputValidationError("Tool arguments must be an object")
+    try:
+        connection.refresh_from_db(fields=["enabled", "disabled_tools"])
+    except McpConnection.DoesNotExist:
+        raise InputValidationError("This MCP server is disconnected.") from None
+    if not connection.enabled or remote in connection.disabled_tools:
+        raise InputValidationError("This MCP tool is turned off.")
     try:
         result = _rpc(
             connection.endpoint,
@@ -441,8 +489,16 @@ def _status(provider: str, connection: McpConnection | None) -> dict[str, Any]:
         "provider": provider,
         "label": preset["label"],
         "connected": connection is not None,
+        "enabled": connection.enabled if connection is not None else False,
         "tool_count": len(tools),
-        "tools": [{"name": tool["name"], "description": tool["description"]} for tool in tools],
+        "tools": [
+            {
+                "name": tool["name"],
+                "description": tool["description"],
+                "enabled": tool["name"] not in connection.disabled_tools,
+            }
+            for tool in tools
+        ],
     }
 
 

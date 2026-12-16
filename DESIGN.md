@@ -491,6 +491,8 @@ scroll independently. Mobile stacks the navigator above the inspector, reserving
 
 ### Named rules
 
+**Chip surfaces.** Static chips and badges have no visible border; clickable chips use a thin 1px semantic border. All chips use regular (400) text. Preserve their existing colours, geometry, icons and focus rings. Transparent borders retain the existing box size for static chips. Shared chip primitives and custom chips marked `platform-chip` enforce this treatment.
+
 **The Matched Line Box rule.** Mixed icon/badge/text rows align by giving the
 icon a wrapper whose height equals the text's line box, then using `items-start`,
 never by hand-tuned nudges. `mt-px`, `pt-0.5`, `align-[-1px]` and
@@ -1053,10 +1055,21 @@ scenes and recovery dialogs.
 
 ### Onboarding
 
-Agent and Data are the only onboarding entry points. Other pages with no projects
+After login, accounts with unfinished onboarding enter `/onboarding`: Integrations,
+then Coding agent MCP. Each stage supports Skip and Back; the last stage
+saves completion before entering the platform. The sidebar Onboarding entry reopens
+the flow. Integration rows contain a logo, name chip and connection control. Connected controls have a green fill and white text.
+The flow uses the supplied onboarding reference through scoped primitives in
+`components/onboarding/primitives.module.css`: the login ConnectionBackground, #222 cards,
+shared 4px card and button corners, 14px body, white primary actions and a 6px black-and-white
+progress bar. Onboarding uses Geist Pixel throughout: 20px regular page headings, 14px body,
+and explicit 14px preview navigation. Previews render at native scale and size to their card at every breakpoint. Other platform typography is unchanged.
+Integrations use one bordered card. The left half is a full-bleed orange, black and white grain background with an oversized chat window offset from its top-left corner and clipped at the right and bottom edges. It has no floating labels or replay controls. The right half contains the title and compact connection rows; connected rows expand smoothly inside a fixed-height, scrollable setup panel to show tool names or connection settings, with tool counts where the API supplies them. MCP tool switches save project-scoped permissions. Expanded rows have no internal divider lines. Navigation lives only in the footer. A 1px divider separates the preview from the integration controls. The animated chat uses the original Chat Thread inside the platform SidebarInset workspace layout, actual collapsed sidebar navigation and Session Tabs primitives. It inherits platform typography and tokens. Requests align left. Agent activity uses the shared ThinkingState with the unboxed Workshop chat styling and blinking Overmind favicon; nested tool disclosures use integration logos and show inputs and findings. Completed activity collapses before the response streams. Requests and responses share one aligned text column with no message bubble or input composer. Message groups follow the AI SDK Agents Message Actions spacing: 20px between messages, 6px above compact muted copy controls, and 14px text at 1.6 line height. Response actions appear after streaming completes. Integration previews return a simulated training job from Langfuse traces, evaluation comparison, sample dataset, grounding report or simulated replay job using shared platform primitives. Simulated results are labeled as examples; training and replay jobs use a compact tool-call row with the integration logo, summary and status, expanding to input and output. They animate locally from queued through running to done and never submit platform work. No extra chat title bar is rendered. Connection actions animate a contextual mention, tool action and result; Slack remains a connection option without an animated preview. Back, progress and Skip share one footer row. On the final MCP step Skip becomes Finish, the sole completion action. MCP keeps the same split card, divider and footer geometry. Its left preview is a cropped coding-agent terminal with expandable example MCP calls; the right side contains a short description and a coding-agent launch dropdown with a copy control, beside Install plugin. The prompt carries project and API context without displaying it in the card. The plugin action opens the Overmind install page in the Codex plugin marketplace. Both previews are simulated, display-only and never report actual connection success. Step contents fade over 200ms while the card stays fixed; reduced-motion disables the fade. An integration-specific result tab appears as its response begins; training jobs include a model chip. The black-and-white progress bar fills the setup footer up to the right-aligned Skip action. There is no branding header or footer.
+
+Agent and Data remain project setup entry points. Other pages with no projects
 show a shared empty state linking to these routes; they do not embed onboarding.
 
-Initial onboarding is embedded in the landing page, using a white retro frame,
+Project setup is embedded in the landing page, using a white retro frame,
 striped title bar and Figma pixel eye without window controls. It introduces MCP
 and keeps the Agent/Data toggle with the setup prompt and upload form. The empty
 dataset inventory reuses the frame for data onboarding. A project without

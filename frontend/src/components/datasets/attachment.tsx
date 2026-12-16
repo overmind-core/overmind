@@ -195,7 +195,7 @@ export function Attachment({
       )}
       {detailed && (
         <>
-          <span className="shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+          <span className="platform-chip shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
             {type}
           </span>
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">

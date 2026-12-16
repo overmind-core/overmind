@@ -54,7 +54,10 @@ def accounts():
     make_span(project, trace_id="b" * 32)
     make_span(project, trace_id="b" * 32, parent_span_id="c" * 16)
     capability = make_capability(project)
-    dataset = Dataset.objects.create(project=project, name="Train", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Train",
+    )
     EvalRun.objects.create(project=project, name="Eval", status=EvalRun.Status.COMPLETED)
     job = FinetuningJob.objects.create(
         project=project,

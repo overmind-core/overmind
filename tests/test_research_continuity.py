@@ -4,20 +4,19 @@ from uuid import uuid4
 import pytest
 from factories import make_project, make_user
 from jsonschema import Draft202012Validator
+from mcp_fixtures import call_tool, mcp_context
 from pydantic import ValidationError
-from test_research_experiments import setup_experiment, start
 from test_research_team import assignment, invoke, specialist
 
 from agent_runtime.tool_contract import ToolArgumentsError
 from modal_shared.decisions import DECISION_OBJECTIVE, TEXT_OBJECTIVE
 from overbae.models import Dataset
 from overbae.services import (
-    experiment_checkpoints,
-    experiment_conversation,
     experiment_training,
     research,
     research_agent,
     research_continuity,
+    research_questions,
     research_team,
     research_tools,
     training_monitoring,
@@ -28,18 +27,8 @@ from overbae.services.research_contract import TOOLS
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
-@pytest.fixture(autouse=True)
-def checkpoint_schema():
-    with experiment_checkpoints.store() as store:
-        store.setup()
-
-
 def test_wait_returns_at_once_when_nothing_can_progress_without_the_lead():
-    experiment, user, _ = setup_experiment()
-    run = experiment_conversation.send(
-        experiment, user, text="Explore this data", request_key="explore"
-    )
-    lead = run.agents.get(parent__isnull=True)
+    _, lead = assignment()
     waited = invoke(lead, "wait", {"seconds": 60, "reason": "Awaiting the evaluator"})
     assert waited.result["running"] is False
     lead.refresh_from_db()
@@ -47,13 +36,13 @@ def test_wait_returns_at_once_when_nothing_can_progress_without_the_lead():
 
 
 def test_acknowledged_user_instruction_survives_long_history_and_reload():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    lead = run.agents.get(parent__isnull=True)
+    run, lead = assignment()
     lead.messages = research_agent.messages(lead)
     instruction = "Keep the temporal holdout sealed and compare both requested candidate models."
-    experiment_conversation.send(experiment, user, text=instruction, request_key="constraint")
-    experiment_conversation.deliver(lead)
+    question = invoke(
+        lead, "ask_user", {"questions": [{"id": "criteria", "question": "Which criteria apply?"}]}
+    )
+    research_questions.answer(run, question=question.pk, text=instruction, request_key="constraint")
     page = research_team.inbox(lead)
     action = research.claim(
         lead,
@@ -78,9 +67,7 @@ def test_acknowledged_user_instruction_survives_long_history_and_reload():
 
 @pytest.mark.parametrize("nested", [False, True])
 def test_history_search_recovers_old_failure_without_an_action_id(nested):
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    lead = run.agents.get(parent__isnull=True)
+    run, lead = assignment()
     failed = research.claim(
         lead, "old-failure", "workspace", {"operation": "python", "code": "inspect_schema()"}
     )
@@ -180,8 +167,7 @@ def test_compaction_archives_whole_turns_into_a_ledger_in_one_step():
 
 
 def test_first_plan_has_available_capabilities_and_downstream_contracts():
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    _, lead = assignment()
     packet = json.loads(research_agent.messages(lead)[1]["content"])
     assert packet["tool_catalogue"] == {"operation": "contracts", "kind": "tools"}
     assert "tool_capabilities" not in packet
@@ -278,12 +264,14 @@ def test_history_search_excludes_model_calls_that_only_repeat_the_search_terms()
 
 
 def test_source_page_keeps_every_requested_row_visible():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    lead = run.agents.get(parent__isnull=True)
-    run.experiment_revision = None
-    run.save(update_fields=["experiment_revision"])
-    lead.refresh_from_db()
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Source page")
+    land.land_rows(dataset, [{"value": i} for i in range(21)])
+    dataset.refresh_from_db()
+    _, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{dataset.active_cell.pk}"]
+    )
     action = invoke(lead, "inspect_source", {"cell": str(dataset.active_cell.pk), "limit": 20})
     visible = research_agent.tool_observation(action)["data"]
     assert len(visible["rows"]) == 20
@@ -294,7 +282,10 @@ def test_source_page_keeps_every_requested_row_visible():
 def test_large_source_pages_preserve_whole_rows_and_exact_continuation():
     user = make_user()
     project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Long records", intent="explore")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Long records",
+    )
     land.land_rows(dataset, [{"index": i, "value": "unaltered " * 900} for i in range(7)])
     dataset.refresh_from_db()
     cell = dataset.active_cell
@@ -325,7 +316,10 @@ def test_large_source_pages_preserve_whole_rows_and_exact_continuation():
 def test_source_inspection_preserves_stored_columns_without_consumer_defaults(record):
     user = make_user()
     project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Raw source", intent="explore")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Raw source",
+    )
     land.land_rows(dataset, [record])
     dataset.refresh_from_db()
     cell = dataset.active_cell
@@ -340,16 +334,8 @@ def test_source_inspection_preserves_stored_columns_without_consumer_defaults(re
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
-        ("asset", {"operation": "inspect"}),
-        (
-            "asset",
-            {
-                "operation": "publish",
-                "kind": "candidate",
-                "name": "Candidate",
-                "definition": {"kind": "catalogue"},
-            },
-        ),
+        ("workshop", {"operation": "prepare"}),
+        ("platform", {"name": "create_data_partition", "arguments": {}}),
         ("component", {"operation": "run"}),
         ("prediction", {"operation": "run", "candidate": str(uuid4())}),
         ("prediction", {"operation": "resume"}),
@@ -379,9 +365,13 @@ def test_advertised_requirements_reject_invalid_execution_before_side_effects(to
 
 def test_argument_errors_name_a_scalar_written_where_a_structure_belongs():
     with pytest.raises(ValidationError) as caught:
-        TOOLS["experiment"].parse({"operation": "stage", "kind": "train", "settings": "notes"})
+        TOOLS["ask_user"].parse(
+            {"questions": [{"id": "a", "question": "Pick one", "options": "notes"}]}
+        )
     details = research_tools.argument_failure(caught.value)["details"]
-    assert any(item["field"] == "settings" and "'notes'" in item["message"] for item in details)
+    assert any(
+        item["field"] == "questions.0.options" and "'notes'" in item["message"] for item in details
+    )
 
 
 def test_tool_schemas_are_resolvable_and_description_reads_need_no_execution_arguments():
@@ -398,30 +388,30 @@ def test_tool_schemas_are_resolvable_and_description_reads_need_no_execution_arg
 
 
 def test_published_assets_are_discoverable_without_losing_entries_between_pages():
-    _, lead = assignment()
-    identities = set()
-    for index in range(21):
-        action = invoke(
-            lead,
-            "asset",
+    ctx = mcp_context()
+    expected = set()
+    for i in range(5):
+        dataset = Dataset.objects.create(project=ctx.project, name=f"Published {i}")
+        land.land_rows(dataset, [{"value": i}])
+        dataset.refresh_from_db()
+        expected.add(str(dataset.active_cell.pk))
+    found = []
+    offset = 0
+    while offset is not None:
+        result = call_tool(
+            "read_project_operation",
             {
-                "operation": "publish",
-                "kind": "candidate",
-                "name": f"Candidate {index}",
-                "definition": {"kind": "catalogue", "model": "openai/gpt-5-mini"},
+                "operation": "read_project_records",
+                "parameters": {"kind": "cell", "limit": 2, "offset": offset},
             },
+            ctx,
         )
-        identities.add(action.result["id"])
-    page = invoke(lead, "asset", {"operation": "list", "kind": "candidate", "limit": 20})
-    visible = research_agent.tool_observation(page)["data"]
-    assert len(visible["assets"]) == 20
-    assert visible["next_offset"] == 20
-    remainder = invoke(
-        lead, "asset", {"operation": "list", "kind": "candidate", "offset": 20, "limit": 20}
-    )
-    assert len(remainder.result["assets"]) == 1
-    assert remainder.result["next_offset"] is None
-    assert {entry["id"] for entry in visible["assets"] + remainder.result["assets"]} == identities
+        assert not result.isError, result.structuredContent
+        page = result.structuredContent["result"]
+        found.extend(entry["id"] for entry in page["records"])
+        offset = page["next_offset"]
+    assert len(found) == len(set(found))
+    assert expected.issubset(found)
 
 
 @pytest.mark.parametrize("state", ["failed", "unknown"])

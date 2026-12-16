@@ -10,10 +10,17 @@ from django.db.models.functions import Concat, Replace, Substr, Upper
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework import serializers as drf_serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from overbae.api.billing_overview_serializers import (
+    BillingBudgetRequestSerializer,
+    BillingBudgetSerializer,
+    BillingUsageQuerySerializer,
+    BillingUsageSerializer,
+)
 from overbae.api.config import PageNumberPagination
 from overbae.api.ordering import TableOrderingFilter
 from overbae.api.serializers import (
@@ -26,6 +33,7 @@ from overbae.api.serializers import (
 )
 from overbae.models import APIToken, BillingService, BillingTelemetry
 from overbae.services.billing_ledger import account_payload
+from overbae.services.billing_overview import budget_status, save_budget, usage_overview
 from overbae.services.credit_purchases import (
     WEBHOOK_EVENTS,
     PurchaseUnavailable,
@@ -199,3 +207,43 @@ class StripeWebhookView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class BillingUsageView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        parameters=[BillingUsageQuerySerializer], responses={200: BillingUsageSerializer}
+    )
+    def get(self, request):
+        query = BillingUsageQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        projects = None
+        if isinstance(request.auth, APIToken) and not request.auth.is_account_scoped:
+            projects = request.auth.allowed_project_ids()
+        return Response(
+            BillingUsageSerializer(
+                usage_overview(request.user, query.validated_data["days"], projects)
+            ).data
+        )
+
+
+class BillingBudgetView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if isinstance(request.auth, APIToken) and not request.auth.is_account_scoped:
+            raise PermissionDenied("Account credentials are required for billing budgets.")
+
+    @extend_schema(responses={200: BillingBudgetSerializer})
+    def get(self, request):
+        return Response(BillingBudgetSerializer(budget_status(request.user)).data)
+
+    @extend_schema(request=BillingBudgetRequestSerializer, responses={200: BillingBudgetSerializer})
+    def put(self, request):
+        payload = BillingBudgetRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        return Response(
+            BillingBudgetSerializer(save_budget(request.user, payload.validated_data)).data
+        )

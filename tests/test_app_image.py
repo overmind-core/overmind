@@ -7,6 +7,7 @@ import pytest
 
 from overbae.services import research_workspace
 from overbae.services.research_executor import modal as research_executor
+from workshop_runtime.image import DOCKERFILE as WORKSHOP_DOCKERFILE
 
 pytestmark = pytest.mark.covers("boot")
 
@@ -19,6 +20,7 @@ def test_the_app_image_ships_the_files_sandbox_images_are_built_from():
         research_executor.DOCKERFILE,
         research_executor.LOCK,
         research_workspace.REQUIREMENTS,
+        WORKSHOP_DOCKERFILE,
     ):
         source = path.relative_to(ROOT)
         assert any(source.is_relative_to(directory) for directory in copied), source

@@ -233,17 +233,6 @@ def _next_actions(*dataset_ids: str, project_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def _normalize_intent(intent: str | None) -> str | None:
-    if intent is None:
-        return None
-    value = intent.strip()
-    if not value:
-        return None
-    if value not in ALLOWED_INTENTS:
-        raise DatasetUploadError("intent must be train or eval.")
-    return value
-
-
 def _normalize_split(split: int | None, position: str) -> tuple[int | None, str]:
     if split is None:
         return None, position
@@ -295,7 +284,6 @@ def upload_file(
     project_id: str,
     api_key: str,
     api_url: str,
-    intent: str | None = None,
     capability: str | None = None,
     split: int | None = None,
     split_position: str = "tail",
@@ -311,15 +299,12 @@ def upload_file(
         raise DatasetUploadError("Provide between one and 100 files.")
     if len(paths) > 1 and json_rows_field:
         raise DatasetUploadError("--json-rows-field applies to a single JSON file.")
-    intent = _normalize_intent(intent)
     split, split_position = _normalize_split(split, split_position)
-    if split is not None and intent:
-        raise DatasetUploadError("split fixes the intents; drop --intent.")
     if dataset:
         dataset = str(uuid.UUID(dataset))
-        if split is not None or intent or capability or brief:
+        if split is not None or capability or brief:
             raise DatasetUploadError(
-                "Attaching source uses the existing dataset settings; omit brief, intent, capability and split."
+                "Attaching source uses the existing dataset settings; omit brief, capability and split."
             )
     capability = (capability or "").strip() or None
     owns_session = session is None
@@ -352,7 +337,6 @@ def upload_file(
             members.append({"filename": item.name, "size": total, "sha256": digest.hexdigest()})
         specification = {"project": project_id, **(members[0] if len(paths) == 1 else {"files": members})}
         for key, value in {
-            "intent": intent,
             "capability": capability,
             "brief": brief,
             "dataset": dataset,
@@ -618,10 +602,6 @@ def upload(
         typer.Option("--api-url", envvar="OVERMIND_API_URL", help="Overmind backend base URL"),
     ] = "",
     path: Annotated[Path, typer.Option("--path", help="Path to overmind.toml")] = DEFAULT_PATH,
-    intent: Annotated[
-        str | None,
-        typer.Option("--intent", help="Dataset intent: train or eval"),
-    ] = None,
     capability: Annotated[
         str | None,
         typer.Option("--capability", help="Optional capability UUID"),
@@ -652,7 +632,6 @@ def upload(
             project_id=project,
             api_key=key,
             api_url=url,
-            intent=intent,
             capability=capability,
             split=split,
             split_position=split_position,
@@ -751,7 +730,6 @@ def export(
 @dataset_app.command("list")
 def list_datasets(
     search: Annotated[str, typer.Option("--search", help="Text the name contains")] = "",
-    intent: Annotated[str, typer.Option("--intent", help="train, eval or pending")] = "",
     page: Annotated[int, typer.Option("--page", min=1, help="100 datasets a page, newest change first")] = 1,
     project_id: ProjectId = "",
     api_key: ApiKey = "",
@@ -763,13 +741,13 @@ def list_datasets(
     try:
         api = Api(api_key, api_url, path)
         params = {"project": api.project(project_id), "page": page, "page_size": 100}
-        params |= {key: value for key, value in (("search", search), ("intent", intent)) if value}
+        if search:
+            params["search"] = search
         found = api.call("GET", "/api/datasets/", params=params)
     except (CommandError, OSError, ValueError) as exc:
         fail(exc, as_json)
     rows = [
-        f"{item['id']}  {item['name']}  {item['intent']}  {item['state']}  "
-        f"v{item['active_version'] or '-'}  {item['rows']} rows"
+        f"{item['id']}  {item['name']}  {item['state']}  v{item['active_version'] or '-'}  {item['rows']} rows"
         for item in found["results"]
     ]
     more = f"\nMore on --page {page + 1}." if found.get("next") else ""
@@ -789,7 +767,7 @@ def show_dataset(
         found = Api(api_key, api_url, path).call("GET", f"/api/datasets/{dataset}/")
     except (CommandError, OSError, ValueError) as exc:
         fail(exc, as_json)
-    lines = [f"{found['name']} ({found['id']}): {found['intent']}, {found['state']}"]
+    lines = [f"{found['name']} ({found['id']}): {found['state']}"]
     lines += [
         f"  v{cell.get('version') or '-'}  {cell['id']}  {cell['state']}  {cell['rows']} rows"
         + ("  active" if cell["id"] == found["active_cell"] else "")

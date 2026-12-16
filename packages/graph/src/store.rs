@@ -36,9 +36,11 @@ CREATE TABLE IF NOT EXISTS graph_traces (
     start_time_ns BIGINT NOT NULL,
     amended_at_ns BIGINT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS graph_traces_service_idx ON graph_traces (service_name);
-CREATE INDEX IF NOT EXISTS graph_traces_path_idx ON graph_traces (path_id);
-CREATE INDEX IF NOT EXISTS graph_traces_start_idx ON graph_traces (start_time_ns);
+-- DuckDB can invalidate the project database when an amended trace moves between secondary index keys.
+-- Keep trace_id unique and scan the mutable service, path and time projections.
+DROP INDEX IF EXISTS graph_traces_service_idx;
+DROP INDEX IF EXISTS graph_traces_path_idx;
+DROP INDEX IF EXISTS graph_traces_start_idx;
 
 CREATE TABLE IF NOT EXISTS graph_nodes (
     node_id VARCHAR PRIMARY KEY,

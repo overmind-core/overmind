@@ -36,6 +36,7 @@ INPUT_KEYS = (
     "gen_ai.tool.call.arguments",
     "user_prompt",
     "tool_input",
+    "overmind.input",
 )
 OUTPUT_KEYS = (
     "overmind.output.data",
@@ -48,6 +49,7 @@ OUTPUT_KEYS = (
     "gen_ai.tool.call.result",
     "anthropic.tool_result.content",
     "response.model_output",
+    "overmind.output",
 )
 
 # OTel GenAI semconv (opentelemetry-instrumentation-* ≥0.6x): one JSON attr each.

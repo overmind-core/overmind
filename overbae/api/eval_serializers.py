@@ -266,6 +266,8 @@ class EvalRunTargetSerializer(serializers.Serializer):
     output_tokens = serializers.IntegerField(required=False, min_value=1, max_value=1_000_000)
 
     def validate(self, attrs):
+        if "output_tokens" in attrs.get("params", {}):
+            raise serializers.ValidationError({"params": "Supply output_tokens on the target."})
         if attrs["mode"] != EvalRun.Mode.GENERATE:
             return attrs
         if attrs.get("model_ref"):
@@ -317,13 +319,59 @@ class EvaluationScopeSerializer(serializers.Serializer):
             attrs["eval_set"] = capability.active_eval_set
         return attrs
 
-    def matrix(self) -> list[dict]:
-        data = self.validated_data
+    def matrix(self, data=None) -> list[dict]:
+        if data is None:
+            data = self.validated_data
         return runs.freeze_matrix(
             eval_set=data.get("eval_set"),
             capability=data["dataset"].capability,
             project=data["project"],
         )
+
+    def checked_cell(self, attrs):
+        generating = any(target["mode"] == "generate" for target in attrs["targets"])
+        consumer = "eval" if generating else "recorded_eval"
+        policies = [
+            target.get("params", {}).get("grading_reference", "expected_output")
+            for target in attrs["targets"]
+        ]
+        if any(
+            policy not in ("criteria_only", "expected_output") or policy != policies[0]
+            for policy in policies
+        ):
+            raise serializers.ValidationError(
+                {"targets": "Select the same valid grading reference for every target."}
+            )
+        if "criteria_only" in policies:
+            if any(
+                target["mode"] != "generate"
+                or target.get("params", {}).get("generation_strategy") != "single_completion"
+                for target in attrs["targets"]
+            ):
+                raise serializers.ValidationError(
+                    {"targets": "Criteria-only grading requires generated single completions."}
+                )
+            self.check_criteria(self.matrix(attrs))
+            consumer = "criteria_eval"
+        try:
+            cell = use.check(attrs["dataset"], consumer, cell=attrs.get("cell"))
+        except DatasetError as exc:
+            raise serializers.ValidationError({"dataset": exc.detail}) from exc
+        if generating:
+            from overbae.services.datasets.contract import evaluation_generation_error
+
+            if reason := evaluation_generation_error(cell.intent_report):
+                raise serializers.ValidationError({"dataset": reason})
+        return cell
+
+    @staticmethod
+    def check_criteria(matrix):
+        if not matrix or any(row["type"] != EvalMatrix.Type.LLM for row in matrix):
+            raise serializers.ValidationError(
+                {
+                    "eval_set": "Select a nonempty rubric of self-contained LLM criteria for reference-free grading."
+                }
+            )
 
 
 class EvaluationContextRequestSerializer(EvaluationScopeSerializer):
@@ -361,15 +409,7 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
             raise serializers.ValidationError(
                 {"targets": "Mark at most one target as the baseline."}
             )
-        try:
-            attrs["cell"] = use.check(attrs["dataset"], "eval", cell=attrs.get("cell"))
-        except DatasetError as exc:
-            raise serializers.ValidationError({"dataset": exc.detail}) from exc
-        if any(target["mode"] == "generate" for target in attrs["targets"]):
-            from overbae.services.datasets.contract import evaluation_generation_error
-
-            if reason := evaluation_generation_error(attrs["cell"].intent_report):
-                raise serializers.ValidationError({"dataset": reason})
+        attrs["cell"] = self.checked_cell(attrs)
         return attrs
 
     def save(self, gate=None, **kwargs) -> dict:
@@ -397,10 +437,16 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                 gate(data["project"])
             return self._create(data, key, asked, **kwargs)
 
-    def _create(self, data, key, asked, **kwargs) -> dict:
+    def _create(self, data, key, asked, *, expected_matrix=None, **kwargs) -> dict:
         matrix = self.matrix()
+        if expected_matrix is not None and matrix != expected_matrix:
+            raise serializers.ValidationError(
+                {"eval_set": "The approved grading criteria changed."}
+            )
         if not matrix:
             raise serializers.ValidationError({"eval_set": "No enabled eval matrix rows apply."})
+        if data["targets"][0].get("params", {}).get("grading_reference") == "criteria_only":
+            self.check_criteria(matrix)
         group = uuid.uuid4()
         created = []
         with transaction.atomic():
@@ -423,7 +469,15 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                     mode=target["mode"],
                     model_ref=ref,
                     model_name=target.get("model_name", ""),
-                    params={**target.get("params", {}), "label": label},
+                    params={
+                        **target.get("params", {}),
+                        **(
+                            {"output_tokens": target["output_tokens"]}
+                            if "output_tokens" in target
+                            else {}
+                        ),
+                        "label": label,
+                    },
                     group=group,
                     is_baseline=target["is_baseline"],
                     judge_model=data["judge_model"],

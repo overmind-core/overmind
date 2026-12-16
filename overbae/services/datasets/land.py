@@ -7,6 +7,7 @@ present. Ambiguous invocations fail before publication. Landing never triggers s
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import logging
 import shutil
@@ -24,7 +25,7 @@ from django.utils import timezone
 
 from overbae.models import Cell, Dataset
 from overbae.models.traces import Span
-from overbae.services import otel_collector
+from overbae.services import otel_collector, trace_models
 from overbae.services.activity import source_ready
 from overbae.services.datasets import (
     alignment,
@@ -90,7 +91,7 @@ class Landing:
 def _stamp_source_rows(rows):
     for offset, row in enumerate(rows):
         row = dict(row)
-        row[store.SOURCE_ROW] = offset
+        row.setdefault(store.SOURCE_ROW, offset)
         yield row
 
 
@@ -115,8 +116,13 @@ def prepare(
         if on_progress:
             on_progress(detail)
 
+    has_public_identity = False
+
     def checked_rows():
+        nonlocal has_public_identity
         for index, row in enumerate(_stamp_source_rows(landing.rows)):
+            if row[store.SOURCE_ROW] != index or type(row[store.SOURCE_ROW]) is not int:
+                has_public_identity = True
             if index % 1000 == 0:
                 operations.check_cancelled(dataset.id)
                 progress({"stage": "writing", "rows_done": index, "rows_total": total})
@@ -162,6 +168,7 @@ def prepare(
                 measured,
                 path,
                 inherited=landing.inherited,
+                source_ids=itertools.count(),
                 on_progress=lambda done: progress(
                     {"stage": "measuring", "rows_done": done, "rows_total": total}
                 ),
@@ -180,6 +187,8 @@ def prepare(
             "measure_seconds": round(time.monotonic() - written, 3),
         },
     )
+    if has_public_identity:
+        prepared.cell_fields["stats"]["public_row_identity"] = True
     return prepared
 
 
@@ -472,8 +481,6 @@ def read_uploads(
 
 def read_rows(rows: list[dict[str, Any]], *, spec: dict[str, Any] | None = None) -> Landing:
     rows = [dict(r) if isinstance(r, dict) else {"value": r} for r in rows]
-    for row in rows:
-        row.pop(store.SOURCE_ROW, None)
     return Landing(rows, kind=Dataset.SourceKind.FILE, spec=spec or {})
 
 
@@ -492,6 +499,7 @@ TRACE_CHUNK = 200
 TRACE_MANIFEST = [
     {"name": "source_row", "type": "integer"},
     {"name": "trace_id", "type": "string"},
+    {"name": "boundary_span_id", "type": "string"},
     {"name": "conversation_id", "type": "string"},
     {"name": "capability_id", "type": "string"},
     {"name": "capability", "type": "string"},
@@ -500,6 +508,7 @@ TRACE_MANIFEST = [
     {"name": "status", "type": "string"},
     {"name": "error", "type": "string"},
     {"name": "model", "type": "string"},
+    {"name": "model_calls", "type": "json"},
     {"name": "prompt_tokens", "type": "integer"},
     {"name": "completion_tokens", "type": "integer"},
     {"name": "cost_usd", "type": "number"},
@@ -523,15 +532,12 @@ def _attr(span: Span, key: str) -> Any:
     return (span.attributes or {}).get(key)
 
 
-def _root(spans: list[Span]) -> Span:
-    for span in spans:
-        if span.parent_span_id is None:
-            return span
-    ids = {span.span_id for span in spans}
-    roots = [span for span in spans if span.parent_span_id not in ids]
-    if len(roots) == 1:
-        return roots[0]
-    return max(spans, key=lambda s: s.duration_ns or 0)
+def _root(spans: list[Span]) -> Span | None:
+    roots = [span for span in spans if not span.parent_span_id]
+    if not roots:
+        ids = {span.span_id for span in spans}
+        roots = [span for span in spans if span.parent_span_id not in ids]
+    return roots[0] if len(roots) == 1 else None
 
 
 def _delivered(spans: list[Span]) -> Any:
@@ -567,9 +573,25 @@ def _usage(spans: list[Span]) -> dict[str, Any]:
     completion = _reported(spans, chatml.COMPLETION_TOKEN_KEYS)
     cost = _reported(spans, chatml.COST_KEYS)
     models: list[str] = []
+    calls = []
     for span in spans:
         usage = span.usage or {}
-        model = next((usage.get(k) for k in chatml.MODEL_KEYS if usage.get(k)), None)
+        requested, served = trace_models.identities(span.attributes or {})
+        model = (
+            served
+            or requested
+            or next((usage.get(k) for k in chatml.MODEL_KEYS if usage.get(k)), None)
+        )
+        if span.span_type == "llm_call" or requested or served:
+            calls.append(
+                {
+                    "span_id": span.span_id,
+                    "parent_span_id": span.parent_span_id,
+                    "stage": span.name,
+                    "requested_model": requested,
+                    "served_model": served,
+                }
+            )
         if model and str(model) not in models:
             models.append(str(model))
     return {
@@ -577,12 +599,13 @@ def _usage(spans: list[Span]) -> dict[str, Any]:
         "completion_tokens": None if completion is None else int(completion),
         "cost_usd": None if cost is None else round(cost, 6),
         "model": models[-1] if models else None,
+        "model_calls": calls,
     }
 
 
-def _error(root: Span, spans: list[Span]) -> str | None:
+def _error(spans: list[Span]) -> str | None:
     """The root's error first, else the earliest failed span's."""
-    for span in (root, *spans):
+    for span in spans:
         if span.status_code != STATUS_ERROR:
             continue
         text = _attr(span, "overmind.error.type") or span.status_message
@@ -594,11 +617,11 @@ def _error(root: Span, spans: list[Span]) -> str | None:
 _CONVERSATION_KEYS = ("conversation.id", "overmind.conversation.id", "gen_ai.conversation.id")
 
 
-def _conversation_id(root: Span, spans: list[Span]) -> str | None:
-    for span in (root, *spans):
+def _conversation_id(spans: list[Span]) -> str | None:
+    for span in spans:
         if span.conversation_id:
             return span.conversation.external_id or None
-    for span in (root, *spans):
+    for span in spans:
         attrs = span.attributes or {}
         res_attrs = span.resource_attrs or {}
         for key in _CONVERSATION_KEYS:
@@ -620,29 +643,34 @@ def trace_row(
     # satisfies the train contract.
     messages = chatml.openai_wire_messages(trajectory.get("messages") or [])
     tools = chatml.openai_wire_tools(trajectory.get("tool_definitions") or [])
-    raw_in, raw_out = normalizer.capability_io(spans)
+    raw_in, raw_out = normalizer.capability_io(spans) if root else (None, None)
     delivered = _delivered(spans)
     usage = _usage(spans)
     capabilities = {s.capability_id: s.capability for s in spans if s.capability_id}
     capability = (
         root.capability
-        if capability_id and str(root.capability_id) == capability_id
+        if root and capability_id and str(root.capability_id) == capability_id
         else next(iter(capabilities.values()))
         if len(capabilities) == 1
         else None
     )
-    conversation = _conversation_id(root, spans)
+    boundary_first = [root, *(s for s in spans if s is not root)] if root else spans
+    conversation = _conversation_id(boundary_first)
     failed = any(s.status_code == STATUS_ERROR for s in spans)
     return {
-        "trace_id": root.trace_id,
+        "trace_id": spans[0].trace_id,
+        "boundary_span_id": root.span_id if root else None,
         "conversation_id": conversation or None,
         "capability_id": str(capability.id) if capability is not None else None,
         "capability": capability.name if capability is not None else None,
         "started_at": _ns_to_dt(min(s.start_time_ns or 0 for s in spans) or None),
-        "duration_ms": int((root.duration_ns or 0) / 1e6),
+        "duration_ms": root.duration_ns // 1_000_000
+        if root and root.duration_ns is not None
+        else None,
         "status": "error" if failed else "ok",
-        "error": _error(root, spans),
+        "error": _error(boundary_first),
         "model": usage["model"],
+        "model_calls": usage["model_calls"],
         "prompt_tokens": usage["prompt_tokens"],
         "completion_tokens": usage["completion_tokens"],
         "cost_usd": usage["cost_usd"],
@@ -667,7 +695,10 @@ def _chunks(items: Iterable[str], size: int) -> Iterator[list[str]]:
 
 def _score(spans: list[Span]) -> float | None:
     # Scoped imports use their invocation root, never a sibling or enclosing trace score.
-    attrs = _root(spans).eval_attributes or {}
+    root = _root(spans)
+    if root is None:
+        return None
+    attrs = root.eval_attributes or {}
     return (attrs.get("trajectory") or {}).get("score", attrs.get("score"))
 
 

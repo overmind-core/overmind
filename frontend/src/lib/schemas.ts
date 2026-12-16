@@ -3,11 +3,14 @@ import * as z from "zod";
 import { EvalRunsActivityListStatusEnum, FinetuningJobsListStatusEnum } from "@/openapi";
 
 export const projectIdSearchSchema = z.object({
+  bot: z.string().uuid().optional(),
+  chat: z.string().uuid().optional(),
   // Reopens the create-project modal (`createProject=new`).
   createProject: z.enum(["new"]).optional(),
   experiment: z.string().uuid().optional(),
   message: z.string().optional(),
   projectId: z.string().optional(),
+  run: z.string().uuid().optional(),
   workspace: z.string().uuid().optional(),
   workspaceTab: z.string().optional(),
 });
@@ -140,6 +143,7 @@ export const trainingSearchSchema = projectIdSearchSchema.extend({
   jobId: z.string().optional(),
   page: z.coerce.number().min(1).optional().default(1),
   page_size: z.coerce.number().min(5).max(100).optional().default(25),
+  replay: z.boolean().optional(),
   train: z.boolean().optional(),
 });
 

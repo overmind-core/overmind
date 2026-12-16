@@ -76,9 +76,9 @@ def test_a_check_changes_nothing_and_a_use_freezes_once():
     assert first is not None and use.use(train, "train").used_at == first
 
 
-def test_a_check_refuses_the_wrong_intent_in_words():
+def test_a_check_requires_rows_compatible_with_the_consumer():
     _project, _capability, _user, train, _evaluation = _setup()
-    with pytest.raises(DatasetError, match="is a train dataset; this needs eval"):
+    with pytest.raises(DatasetError, match="no input column"):
         use.check(train, "eval")
 
 

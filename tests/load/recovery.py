@@ -33,7 +33,10 @@ def test_prefork_loss_fences_script_and_other_project_recovers(settings, tmp_pat
     quiet = make_project(name="recovery-probe", member=user)
 
     def prepare(project, slow):
-        dataset = Dataset.objects.create(project=project, name="source", intent="pending")
+        dataset = Dataset.objects.create(
+            project=project,
+            name="source",
+        )
         land.land_rows(dataset, [{"value": 1}], user=user)
         dataset.refresh_from_db()
         step = (

@@ -32,7 +32,7 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
-from django.db import connection, transaction
+from django.db import connection
 from django.db.models import Q
 from django.utils import timezone
 
@@ -62,6 +62,7 @@ from overbae.models import (
     FinetuningJobEval,
     FinetuningJobEvent,
     InferenceCall,
+    ManagedAgent,
     ModelActivation,
     ModelRef,
     NativeEvaluationPlan,
@@ -88,11 +89,8 @@ from overbae.models import (
 )
 from overbae.models.traces import usage_slice
 from overbae.services import (
-    experiment_conversation,
+    managed_agents,
     native_evaluation,
-    research,
-    research_experiments,
-    research_tools,
     training_plans,
 )
 from overbae.services import sync as sync_service
@@ -513,7 +511,6 @@ def seed_model_workflows(project):
     source = Dataset.objects.create(
         project=project,
         name="Demo decision evidence",
-        intent="eval",
         brief="Synthetic demo fixture: classify support requests. No provider measurements.",
     )
     dataset_land.land_rows(
@@ -647,101 +644,21 @@ def seed_model_workflows(project):
             "reason": "Demo seed never contacts providers",
         },
     )
-    job = (
-        FinetuningJob.objects.filter(project=project, group_id__isnull=False)
-        .select_related("cell__dataset")
-        .first()
-    )
-    if job:
-        TrainingExperiment.objects.create(
-            id=job.group_id,
-            project=project,
-            name="Support model candidates",
-            purpose="Seeded historical training group",
-            request_key="demo-experiment",
-            state="completed",
-            protocol={"demo": True},
-            variants=[
-                {
-                    "name": job.name,
-                    "base_model": job.base_model,
-                    "hyperparameters": job.hyperparameters,
-                }
-            ],
-        )
 
 
-def seed_research_experiment(project, user):
-    """One finished experiment on Home: a request the lead answered by saving a flow. Nothing
-    calls a provider, and the run is complete before it commits, so no wake starts an agent."""
-    source = Dataset.objects.create(
-        project=project,
-        name="Support requests · experiment source",
-        intent="train",
-        brief="Synthetic demo fixture: support requests with the queue that handled each.",
+def seed_support_agent(project, owner):
+    return managed_agents.create(
+        project,
+        owner,
+        name="Support reliability",
+        icon="eval",
+        goal="Investigate support tool failures and verify evidence from product traces.",
+        request_key="demo-support-reliability",
     )
-    dataset_land.land_rows(
-        source,
-        [
-            {
-                "request": f"Support request {index}",
-                "queue": "Payments" if index % 2 else "Account",
-                "customer": f"customer-{index % 8}",
-            }
-            for index in range(24)
-        ],
-    )
-    source.refresh_from_db()
-    with transaction.atomic():
-        experiment = research_experiments.create(
-            project,
-            user,
-            name="Route support requests",
-            objective="Draft a flow that splits the support requests for training",
-            cells=[source.active_cell.pk],
-            request_key="demo-experiment",
-        )
-        run = experiment_conversation.send(
-            experiment, user, text=experiment.objective, request_key="demo-experiment-request"
-        )
-        lead = run.agents.get(parent__isnull=True)
-        said = research.claim(lead, "demo-reply", "model", {})
-        research.complete(said, {"text": "Splitting the 24 requests by customer."}, cost=0)
-        for key, tool, arguments in [
-            (
-                "demo-define",
-                "experiment",
-                {
-                    "operation": "define",
-                    "run": False,
-                    "flow": [
-                        {
-                            "id": "split",
-                            "kind": "split",
-                            "inputs": {"data": "data_0"},
-                            "settings": {"group_by": ["customer"]},
-                        }
-                    ],
-                },
-            ),
-            (
-                "demo-finish",
-                "finish",
-                {
-                    "delivery": "definition",
-                    "outcome": "completed",
-                    "summary": "The flow splits the 24 support requests by customer. "
-                    "It has not been run.",
-                },
-            ),
-        ]:
-            action = research.claim(lead, key, tool, arguments)
-            research.complete(action, research_tools.invoke(action), cost=0)
-    return experiment
 
 
 def reset_research_demo(slugs):
-    """Removes what ``seed_research_experiment`` wrote, in the order its PROTECT keys allow."""
+    """Clear historical demo runs in protected-key order."""
     runs = ResearchAssignment.objects.filter(project__slug__in=slugs)
     experiments = ResearchExperiment.objects.filter(project__slug__in=slugs)
     triggers = ResearchExperimentTrigger.objects.filter(experiment__in=experiments)
@@ -859,6 +776,7 @@ class Command(BaseCommand):
         ):
             model.objects.filter(project__slug__in=slugs).delete()
         reset_research_demo(slugs)
+        ManagedAgent.objects.filter(project__slug__in=slugs).delete()
         FinetuningJob.objects.filter(project__slug__in=slugs).delete()
         EvalRun.objects.filter(project__slug__in=slugs).delete()
         Project.objects.filter(slug__in=slugs).delete()
@@ -2641,7 +2559,6 @@ class Command(BaseCommand):
                 project=project,
                 capability=capability,
                 name=name,
-                intent=intent,
                 source_spec={"pasted": True},
             )
             dataset_land.land_rows(ds, [dict(r) for r in rows], spec={"pasted": True})
@@ -2674,7 +2591,7 @@ class Command(BaseCommand):
             step = max(1, len(entries) // want)
             chosen = entries[::step][:want]
             ds = Dataset.objects.create(
-                project=project, capability=cap, name=name, intent=intent, source_kind="traces"
+                project=project, capability=cap, name=name, source_kind="traces"
             )
             dataset_land.land_traces(ds, {"trace_ids": [tid for tid, *_ in chosen]})
             if intent == "eval":
@@ -2959,10 +2876,11 @@ class Command(BaseCommand):
             project=project,
             capability=triage_capability,
             name="Triage August train",
-            intent="train",
         )
         split_eval = Dataset.objects.create(
-            project=project, capability=triage_capability, name="Triage August eval", intent="eval"
+            project=project,
+            capability=triage_capability,
+            name="Triage August eval",
         )
         train_part, eval_part = split_source.split(eval_percent=20, position="random")
         cut = {"eval_percent": 20, "position": "random"}
@@ -4228,7 +4146,7 @@ class Command(BaseCommand):
                 else [],
             )
             stamp(event, days_ago(1, m=30 - index), days_ago(1, m=30 - index))
-        seed_research_experiment(project, owner)
+        seed_support_agent(project, owner)
         _rebuild_demo_graph(project.pk)
         self.stdout.write("\nSeed complete — Support Copilot.")
         for label, count in [
@@ -4252,7 +4170,7 @@ class Command(BaseCommand):
             ds.refresh_from_db()
             head = ds.active_cell
             self.stdout.write(
-                f"     - {ds.name} [{ds.intent}/{ds.source_kind}] {head.rows if head else 0} rows"
+                f"     - {ds.name} [{ds.source_kind}] {head.rows if head else 0} rows"
             )
         self.stdout.write(
             f"\nOwner: {owner.email}  (password `password` if the account was created now)"

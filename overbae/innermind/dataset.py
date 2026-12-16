@@ -10,6 +10,7 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from django.db import transaction
 
+from overbae.core import execution_guard
 from overbae.core.decisions import DecisionError
 from overbae.innermind import generation
 from overbae.innermind.span_processor import SpanProcessor
@@ -35,6 +36,7 @@ class DatasetRowProcessor(SpanProcessor):
     def __init__(self, run: EvalRun):
         super().__init__(run.project_id, run.judge_context)
         self.run = run
+        self.reference_mode = run.repair_source.mode if run.repair_source_id else run.mode
         self.capability_id = run.dataset.capability_id if run.dataset_id else None
 
     def applies(self, row: EvalMatrix, span: Span) -> bool:
@@ -49,10 +51,11 @@ class DatasetRowProcessor(SpanProcessor):
         attributes = {
             "input": as_attribute(seed.messages or row.input),
             "output": as_attribute(run_row.output),
-            "expected": as_attribute(generation.reference_of(row, self.run.mode)),
         }
-        if self.run.mode == EvalRun.Mode.RECORDED and run_row.output == row.expected_output:
-            del attributes["expected"]
+        if (self.run.params or {}).get("grading_reference") != "criteria_only":
+            attributes["expected"] = as_attribute(generation.reference_of(row, self.reference_mode))
+        if isinstance(row.input, dict) and isinstance(row.input.get("tools"), list):
+            attributes["overmind.declared_tools"] = as_attribute(row.input["tools"])
         span_id = f"{run_row.row_index:016x}"
         return Span(
             span_id=span_id,
@@ -82,12 +85,17 @@ def scoreable(run: EvalRun) -> list[tuple[row_store.DatasetRow, EvalRunRow]]:
     return [(dataset_rows[r.row_index], r) for r in run_rows if r.row_index in dataset_rows]
 
 
-class ScoringLostError(Exception):
+class ScoringLostError(execution_guard.ExecutionStoppedError):
     pass
 
 
+@transaction.atomic
 def _hold(run_id, task_id) -> None:
     """Writes go through only while this scorer holds the run; the caller is atomic."""
+    try:
+        generation.ensure_run_active(run_id)
+    except generation.GenerationStoppedError as error:
+        raise ScoringLostError("scoring authority ended") from error
     held = (
         EvalRun.objects.select_for_update()
         .filter(pk=run_id, scoring_task_id=task_id)
@@ -115,6 +123,8 @@ async def score_rows(run: EvalRun, task_id: str) -> int:
     """Saves one EvalScore per scoreable row and returns how many were written. The
     run must arrive with ``dataset`` and ``cell`` loaded."""
     pairs = await sync_to_async(scoreable)(run)
+    if run.repair_source_id:
+        await sync_to_async(getattr)(run, "repair_source")
     processor = DatasetRowProcessor(run)
     matrix = [EvalMatrix.from_snapshot(data) for data in run.matrix]
     fallback = run.judge_context["intent"]
@@ -125,6 +135,7 @@ async def score_rows(run: EvalRun, task_id: str) -> int:
         for attempt in range(ROW_ATTEMPTS):
             try:
                 async with slots:
+                    await sync_to_async(generation.ensure_run_active)(run.pk)
                     await processor.evaluate(span, matrix, fallback_intent=fallback)
                 break
             except DecisionError as exc:
@@ -145,6 +156,9 @@ async def score_rows(run: EvalRun, task_id: str) -> int:
         await sync_to_async(_save)(saved, run_row, task_id)
         return saved
 
-    with model_meter.billed(await sync_to_async(generation.run_cause)(run)):
+    with (
+        model_meter.billed(await sync_to_async(generation.run_cause)(run)),
+        execution_guard.guarded(lambda: _hold(run.pk, task_id)),
+    ):
         results = await asyncio.gather(*(score(row, run_row) for row, run_row in pairs))
     return sum(score is not None for score in results)

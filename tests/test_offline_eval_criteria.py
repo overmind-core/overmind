@@ -4,6 +4,7 @@ them, and a judge criterion scores with its own answers."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 
 import pytest
@@ -17,6 +18,7 @@ from factories import (
 )
 
 from overbae.innermind.evals import JevEvaluator
+from overbae.innermind.metrics import grade_validity
 from overbae.models import EvalMatrix, EvalSet
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("metrics-math")]
@@ -128,3 +130,91 @@ def test_a_judge_criterion_scores_with_its_own_answers(fake_llm, settings, monke
         "Neutral",
         "Rude",
     }
+
+
+def test_pinned_rubric_scores_long_evidence_with_a_measured_provider(fake_llm):
+    project = make_project()
+    marker = "final observed event"
+    span = make_span(
+        project,
+        trace_id=uuid.uuid4().hex,
+        attributes={"input": "observed " * 5000 + marker, "output": "Fine."},
+    )
+    model = "example/rubric"
+    fake_llm.extra_models.append(model)
+
+    def grade(request):
+        assert marker in json.dumps(request.messages)
+        return {
+            "content": json.dumps({"answers": {"meets": {"choice": "Neutral"}}}),
+            "response_model": model,
+        }
+
+    fake_llm.on(lambda request: request.schema_name == "QuestionResolution", grade)
+    evaluator = JevEvaluator(str(project.pk), {"rubric_model": model})
+    metric = asyncio.run(evaluator.score(EvalMatrix.from_snapshot(TONE), span, [span]))
+    assert metric.score == 0.6
+    assert metric.grader == {
+        "method": "categorical_rubric",
+        "requested_model": model,
+        "served_model": model,
+        "option_values": {item["label"]: item["score"] for item in TONE["options"]},
+    }
+
+
+def test_tool_grade_uses_declared_schema_and_preserves_malformed_arguments():
+    project = make_project()
+    judge = JevEvaluator(str(project.pk))
+    schema = {
+        "name": "lookup",
+        "parameters": {
+            "type": "object",
+            "required": ["key"],
+            "properties": {"key": {"type": "integer"}},
+        },
+    }
+
+    def grade(args):
+        span = make_span(
+            project,
+            trace_id=uuid.uuid4().hex,
+            attributes={
+                "output": json.dumps(
+                    {
+                        "content": "Checking",
+                        "tool_calls": [{"function": {"name": "lookup", "arguments": args}}],
+                    }
+                ),
+                "overmind.declared_tools": json.dumps([schema]),
+            },
+        )
+        return judge.evidence(span, "Call lookup")["output"]
+
+    assert grade('{"key":2}') == grade({"key": 2})
+    assert grade({"key": 2})["tool_calls"][0]["valid"] is True
+    assert grade('{"key":"2"}')["tool_calls"][0]["valid"] is False
+    assert grade("broken")["tool_calls"][0]["valid"] is False
+    assert grade({})["content"] == "Checking"
+
+
+def test_judge_abstains_when_decisive_evidence_would_have_to_be_dropped(fake_llm):
+    project = make_project()
+    judge = JevEvaluator(str(project.pk))
+    state = {"input": "a" * 16000 + " DECISIVE FACT " + "b" * 16000, "output": "Yes"}
+    metric = asyncio.run(judge.judge(state, "Answer the question"))
+    assert metric.score is None and metric.verdict == "abstain"
+    assert not fake_llm.decisions
+
+
+def test_grade_validity_distinguishes_raw_binary_verdicts_and_weighted_means():
+    rubric = {"option_values": {"yes": 1, "no": 0}, "method": "categorical_rubric"}
+    assert grade_validity({"score": 0.4, "verdict": "yes", "grader": rubric}) == "invalid"
+    assert grade_validity({"score": 0.0, "verdict": "no", "grader": rubric}) == "verified"
+    weighted = {
+        **rubric,
+        "method": "probability_weighted_options",
+        "probabilities": {"yes": 0.4, "no": 0.6},
+    }
+    assert grade_validity({"score": 0.4, "verdict": "no", "grader": weighted}) == "verified"
+    assert grade_validity({"score": 0.8, "verdict": "yes", "grader": weighted}) == "invalid"
+    assert grade_validity({"score": 0.4}) == "unknown"

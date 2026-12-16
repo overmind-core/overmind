@@ -1,6 +1,7 @@
 import json
 import logging
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from functools import lru_cache
 from time import perf_counter
 from uuid import UUID
@@ -17,7 +18,21 @@ from overmind import attrs, tracing
 
 logger = logging.getLogger(__name__)
 PROPAGATOR = TraceContextTextMapPropagator()
+ORCHESTRATION_PARENT = ContextVar("research_orchestration_parent", default=None)
 PAYLOAD_LIMIT = 512 * 1024
+RESEARCH_SERVICE = "overmind-research"
+
+
+@contextmanager
+def orchestration_parent(task, parent_span_id):
+    trace_id = (task.root_id or task.pk).hex
+    token = ORCHESTRATION_PARENT.set(
+        (task.project_id, {"traceparent": f"00-{trace_id}-{parent_span_id}-01"})
+    )
+    try:
+        yield
+    finally:
+        ORCHESTRATION_PARENT.reset(token)
 
 
 def flush(**kwargs):
@@ -49,7 +64,7 @@ def configure_exporter(key, endpoint, project):
         overmind_base_url=endpoint,
         project_id=project,
         redact_keys=("encrypted_content", "reasoning_details", "reasoning_content", "reasoning"),
-        service_name="overmind-research",
+        service_name=RESEARCH_SERVICE,
         providers=None,
         export_orphan_spans=True,
     )
@@ -141,29 +156,55 @@ def start_trace(assignment):
             if controller
             else None
         )
+        source = ORCHESTRATION_PARENT.get()
+        if (
+            not inherited
+            and source
+            and source[0] == saved.project_id
+            and str(saved.project_id) == settings.RESEARCH_TELEMETRY_PROJECT_ID
+        ):
+            inherited = source[1]
         token = attach(PROPAGATOR.extract(inherited) if inherited else Context())
         try:
-            with tracing.start_span("research.assignment", attributes=identity(saved)) as span:
+            with tracing.start_span(
+                "research.assignment", unit="run", attributes=identity(saved)
+            ) as span:
                 if span.is_recording():
                     if captures(saved.project_id):
                         set_payload(span, "inputs", saved.specification)
                     PROPAGATOR.inject(saved.trace_context)
                     saved.save(update_fields=["trace_context"])
+            if saved.trace_context:
+                # Another process can start exporting children as soon as this transaction commits.
+                transaction.on_commit(flush)
         finally:
             detach(token)
     return saved.trace_context
 
 
 @contextmanager
-def span(name, assignment, *, agent=None, attributes=None, started_at=None, completed_at=None):
+def span(
+    name,
+    assignment,
+    *,
+    agent=None,
+    attributes=None,
+    started_at=None,
+    completed_at=None,
+    parent_context=None,
+):
     manager = None
     token = None
     current = trace.INVALID_SPAN
     try:
         if configure():
-            root = PROPAGATOR.extract(parent(assignment))
+            root = PROPAGATOR.extract(parent_context or parent(assignment))
             current_context = trace.get_current_span().get_span_context()
-            if current_context.trace_id != trace.get_current_span(root).get_span_context().trace_id:
+            if (
+                parent_context is not None
+                or current_context.trace_id
+                != trace.get_current_span(root).get_span_context().trace_id
+            ):
                 token = attach(root)
             values = {
                 attrs.SPAN_TYPE: "function",
@@ -288,6 +329,28 @@ def workshop_delegation(task):
 
 
 @contextmanager
+def workshop_execution(delegation, task):
+    if delegation is None:
+        yield trace.INVALID_SPAN
+        return
+    # A delegation can still be running and have no final action span. Give this
+    # worker execution a real lifetime instead of attaching every call to the root.
+    with span(
+        "research.workshop",
+        delegation.agent.assignment,
+        agent=delegation.agent,
+        parent_context=delegation.trace_context,
+        attributes={
+            attrs.SPAN_TYPE: "workflow",
+            "research.action.id": str(delegation.pk),
+            "workshop.task.id": str(task.pk),
+            "workshop.dispatch.generation": task.dispatch_generation,
+        },
+    ) as emitted:
+        yield emitted
+
+
+@contextmanager
 def workshop_call(delegation, task, action, name, inputs):
     if delegation is None:
         yield trace.INVALID_SPAN
@@ -300,6 +363,7 @@ def workshop_call(delegation, task, action, name, inputs):
     }
     if name == "model":
         attributes[attrs.LLM_MODEL] = inputs["model"]
+        attributes["gen_ai.request.model"] = inputs["model"]
     else:
         attributes[attrs.TOOL_NAME] = name
     with span(
@@ -312,11 +376,18 @@ def workshop_call(delegation, task, action, name, inputs):
         yield emitted
 
 
-def workshop_result(emitted, result):
+def workshop_result(emitted, result, *, model_call=False):
     if not emitted.is_recording():
         return
     set_payload(emitted, "outputs", result)
     body = result.get("body") or {}
+    if model_call and result.get("status") == 200:
+        model = body.get("model")
+        if isinstance(model, str) and model:
+            emitted.set_attribute("gen_ai.response.model", model)
+            emitted.set_attribute(attrs.LLM_RESPONSE_MODEL, model)
+        if isinstance(body.get("id"), str):
+            emitted.set_attribute("gen_ai.response.id", body["id"])
     for source, target in (
         ("input_tokens", attrs.LLM_PROMPT_TOKENS),
         ("output_tokens", attrs.LLM_COMPLETION_TOKENS),
@@ -369,11 +440,18 @@ def emit_action(identifier, started, *, inputs=None, outputs=None):
     model_call = action.tool in {"model", "prediction_model"}
     attributes[attrs.SPAN_TYPE] = "llm_call" if model_call else "tool_call"
     if model_call:
-        requested = action.arguments.get("model") or result.get("model")
+        requested = (
+            action.usage.get("requested_model")
+            or action.arguments.get("model")
+            or result.get("model")
+        )
         if requested:
             attributes[attrs.LLM_MODEL] = str(requested)
+            attributes["gen_ai.request.model"] = str(requested)
         for source, target in (
             ("served_model", attrs.LLM_RESPONSE_MODEL),
+            ("served_model", "gen_ai.response.model"),
+            ("provider_request_id", "gen_ai.response.id"),
             ("provider", attrs.LLM_PROVIDER),
             ("prompt_tokens", attrs.LLM_PROMPT_TOKENS),
             ("completion_tokens", attrs.LLM_COMPLETION_TOKENS),
@@ -385,8 +463,8 @@ def emit_action(identifier, started, *, inputs=None, outputs=None):
             attributes[attrs.LLM_COST] = float(action.cost_usd)
     else:
         attributes[attrs.TOOL_NAME] = action.tool
-    outputs = result.get("outputs")
-    for port, binding in (outputs if isinstance(outputs, dict) else {}).items():
+    bindings = result.get("outputs")
+    for port, binding in (bindings if isinstance(bindings, dict) else {}).items():
         if isinstance(binding, dict):
             for key in ("artifact", "fingerprint", "cell", "job", "evaluation", "deployment"):
                 if binding.get(key):

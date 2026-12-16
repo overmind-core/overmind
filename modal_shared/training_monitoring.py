@@ -284,6 +284,7 @@ class MonitoringSchedule:
     def __init__(self, policy, total_steps, *, state=None):
         self.policy, self.total_steps = policy, total_steps
         self.checks, self.step_seconds = 0, []
+        self.last_check_seconds = None
         self.last_checked_step = None
         self.interval_steps = None
         self.next_step = (
@@ -296,6 +297,7 @@ class MonitoringSchedule:
         if state is not None:
             self.checks = state["checks"]
             self.step_seconds = list(state["step_seconds"])
+            self.last_check_seconds = state.get("last_check_seconds")
             self.next_step = state["next_step"]
             self.last_checked_step = state["last_checked_step"]
             self.interval_steps = state.get("interval_steps")
@@ -303,6 +305,16 @@ class MonitoringSchedule:
     def observe_step(self, duration):
         _number(duration, "optimizer_step_seconds", 1e-9, 86400)
         self.step_seconds = [*self.step_seconds[-29:], duration]
+        if (
+            self.policy["mode"] == "adaptive"
+            and self.checks == 0
+            and self.next_step is not None
+            and len(self.step_seconds) >= 3
+        ):
+            first_interval = max(
+                1, math.ceil(self.policy["target_seconds"] / statistics.median(self.step_seconds))
+            )
+            self.next_step = min(self.next_step, first_interval)
 
     def due(self, step):
         return self.next_step is not None and self.next_step <= step < self.total_steps
@@ -314,6 +326,7 @@ class MonitoringSchedule:
         _number(duration, "monitoring_seconds", 0, 86400 * 7)
         self.checks += 1
         self.last_checked_step = step
+        self.last_check_seconds = duration
         median = statistics.median(self.step_seconds) if self.step_seconds else None
         overhead_interval = None
         target_interval = max(1, math.ceil(self.total_steps * 0.1))
@@ -335,10 +348,13 @@ class MonitoringSchedule:
             candidate = interval = self.policy["interval_steps"]
             adaptation = "explicit_interval"
         if mode == "adaptive":
-            # The overhead fraction is a target; a short run still gets intermediate checks.
             run_length_interval = max(1, self.total_steps // min(6, self.policy["max_checks"]))
-            if interval > run_length_interval:
+            if interval > run_length_interval and (
+                overhead_interval is None or overhead_interval <= run_length_interval
+            ):
                 interval, adaptation = run_length_interval, "run_length_cadence"
+            if overhead_interval is not None and interval < overhead_interval:
+                interval, adaptation = overhead_interval, "monitoring_overhead"
         self.interval_steps = interval
         self.next_step, stop_reason = step + interval, None
         conflicts = []
@@ -379,10 +395,37 @@ class MonitoringSchedule:
             "conflicts": conflicts,
         }
 
+    def follow_up(self, step):
+        if (
+            self.policy["mode"] != "adaptive"
+            or self.next_step is None
+            or self.checks >= self.policy["max_checks"]
+            or not self.step_seconds
+            or self.last_check_seconds is None
+        ):
+            return None
+        median = statistics.median(self.step_seconds)
+        budget = self.policy["overhead_fraction"]
+        overhead_steps = math.ceil(self.last_check_seconds * (1 - budget) / (budget * median))
+        target_steps = math.ceil(self.policy["target_seconds"] / median)
+        follow_up = step + max(1, target_steps, overhead_steps)
+        if follow_up >= self.next_step or follow_up >= self.total_steps:
+            return None
+        self.next_step = follow_up
+        return {
+            "step": step,
+            "next_step": follow_up,
+            "adaptation": "action_follow_up",
+            "basis": "measured_optimizer_time",
+            "overhead_interval_steps": overhead_steps,
+            "target_interval_steps": target_steps,
+        }
+
     def state(self):
         return {
             "checks": self.checks,
             "step_seconds": self.step_seconds,
+            "last_check_seconds": self.last_check_seconds,
             "next_step": self.next_step,
             "last_checked_step": self.last_checked_step,
             "interval_steps": self.interval_steps,

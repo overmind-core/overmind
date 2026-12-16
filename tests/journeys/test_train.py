@@ -50,7 +50,7 @@ def test_train(
     broken_rows = json.loads(json.dumps(correct_rows))
     broken_rows[0]["messages"][-1]["content"] = ""
     path.write_text("".join(json.dumps(row) + "\n" for row in broken_rows))
-    train = upload(cli, sample_agent, path, "--intent", "train", "--capability", answer["id"])
+    train = upload(cli, sample_agent, path, "--capability", answer["id"])
     drain(worker)
     project = workshop.project()["id"]
     console.goto(f"/training?projectId={project}&train=true&datasetId={train}")
@@ -96,9 +96,7 @@ def test_train(
         )
     )
     console.save_evidence("training-repair-revalidated")
-    evals = upload(
-        cli, sample_agent, tickets(tmp_path), "--intent", "eval", "--capability", answer["id"]
-    )
+    evals = upload(cli, sample_agent, tickets(tmp_path), "--capability", answer["id"])
     drain(worker)
 
     # An agent authors its own expectation from prose alone, as most agents do.
@@ -215,16 +213,16 @@ def test_train(
     assert model_id in pinned["prompt"]
     project = workshop.project()["id"]
     group = rest.request("GET", f"/api/finetuning-jobs/{job}/")["group_id"]
-    console._browser.call(
-        console._page.context.grant_permissions, ["clipboard-read", "clipboard-write"]
-    )
     console.goto(f"/training?projectId={project}&groupId={group}&jobId={job}")
     console.sees("Live model")
     console._browser.call(
-        lambda: console._page.get_by_role(
-            "button", name=re.compile("^Copy a prompt switching to ")
-        ).click()
+        lambda: (
+            console._page.get_by_role("main")
+            .get_by_role("link", name="Inference", exact=True)
+            .click()
+        )
     )
-    console.sees("Prompt copied")
-    copied = console._browser.call(console._page.evaluate, "navigator.clipboard.readText()")
-    assert alias in copied
+    console._browser.call(
+        console._page.wait_for_url, re.compile(rf"/inference/{deployment}(?:\?|$)")
+    )
+    console.sees(model_id)

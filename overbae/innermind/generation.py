@@ -16,6 +16,8 @@ from django.db.models import Count, Exists, F, IntegerField, Max, OuterRef, Subq
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from overbae.core import execution_guard
+from overbae.core.errors import InputValidationError
 from overbae.core.llms import ModelSpec, call_llm
 from overbae.innermind import replay
 from overbae.models import BillingService, EvalGenerationScheduler, EvalRun, EvalRunRow, Span
@@ -37,13 +39,21 @@ GENERATION_ATTEMPTS = 2
 SCHEDULER_HEALTHY = timedelta(minutes=2)
 
 
-class GenerationStoppedError(Exception):
+class GenerationStoppedError(execution_guard.ExecutionStoppedError):
     pass
 
 
 def ensure_run_active(run_id) -> None:
-    if not EvalRun.objects.filter(pk=run_id).exclude(status__in=EvalRun.TERMINAL).exists():
+    # The operation registry admits evaluation through this module.
+    from overbae.services.platform_operations.evaluation_jobs import require_authority
+
+    run = EvalRun.objects.filter(pk=run_id).exclude(status__in=EvalRun.TERMINAL).first()
+    if run is None:
         raise GenerationStoppedError("evaluation is no longer active")
+    try:
+        require_authority(run)
+    except InputValidationError as error:
+        raise GenerationStoppedError("evaluation authority ended") from error
 
 
 @transaction.atomic
@@ -69,17 +79,7 @@ def dispatch(publish, publish_scoring) -> dict[str, int]:
     for row in expired:
         # A heartbeat may have renewed the lease since the selection.
         current = rows.filter(pk=row.pk, state=row.state, task_id=row.task_id, expires_at__lt=now)
-        if row.output is not None or row.error:
-            current.update(state=EvalRunRow.State.DONE, finished_at=now)
-        elif row.state == EvalRunRow.State.QUEUED or row.attempts < GENERATION_ATTEMPTS:
-            # The new token fences the old message; a never-claimed row costs no attempt.
-            current.update(
-                state=EvalRunRow.State.WAITING, task_id="", queued_at=None, expires_at=None
-            )
-        elif current.update(state=EvalRunRow.State.UNKNOWN, finished_at=now):
-            rows.filter(pk=row.pk, error="").update(
-                error=f"generation outcome unknown after {row.attempts} lost attempts"
-            )
+        recover_claim(current, now)
 
     running = EvalRun.objects.filter(status=EvalRun.Status.RUNNING)
     ready = running.filter(scoring_task_id="")
@@ -153,6 +153,13 @@ def dispatch(publish, publish_scoring) -> dict[str, int]:
 
 @transaction.atomic
 def claim(row_id, task_id) -> bool:
+    run_id = EvalRunRow.objects.filter(pk=row_id).values_list("run_id", flat=True).first()
+    if run_id is None:
+        return False
+    try:
+        ensure_run_active(run_id)
+    except GenerationStoppedError:
+        return False
     row = (
         EvalRunRow.objects.select_for_update()
         .select_related("run")
@@ -160,6 +167,10 @@ def claim(row_id, task_id) -> bool:
         .first()
     )
     if row is None or row.state != EvalRunRow.State.QUEUED or row.task_id != task_id:
+        return False
+    try:
+        ensure_run_active(row.run_id)
+    except GenerationStoppedError:
         return False
     now = timezone.now()
     if row.expires_at is not None and row.expires_at <= now:
@@ -178,16 +189,40 @@ def owned(row_id, task_id):
     return EvalRunRow.objects.filter(pk=row_id, task_id=task_id, state=EvalRunRow.State.RUNNING)
 
 
+def recover_claim(current, now):
+    empty = current.filter(output__isnull=True, error="", metadata={})
+    retry = empty.filter(attempts__lt=GENERATION_ATTEMPTS) | empty.filter(
+        state=EvalRunRow.State.QUEUED
+    )
+    if retry.update(state=EvalRunRow.State.WAITING, task_id="", queued_at=None, expires_at=None):
+        return 1
+    if empty.update(
+        state=EvalRunRow.State.UNKNOWN,
+        error="Generation outcome unknown after the bounded recovery attempts.",
+        finished_at=now,
+    ):
+        return 1
+    return current.update(state=EvalRunRow.State.DONE, finished_at=now)
+
+
 def finish(row_id, task_id) -> int:
-    return owned(row_id, task_id).update(state=EvalRunRow.State.DONE, finished_at=timezone.now())
+    return recover_claim(owned(row_id, task_id), timezone.now())
 
 
 @transaction.atomic
 def begin_scoring(run_id, task_id) -> bool:
+    try:
+        ensure_run_active(run_id)
+    except GenerationStoppedError:
+        return False
     run = EvalRun.objects.select_for_update().filter(pk=run_id).first()
     if run is None or run.is_terminal:
         return False
     if run.scoring_task_id != task_id or run.scoring_started_at is not None:
+        return False
+    try:
+        ensure_run_active(run.pk)
+    except GenerationStoppedError:
         return False
     # A hand-off that waited in the queue starts with a fresh heartbeat.
     now = timezone.now()
@@ -238,7 +273,10 @@ def warm(run: EvalRun) -> None:
     if spec is None:
         return
     try:
-        with model_meter.billed(run_cause(run)):
+        with (
+            model_meter.billed(run_cause(run)),
+            execution_guard.guarded(lambda: ensure_run_active(run.pk)),
+        ):
             call_llm("ping", model=model_name, model_spec=spec, max_tokens=1)
     except Exception as exc:  # noqa: BLE001 — warmup is best-effort
         logger.warning("model warmup failed for %s: %s", spec.model_id, exc)
@@ -258,19 +296,6 @@ def reference_of(row: row_store.DatasetRow, mode: str) -> Any:
     model_expected = (row.extra or {}).get("model_expected_output")
     if mode == EvalRun.Mode.GENERATE and model_expected is not None:
         return model_expected
-    return row.expected_output
-
-
-SYSTEM_OUTPUT = "_overmind_output"
-
-
-def recorded_output(row: row_store.DatasetRow) -> Any:
-    # What the user's own system answered (experiments' Your system stage).
-    if SYSTEM_OUTPUT in (row.extra or {}):
-        return row.extra[SYSTEM_OUTPUT]
-    messages = chatml.parse_messages(row.input) or []
-    if messages and messages[-1].get("role") == "assistant":
-        return messages[-1]
     return row.expected_output
 
 
@@ -472,7 +497,23 @@ def generate(run_row: EvalRunRow) -> None:
     if row is None:
         raise RuntimeError("the row is missing from the pinned frame")
     seed = row_seed(prepared(row))
-    if run_row.source_trace_id and not seed.provider.recorded_calls:
+    scoped_call = (
+        row.extra.get("source_model_action")
+        and (run.params or {}).get("generation_strategy") == "single_completion"
+    )
+    if scoped_call:
+        if not isinstance(row.input, dict) or not isinstance(row.input.get("tools"), list):
+            raise RuntimeError("The scoped model call lacks its original tool definitions")
+        seed = Seed(
+            row.input.get("messages"),
+            chatml.parse_tool_definitions(row.input["tools"]),
+            seed.provider,
+        )
+    if (run.params or {}).get("grading_reference") == "criteria_only":
+        seed = Seed(
+            row.input["messages"], chatml.parse_tool_definitions(row.input.get("tools", []))
+        )
+    elif run_row.source_trace_id and not scoped_call and not seed.provider.recorded_calls:
         traced = trace_seed(run, run_row.source_trace_id)
         seed = Seed(
             seed.messages or traced.messages, seed.tool_defs or traced.tool_defs, traced.provider
@@ -488,10 +529,14 @@ def generate(run_row: EvalRunRow) -> None:
         "model_spec": model_spec,
         "system_prompt": params.get("system_prompt"),
         "reasoning_effort": params.get("reasoning_effort"),
+        "output_tokens": params.get("output_tokens"),
         "project_id": str(run.project_id),
     }
     strategy = params.get("generation_strategy") or "replay"
-    with model_meter.billed(run_cause(run)):
+    with (
+        model_meter.billed(run_cause(run)),
+        execution_guard.guarded(lambda: ensure_run_active(run.pk)),
+    ):
         if strategy == "single_completion":
             result = replay.generate_decision(
                 tool_provider=replay.ReplayToolProvider(tool_defs=seed.tool_defs), **common
@@ -511,24 +556,27 @@ def generate(run_row: EvalRunRow) -> None:
 
     output = output_of(result.output_messages)
     reason = degradation(result, output)
-    owned(run_row.pk, run_row.task_id).exclude(run__status__in=EvalRun.TERMINAL).update(
-        output=output,
-        degraded=bool(reason),
-        degraded_reason=reason,
-        metadata={
-            "model": run.resolved_model,
-            "generation_strategy": strategy,
-            "cost": result.cost,
-            "latency_ms": result.latency_ms or None,
-            "prompt_tokens": result.prompt_tokens or None,
-            "completion_tokens": result.completion_tokens or None,
-            "steps": result.steps,
-            "replay_misses": result.tool_misses,
-            "finish_reasons": result.finish_reasons,
-            "truncated": result.truncated,
-            "context_checks": result.context_checks,
-        },
-    )
-    EvalRun.objects.filter(pk=run.pk, status=EvalRun.Status.RUNNING).update(
-        updated_at=timezone.now()
-    )
+    with transaction.atomic():
+        ensure_run_active(run.pk)
+        owned(run_row.pk, run_row.task_id).exclude(run__status__in=EvalRun.TERMINAL).update(
+            output=output,
+            degraded=bool(reason),
+            degraded_reason=reason,
+            metadata={
+                "model": run.resolved_model,
+                "served_models": [turn.get("served_model") for turn in result.usage],
+                "generation_strategy": strategy,
+                "cost": result.cost,
+                "latency_ms": result.latency_ms or None,
+                "prompt_tokens": result.prompt_tokens or None,
+                "completion_tokens": result.completion_tokens or None,
+                "steps": result.steps,
+                "replay_misses": result.tool_misses,
+                "finish_reasons": result.finish_reasons,
+                "truncated": result.truncated,
+                "context_checks": result.context_checks,
+            },
+        )
+        EvalRun.objects.filter(pk=run.pk, status=EvalRun.Status.RUNNING).update(
+            updated_at=timezone.now()
+        )

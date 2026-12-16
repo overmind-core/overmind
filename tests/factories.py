@@ -18,8 +18,10 @@ from overbae.models import (
     Dataset,
     EvalMatrix,
     EvalSet,
+    ExperimentExecution,
     Project,
     ProjectMembership,
+    ResearchExperiment,
     Span,
     TrainingCampaign,
     User,
@@ -57,6 +59,44 @@ def make_project(name: str = "P", *, member: User | None = None, **fields: Any) 
     if member is not None:
         make_member(member, project)
     return project
+
+
+def archive_assignment(assignment):
+    archived = ResearchExperiment.objects.create(
+        project=assignment.project,
+        created_by=assignment.created_by,
+        name="Saved research",
+        objective="Review the source",
+        request_key="archive",
+        fingerprint="a" * 64,
+        version=1,
+    )
+    document = {
+        "nodes": [
+            {
+                "id": "inspect",
+                "kind": "research",
+                "title": "Inspect",
+                "position": {"x": 0, "y": 0},
+                "config": {},
+            }
+        ],
+        "edges": [],
+    }
+    revision = archived.revisions.create(
+        number=1,
+        request_key="revision",
+        document=document,
+        fingerprint="b" * 64,
+    )
+    assignment.experiment_revision = revision
+    assignment.save(update_fields=["experiment_revision"])
+    return ExperimentExecution.objects.create(
+        assignment=assignment,
+        revision=revision,
+        document=document,
+        fingerprint=revision.fingerprint,
+    )
 
 
 def make_member(user: User, project: Project) -> ProjectMembership:
@@ -310,7 +350,8 @@ def decision_campaign(settings, tmp_path, *, with_final: bool = False):
     cells = {}
     for role in ("train", "development", "final") if with_final else ("train", "development"):
         dataset = Dataset.objects.create(
-            project=project, name=role, intent="eval" if role == "final" else "train"
+            project=project,
+            name=role,
         )
         land.land_rows(dataset, [decision_row(role, i) for i in range(4)], user=user)
         dataset.refresh_from_db()

@@ -144,11 +144,7 @@ PROMPTS = (
             "final_cell, optional calibration_cell, named participants and baseline key. Creation saves a draft without inference. prepare_native_evaluation verifies inputs; launch_native_evaluation starts the authorized saved scope. "
             "Temperature fitting requires probability targets; omit it for a mean-only suite. Inspect all "
             "coverage, overlap and identity evidence through get_job(kind=native_evaluation). "
-            "Use create_training_experiment to save purpose, explicit variants (base_model, cell, optional "
-            "development_cell, hyperparameters) and optional evaluation protocol. Hyperparameters use n_epochs, "
-            'learning_rate, lora_r and seed; lora_r must be 8, 16, 32, 64, 128, 256, 320, or 512. lora_alpha is twice lora_r. LoRA uses training_type={{"type":"Lora"}}. checkpoint_policy has fractions ending at 1 and selection last '
-            "or development_loss; final scores never select checkpoints. Inspect requested/effective settings "
-            "and authorization after prepare_training_experiment returns a configuration-bound forecast. Pass its quote_id to launch_training_experiment where saved constraints require it. Novel recipes can use create_training_profile for explicitly authorized bounded measurement. Reuse completed compatible predictions only through reuse_evaluation_predictions or an explicit experiment reuse_existing_predictions choice. Poll existing jobs without duplicate starts. "
+            "Use start_finetune with a validated dataset version and model after authorization. Poll the job for measured progress and receipts. "
             "Transient evaluation interruptions recover automatically; poll get_job while running. Use resume_native_evaluation only for stopped work. Saved call IDs and completed responses are reused; missing external predictions have bounded retries with uncertain prior costs retained. "
             "pause_native_evaluation stops new claims, not in-flight provider work. After model/runtime qualification, measure_decision_performance can run an authorized bounded workload before final quality scoring with "
             "sample_size, repetitions, concurrency, questions_per_request, seed and amortization_decisions. "
@@ -213,7 +209,7 @@ PROMPTS = (
         template=(
             "Prepare an evaluation for dataset {dataset} using eval set {eval_set}. "
             "Resolve it with list_datasets and pass its UUID to inspect_dataset. Use "
-            "update_dataset for explicit name, intent and default-version changes. Never infer intent from rows. Discover reusable revisions with inspect_dataset_workbench; author or adapt a retained script package using the pipeline-upload CLI and save_dataset_pipeline (derived_from records adaptations). Validate, preview, then run_dataset_pipeline on the exact source. import_dataset_version is reserved for genuine external results. Poll with "
+            "update_dataset for name and default-version changes. Discover reusable revisions with inspect_dataset_workbench; author or adapt a retained script package using the pipeline-upload CLI and save_dataset_pipeline (derived_from records adaptations). Validate, preview, then run_dataset_pipeline on the exact source. import_dataset_version is reserved for genuine external results. Poll with "
             "get_job using the returned job kind and id, inspect again, and use query_dataset to verify the "
             "chosen cell. Run check_evaluation_readiness with that dataset, cell and proposed targets. "
             "Report context_checks as advisory estimates, never as launch blockers. "
@@ -231,7 +227,7 @@ PROMPTS = (
             "and use create_eval_matrix_row (llm rows are one-sentence expectations; deterministic "
             "rows are audited Python checks), then create_eval_set. A row cannot be edited: "
             "delete_eval_matrix_row removes it and a new row replaces it. Do not start a run until "
-            "dataset intent, eval set rows, and credits are ready. "
+            "dataset row contract, eval set rows, and credits are ready. "
             "Return the exact next checkpoint; if a prerequisite has no current MCP tool, "
             "name the human action."
         ),
@@ -272,7 +268,7 @@ PROMPTS = (
         template=(
             "Fine-tune capability {capability} from dataset {dataset}. Use list_datasets, "
             "inspect_dataset, and query_dataset to choose and verify a train cell. "
-            "For a new task or an unsuccessful-run retry, follow develop-model-from-data for either generative or decision training: save_training_plan, source audit, frozen roles, simple baseline and fitting sanity check. A full run does not require a pilot; do not add one unless the user requests it. Plan-bound training uses create_training_experiment with explicit pilot/full stages; start_finetune is the separate direct exploratory path. "
+            "For a new task or an unsuccessful-run retry, follow develop-model-from-data for either generative or decision training: save_training_plan, source audit, frozen roles, simple baseline and fitting sanity check. A full run does not require a pilot; do not add one unless the user requests it. Launch individual authorized training jobs with start_finetune. "
             "Inspect preparation_context for source/active columns and downstream contracts; "
             "do not assume the first sample or the bound capability describes every row. "
             "Report technical compatibility, source preservation, coverage and semantic findings "
@@ -317,7 +313,7 @@ PROMPTS = (
             "Starting-model before evaluations prefer an exact OpenRouter catalog match "
             "when its key is configured, without provisioning baseline inference; otherwise "
             "they use the existing provider or Modal route. Trained-checkpoint evaluations "
-            "still wait for their own deployment. After approval, launch the prepared plan-bound experiment, or use start_finetune "
+            "still wait for their own deployment. After approval, use start_finetune "
             "for a direct exploratory job with a validated base model, then "
             "track each job with get_job using kind finetune_job and "
             "overmind://finetunes/{{job_id}}. Follow the linked deployment with "
@@ -359,7 +355,6 @@ PROMPTS = (
         description="Upload a local dataset file through the CLI and verify it through MCP.",
         arguments=(
             _argument("path", "Local CSV, TSV, JSON, JSONL, or NDJSON path."),
-            _optional_argument("intent", "Optional dataset intent: train or eval."),
             _optional_argument("project_id", "Optional project UUID."),
         ),
         template=(
@@ -369,7 +364,7 @@ PROMPTS = (
             "ambiguity rather than guessing. Preserve the original bytes. MCP does not carry local file bytes: run "
             "`overmind dataset upload FILE --json` from the coding agent's filesystem. Replace "
             "FILE with the exact local path supplied by MCP as one shell argument. Optionally "
-            "add `--intent train|eval` with the supplied intent, or `--split PERCENT` to land a "
+            "add `--split PERCENT` to land a "
             "train and an eval dataset (the JSON carries `id` and `eval_id`), and `--project-id` "
             "with the supplied project UUID. Never request an API key in chat. Read overmind://dataset-upload "
             "for connection preflight, --json-rows-field and durable transfer recovery. "

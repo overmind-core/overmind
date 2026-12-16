@@ -8,11 +8,13 @@ import { Icon } from "@/components/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { count, formatCost, formatDuration, formatNumber } from "@/lib/formatters";
 import { useTraceData } from "./contexts/TraceDataContext";
+import { useTraceDock } from "./contexts/TraceDockContext";
 import { traceWindow } from "./lib/tree-building";
 
 const traceRouteApi = getRouteApi("/_auth/observability/$traceId");
 
 export function TracePanelNavigationHeader() {
+  const { pinned, setPinned } = useTraceDock();
   const { spans, traceStatus, usage } = useTraceData();
   const navigate = traceRouteApi.useNavigate();
   const { traceId } = traceRouteApi.useParams();
@@ -46,7 +48,7 @@ export function TracePanelNavigationHeader() {
     </Link>
   );
   return (
-    <header className="flex shrink-0 items-center gap-2 border-b border-border/70 bg-card px-3 py-2">
+    <header className="flex h-11 shrink-0 items-center gap-2 bg-card px-3">
       <Tooltip>
         <TooltipTrigger asChild>
           <Button asChild size="icon-sm" variant="ghost">
@@ -55,8 +57,8 @@ export function TracePanelNavigationHeader() {
         </TooltipTrigger>
         <TooltipContent>{closeLabel}</TooltipContent>
       </Tooltip>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none]">
+        <div className="flex shrink-0 items-center gap-2">
           <span className="flex size-6 shrink-0 items-center justify-center rounded-sm bg-info/15 text-info">
             <Icon.listBox aria-hidden className="size-4" />
           </span>
@@ -67,7 +69,7 @@ export function TracePanelNavigationHeader() {
             {traceId}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+        <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
           {elapsed > 0 && (
             <Badge aria-label="Trace duration" className="gap-1.5" size="chip" variant="secondary">
               <Icon.history aria-hidden className="size-3.5 text-muted-foreground" />
@@ -113,10 +115,25 @@ export function TracePanelNavigationHeader() {
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
+              aria-label={pinned ? "Unpin trace panel" : "Pin trace panel"}
+              aria-pressed={pinned}
+              onClick={() => setPinned(!pinned)}
+              size="icon-sm"
+              variant="ghost"
+            >
+              <Icon.pin />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{pinned ? "Unpin trace panel" : "Pin trace panel"}</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
               aria-label={detailExpanded ? "Exit full screen" : "Full screen"}
-              onClick={() =>
-                navigate({ search: (prev) => ({ ...prev, detailExpanded: !prev.detailExpanded }) })
-              }
+              onClick={() => {
+                setPinned(false);
+                navigate({ search: (prev) => ({ ...prev, detailExpanded: !prev.detailExpanded }) });
+              }}
               size="icon-sm"
               variant="ghost"
             >

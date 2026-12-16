@@ -1,5 +1,4 @@
 import json
-import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import timedelta
@@ -15,36 +14,28 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
-from test_experiment_engine import checkpoint_schema as checkpoint_schema
-from test_experiment_engine import flow, investigating
-from test_research_experiments import setup_experiment
+from test_research_experiments import case
 from test_research_team import assignment, invoke, specialist
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     BillingTelemetry,
-    DataPartitionPlan,
-    ExperimentExecution,
+    Dataset,
     ProjectMembership,
     ResearchAgent,
     ResearchAssignment,
-    ResearchExperiment,
 )
 from overbae.services import (
     context_graph,
-    experiment_dispatch,
-    experiment_engine,
-    experiment_research,
     research,
     research_acceptance,
     research_agent,
-    research_experiments,
     research_orchestration,
     research_team,
     research_tools,
     research_workspace,
 )
-from overbae.services.datasets import partition_plans, rows, store
+from overbae.services.datasets import land, rows, store
 from overbae.services.research_contract import Artifact, Finish
 from tests.fakes.llm import tool_call
 
@@ -69,11 +60,15 @@ SPLIT_STAGE = {
 def test_native_data_review_reloads_every_record_without_model_or_workspace(
     format, fault, fake_llm
 ):
-    experiment, user, dataset = setup_experiment()
+    source_owner, _ = assignment()
+    user = source_owner.created_by
+    dataset = Dataset.objects.create(project=source_owner.project, name="Review input")
+    land.land_rows(dataset, [case(i) for i in range(40)])
+    dataset.refresh_from_db()
     source = dataset.active_cell
     # An adaptive investigation: its evaluator's handoff runs the same native check.
     work = research.create(
-        experiment.project,
+        source_owner.project,
         user=user,
         request_key="verify-export",
         objective="Verify the retained export",
@@ -215,11 +210,7 @@ def test_read_batch_cannot_cross_a_shared_mutation():
 def test_large_native_receipt_verification_checks_exact_record_without_model_call(
     changed, fake_llm
 ):
-    experiment, user, _ = setup_experiment()
-    work = research_experiments.start(
-        experiment, user, revision=1, request_key="receipt", budget={}
-    )
-    lead = work.agents.get(parent__isnull=True)
+    work, lead = assignment()
     action = research.claim(lead, "receipt", "flow_receipt", {"output": "retained" * 20000})
     content = context_graph.canonical(action.arguments).encode()
     receipt = research.retain(
@@ -414,64 +405,6 @@ def test_late_model_failure_cannot_replace_current_research_state(fake_llm, fail
     )
 
 
-@pytest.mark.covers("recovery")
-@pytest.mark.parametrize("arrival", ["unchanged", "before_tool", "before_wait"])
-def test_automatic_flow_wait_retains_only_the_observed_evidence(arrival):
-    experiment, user, _ = setup_experiment()
-    work = research_experiments.start(
-        experiment, user, revision=1, request_key="automatic-wait", budget={}
-    )
-    lead = work.agents.get(parent__isnull=True)
-    invoke(lead, "experiment", SPLIT_STAGE)
-    lead = research_agent.lease(lead.pk)
-    model = research.claim(
-        lead,
-        "captured-model",
-        "model",
-        {"observation_identity": research_agent.evidence_identity(research_agent.evidence(lead))},
-    )
-    research.complete(model, {"calls": []}, cost=0)
-    action = research.claim(lead, "launch-flow", "experiment", {"operation": "run"})
-    if arrival == "before_tool":
-        research.event(work, "trigger_evidence", {"measurement": "arrived-during-model"})
-    completed = False
-
-    def settle_after_result(execute, sql, params, many, context):
-        nonlocal completed
-        result = execute(sql, params, many, context)
-        if (
-            arrival == "before_wait"
-            and not completed
-            and sql.startswith("UPDATE")
-            and f'"{action._meta.db_table}"' in sql
-            and str(action.pk) in {str(value) for value in params}
-            and "completed" in params
-        ):
-            completed = True
-            child = experiment_dispatch.owned(work).get()
-            experiment_engine.advance(child.pk)
-            partition = DataPartitionPlan.objects.get()
-            partition_plans.build(partition.pk)
-            experiment_engine.advance(child.pk)
-            child.refresh_from_db()
-            assert child.state == "completed", child.result
-        return result
-
-    with connection.execute_wrapper(settle_after_result):
-        research_agent.run_tool(lead, action)
-    action.refresh_from_db()
-    lead.refresh_from_db()
-    assert action.state == "completed", action.result
-    assert lead.state == "waiting"
-    assert research_agent.prepare(lead) is (arrival != "unchanged")
-    if arrival == "before_wait":
-        assert completed
-        assert research_agent.state(lead)["observations"]["flow_runs"][0]["state"] == "completed"
-    if arrival == "unchanged":
-        assert not research_agent.prepare(lead)
-        assert lead.actions.filter(tool="model").count() == 1
-
-
 @pytest.mark.covers("assistant-turn")
 def test_automatic_yield_preserves_an_unanswered_user_question():
     work, lead = assignment()
@@ -598,11 +531,7 @@ def test_successful_research_response_retains_usage_without_reviving_a_lost_turn
 
 @pytest.mark.covers("recovery")
 def test_successful_response_and_concurrent_claim_keep_original_tool_batch(fake_llm):
-    experiment, user, _ = setup_experiment()
-    work = research_experiments.start(
-        experiment, user, revision=1, request_key="lock-order", budget={}
-    )
-    lead = work.agents.get(parent__isnull=True)
+    work, lead = assignment()
     response_ready, held, release = Event(), Event(), Event()
     attempted, acquired = Event(), Event()
     first_lock = {}
@@ -619,7 +548,7 @@ def test_successful_response_and_concurrent_claim_keep_original_tool_batch(fake_
         def hold_first(execute, sql, params, many, context):
             result = execute(sql, params, many, context)
             if response_ready.is_set() and not first_lock and "FOR UPDATE" in sql.upper():
-                for model in (ResearchExperiment, ResearchAssignment):
+                for model in (ResearchAssignment, ResearchAgent):
                     if model._meta.db_table in sql:
                         first_lock["model"] = model
                         held.set()
@@ -637,7 +566,7 @@ def test_successful_response_and_concurrent_claim_keep_original_tool_batch(fake_
         close_old_connections()
 
         def observe(execute, sql, params, many, context):
-            matches = "FOR UPDATE" in sql.upper() and ResearchExperiment._meta.db_table in sql
+            matches = "FOR UPDATE" in sql.upper() and ResearchAssignment._meta.db_table in sql
             if matches:
                 attempted.set()
             result = execute(sql, params, many, context)
@@ -658,7 +587,7 @@ def test_successful_response_and_concurrent_claim_keep_original_tool_batch(fake_
             other = pool.submit(other_claim)
             assert attempted.wait(15)
             # Force the opposing lock to be acquired when the response has the inverse order.
-            if first_lock["model"] is ResearchAssignment:
+            if first_lock["model"] is ResearchAgent:
                 assert acquired.wait(15)
         finally:
             release.set()
@@ -725,264 +654,3 @@ def change_research_parent(parent, child, boundary):
     elif boundary == "missing_parent":
         child.specification["task"]["flow_run"] = str(uuid4())
         child.save(update_fields=["specification"])
-
-
-@pytest.mark.covers("authentication")
-@pytest.mark.parametrize("boundary", ["stop", "deadline", "membership", "missing_parent"])
-def test_saved_research_child_checks_parent_before_new_model_call(fake_llm, boundary):
-    experiment, user = flow()
-    parent, _, child = investigating(experiment, user)
-    lead = child.agents.get(parent__isnull=True)
-    fake_llm.on(
-        lambda request: bool(request.body.get("tools")),
-        {"content": "No follow-up requested", "usage": {"cost": 0.0123}},
-    )
-    change_research_parent(parent, child, boundary)
-    child.refresh_from_db()
-    assert child.state == "running" and child.deadline > timezone.now()
-    if boundary != "membership":
-        assert research.authorized(child)
-    research_orchestration.advance(lead.pk)
-    requests = [request for request in fake_llm.requests if request.body.get("tools")]
-    expected = 1 if boundary == "current" else 0
-    assert len(requests) == expected
-    assert lead.actions.filter(tool="model").count() == expected
-
-
-@pytest.mark.covers("recovery")
-@pytest.mark.parametrize(
-    "boundary", ["current", "stop", "deadline", "membership", "missing_parent"]
-)
-def test_saved_research_child_retains_late_usage_without_accepting_revoked_turn(fake_llm, boundary):
-    experiment, user = flow()
-    parent, _, child = investigating(experiment, user)
-    lead = child.agents.get(parent__isnull=True)
-    entered, release = Event(), Event()
-    original_fence = {}
-
-    def reply(request):
-        entered.set()
-        assert release.wait(20), "Child response was not released"
-        return {
-            "tool_calls": [tool_call("remember", {"text": "Child proposal after parent change"})],
-            "usage": {"cost": 0.0123},
-        }
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-
-    def decide():
-        close_old_connections()
-        try:
-            owner = research_agent.lease(lead.pk)
-            assert owner is not None
-            original_fence["value"] = owner.lease
-            research_agent.think(owner, "held-child-response")
-        finally:
-            connection.close()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(decide)
-        try:
-            assert entered.wait(15)
-            change_research_parent(parent, child, boundary)
-            child.refresh_from_db()
-            assert child.state == "running" and child.deadline > timezone.now()
-            if boundary != "membership":
-                assert research.authorized(child)
-            lead.refresh_from_db()
-            retained = deepcopy((lead.messages, lead.state, lead.result, lead.lease))
-        finally:
-            release.set()
-        future.result(timeout=20)
-
-    lead.refresh_from_db()
-    action = lead.actions.get(request_key="model:held-child-response")
-    assert action.usage["response_cost"] == pytest.approx(0.0123)
-    assert action.cost_usd == Decimal("0.01230000")
-    billing_key = str(action.pk)
-    assert (
-        BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=billing_key).count()
-        == 1
-    )
-    assert len([request for request in fake_llm.requests if request.body.get("tools")]) == 1
-    if boundary == "current":
-        assert lead.actions.filter(tool="remember", state="pending").count() == 1
-        assert "Child proposal after parent change" in json.dumps(lead.messages)
-    else:
-        assert (lead.messages, lead.state, lead.result, lead.lease) == retained
-        assert action.result["accepted"] is False
-        assert not lead.actions.filter(tool="remember").exists()
-    recorded = deepcopy((action.result, action.usage, action.completed_at))
-    events = child.events.filter(kind="action", payload__action=str(action.pk)).count()
-    research_agent.accept_model_response(
-        action,
-        original_fence["value"],
-        action.arguments["appended"],
-        action.result.get("text", ""),
-        action.result["calls"],
-        action.usage,
-    )
-    action.refresh_from_db()
-    assert (action.result, action.usage, action.completed_at) == recorded
-    assert child.events.filter(kind="action", payload__action=str(action.pk)).count() == events
-    assert (
-        BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=billing_key).count()
-        == 1
-    )
-
-
-@pytest.mark.covers("recovery")
-@pytest.mark.parametrize("boundary", ["settlement", "retry"])
-def test_parent_lifecycle_and_late_child_response_release_each_other(fake_llm, boundary):
-    experiment, user = flow()
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    document["nodes"] = [
-        document["nodes"][0],
-        {
-            "id": "investigation",
-            "kind": "research",
-            "title": "Investigate data",
-            "position": {"x": 500, "y": 0},
-            "config": {"objective": "Inspect the source", "outputs": ["data"]},
-        },
-    ]
-    document["edges"] = [
-        {"source": "data_0", "output": "data", "target": "investigation", "input": "data"}
-    ]
-    document["outputs"] = {"data": {"node": "investigation", "port": "data"}}
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="research-under-controller"
-    )
-    controller = research_experiments.start(
-        experiment, user, revision=3, request_key="controller", budget={}
-    )
-    controller_lead = controller.agents.get(parent__isnull=True)
-    launch = research.claim(
-        controller_lead, "launch-research", "experiment", {"operation": "run", "revision": 3}
-    )
-    with patch("overbae.tasks.research.advance_flow.delay"):
-        research.complete(launch, research_tools.invoke(launch), cost=0)
-    run = experiment_dispatch.owned(controller).get()
-    experiment_engine.advance(run.pk)
-    original = run.execution.nodes.get(node="investigation")
-    child = experiment_research.assignment_for(original)
-    lead = child.agents.get(parent__isnull=True)
-    entered, release = Event(), Event()
-    model_started, lifecycle_started = Event(), Event()
-    backends = {}
-
-    def reply(request):
-        entered.set()
-        assert release.wait(20), "Child response was not released"
-        return {
-            "tool_calls": [tool_call("remember", {"text": "Retained late answer"})],
-            "usage": {"cost": 0.0123},
-        }
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-
-    def worker(name, started, work):
-        close_old_connections()
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SET statement_timeout = '10s'")
-                cursor.execute("SELECT pg_backend_pid()")
-                backends[name] = cursor.fetchone()[0]
-            started.set()
-            return work()
-        finally:
-            connection.close()
-
-    def decide():
-        owner = research_agent.lease(lead.pk)
-        assert owner is not None
-        research_agent.think(owner, "late-settlement")
-
-    def blocked_by(waiter, blocker):
-        deadline = time.monotonic() + 5
-        while True:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT %s = ANY(pg_blocking_pids(%s))", [blocker, waiter])
-                if cursor.fetchone()[0]:
-                    return
-            assert time.monotonic() < deadline, "Expected database wait did not occur"
-            time.sleep(0.01)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        model = pool.submit(worker, "model", model_started, decide)
-        try:
-            assert model_started.wait(5) and entered.wait(15)
-            with patch("overbae.tasks.research.settle_stop.delay"):
-                research_agent.reconcile(research.stop(child))
-                if boundary == "settlement":
-                    research_agent.reconcile(research.stop(run))
-                    research.stop(controller)
-                else:
-                    experiment_engine.advance(run.pk)
-            child.refresh_from_db()
-            run.refresh_from_db()
-            assert child.state == "cancelled"
-            assert run.state == ("cancelled" if boundary == "settlement" else "unmet")
-            allocation = controller_lead.actions.get(tool="flow_allocation")
-            assert allocation.state == "running"
-            with transaction.atomic():
-                if boundary == "settlement":
-                    ExperimentExecution.objects.select_for_update().get(pk=run.pk)
-                else:
-                    ResearchAssignment.objects.select_for_update().get(pk=controller.pk)
-                with connection.cursor() as cursor:
-                    cursor.execute("SELECT pg_backend_pid()")
-                    holder = cursor.fetchone()[0]
-                if boundary == "settlement":
-                    lifecycle = pool.submit(
-                        worker,
-                        "lifecycle",
-                        lifecycle_started,
-                        lambda: research_agent.reconcile(controller),
-                    )
-                    assert lifecycle_started.wait(5)
-                    blocked_by(backends["lifecycle"], holder)
-                    release.set()
-                    blocked_by(backends["model"], backends["lifecycle"])
-                else:
-                    release.set()
-                    blocked_by(backends["model"], holder)
-                    lifecycle = pool.submit(
-                        worker,
-                        "lifecycle",
-                        lifecycle_started,
-                        lambda: experiment_engine.retry(run, request_key="retry-held-response"),
-                    )
-                    assert lifecycle_started.wait(5)
-                    blocked_by(backends["lifecycle"], backends["model"])
-            lifecycle.result(timeout=15)
-            model.result(timeout=15)
-        finally:
-            release.set()
-
-    controller.refresh_from_db()
-    child.refresh_from_db()
-    allocation.refresh_from_db()
-    action = lead.actions.get(request_key="model:late-settlement")
-    run.refresh_from_db()
-    assert child.state == "cancelled"
-    if boundary == "settlement":
-        assert controller.state == "cancelled" and run.state == "cancelled"
-        assert allocation.state == "completed"
-        assert controller_lead.actions.filter(tool="flow_receipt", state="completed").count() == 1
-    else:
-        assert controller.state == "running" and run.state == "running"
-        assert allocation.state == "running"
-        assert (
-            run.execution.nodes.filter(node="investigation", attempt=original.attempt + 1).count()
-            == 1
-        )
-    assert action.result["accepted"] is False
-    assert action.usage["response_cost"] == pytest.approx(0.0123)
-    assert action.cost_usd == Decimal("0.01230000")
-    assert (
-        BillingTelemetry.objects.filter(
-            cause_kind="research_action", cause_id=str(action.pk)
-        ).count()
-        == 1
-    )

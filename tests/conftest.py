@@ -22,11 +22,25 @@ from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
 from temporalio.testing import WorkflowEnvironment
 
+from overbae.services.overwatch_privacy import redact_credentials
+
 # tiktoken fetches its encodings on first use. Tests read them from a per-machine cache that
 # the session fills before any test fakes the network.
 os.environ.setdefault(
     "TIKTOKEN_CACHE_DIR", str(Path.home() / ".cache" / "overmind-tests" / "tiktoken")
 )
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.failed:
+        raw = str(report.longrepr)
+        redacted = redact_credentials(raw)
+        if raw != redacted:
+            report.longrepr = redacted
+    report.sections = [(name, redact_credentials(body)) for name, body in report.sections]
+    return report
 
 
 def pytest_sessionstart(session):
@@ -345,18 +359,16 @@ def _lift_messages(row):
 
 def frozen_dataset(project, rows=None, *, capability=None, name="ds", contract=None, user=None):
     """A dataset whose source landed in-process, so its active version is
-    ready. ``rows`` defaults to a two-row table of the requested intent."""
+    ready. ``contract`` chooses the default fixture rows."""
     from overbae.models import Dataset
     from overbae.services.datasets import land
 
     if rows is None:
         rows = TRAIN_ROWS if contract == "train" else EVAL_ROWS
-    # This fixture declares an intent; production landing intentionally never infers it.
-    contract = contract or (
-        "train" if rows and "messages" in rows[0] and "input" not in rows[0] else "eval"
-    )
     dataset = Dataset.objects.create(
-        project=project, capability=capability, name=name, intent=contract
+        project=project,
+        capability=capability,
+        name=name,
     )
     land.land_rows(dataset, [_lift_messages(r) for r in rows], user=user)
     dataset.refresh_from_db()
@@ -415,9 +427,27 @@ def sandbox_server():
         "TMPDIR": str(deep),
     }
     image = os.environ.get("SANDBOX_TEST_IMAGE", "overmind-dev")
+    previous_manifest = os.environ.get("OVERMIND_RUNTIME_MANIFEST")
     container = None
     proxy = None
-    if sys.platform == "darwin" or os.environ.get("SANDBOX_CONTAINER_TESTS") == "1":
+    if sys.platform == "darwin" or os.environ.get("SANDBOX_CONTAINER_TESTS", "1") == "1":
+        manifest = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network=none",
+                "--entrypoint",
+                "cat",
+                image,
+                "/opt/overmind-runtime/manifest.json",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        manifest_path = Path(scratch.name) / "runtime-manifest.json"
+        manifest_path.write_bytes(manifest)
+        os.environ["OVERMIND_RUNTIME_MANIFEST"] = str(manifest_path)
         container = "overmind-parser-test-" + secrets.token_hex(6)
         subprocess.run(
             ["docker", "network", "create", "--internal", container],
@@ -437,8 +467,6 @@ def sandbox_server():
             "--init",
             "--tmpfs",
             "/tmp:size=4g",
-            "-v",
-            f"{Path(__file__).resolve().parents[1] / 'sandbox'}:/source/sandbox:ro",
             "-e",
             f"SANDBOX_TOKEN={token}",
             "-e",
@@ -456,17 +484,7 @@ def sandbox_server():
             "SYS_PTRACE",
         ):
             command += ["--cap-add", capability]
-        # Docker Desktop bind mounts deny the sandbox's unprivileged child UIDs.
-        # Copy into the container filesystem while retaining the image's locked dependencies.
-        bootstrap = """import os,pathlib,shutil
-shutil.rmtree('/code/sandbox')
-shutil.copytree('/source/sandbox', '/code/sandbox')
-for path in pathlib.Path('/code/sandbox').rglob('*'):
-    path.chmod(0o755 if path.is_dir() else 0o644)
-os.chmod('/code/sandbox', 0o755)
-os.execvp('python', ['python', '-m', 'sandbox'])
-"""
-        command += [image, "-c", bootstrap]
+        command += [image, "-m", "sandbox"]
         proc = subprocess.Popen(command, cwd=Path(__file__).resolve().parents[1], env=env)
     else:
         # The server inherits a socket this process already listens on. A port probed and then
@@ -545,6 +563,10 @@ socketserver.ThreadingTCPServer(('0.0.0.0',8080),Relay).serve_forever()
         elif proc.poll() is None:
             proc.terminate()
         proc.wait(timeout=10)
+        if previous_manifest is None:
+            os.environ.pop("OVERMIND_RUNTIME_MANIFEST", None)
+        else:
+            os.environ["OVERMIND_RUNTIME_MANIFEST"] = previous_manifest
         scratch.cleanup()
 
 

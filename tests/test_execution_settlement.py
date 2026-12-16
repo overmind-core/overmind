@@ -1,7 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from copy import deepcopy
 from dataclasses import dataclass
 from datetime import timedelta
 from threading import Event
@@ -13,7 +12,6 @@ import pytest
 from django.db import close_old_connections, connections
 from django.utils import timezone
 from test_experiment_assets import inputs
-from test_experiment_engine import investigating
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
@@ -26,13 +24,10 @@ from overbae.models import (
 )
 from overbae.services import (
     component_execution,
-    execution_mandates,
-    experiment_checkpoints,
     experiment_execution,
     research,
     research_agent,
     research_effects,
-    research_experiments,
 )
 from overbae.services import experiment_assets as assets
 from overbae.services import experiment_predictions as predictions
@@ -46,12 +41,6 @@ from sandbox.protocol import header_bytes
 from tests.workshop_script_fixtures import identity_script, retained_package
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("spend-stops")]
-
-
-@pytest.fixture(autouse=True)
-def checkpoint_schema():
-    with experiment_checkpoints.store() as store:
-        store.setup()
 
 
 @pytest.fixture
@@ -366,32 +355,8 @@ def test_late_script_exit_after_timeout_releases_effect_without_republishing(kin
     assert held.calls == 1
 
 
-def authority_owner(*, controlled):
+def authority_script_effect(kind):
     work, cell, _ = inputs([{"input": "Say one", "expected_output": "one"}])
-    if not controlled:
-        return work, cell, None
-    # Reuse investigating's genuine flow->adaptive-research provenance, with
-    # one input row so a prediction case owns exactly one queued attempt.
-    experiment = research_experiments.create(
-        work.project,
-        work.created_by,
-        name="Controlled execution",
-        objective="Inspect the retained input",
-        cells=[cell.pk],
-        request_key="controlled-source",
-    )
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"][0]["title"] = "Pinned authority input"
-    research_experiments.revise(
-        experiment, expected_version=1, document=document, request_key="controlled-layout"
-    )
-    parent, _, child = investigating(experiment, work.created_by)
-    assert execution_mandates.parent_assignment(child).pk == parent.pk
-    return child, cell, parent
-
-
-def authority_script_effect(kind, *, controlled=False):
-    work, cell, parent = authority_owner(controlled=controlled)
     task, key = None, "authority-pipeline"
     if kind == "pipeline_workshop":
         task = lifecycle.start(
@@ -420,7 +385,7 @@ def authority_script_effect(kind, *, controlled=False):
     effect = script_effect(
         "pipeline" if kind.startswith("pipeline_") else kind, source=(work, cell), pipeline_key=key
     )
-    return effect, parent, task
+    return effect, task
 
 
 KINDS = [
@@ -432,22 +397,19 @@ KINDS = [
 ]
 
 
-def revoke_owner(effect, parent, reason):
+def revoke_owner(effect, reason):
     if reason == "membership":
         ProjectMembership.objects.filter(
             project=effect.work.project, user=effect.work.created_by
         ).delete()
         return
-    assert parent is not None
     # Capture only task dispatch: executing stop propagation here would hide the
     # worker boundary under test. This is the repository's permitted Celery seam.
     with patch("overbae.tasks.research.settle_stop.delay") as dispatch:
-        research.stop(parent)
+        research.stop(effect.work)
     assert dispatch.called
-    parent.refresh_from_db()
     effect.work.refresh_from_db()
-    assert parent.state == "stopping"
-    assert effect.work.state == "running"
+    assert effect.work.state == "stopping"
 
 
 def assert_native_effect_pending(effect, expected):
@@ -463,11 +425,11 @@ def assert_native_effect_pending(effect, expected):
 
 @pytest.mark.covers("authentication")
 @pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("reason", ["membership", "parent_stop"])
+@pytest.mark.parametrize("reason", ["membership", "owner_stop"])
 def test_queued_native_effect_rechecks_retained_authority(kind, reason, sandbox_api):
-    effect, parent, task = authority_script_effect(kind, controlled=reason == "parent_stop")
+    effect, task = authority_script_effect(kind)
     sandbox_api.then(lambda _: pytest.fail("Revoked authority reached the sandbox"))
-    revoke_owner(effect, parent, reason)
+    revoke_owner(effect, reason)
     if task:
         task.refresh_from_db()
         assert task.desired_state == "running"

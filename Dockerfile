@@ -1,7 +1,7 @@
 # Build from the repository root:
 #   docker build -t overbae .
 
-ARG PYTHON_IMAGE=python:3.13-slim-bookworm
+ARG PYTHON_IMAGE=python:3.13.12-slim-bookworm
 ARG UV_VERSION=0.11.24
 ARG GIT_VERSION=2.54.0
 
@@ -83,6 +83,7 @@ COPY workflows ./workflows/
 COPY workshop_runtime ./workshop_runtime/
 COPY docker/research ./docker/research/
 COPY docker/workshop ./docker/workshop/
+COPY docker/workshop/requirements.txt docker/workshop/requirements.lock /opt/overmind-runtime/
 COPY manage.py ./
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY docker/worker_entrypoint.sh /usr/local/bin/worker-entrypoint.sh
@@ -93,17 +94,8 @@ RUN uv pip install --python /code/.venv --no-deps . \
     && rm /usr/local/bin/uv \
     && git --version
 
-# truss/truss_train is a pre-release that uv can't lock; install separately.
-# Reinstall watchfiles afterward to avoid truss downgrading it (uvicorn reload needs >=0.21).
-RUN python -m ensurepip --upgrade \
-    && python -m pip install truss --quiet \
-    && python -m pip install "watchfiles>=0.21" --quiet
-
-RUN TIKTOKEN_CACHE_DIR=/opt/sandbox/tiktoken python -c \
-        "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base', 'o200k_base')]" \
-    && chmod -R a+rX,go-w /opt/sandbox
-# Agent workers count tokens with these encodings; tiktoken would otherwise fetch them at runtime.
-ENV TIKTOKEN_CACHE_DIR=/opt/sandbox/tiktoken
+RUN /bin/sh /code/docker/workshop/build.sh /code
+ENV TIKTOKEN_CACHE_DIR=/opt/overmind-runtime/tokenizers
 
 RUN python manage.py collectstatic --noinput 2>/dev/null || true
 

@@ -31,6 +31,12 @@ export interface McpTool {
      * @memberof McpTool
      */
     description: string;
+    /**
+     *
+     * @type {boolean}
+     * @memberof McpTool
+     */
+    enabled: boolean;
 }
 
 /**
@@ -39,6 +45,7 @@ export interface McpTool {
 export function instanceOfMcpTool(value: object): value is McpTool {
     if (!('name' in value) || value['name'] === undefined) return false;
     if (!('description' in value) || value['description'] === undefined) return false;
+    if (!('enabled' in value) || value['enabled'] === undefined) return false;
     return true;
 }
 
@@ -54,6 +61,7 @@ export function McpToolFromJSONTyped(json: any, ignoreDiscriminator: boolean): M
 
         'name': json['name'],
         'description': json['description'],
+        'enabled': json['enabled'],
     };
 }
 
@@ -70,5 +78,6 @@ export function McpToolToJSONTyped(value?: McpTool | null, ignoreDiscriminator: 
 
         'name': value['name'],
         'description': value['description'],
+        'enabled': value['enabled'],
     };
 }

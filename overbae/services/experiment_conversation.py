@@ -169,7 +169,9 @@ def admit_canvas_sources(run, experiment):
 
 
 @transaction.atomic
-def send(experiment, user, *, text, request_key, question=None, approved=None, criteria=None):
+def send(
+    experiment, user, *, text, request_key, question=None, approved=None, criteria=None, budget=None
+):
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
     if experiment.deleted_at is not None:
         raise InputValidationError("The experiment has been deleted")
@@ -177,6 +179,7 @@ def send(experiment, user, *, text, request_key, question=None, approved=None, c
         {"text": text, **({"question": str(question)} if question else {})}
         | ({} if approved is None else {"approved": approved})
         | ({} if criteria is None else {"criteria": criteria})
+        | ({} if budget is None else {"budget": budget})
     )
     previous = experiment.messages.filter(request_key=request_key).first()
     if previous:
@@ -188,7 +191,7 @@ def send(experiment, user, *, text, request_key, question=None, approved=None, c
         raise InputValidationError("This question is no longer waiting for an answer")
     initial = run is None
     resumed = False
-    budget = {}
+    budget = budget or {}
     if initial:
         run = research_experiments.start(
             experiment,

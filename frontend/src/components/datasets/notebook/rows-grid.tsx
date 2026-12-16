@@ -596,9 +596,9 @@ export function RowsGrid({
             aria-busy={rowsQuery.isFetching}
             className="w-max min-w-full border-separate border-spacing-0 text-xs"
           >
-            <thead className="sticky top-0 z-10 bg-wash-raised">
+            <thead className="sticky top-0 z-10 bg-card">
               <tr>
-                <th className="w-9 border-r border-b border-border/70 px-2 py-1.5 text-left font-normal text-muted-foreground">
+                <th className="w-9 border-b border-border/70 px-3 py-2.5 text-left font-normal text-muted-foreground">
                   <span className="sr-only">Row</span>
                 </th>
                 {columns.map((c) => {
@@ -609,7 +609,7 @@ export function RowsGrid({
                       aria-sort={
                         active ? (sort?.dir === "asc" ? "ascending" : "descending") : "none"
                       }
-                      className="group/column max-w-[26rem] border-r border-b border-border/70 px-2 py-1.5 text-left font-normal last:border-r-0"
+                      className="group/column max-w-[26rem] border-b border-border/70 px-3 py-2.5 text-left font-normal last:border-r-0"
                       key={c.name}
                       scope="col"
                     >
@@ -645,12 +645,12 @@ export function RowsGrid({
               {rowsQuery.isPending &&
                 Array.from({ length: Math.min(limit, 10) }, (_, index) => (
                   <tr key={`loading-${index}`}>
-                    <td className="w-9 border-r border-b border-border/60 px-2 py-1">
+                    <td className="w-9 border-b border-border/60 px-3 py-1">
                       <Skeleton className="h-4 w-4" />
                     </td>
                     {columns.map((column) => (
                       <td
-                        className="border-r border-b border-border/60 px-2 py-1 last:border-r-0"
+                        className="border-b border-border/60 px-3 py-1 last:border-r-0"
                         key={column.name}
                       >
                         <Skeleton className="h-4 w-24 max-w-full" />
@@ -677,9 +677,9 @@ export function RowsGrid({
                     <tr
                       aria-expanded={open}
                       className={cn(
-                        "cursor-pointer hover:bg-accent/40",
+                        "cursor-pointer transition-colors hover:bg-wash-raised",
                         mark?.added && "bg-success/10",
-                        open && "bg-accent/40"
+                        open && "bg-wash-raised"
                       )}
                       onClick={(event) => {
                         if (
@@ -691,7 +691,7 @@ export function RowsGrid({
                         setOpenRow(open ? null : rowIndex);
                       }}
                     >
-                      <td className="border-r border-b border-border/60 px-2 py-1 align-top font-mono tabular-nums text-muted-foreground">
+                      <td className="border-b border-border/60 px-3 py-1 align-top font-mono tabular-nums text-muted-foreground">
                         <button
                           aria-expanded={open}
                           aria-label={`${open ? "Collapse" : "Inspect"} row ${row._index + 1}`}
@@ -712,7 +712,7 @@ export function RowsGrid({
                         return (
                           <td
                             className={cn(
-                              "max-w-[26rem] border-r border-b border-border/60 px-2 py-1 align-top last:border-r-0",
+                              "max-w-[26rem] border-b border-border/60 px-3 py-1 align-top last:border-r-0",
                               c.type === "number" || c.type === "integer"
                                 ? "text-right tabular-nums"
                                 : "",

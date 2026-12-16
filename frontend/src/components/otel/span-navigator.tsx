@@ -9,6 +9,7 @@ import {
 } from "@/components/otel/span-waterfall";
 import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { formatCost, formatDuration, formatTokens } from "@/lib/otel-rpc/format";
 import type { Span } from "@/lib/otel-rpc/gen/v1/trace_pb";
 import { attributeNumber } from "@/lib/otel-rpc/genai";
@@ -80,9 +81,9 @@ export function SpanNavigator({
           size="sm"
           value={query}
         />
-        <kbd className="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2 rounded-xs border border-border px-1 font-mono text-xs text-muted-foreground">
+        <Kbd className="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2 rounded-xs border border-border px-1 font-mono text-xs text-muted-foreground">
           /
-        </kbd>
+        </Kbd>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
         {mode === "tree" ? (

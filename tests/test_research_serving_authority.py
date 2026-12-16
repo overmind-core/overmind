@@ -188,6 +188,46 @@ def invalidate(work, fault):
         ResearchAssignment.objects.filter(pk=work.pk).update(state=state, result={"reason": reason})
 
 
+@pytest.mark.parametrize("malformed", [False, True])
+def test_serving_waits_for_retained_inference_and_validates_provider_output(fake_modal, malformed):
+    work = owner()
+    model = leased_model(work, fake_modal)
+    fake_modal.deploy(
+        "serving-authority-test",
+        "DecisionEndpoint.predict",
+        lambda requests: {
+            "model_identity": model.checkpoint_hash,
+            "predictions": [
+                {
+                    "model_identity": model.checkpoint_hash,
+                    **request,
+                    "probabilities": [0.8, 0.8] if malformed else [0.8, 0.2],
+                }
+                for request in requests
+            ],
+            "finish_reason": "stop",
+            "usage": {"prompt_tokens": 8, "completion_tokens": 0},
+        },
+        held=True,
+    )
+    _, request = admit_inference(work, model)
+    inference_requests.advance(request.pk)
+    request.refresh_from_db()
+    assert request.state == "running"
+    original = request.remote_id
+    inference_requests.advance(request.pk)
+    request.refresh_from_db()
+    assert request.state == "running" and request.remote_id == original
+    fake_modal.release("DecisionEndpoint.predict")
+    inference_requests.advance(request.pk)
+    inference_requests.advance(request.pk)
+    request.refresh_from_db()
+    assert request.state == ("failed" if malformed else "succeeded")
+    assert fake_modal.spawns() == ["DecisionEndpoint.predict"]
+    if not malformed:
+        assert request.result["predictions"][0]["probabilities"] == [0.8, 0.2]
+
+
 @pytest.mark.parametrize("effect", ["inference", "deployment"])
 @pytest.mark.parametrize(
     "fault",
@@ -501,3 +541,33 @@ def test_active_requester_can_use_a_completed_owners_ready_lease(fake_modal, own
     request.refresh_from_db()
     assert request.state == "running" and request.remote_id in fake_modal.calls
     assert fake_modal.spawns() == ["DecisionEndpoint.predict"]
+
+
+def test_archived_call_needs_provider_evidence_before_cancellation_is_terminal(fake_modal):
+    model = DeployedModel.objects.create(
+        project=make_project(),
+        model_id="retained-archive",
+        status="failed",
+        serving_runtime={"archive_call_id": "fc-retained-archive"},
+    )
+    call = fake_modal.adopt("fc-retained-archive", cancel_deferred=True)
+    call.unreachable = TimeoutError("Provider status temporarily unavailable")
+    research_serving.stop(model)
+    model.refresh_from_db()
+    assert model.serving_runtime["archive_cancellation"]["terminal"] is None
+    assert not model.serving_runtime.get("archive_terminal")
+    call.unreachable = None
+    research_serving.stop(model)
+    model.refresh_from_db()
+    assert model.serving_runtime["archive_cancellation"]["terminal"] is False
+    assert not model.serving_runtime.get("archive_terminal")
+    call.cancel_deferred = False
+    research_serving.stop(model)
+    model.refresh_from_db()
+    observed = model.serving_runtime["archive_cancellation"]
+    assert observed["terminal"] is True and observed["call_id"] == call.object_id
+    counts = len(fake_modal.cancelled)
+    research_serving.stop(model)
+    model.refresh_from_db()
+    assert len(fake_modal.cancelled) == counts
+    assert model.serving_runtime["archive_cancellation"] == observed

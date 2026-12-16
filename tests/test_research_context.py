@@ -2,18 +2,16 @@ import json
 import uuid
 
 import pytest
+from conftest import frozen_dataset
+from factories import make_project, make_user
 from jsonschema import Draft202012Validator
 from test_context_graph import lineage
-from test_experiment_engine import flow
-from test_research_experiments import setup_experiment, start
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Cell, DataPartitionPlan, FinetuningJob, ResearchAction
+from overbae.models import Cell, FinetuningJob, ResearchAction
 from overbae.services import (
     context_graph,
     context_query,
-    experiment_checkpoints,
-    experiment_engine,
     experiment_execution,
     experiment_interfaces,
     experiment_stages,
@@ -23,11 +21,25 @@ from overbae.services import (
     research_tools,
 )
 from overbae.services.datasets import partition_plans
-from overbae.services.experiment_compiler import compile_document
-from overbae.services.experiment_contract import Document
 from overbae.services.research_contract import TOOLS, Explore
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
+
+
+def research_input(rows=None):
+    user = make_user()
+    project = make_project(member=user)
+    dataset = frozen_dataset(project, rows=rows, user=user, contract="eval")
+    work = research.create(
+        project,
+        user=user,
+        request_key="inspect",
+        objective="Inspect sources",
+        task={"deliverable": "Source evidence"},
+        budget={},
+        context_roots=[f"cell:{dataset.active_cell.pk}"],
+    )
+    return work, dataset
 
 
 def query(lead, **arguments):
@@ -47,18 +59,17 @@ def read_all(lead, **arguments):
 
 
 def test_context_is_retrieved_before_planning_instead_of_preloaded_into_messages():
-    experiment, user, dataset = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     packet = research_agent.packet(lead)
     assert "context" not in packet
-    assert "components" not in packet["experiment"]
+    assert not packet.get("experiment")
     assert "data_consumers" not in packet
     assert "explore_context" in {
         entry["function"]["name"] for entry in research_agent.definitions(lead)
     }
-    details = query(lead, operation="contracts", kind="train")
-    assert details["operation"] == "training.create"
-    assert details["inputs"]["development"] == {"type": "data", "required": False}
+    details = read_all(lead, operation="contracts", kind="tool:training")
+    assert "create" in details["operations"]
     found = query(lead, operation="search", kind="cell", query=dataset.active_cell.title)
     assert f"cell:{dataset.active_cell.pk}" in {node["reference"] for node in found["nodes"]}
     assert all("facts" not in node for node in found["nodes"])
@@ -66,14 +77,14 @@ def test_context_is_retrieved_before_planning_instead_of_preloaded_into_messages
 
 @pytest.mark.parametrize("kind", ["check_data", "export_data"])
 def test_small_operation_contract_is_executable_without_followup_schema_reads(kind):
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     contract = query(lead, operation="contracts", kind=kind)
-    Draft202012Validator.check_schema(contract["settings"])
-    assert contract["settings"]["properties"] and contract["outputs"]
-    # Its connection supplies the source, so the source is not a setting.
-    assert "source_cell" not in contract["settings"]["properties"]
-    assert contract["example"]["arguments"]["kind"] == kind
+    arguments = {"source_cell": str(dataset.active_cell.pk)}
+    if kind == "check_data":
+        arguments["row_schema"] = {"type": "object"}
+    Draft202012Validator(contract["input_schema"]).validate(arguments)
+    assert contract["call"]["name"] == kind
 
 
 @pytest.mark.parametrize(
@@ -88,23 +99,19 @@ def test_small_operation_contract_is_executable_without_followup_schema_reads(ki
     ],
 )
 def test_a_contract_lookup_resolves_however_it_is_named(asked):
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     found = query(lead, operation="contracts", kind=asked)
-    if asked == "made-up":
+    if asked in {"made-up", "experiment", "tool:experiment", "component:train"}:
         # A miss answers with what can be looked up.
-        assert found["found"] is False and "train" in found["stage_kinds"]
-    elif asked == "tool:check_data":
-        assert found["tool"] == "platform" and "row_schema" in found["input_schema"]["properties"]
-    elif "experiment" in asked:
-        assert read_all(lead, operation="contracts", kind=asked)["name"] == "experiment"
+        assert found["found"] is False and "training" in found["tools"]
     else:
-        assert found["kind"] == asked.removeprefix("component:")
+        assert found["tool"] == "platform" and "row_schema" in found["input_schema"]["properties"]
 
 
 def test_a_continuation_handed_back_as_a_cursor_still_continues():
-    experiment, user, dataset = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     Cell.objects.filter(pk=dataset.active_cell.pk).update(stats={"profile": "long detail " * 200})
     reference = f"cell:{dataset.active_cell.pk}"
     first = query(lead, operation="read", reference=reference, length=800)
@@ -117,8 +124,7 @@ def test_a_continuation_handed_back_as_a_cursor_still_continues():
 
 
 def test_agent_follows_fresh_action_relationships_without_losing_edges_between_pages():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
+    run, dataset = research_input()
     lead = run.agents.get(parent__isnull=True)
     actions = []
     for index in range(5):
@@ -153,8 +159,8 @@ def test_agent_follows_fresh_action_relationships_without_losing_edges_between_p
 
 
 def test_large_graph_record_can_be_read_completely_and_restarts_when_it_changes():
-    experiment, user, dataset = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     Cell.objects.filter(pk=dataset.active_cell.pk).update(stats={"profile": "long detail " * 1000})
     reference = f"cell:{dataset.active_cell.pk}"
     first = query(lead, operation="read", reference=reference, length=800)
@@ -176,10 +182,10 @@ def test_large_graph_record_can_be_read_completely_and_restarts_when_it_changes(
 
 @pytest.mark.covers("tenancy")
 def test_graph_cursor_and_exact_reads_cannot_cross_projects():
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
-    other, other_user, foreign_data = setup_experiment()
-    foreign = start(other, other_user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
+    other, foreign_data = research_input()
+    foreign = other.agents.get(parent__isnull=True)
     cursor = query(lead, operation="search", limit=1)["next_cursor"]
     with pytest.raises(InputValidationError, match="cursor"):
         query(foreign, operation="search", limit=1, cursor=cursor)
@@ -189,8 +195,7 @@ def test_graph_cursor_and_exact_reads_cannot_cross_projects():
 
 @pytest.mark.covers("privacy")
 def test_graph_read_refuses_a_version_the_run_seals():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
+    run, dataset = research_input()
     lead = run.agents.get(parent__isnull=True)
     Cell.objects.filter(pk=dataset.active_cell.pk).update(stats={"private_target": "sealed-value"})
     run.specification["sealed_cells"] = [str(dataset.active_cell.pk)]
@@ -200,49 +205,65 @@ def test_graph_read_refuses_a_version_the_run_seals():
         query(lead, operation="read", reference=f"cell:{dataset.active_cell.pk}")
 
 
-def test_executed_partition_is_linked_to_its_node_flow_revision_and_exact_output():
-    with experiment_checkpoints.store() as store:
-        store.setup()
-    experiment, user = flow()
-    run = experiment_engine.start(
-        experiment, user, revision=2, request_key="native-graph", budget={}
+@pytest.mark.covers("privacy")
+def test_native_partition_exposes_development_data_and_seals_the_final_holdout():
+    run, dataset = research_input(
+        [{"input": f"Case {i}", "expected_output": str(i % 2)} for i in range(40)]
     )
-    experiment_engine.advance(run.pk)
-    partition_plans.build(DataPartitionPlan.objects.get().pk)
-    experiment_engine.advance(run.pk)
-    node = run.execution.nodes.get(node="partition")
-    output = node.outputs["train"]["cell"]
-    page = research_tools.visible_context(
-        run,
-        Explore(
-            operation="traverse",
-            reference=f"cell:{output}",
-            relationship="produces",
-            direction="incoming",
-        ),
+    plan = partition_plans.request_plan(
+        run.project,
+        name="Sealed holdout",
+        request_key="sealed",
+        source_cell=dataset.active_cell,
+        recipe={"seed": 37, "fractions": {"train": 0.4, "development": 0.3, "final": 0.3}},
     )
-    assert [edge["source"] for edge in page["edges"]] == [f"node_execution:{node.pk}"]
-    page = research_tools.visible_context(
-        run,
-        Explore(
+    partition_plans.build(plan.pk)
+    plan.refresh_from_db()
+    assert plan.state == "completed"
+    assert research_tools.source_cell(run, plan.source_cell_id) == plan.source_cell
+    for member in plan.members.select_related("cell"):
+        if member.role == "final":
+            with pytest.raises(partition_plans.SealedHoldoutError):
+                research_tools.source_cell(run, member.cell_id)
+        else:
+            assert research_tools.source_cell(run, member.cell_id) == member.cell
+    partition = query(run.agents.get(parent__isnull=True), operation="partitions")[
+        "input_partitions"
+    ][0]
+    assert {member["role"]: member["access"] for member in partition["members"]} == {
+        "train": "readable",
+        "development": "readable",
+        "final": "metadata_only",
+    }
+
+
+def test_native_partition_links_each_output_to_its_plan_and_source():
+    run, dataset = research_input()
+    source = dataset.active_cell
+    plan = partition_plans.request_plan(
+        run.project,
+        name="Held out",
+        request_key="held-out",
+        source_cell=source,
+        recipe={"seed": 37, "fractions": {"train": 0.5, "calibration": 0.5}},
+    )
+    partition_plans.build(plan.pk)
+    member = plan.members.get(role="calibration")
+
+    def linked(reference, relationship):
+        return query(
+            run.agents.get(parent__isnull=True),
             operation="traverse",
-            reference=f"node_execution:{node.pk}",
-            relationship="execution",
+            reference=reference,
             direction="outgoing",
-        ),
-    )
-    assert [edge["target"] for edge in page["edges"]] == [f"flow_execution:{run.pk}"]
-    page = research_tools.visible_context(
-        run,
-        Explore(
-            operation="traverse",
-            reference=f"flow_execution:{run.pk}",
-            relationship="revision",
-            direction="outgoing",
-        ),
-    )
-    assert [edge["target"] for edge in page["edges"]] == [
-        f"experiment_revision:{run.experiment_revision_id}"
+            relationship=relationship,
+        )["edges"]
+
+    reference = f"partition_member:{member.pk}"
+    assert [edge["target"] for edge in linked(reference, "cell")] == [f"cell:{member.cell_id}"]
+    assert [edge["target"] for edge in linked(reference, "plan")] == [f"partition:{plan.pk}"]
+    assert [edge["target"] for edge in linked(f"partition:{plan.pk}", "source_cell")] == [
+        f"cell:{source.pk}"
     ]
 
 
@@ -279,8 +300,8 @@ def test_targeted_refresh_retires_removed_relationships_without_deleting_unrelat
 
 
 def test_native_catalogue_discovers_all_tools_and_runs_the_selected_model_lookup():
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     root = read_all(lead, operation="contracts")
     tools = read_all(lead, **root["native_tools"])["tools"]
     assert {item["name"] for item in tools} == set(TOOLS)
@@ -302,8 +323,7 @@ def test_native_catalogue_discovers_all_tools_and_runs_the_selected_model_lookup
 
 
 def test_catalogue_distinguishes_discovery_from_permission_to_execute():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
+    run, dataset = research_input()
     lead = run.agents.get(parent__isnull=True)
     training = read_all(lead, operation="contracts", kind="tool:training")
     available = read_all(lead, **training["available_input_schema"]["read"])
@@ -321,7 +341,7 @@ def test_catalogue_distinguishes_discovery_from_permission_to_execute():
     # A specialist of an adaptive investigation reads the platform and changes nothing.
     investigation = research.create(
         run.project,
-        user=user,
+        user=run.created_by,
         request_key="investigation",
         objective="Investigate the data",
         task={"deliverable": "Findings"},
@@ -339,17 +359,15 @@ def test_catalogue_distinguishes_discovery_from_permission_to_execute():
     "query_text", ["dataset pipeline check export data", "check_data export_data"]
 )
 def test_catalogue_search_finds_operations_from_multiword_tasks(query_text):
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     found = read_all(lead, operation="contracts", kind="tools", query=query_text)
     platform = next(item for item in found["tools"] if item["name"] == "platform")
     operations = {item["name"]: item for item in platform["matching_operations"]}
     for name in ("check_data", "export_data"):
         contract = read_all(lead, **operations[name]["read"])
         schema = contract["input_schema"]
-        arguments = {
-            "source_cell": str(experiment.revisions.first().document["nodes"][0]["config"]["cell"])
-        }
+        arguments = {"source_cell": str(dataset.active_cell.pk)}
         if name == "check_data":
             arguments["row_schema"] = {"type": "object"}
         Draft202012Validator(schema).validate({"name": name, "arguments": arguments})
@@ -361,53 +379,21 @@ def test_catalogue_search_finds_operations_from_multiword_tasks(query_text):
     )
 
 
-def test_operation_discovery_supplies_compilable_flow_connections():
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
-    document = experiment.revisions.first().document
-    previous = document["nodes"][0]["id"]
-    previous_output = "data"
+def test_operation_discovery_supplies_direct_native_arguments():
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     for name in ("check_data", "export_data"):
         action = research.claim(lead, name, "platform", {"name": name, "describe": True})
         contract = research_tools.invoke(action)
-        flow = next(item for item in contract["flow"] if item["kind"] == name)
-        source_input = next(iter(flow["interface"]["consumes"]))
-        arguments = (
-            {"row_schema": {"type": "object"}} if name == "check_data" else {"format": "jsonl"}
+        arguments = {"source_cell": str(dataset.active_cell.pk)}
+        if name == "check_data":
+            arguments["row_schema"] = {"type": "object"}
+        Draft202012Validator(contract["input_schema"]).validate(arguments)
+        invocation = research.claim(
+            lead, name + "-execute", "platform", {"name": name, "arguments": arguments}
         )
-        document["nodes"].append(
-            {
-                "id": name,
-                "kind": flow["kind"],
-                "title": name,
-                "position": {"x": 300 * len(document["nodes"]), "y": 0},
-                "operation": {
-                    "tool": "platform",
-                    "arguments": {"name": name, "arguments": arguments},
-                },
-            }
-        )
-        document["edges"].append(
-            {
-                "source": previous,
-                "output": previous_output,
-                "target": name,
-                "input": source_input,
-            }
-        )
-        previous = name
-        previous_output = (
-            next(
-                port
-                for port, formats in flow["interface"]["produces"].items()
-                if formats == ["dataset.cell"]
-            )
-            if name == "check_data"
-            else "artifact"
-        )
-    document["outputs"] = {"export": {"node": previous, "port": previous_output}}
-    compiled, _ = compile_document(Document.model_validate(document), {})
-    assert compiled["nodes"][-1]["kind"] == "export_data"
+        result = research_tools.invoke(invocation)
+        assert result["outputs"]
 
 
 @pytest.mark.parametrize(
@@ -456,10 +442,8 @@ def test_stage_settings_compile_to_an_operation_that_its_connections_complete(
     authored,
     inputs,
 ):
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
     selected = f"{tool}.{operation}"
-    contract = query(lead, operation="contracts", kind=kind, query=selected)
+    contract = experiment_stages.contract(kind, selected)
     assert contract["operation"] == selected
     Draft202012Validator(contract["settings"]).validate(authored)
     # What a connection supplies is never asked of the author.
@@ -478,8 +462,8 @@ def test_stage_settings_compile_to_an_operation_that_its_connections_complete(
 
 
 def test_named_tool_operation_requires_its_selector_instead_of_defaulting_to_another_operation():
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
+    run, dataset = research_input()
+    lead = run.agents.get(parent__isnull=True)
     entry = read_all(lead, operation="contracts", kind="tool:inbox")
     schema = read_all(lead, **entry["operations"]["acknowledge"]["input_schema"]["read"])
     validator = Draft202012Validator(schema)

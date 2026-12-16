@@ -1,4 +1,4 @@
-import base64
+import hashlib
 import json
 import os
 import signal
@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 
-from agent_runtime.session import ensure, request
+from agent_runtime.session import ensure, output_file, request, stage_input
 
 pytestmark = pytest.mark.covers("work-once")
 
@@ -290,12 +290,108 @@ def test_file_outside_the_working_directory_is_refused_with_the_reason_alone(tmp
             "--root",
             str(tmp_path),
             "file",
-            "--payload",
-            base64.b64encode(json.dumps(payload).encode()).decode(),
         ],
+        input=json.dumps(payload),
         capture_output=True,
         text=True,
     )
     assert refused.returncode == 1
     assert "Traceback" not in refused.stderr
     assert str(tmp_path.resolve() / "work") in refused.stderr
+
+
+
+
+def staged(root, path, data):
+    private = root / ".session"
+    private.mkdir(exist_ok=True)
+    transfer = str(uuid4())
+    (private / ("transfer-" + transfer)).write_bytes(data)
+    return stage_input(
+        root,
+        {
+            "path": path,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+            "transfer": transfer,
+        },
+    )
+
+
+@pytest.mark.covers("sandbox")
+def test_staged_input_is_immutable_and_survives_identical_transfer_retry(tmp_path):
+    first = staged(tmp_path, "nested/source.json", b'{"answer":42}')
+    assert staged(tmp_path, "nested/source.json", b'{"answer":42}') == first
+    with pytest.raises(ValueError, match="identity conflict"):
+        staged(tmp_path, "nested/source.json", b'{"answer":0}')
+    assert (tmp_path / "inputs/nested/source.json").read_bytes() == b'{"answer":42}'
+    assert (tmp_path / "inputs/nested/source.json").stat().st_mode & 0o222 == 0
+
+
+@pytest.mark.covers("sandbox")
+@pytest.mark.parametrize(
+    "path", ["/outside", "../outside", "part/../outside", "part//file", "./file", "", "bad\0name"]
+)
+def test_input_and_output_transfers_reject_nonrelative_components(tmp_path, path):
+    (tmp_path / "work").mkdir()
+    with pytest.raises(ValueError):
+        staged(tmp_path, path, b"private")
+    with pytest.raises(ValueError):
+        output_file(tmp_path, path)
+
+
+@pytest.mark.covers("sandbox")
+@pytest.mark.parametrize("shape", ["symlink", "parent_symlink", "hardlink", "fifo", "directory"])
+def test_output_transfer_refuses_indirect_or_nonregular_files(tmp_path, shape):
+    work = tmp_path / "work"
+    work.mkdir()
+    source = tmp_path / "secret"
+    source.write_bytes(b"private")
+    output = work / "output"
+    path = "output"
+    if shape == "symlink":
+        output.symlink_to(source)
+    elif shape == "parent_symlink":
+        output.symlink_to(tmp_path, target_is_directory=True)
+        path = "output/secret"
+    elif shape == "hardlink":
+        os.link(source, output)
+    elif shape == "fifo":
+        os.mkfifo(output)
+    else:
+        output.mkdir()
+    with pytest.raises((ValueError, OSError)):
+        output_file(tmp_path, path)
+
+
+@pytest.mark.covers("sandbox")
+@pytest.mark.parametrize("parent", [False, True])
+def test_input_transfer_refuses_existing_symlinks(tmp_path, parent):
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    source = outside / "source"
+    source.write_bytes(b"private")
+    (inputs / "escape").symlink_to(outside if parent else source, target_is_directory=parent)
+    with pytest.raises(OSError):
+        staged(tmp_path, "escape/source" if parent else "escape", b"replacement")
+    assert source.read_bytes() == b"private"
+
+
+def test_maximum_unicode_program_uses_stdin_and_executes_once(session):
+    execution = str(uuid4())
+    prefix = "from pathlib import Path\np=Path('count')\np.write_text(str(int(p.read_text())+1) if p.exists() else '1')\n#"
+    code = prefix + "🦉" * (100000 - len(prefix))
+    payload = {"operation": "submit", "execution": execution, "code": code, "timeout": 1200}
+    command = [sys.executable, "-m", "agent_runtime.session", "--root", str(session), "request"]
+    for _ in range(2):
+        subprocess.run(
+            command,
+            input=json.dumps(payload, ensure_ascii=False),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert settle(session, execution)["exit_code"] == 0
+    assert (session / "work/count").read_text() == "1"

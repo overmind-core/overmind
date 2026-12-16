@@ -67,7 +67,7 @@ async function review(filename: string) {
 }
 
 describe("dataset file dialog", () => {
-  it("creates before an intent is chosen and resets the choice when reopened", async () => {
+  it("creates without splitting and resets the split when reopened", async () => {
     const props = {
       initialFiles: [new File(["a"], "first.csv")],
       onOpenChange: vi.fn(),
@@ -77,22 +77,22 @@ describe("dataset file dialog", () => {
     await review("first.csv");
     const create = screen.getByRole("button", { name: "Create dataset" }) as HTMLButtonElement;
     expect(create.disabled).toBe(false);
-    expect(screen.getByRole("combobox", { name: "Intent" }).textContent).toBe("Not set");
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Intent" }), { key: "ArrowDown" });
-    fireEvent.click(screen.getByRole("option", { name: "Train" }));
+    expect(screen.getByRole("combobox", { name: "Split rows" }).textContent).toBe("Keep together");
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Split rows" }), { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("option", { name: "Train + eval" }));
     expect(create.disabled).toBe(false);
     view.rerender(<NewDatasetDialog {...props} open={false} />);
     view.rerender(<NewDatasetDialog {...props} open />);
     expect(screen.queryByRole("button", { name: "Create dataset" })).toBeNull();
     await review("first.csv");
-    expect(screen.getByRole("combobox", { name: "Intent" }).textContent).toBe("Not set");
+    expect(screen.getByRole("combobox", { name: "Split rows" }).textContent).toBe("Keep together");
     expect(
       (screen.getByRole("button", { name: "Create dataset" }) as HTMLButtonElement).disabled
     ).toBe(false);
   });
 
   it.each([
-    "Train",
+    "Keep together",
     "Train + eval",
   ])("preserves an explicit None capability for %s", async (purpose) => {
     render(
@@ -106,14 +106,14 @@ describe("dataset file dialog", () => {
     );
     await review("first.csv");
     choose("Capability", "None");
-    choose("Intent", purpose);
+    choose("Split rows", purpose);
     fireEvent.click(
       screen.getByRole("button", {
-        name: purpose === "Train" ? "Create dataset" : "Create datasets",
+        name: purpose === "Keep together" ? "Create dataset" : "Create datasets",
       })
     );
     await waitFor(() =>
-      expect(purpose === "Train" ? mocks.create : mocks.split).toHaveBeenCalledWith(
+      expect(purpose === "Keep together" ? mocks.create : mocks.split).toHaveBeenCalledWith(
         expect.objectContaining({ capabilityId: null })
       )
     );
@@ -136,15 +136,13 @@ describe("dataset file dialog", () => {
     expect(screen.queryByRole("region", { name: "Import first.csv" })).toBeNull();
     expect((screen.getByLabelText("Dataset name") as HTMLInputElement).value).toBe("Support data");
     choose("Capability", "Support");
-    choose("Intent", "Eval");
     fireEvent.click(screen.getByRole("button", { name: "Create dataset" }));
     await waitFor(() =>
       expect(mocks.create).toHaveBeenCalledWith({
         brief: "",
         capabilityId: "cap",
-        intent: "eval",
         name: "Support data",
-        prepare: true,
+        prepare: false,
         projectId: "project",
         source: { uploads: ["second.jsonl"] },
       })
@@ -163,7 +161,7 @@ describe("dataset file dialog", () => {
     await review("first.csv");
     await review("second.jsonl");
     expect(screen.queryByRole("spinbutton", { name: "Data split" })).toBeNull();
-    choose("Intent", "Train + eval");
+    choose("Split rows", "Train + eval");
     expect(screen.queryByLabelText("Group columns")).toBeNull();
     expect(screen.queryByLabelText("Stratify by")).toBeNull();
     expect(screen.queryByText(/Estimated counts\./)).toBeNull();
@@ -202,7 +200,7 @@ describe("dataset file dialog", () => {
       />
     );
     await review("one.csv");
-    choose("Intent", "Train + eval");
+    choose("Split rows", "Train + eval");
     expect(screen.getByRole("alert").textContent).toContain("At least two rows");
     const create = screen.getByRole("button", { name: "Create datasets" }) as HTMLButtonElement;
     expect(create.disabled).toBe(true);
@@ -211,7 +209,7 @@ describe("dataset file dialog", () => {
     });
     expect(screen.getByRole("alert").textContent).toContain("1 to 99");
     expect(create.disabled).toBe(true);
-    choose("Intent", "Train");
+    choose("Split rows", "Keep together");
     expect(screen.queryByRole("spinbutton", { name: "Data split" })).toBeNull();
     expect(
       (screen.getByRole("button", { name: "Create dataset" }) as HTMLButtonElement).disabled

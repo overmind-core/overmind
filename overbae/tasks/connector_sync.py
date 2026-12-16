@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from datetime import timedelta
 from math import ceil
@@ -9,13 +11,15 @@ from typing import Any
 
 from celery import shared_task
 from celery.exceptions import SoftTimeLimitExceeded
+from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from overbae.models import Project
 from overbae.services.connectors.progress import checkpoint_progress
 from overbae.services.connectors.sync import connector_imported_spans
 from overbae.services.datasets import heartbeat
-from overbae.services.otel_collector import fetch_traces, ingest_spans
+from overbae.services.otel_collector import publish_trace_import, spans_to_otlp
 
 logger = logging.getLogger(__name__)
 
@@ -28,38 +32,17 @@ _CHUNK_HARD_TIME_LIMIT = 60 * 20
 _CHUNK_SOFT_TIME_LIMIT = 60 * 18
 
 
+@transaction.atomic
 def upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, job=None) -> int:
-    """Idempotently insert spans keyed by ``span_id``; returns rows created.
-
-    A provider that rewrites rows in place (Braintrust: async scoring, human
-    review) stamps ``connector.version`` and its spans are overwritten when a
-    higher version arrives. Rescoring is deliberately not re-enqueued for those —
-    a scorer writing back upstream would otherwise loop.
-    """
-    if not span_dicts:
-        return 0
-    existing = {
-        span.span_id: span
-        for spans in fetch_traces(project.id, {span["trace_id"] for span in span_dicts}).values()
-        for span in spans
-    }
-    accepted = []
-    for incoming in span_dicts:
-        previous = existing.get(incoming["span_id"])
-        if previous is None:
-            accepted.append(incoming)
-            continue
-        attrs = incoming.get("attributes") or {}
-        old = previous.attributes or {}
-        repaired = old.get("connector.incomplete_ancestry") and not attrs.get(
-            "connector.incomplete_ancestry"
-        )
-        version = attrs.get("connector.version")
-        newer = version is not None and int(version) > int(old.get("connector.version") or 0)
-        if repaired or newer:
-            accepted.append(incoming)
-    ingest_spans(project.id, accepted)
-    return len({span["span_id"] for span in accepted} - existing.keys())
+    Project.objects.lock(project.pk)
+    data = json.dumps(spans_to_otlp(span_dicts), sort_keys=True, separators=(",", ":")).encode()
+    receipt = publish_trace_import(
+        project.pk,
+        request_key=str(job) if job is not None else "",
+        fingerprint=hashlib.sha256(data).hexdigest(),
+        otlp_json=data,
+    )
+    return receipt["created_spans"]
 
 
 def _save_sync_state(credential, **fields) -> None:
@@ -382,4 +365,15 @@ def poll_connectors() -> dict:
         sync_connector_chunk.apply_async(args=[str(credential.id)])
         enqueued += 1
 
+    from overbae.models import ConnectorSyncRun
+    from overbae.services.connectors import imports
+
+    requested = ConnectorSyncRun.objects.filter(request_key__isnull=False).filter(
+        Q(status="queued")
+        | Q(status="running", lease_until__isnull=True)
+        | Q(status="running", lease_until__lte=now)
+    )
+    for run in requested:
+        imports.recover(run)
+        enqueued += 1
     return {"status": "ok", "enqueued": enqueued}

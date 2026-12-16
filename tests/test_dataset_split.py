@@ -85,12 +85,8 @@ def test_create_split_lands_disjoint_readable_sources_without_diagnosis():
     )
     train.refresh_from_db()
     evaluation.refresh_from_db()
-    assert (train.name, train.intent, train.state) == ("Support train", "train", "idle")
-    assert (evaluation.name, evaluation.intent, evaluation.state) == (
-        "Support eval",
-        "eval",
-        "idle",
-    )
+    assert (train.name, train.state) == ("Support train", "idle")
+    assert (evaluation.name, evaluation.state) == ("Support eval", "idle")
     assert train.source.rows == 8 and evaluation.source.rows == 2
     assert train.source_spec["split"] == {
         "eval_percent": 20,
@@ -173,7 +169,7 @@ def test_split_endpoint_returns_the_pair_and_validates_the_cut():
     }
     res = client.post("/api/datasets/split/", body, format="json")
     assert res.status_code == 201, res.content
-    assert res.data["train"]["intent"] == "train" and res.data["eval"]["intent"] == "eval"
+    assert "intent" not in res.data["train"] and "intent" not in res.data["eval"]
     assert res.data["train"]["name"] == "Support train"
     train = Dataset.objects.get(pk=res.data["train"]["id"])
     evaluation = Dataset.objects.get(pk=res.data["eval"]["id"])

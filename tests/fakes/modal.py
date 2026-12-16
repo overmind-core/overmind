@@ -66,6 +66,19 @@ class FakeCall:
     unreachable: BaseException | None = None
     cancel_deferred: bool = False
     graph_truncated: bool = False
+    log_entries: list = field(default_factory=list)
+
+    @property
+    def logs(self):
+        def tail(entries=100):
+            if self.unreachable is not None:
+                raise self.unreachable
+            return self.log_entries[-entries:]
+
+        return SimpleNamespace(
+            tail=_IteratorMethod(tail),
+            stream=_IteratorMethod(lambda timeout=None: tail(len(self.log_entries))),
+        )
 
     def run(self) -> None:
         try:
@@ -263,13 +276,18 @@ class FakeProcess:
     code: int
     out: str
     err: str
+    input_handler: Callable | None = None
 
     def __post_init__(self):
         self.stdout = SimpleNamespace(read=lambda: self.out)
         self.stderr = SimpleNamespace(read=lambda: self.err)
-        self.stdin = SimpleNamespace(
-            write=lambda _data: None, write_eof=lambda: None, drain=lambda: None
-        )
+        incoming = bytearray()
+
+        def finish():
+            if self.input_handler is not None:
+                self.code, self.out, self.err = self.input_handler(bytes(incoming))
+
+        self.stdin = SimpleNamespace(write=incoming.extend, write_eof=finish, drain=lambda: None)
 
     def wait(self) -> int:
         return self.code
@@ -307,8 +325,17 @@ class FakeSandbox:
         if set(self.region or ()) & self.cloud.full_regions:
             raise modal.exception.TimeoutError("not ready")
 
+    def set_tags(self, tags):
+        self.tags = tags
+
     def exec(self, *args, timeout=None, **_) -> FakeProcess:
         self.commands.append(args)
+        if args[1:] == ("-m", "workshop_runtime.environment"):
+            return FakeProcess(
+                0,
+                json.dumps({"ready": self.cloud.runtime_ready, "identity": "sha256:" + "f" * 64}),
+                "",
+            )
         command = args[-1]
         moved = re.search(r"mv (\S+) (\S+)", command)
         if moved:
@@ -377,6 +404,7 @@ class FakeModal:
     unmeasured: set[str] = field(default_factory=set)
     exec_answer: tuple[int, str, str] = (0, "", "")
     copy_fails: bool = False
+    runtime_ready: bool = True
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def running(self, name: str) -> list[FakeSandbox]:
@@ -565,6 +593,14 @@ class FakeModal:
                 cloud.log.append(("sandbox_exec", self.object_id, args, kwargs))
                 if self.exit_code is not None:
                     raise NotFoundError("Task has already finished")
+                if args[1:] == ("-m", "workshop_runtime.environment"):
+                    return FakeProcess(
+                        0,
+                        json.dumps(
+                            {"ready": cloud.runtime_ready, "identity": "sha256:" + "f" * 64}
+                        ),
+                        "",
+                    )
                 if cloud.sandbox_exec_handler is not None:
                     return cloud.sandbox_exec_handler(*args, sandbox=self, **kwargs)
                 if cloud.sandbox_exec_error is not None:

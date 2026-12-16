@@ -43,7 +43,6 @@ from overbae.services import (
     context_graph,
     context_query,
     execution_mandates,
-    experiment_checkpoints,
     experiment_engine,
     experiment_scopes,
     experiment_settings,
@@ -69,12 +68,6 @@ from overbae.tasks.datasets import execute_pipeline
 from overbae.tasks.native_evaluation import advance_plan
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
-
-
-@pytest.fixture(autouse=True)
-def checkpoint_schema():
-    with experiment_checkpoints.store() as store:
-        store.setup()
 
 
 def frozen_inputs(dataset):
@@ -517,7 +510,10 @@ def test_final_metadata_does_not_enter_adaptive_context(purpose):
 
 def final_comparison_request(run, user, dataset):
     campaign, trials = selected_campaign(run, user, dataset)
-    final = Dataset.objects.create(project=run.project, name="Sealed choices", intent="eval")
+    final = Dataset.objects.create(
+        project=run.project,
+        name="Sealed choices",
+    )
     land.land_rows(
         final,
         [
@@ -1045,8 +1041,6 @@ def settle_partition_flow(run):
 
 @pytest.mark.parametrize("winner", ["freeze", "start"])
 def test_scientific_freeze_and_third_start_serialize_after_peer_effect_settlement(winner):
-    with experiment_checkpoints.store() as store:
-        store.setup()
     experiment, user = flow()
     dataset = Dataset.objects.get(project=experiment.project)
     first = experiment_engine.start(experiment, user, revision=2, request_key="first", budget={})

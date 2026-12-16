@@ -414,9 +414,7 @@ class ProjectSerializer(serializers.ModelSerializer):
         validators = []
 
     def get_member_count(self, obj) -> int:
-        # List/retrieve annotate this; create/update responses fall back to a query.
-        annotated = getattr(obj, "member_count", None)
-        return annotated if annotated is not None else obj.memberships.count()
+        return obj.memberships.count()
 
     def get_member_emails(self, obj) -> list[str]:
         return [m.user.email for m in obj.memberships.all()]
@@ -1584,7 +1582,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
         }
         for field, cell_field, intent in (
             ("dataset", "cell", "train"),
-            ("validation_dataset", "validation_cell", "train"),
+            ("validation_dataset", "validation_cell", "development"),
             ("eval_dataset", "eval_cell", "eval"),
         ):
             dataset = validated_data.get(field)
@@ -1891,7 +1889,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                 )
             attrs["validation_cell"] = self._check_cell(
                 validation_dataset,
-                "train",
+                "development",
                 field="validation_dataset",
                 explicit=attrs.get("validation_cell"),
             )
@@ -2662,6 +2660,17 @@ class ConnectorCredentialSerializer(serializers.ModelSerializer):
 
 
 class ConnectorSyncRunSerializer(serializers.ModelSerializer):
+    traces_seen = serializers.IntegerField(
+        source="measured_counts.traces_seen", read_only=True, allow_null=True
+    )
+    spans_created = serializers.IntegerField(
+        source="measured_counts.spans_created", read_only=True, allow_null=True
+    )
+    spans_skipped = serializers.IntegerField(
+        source="measured_counts.spans_skipped", read_only=True, allow_null=True
+    )
+    counts_status = serializers.CharField(read_only=True)
+
     class Meta:
         model = ConnectorSyncRun
         fields = [
@@ -2674,6 +2683,7 @@ class ConnectorSyncRunSerializer(serializers.ModelSerializer):
             "traces_seen",
             "spans_created",
             "spans_skipped",
+            "counts_status",
             "status",
             "error",
             "started_at",

@@ -47,10 +47,13 @@ def test_twenty_thousand_transcripts_land_run_page_and_diff_within_budget():
         for i in range(ROWS)
     ]
     project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
-    dataset = Dataset.objects.create(project=project, name="big", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="big",
+    )
     _timed(20, lambda: land.land_rows(dataset, rows))
     dataset.refresh_from_db()
-    assert dataset.intent == "train" and dataset.source.fits("train") == (True, "")
+    assert dataset.source.fits("train") == (True, "")
 
     from conftest import import_version
 
@@ -138,4 +141,4 @@ def test_three_hundred_thousand_orders_land_and_publish_a_batched_script_within_
     dataset.refresh_from_db()
     assert run.state == "completed", run.error
     assert dataset.active_cell.rows == rows
-    assert (dataset.intent, dataset.train_format) == ("train", "decision")
+    assert dataset.active_cell.fit()["decision"]["ok"]

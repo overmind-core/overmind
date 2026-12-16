@@ -20,7 +20,6 @@ from overbae.api.eval_serializers import (
 from overbae.innermind import comparison, runs
 from overbae.innermind.definitions import definition_source
 from overbae.models import Capability, Dataset, EvalMatrix, EvalRun, EvalSet
-from overbae.services.datasets.contract import public_intent
 from overbae.services.evaluation_revisions import revise
 from overbae.services.mcp.context import MCPContext
 from overbae.services.mcp.contracts.evaluations import (
@@ -158,12 +157,6 @@ def _run(context: MCPContext, reference: str) -> EvalRun:
 
 def _eval_dataset(context: MCPContext, reference: str) -> Dataset:
     dataset = mcp_dataset(context, reference)
-    intent = public_intent(dataset.intent)
-    if intent != Dataset.Intent.EVAL:
-        raise MCPError(
-            "dataset_intent_mismatch",
-            f"Evaluation requires an eval dataset; this dataset has intent={intent}.",
-        )
     return dataset
 
 
@@ -317,15 +310,17 @@ def _readiness_sync(
     dataset_data = EvaluationDatasetContract(
         id=str(dataset.id),
         name=dataset.name,
-        intent=public_intent(dataset.intent),
         cell=mcp_cell_contract(dataset, cell, "eval"),
     )
-    if cell and dataset_data.cell and any(target.mode == "generate" for target in payload.targets):
-        from overbae.services.datasets.contract import evaluation_generation_error
-
-        if reason := evaluation_generation_error(cell.intent_report):
+    if cell and dataset_data.cell and payload.targets:
+        try:
+            serializer.checked_cell(serializer.validated_data)
+        except DRFValidationError as exc:
             dataset_data.cell.fits = False
-            dataset_data.cell.reason = reason
+            dataset_data.cell.reason = _sentences(exc.detail, "")
+        else:
+            dataset_data.cell.fits = True
+            dataset_data.cell.reason = ""
     credits = CreditReadinessContract(required=True, available=_credits_available(context.project))
     ready = bool(matrix and credits.available and dataset_data.cell and dataset_data.cell.fits)
     links = [resource_link("datasets", str(dataset.id), dataset.name or "Dataset")]

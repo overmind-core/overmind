@@ -14,6 +14,7 @@ from typing import Any
 
 from overbae.services.datasets import lineage, paths, store
 from overbae.services.datasets.examples import missing, normalize_record
+from overbae.services.transcripts import chatml
 
 
 class RowStoreError(RuntimeError):
@@ -36,6 +37,13 @@ class DatasetRow:
     @property
     def order(self) -> int:
         return self.index
+
+    def recorded_output(self):
+        for key in ("_overmind_output", "output"):
+            if key in self.extra:
+                return self.extra[key]
+        messages = chatml.parse_messages(self.input) or []
+        return messages[-1] if messages and messages[-1].get("role") == "assistant" else None
 
 
 def row_from_record(index: int, record: dict[str, Any]) -> DatasetRow:

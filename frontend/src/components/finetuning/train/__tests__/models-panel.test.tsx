@@ -144,7 +144,7 @@ function setup(over: Partial<TrainWizard> = {}) {
 }
 
 const cards = () =>
-  within(screen.getByRole("list", { name: "Experiments" })).getAllByRole("listitem");
+  within(screen.getByRole("list", { name: "Training jobs" })).getAllByRole("listitem");
 
 describe("candidate list", () => {
   it("omits unmeasured estimates while keeping measured duration ranges", () => {

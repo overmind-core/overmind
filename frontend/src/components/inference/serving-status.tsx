@@ -33,15 +33,28 @@ const LIVE_LABEL: Record<LiveState, string> = {
 export function ServingStatusBadge({
   status,
   live,
+  compact = false,
 }: {
   status: string;
   live: InferenceLiveStats | undefined;
+  compact?: boolean;
 }) {
-  if (status !== "ready") return <DeployedModelStatusBadge status={status} />;
+  if (status !== "ready")
+    return (
+      <DeployedModelStatusBadge
+        className={compact ? "h-6 w-auto border-transparent px-2 font-normal" : undefined}
+        status={status}
+      />
+    );
   const state = deriveLiveState(live);
   return (
     <Badge
-      className="w-24 justify-center whitespace-nowrap text-xs font-medium tracking-normal"
+      className={cn(
+        "justify-center whitespace-nowrap font-normal tracking-normal",
+        compact && "border-transparent",
+        !compact && "w-24"
+      )}
+      size={compact ? "chip" : "default"}
       title={`Deployment ready. Worker ${LIVE_LABEL[state].toLowerCase()}.`}
       variant={TONE_BADGE_VARIANT[LIVE_TONE[state]]}
     >

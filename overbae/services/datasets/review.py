@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from overbae.services.datasets.contract import public_intent
-
 
 def warnings(dataset, cell, *, capability=None) -> list[str]:
     findings = list(
-        (cell.intent_report.get(public_intent(dataset.intent)) or {}).get("warnings", [])
+        [
+            warning
+            for report in cell.intent_report.values()
+            for warning in report.get("warnings", [])
+        ]
     )
     contract = cell.capability_report or {}
     if contract and not contract.get("ok"):

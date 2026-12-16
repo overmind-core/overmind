@@ -13,13 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
-import type { ModelActivationStageEnum } from './ModelActivationStageEnum';
+import type { StageEnum } from './StageEnum';
 import {
-    ModelActivationStageEnumFromJSON,
-    ModelActivationStageEnumFromJSONTyped,
-    ModelActivationStageEnumToJSON,
-    ModelActivationStageEnumToJSONTyped,
-} from './ModelActivationStageEnum';
+    StageEnumFromJSON,
+    StageEnumFromJSONTyped,
+    StageEnumToJSON,
+    StageEnumToJSONTyped,
+} from './StageEnum';
 
 /**
  *
@@ -41,10 +41,10 @@ export interface ModelActivation {
     readonly target: string | null;
     /**
      *
-     * @type {ModelActivationStageEnum}
+     * @type {StageEnum}
      * @memberof ModelActivation
      */
-    readonly stage: ModelActivationStageEnum;
+    readonly stage: StageEnum;
     /**
      *
      * @type {string}
@@ -99,7 +99,7 @@ export function ModelActivationFromJSONTyped(json: any, ignoreDiscriminator: boo
 
         'id': json['id'],
         'target': json['target'],
-        'stage': ModelActivationStageEnumFromJSON(json['stage']),
+        'stage': StageEnumFromJSON(json['stage']),
         'failedStage': json['failed_stage'],
         'error': json['error'],
         'startedAt': (new Date(json['started_at'])),

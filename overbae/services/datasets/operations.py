@@ -70,10 +70,12 @@ def cancel(dataset_id, *, only_landing=False):
                 "finished_at": timezone.now().isoformat(),
             }
             sibling.save(update_fields=["state", "error", "operation", "updated_at"])
+    cancelled_at = timezone.now().isoformat()
     operation = {
         **dataset.operation,
         "state": "cancelled",
-        "cancelled_at": timezone.now().isoformat(),
+        "cancelled_at": cancelled_at,
+        **({"finished_at": cancelled_at} if receipts else {}),
     }
     fields = {"operation": operation}
     if receipts or dataset.operation.get("state") != "running":

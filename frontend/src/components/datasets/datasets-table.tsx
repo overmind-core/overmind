@@ -35,43 +35,25 @@ import { useActivityHighlights } from "@/hooks/use-activity";
 import {
   compactCount,
   datasetDisplayName,
-  INTENT_LABEL,
-  intentLabel,
-  intentOf,
   SPLIT_LABEL,
   useDeleteDatasetMutation,
   useRenameDatasetMutation,
   workText,
 } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
-import type { WorkspaceDataset } from "@/lib/dataset-workspaces";
 import { parseDrfOrdering } from "@/lib/drf-ordering";
 import { ResolvedStatusBadge, resolveStatus } from "@/lib/job-status";
 import { cn } from "@/lib/utils";
 import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import type { Dataset } from "@/openapi";
 
-/** What a dataset is for, from its intent: the one value the Role column shows. */
 export const ROLE_LABEL: Record<string, string> = {
-  decision: intentLabel("train", "decision"),
-  eval: intentLabel("eval"),
-  pending: intentLabel("pending"),
-  sft: intentLabel("train", "sft"),
-  train: intentLabel("train"),
+  training: "Train",
+  development: "Dev",
+  calibration: "Calib",
+  evaluation: "Eval",
 };
-
-const roleOf = (ds: Dataset): string => {
-  const intent = intentOf(ds);
-  return intent === "train" ? ds.trainFormat || "train" : intent;
-};
-
-// In the order a model meets them; a workspace merges its members' uses in any order.
-const USES: [string, string][] = [
-  ["training", SPLIT_LABEL.train],
-  ["development", SPLIT_LABEL.development],
-  ["calibration", SPLIT_LABEL.calibration],
-  ["evaluation", INTENT_LABEL.eval],
-];
+const roleLabel = (dataset: Dataset) => dataset.roles.map(role => ROLE_LABEL[role] ?? role).join(" + ");
 
 /** Where runs and partitions used the dataset, as one sentence for the role's tooltip. */
 const usedText = (ds: Dataset): string | null => {
@@ -91,7 +73,7 @@ const filterDatasets = (
 ): Dataset[] => {
   const q = search.trim().toLowerCase();
   return datasets.filter((ds) => {
-    if (roleFilter !== "all" && roleOf(ds) !== roleFilter) return false;
+    if (roleFilter !== "all" && !ds.roles.some(role => role === roleFilter)) return false;
     if (capabilityFilter !== "all" && (ds.capability || NO_CAPABILITY) !== capabilityFilter) {
       return false;
     }
@@ -211,7 +193,7 @@ const sortValue = (
     case "name":
       return datasetDisplayName(ds).toLowerCase();
     case "role":
-      return ROLE_LABEL[roleOf(ds)];
+      return roleLabel(ds);
     case "rows":
       return ds.activeVersion ? ds.rows : -1;
     case "capability":
@@ -424,28 +406,10 @@ function getColumns(opts: {
       size: 280,
     },
     {
-      accessorFn: (row) => ROLE_LABEL[roleOf(row)],
+      accessorFn: (row) => roleLabel(row),
       cell: ({ row }) => {
-        const role = roleOf(row.original);
-        const used = usedText(row.original);
-        if (role === "pending" && !used) return <Dash />;
-        // With no intent, a used dataset (often the source of a split) shows its uses.
-        const fromUses = role === "pending";
-        return (
-          <Chip title={fromUses ? `Intent not set · ${used}` : used}>
-            <span className="truncate font-mono">
-              {fromUses
-                ? USES.filter(([use]) => row.original.roles.includes(use as never))
-                    .map(([use, short]) => {
-                      // The training half of a split names its format: "Train · SFT + Eval".
-                      const format = (row.original as WorkspaceDataset).useFormat;
-                      return use === "training" && format ? intentLabel("train", format) : short;
-                    })
-                    .join(" + ")
-                : ROLE_LABEL[role]}
-            </span>
-          </Chip>
-        );
+        const label = roleLabel(row.original);
+        return label ? <Chip title={usedText(row.original)}>{label}</Chip> : <Dash />;
       },
       header: "Role",
       id: "role",

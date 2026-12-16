@@ -58,7 +58,7 @@ export function SortableHeader<K extends string>({
             <Icon.chevronDown className="size-4 text-foreground" />
           )
         ) : (
-          <Icon.chevronDown className="size-4 opacity-0 transition-opacity group-hover:opacity-40 group-focus-visible:opacity-40" />
+          <Icon.sort className="size-4 text-muted-foreground" />
         )}
       </button>
     </TableHead>

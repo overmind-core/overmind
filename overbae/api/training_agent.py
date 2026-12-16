@@ -69,6 +69,8 @@ class RetainedCheckpointSerializer(serializers.Serializer):
 
 
 class TrainingAgentSerializer(serializers.Serializer):
+    supervision_enabled = serializers.BooleanField()
+    supervision_unavailable = serializers.CharField(allow_null=True)
     limits = TrainingLimitsSerializer(allow_null=True)
     unavailable = serializers.CharField(allow_null=True)
     learning_rate = serializers.FloatField(allow_null=True)
@@ -76,6 +78,10 @@ class TrainingAgentSerializer(serializers.Serializer):
     checkpoints = RetainedCheckpointSerializer(many=True)
     reviews = TrainingReviewSerializer(many=True)
     controls = TrainingControlSerializer(many=True)
+
+
+class TrainingSupervisionRequestSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField()
 
 
 class TrainingTrialSerializer(serializers.Serializer):

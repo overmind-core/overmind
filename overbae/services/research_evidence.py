@@ -121,13 +121,15 @@ def experiment_campaigns(assignment):
 
 def published_model(project, job):
     job = FinetuningJob.objects.filter(project=project, pk=job).first()
-    if job is None:
-        return None
+    return model_publication(job) if job else None
+
+
+def model_publication(job):
     proof = experiment_training.handoff(job)
     if proof["state"] != "ready":
         return None
     campaign = (
-        TrainingTrial.objects.filter(job=job, campaign__project=project)
+        TrainingTrial.objects.filter(job=job, campaign__project_id=job.project_id)
         .values_list("campaign_id", flat=True)
         .first()
     )
@@ -776,7 +778,7 @@ def context_artifact_metadata(value):
 def context_snapshot(snapshot, *, assignment=None):
     if assignment is not None and snapshot.project_id != assignment.project_id:
         raise InputValidationError("The context snapshot is unavailable in this project")
-    result = deepcopy(snapshot.manifest)
+    result = deepcopy(context_graph.snapshot_view(snapshot))
     return visible(assignment, result) if assignment is not None else result
 
 

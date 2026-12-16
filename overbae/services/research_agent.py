@@ -530,6 +530,11 @@ def packet(agent):
         "context_roots": assignment.context.roots,
         "context_access": {"tool": "explore_context", "snapshot": str(assignment.context_id)},
         "project_memory": research_memory.recall(agent),
+        **(
+            {"agent_task": assignment.specification["task"]}
+            if assignment.specification.get("task", {}).get("managed_agent")
+            else {}
+        ),
         **state(agent),
     }
 
@@ -1007,14 +1012,6 @@ def prepare(agent):
     if not research.authorized(agent.assignment):
         reconcile(research.stop(agent.assignment))
         return False
-    if agent.parent_id is None:
-        try:
-            research_workshop.record(agent)
-        except InputValidationError:
-            # The flow keeps its previous inputs; the publication itself is unaffected.
-            logger.exception(
-                "Prepared data was not recorded on the flow", extra={"agent": str(agent.pk)}
-            )
     research_team.current_turn(agent)
     experiment_conversation.deliver(agent)
     current = research_team.current_turn(agent)
@@ -1145,6 +1142,14 @@ def think(agent, turn):
     observed = shown(history)
     retained = len(agent.messages)
     extends = retained > 0 and history[:retained] == agent.messages
+    schema_fingerprint = context_graph.fingerprint(tools)
+    retain_schema = (
+        research_telemetry.captures(agent.assignment.project_id)
+        and not agent.actions.filter(
+            arguments__request__tools_fingerprint=schema_fingerprint,
+            arguments__request__has_key="tool_definitions",
+        ).exists()
+    )
     action = admit_model(
         agent,
         fence,
@@ -1162,7 +1167,8 @@ def think(agent, turn):
                 "messages": len(history),
                 "fingerprint": context_graph.fingerprint(history),
                 "tools": [tool["function"]["name"] for tool in tools],
-                "tools_fingerprint": context_graph.fingerprint(tools),
+                "tools_fingerprint": schema_fingerprint,
+                **({"tool_definitions": tools} if retain_schema else {}),
                 "extends_transcript": extends,
             },
             "appended": history[retained:] if extends else history,
@@ -1325,6 +1331,9 @@ def recover_provider(assignment):
 
 def reconcile(assignment):
     assignment.refresh_from_db()
+    if assignment.experiment_revision_id and assignment.state == "running":
+        research.stop(assignment)
+        return
     if assignment.state not in research.TERMINAL | {"stopping"}:
         _reconcile_current(assignment)
         return
@@ -1336,7 +1345,11 @@ def reconcile(assignment):
         research_science.experiment_for(assignment, lock=True)
         current = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
         if current.state in research.TERMINAL | {"stopping"}:
-            _reconcile_current(current)
+            if current.cleanup_completed_at is not None:
+                return
+            if _reconcile_current(current):
+                current.cleanup_completed_at = timezone.now()
+                current.save(update_fields=["cleanup_completed_at"])
 
 
 def _reconcile_current(assignment):
@@ -1348,6 +1361,7 @@ def _reconcile_current(assignment):
         experiment_predictions,
         experiment_research,
         experiment_scoring,
+        research_effects,
         research_qualification,
     )
 
@@ -1404,6 +1418,9 @@ def _reconcile_current(assignment):
             assignment.completed_at = timezone.now()
             assignment.save(update_fields=["state", "completed_at"])
             experiment_engine.settle_stop(assignment)
+        return stopped and not research_effects.pending(
+            ResearchAssignment.objects.filter(pk=assignment.pk)
+        )
 
 
 def settle_stop(identifier):

@@ -166,6 +166,8 @@ def charge(
 ) -> BillingTelemetry | None:
     """Charge one measured provider cost to the project's owner. A repeated ``key`` is a
     no-op. A project with no owner has no one to charge: the cost is ours and named."""
+    from overbae.services.agents import tracing  # Trace attribution reads this ledger.
+
     if usd <= 0:
         return None
     found = found.resolve()
@@ -178,7 +180,7 @@ def charge(
         return None
     try:
         with transaction.atomic():
-            return BillingTelemetry.objects.create(
+            row = BillingTelemetry.objects.create(
                 user_id=found.payer_id,
                 actor_id=found.actor_id,
                 project_id=found.project_id,
@@ -198,6 +200,8 @@ def charge(
                 idempotency_key=key,
                 metadata=metadata or {},
             )
+            tracing.native_cost_changed(found.project_id, found.kind, found.id)
+            return row
     except IntegrityError:
         if BillingTelemetry.objects.filter(idempotency_key=key).exists():
             logger.info("billing ledger idempotent skip key=%s", key)
@@ -206,6 +210,7 @@ def charge(
         return None
 
 
+@transaction.atomic
 def accrue(
     found: Cause,
     usd: Decimal,
@@ -219,6 +224,8 @@ def accrue(
     components: dict[str, float],
 ) -> None:
     """Add a container's new seconds to its one row for this cause, or start that row."""
+    from overbae.services.agents import tracing  # Trace attribution reads this ledger.
+
     found = found.resolve()
     if found.payer_id is None:
         logger.error(
@@ -251,6 +258,7 @@ def accrue(
         name: (row.metadata or {}).get(name, 0) + value for name, value in components.items()
     }
     row.save(update_fields=["amount", "quantity", "unit_usd", "ended_at", "metadata"])
+    tracing.native_cost_changed(found.project_id, found.kind, found.id)
 
 
 def mirror_job_spend(job_id) -> None:

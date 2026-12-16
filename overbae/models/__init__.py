@@ -1,13 +1,42 @@
 from .activity import Activity, ActivityClient, ActivityRead
+from .agent_tasks import (
+    AgentAction,
+    AgentArtifact,
+    AgentChat,
+    AgentChatMessage,
+    AgentDecisionRequest,
+    AgentEvent,
+    AgentObjective,
+    AgentOccurrence,
+    AgentRun,
+    AgentSubscription,
+    AgentTask,
+    AgentTaskEvent,
+    AgentWake,
+    AgentWorkflowInvocation,
+)
 from .assistant import (
     AssistantEvent,
     AssistantInput,
     AssistantThread,
 )
-from .billing import BillingService, BillingTelemetry, MeteredContainer, WorkspaceSandbox
+from .billing import (
+    BillingBudget,
+    BillingService,
+    BillingTelemetry,
+    MeteredContainer,
+    WorkspaceSandbox,
+)
 from .capabilities import Capability, IdentityAlias, Prompt
 from .connectors import ConnectorCredential, ConnectorSyncConfig, ConnectorSyncRun
-from .context_graph import ContextEdge, ContextGraph, ContextNode, ContextSnapshot
+from .context_graph import (
+    ContextChange,
+    ContextEdge,
+    ContextGraph,
+    ContextInterpretation,
+    ContextNode,
+    ContextSnapshot,
+)
 from .dataset_admission import DatasetLandingWork
 from .dataset_context import DatasetContext
 from .dataset_pipeline import (
@@ -27,6 +56,7 @@ from .datasets import (
     Dataset,
     DatasetHistory,
     DatasetImport,
+    PartitionLineageKey,
 )
 from .decision import DecisionJob
 from .document_extraction import DocumentExtractionPage
@@ -84,6 +114,7 @@ from .innermind import (
     SignalEvent,
     SignalSubscription,
 )
+from .managed_agents import AgentWorkflow, AgentWorkflowBinding, ManagedAgent
 from .mcp_oauth import MCPOAuthClient, MCPOAuthGrant, MCPOAuthToken
 from .mcp_operations import EvalMatrixRevision, MCPMutation
 from .operations import InferenceRequest, OperationalEvent, OperationalRun
@@ -120,6 +151,23 @@ from .training_plan import TrainingPlan
 from .workshop_agent import WorkshopAction, WorkshopChatEvent, WorkshopTask
 
 __all__ = [
+    "AgentAction",
+    "AgentArtifact",
+    "AgentChat",
+    "AgentChatMessage",
+    "AgentDecisionRequest",
+    "AgentTaskEvent",
+    "AgentEvent",
+    "AgentObjective",
+    "AgentSubscription",
+    "AgentOccurrence",
+    "AgentRun",
+    "AgentTask",
+    "AgentWake",
+    "AgentWorkflowInvocation",
+    "ManagedAgent",
+    "AgentWorkflow",
+    "AgentWorkflowBinding",
     "McpAuthorization",
     "McpConnection",
     "SlackAuthorization",
@@ -172,6 +220,7 @@ __all__ = [
     "APIToken",
     "Capability",
     "IdentityAlias",
+    "BillingBudget",
     "BillingService",
     "BillingTelemetry",
     "MeteredContainer",
@@ -187,6 +236,7 @@ __all__ = [
     "DatasetPipelineRunner",
     "DataExploration",
     "DataPartitionMember",
+    "PartitionLineageKey",
     "DataPartitionPlan",
     "DecisionProviderRequest",
     "DecisionJob",
@@ -217,6 +267,8 @@ __all__ = [
     "EvalScore",
     "SignalSubscription",
     "SignalEvent",
+    "ContextChange",
+    "ContextInterpretation",
     "ContextEdge",
     "ContextGraph",
     "ContextNode",

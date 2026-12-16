@@ -16,13 +16,11 @@ from overbae.models import (
     DecisionPerformanceRun,
     ExperimentNodeExecution,
     InferenceRequest,
-    NativeEvaluationPlan,
     ResearchAction,
     ResearchArtifact,
 )
 from overbae.services import (
     context_graph,
-    decision_performance,
     execution_mandates,
     research,
     research_evidence,
@@ -30,7 +28,7 @@ from overbae.services import (
     research_team,
 )
 from overbae.services.connectors import imports as connector_imports
-from overbae.services.datasets import dispatch, rows, store
+from overbae.services.datasets import rows, store
 from overbae.services.research_contract import Artifact
 
 
@@ -101,8 +99,6 @@ def invoke(action, name, request, *, source=None):
                 source_fingerprint=execution_mandates.require_import(assignment, request.connector),
             )
             return {"native": "connector_sync", "id": str(run.pk)}
-    if name == "create_trace_dataset":
-        return create_dataset(action, request)
     if name in {"check_data", "export_data"}:
         rows.verify(source)
         if name == "check_data":
@@ -151,74 +147,7 @@ def invoke(action, name, request, *, source=None):
             },
         )
         return {"native": "data_export", "outputs": {"artifact": binding}}
-    if name == "verify_deployment":
-        validate_deployment(action, str(request.deployment))
-        return {
-            "native": "deployment_check",
-            "outputs": {"deployment": action.experiment_inputs["deployment"]},
-        }
-    if name == "measure_serving":
-        evaluation = NativeEvaluationPlan.objects.filter(
-            pk=request.evaluation, project=project, state="completed"
-        ).first()
-        if not evaluation or action.experiment_inputs.get("scores", {}).get("evaluation") != str(
-            evaluation.pk
-        ):
-            raise InputValidationError(
-                "Connect a completed native decision evaluation; artifact and prediction-score reports are not serving workloads"
-            )
-        with transaction.atomic():
-            research_team.current_turn(action.agent)
-            run = decision_performance.create(
-                evaluation,
-                name=request.name,
-                request_key=request.request_key,
-                workload=request.workload.model_dump(),
-            )
-            return {"native": "performance", "id": str(run.pk)}
     raise InputValidationError("Unknown native node operation")
-
-
-@transaction.atomic
-def create_dataset(action, request):
-    research_team.current_turn(action.agent)
-    action = (
-        ResearchAction.objects.select_for_update(of=("self",))
-        .select_related("agent__assignment")
-        .get(pk=action.pk)
-    )
-    existing = DatasetImport.objects.filter(
-        dataset__project=action.agent.assignment.project, inputs__research_action=str(action.pk)
-    ).first()
-    if existing:
-        return {"native": "trace_dataset", "id": str(existing.pk)}
-    assignment = action.agent.assignment
-    run = ConnectorSyncRun.objects.filter(
-        pk=request.sync, credential__project=assignment.project, status="completed"
-    ).first()
-    binding = action.experiment_inputs.get("traces", {})
-    if (
-        not run
-        or binding.get("sync") != str(run.pk)
-        or binding.get("fingerprint") != context_graph.fingerprint(run.result["trace_ids"])
-    ):
-        raise InputValidationError("Connect the exact completed trace import")
-    if not run.result["trace_ids"]:
-        raise InputValidationError("The import contains no traces")
-    dataset = dispatch.create_dataset(
-        project=assignment.project,
-        user=assignment.created_by,
-        name=request.name,
-        intent=request.intent,
-        source={"traces": {"trace_ids": run.result["trace_ids"]}},
-        infer_capability=False,
-    )
-    landing = dataset.import_run
-    landing.inputs = {**landing.inputs, "research_action": str(action.pk)}
-    landing.save(update_fields=["inputs"])
-    action.result = {"native": "trace_dataset", "id": str(landing.pk)}
-    action.save(update_fields=["result"])
-    return action.result
 
 
 def validate_deployment(action, identifier):
@@ -568,10 +497,10 @@ def cancel(assignment):
     from overbae.services.datasets import operations
 
     syncs, landings, measurements = owned_work(assignment)
-    # Import workers lock the receipt while publishing a page; cancellation wins
-    # before any subsequent page can be fetched.
-    list(syncs.select_for_update().values_list("pk", flat=True))
-    syncs.filter(status__in=["queued", "running"]).update(status="cancelled")
+    for sync in syncs.filter(status__in=["queued", "running"]).select_related(
+        "credential__project"
+    ):
+        connector_imports.cancel(sync)
     for landing in landings.filter(state__in=["queued", "running"]):
         operations.cancel(landing.dataset_id, only_landing=True)
     measurements.filter(state="queued").update(state="cancelled")

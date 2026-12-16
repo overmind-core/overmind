@@ -1,3 +1,4 @@
+import math
 import time
 import uuid
 
@@ -5,12 +6,82 @@ import modal
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.models import FinetuningJob
+from overbae.models import FinetuningJob, FinetuningJobEvent, Project
 from overbae.services import operational_progress, training_release
+from overbae.services.datasets import use
 
 
 class SubmissionUnresolvedError(ValueError):
     pass
+
+
+def record_measured_stage_progress(
+    job,
+    progress,
+    *,
+    stage,
+    label,
+    completed,
+    total,
+    unit,
+    previous=None,
+    measurement=None,
+    reused_rows=None,
+    committed_shards=None,
+    emit_event=True,
+):
+    if (
+        type(completed) not in (int, float)
+        or not math.isfinite(completed)
+        or completed < 0
+        or type(total) not in (int, float)
+        or not math.isfinite(total)
+        or total <= 0
+        or not unit
+    ):
+        return False
+    previous = previous or {}
+    details = {
+        key: value
+        for key, value in (("reused_rows", reused_rows), ("committed_shards", committed_shards))
+        if type(value) is int and value >= 0
+    }
+    if (
+        previous.get("stage") == stage
+        and previous.get("completed") == completed
+        and previous.get("total") == total
+        and previous.get("unit") == unit
+        and all(previous.get(key) == value for key, value in details.items())
+    ):
+        return False
+    count = f"{completed:,} / {total:,} {unit}"
+    if "committed_shards" in details:
+        count += f" · {details['committed_shards']:,} shards committed"
+    if "reused_rows" in details:
+        count += f" · {details['reused_rows']:,} rows reused"
+    entry = {
+        "ts": int(time.time() * 1000),
+        "kind": "progress",
+        "stage": stage,
+        "message": f"{label} · {count}",
+    }
+    activity = list(progress.get("activity") or [])
+    if activity and activity[-1].get("kind") == "progress" and activity[-1].get("stage") == stage:
+        activity[-1] = entry
+    else:
+        activity.append(entry)
+    progress["activity"] = activity[-50:]
+    if emit_event:
+        data = {"stage": stage, "completed": completed, "total": total, "unit": unit, **details}
+        if measurement:
+            data["measurement"] = measurement
+        FinetuningJobEvent.objects.create(
+            job=job,
+            event_type=FinetuningJobEvent.EventType.PROGRESS,
+            message=entry["message"],
+            data=data,
+        )
+    return True
 
 
 @transaction.atomic
@@ -58,6 +129,7 @@ def record_preparation_stage(job, stage, message, *, completed=None, total=None,
     ):
         raise SubmissionUnresolvedError("The job is no longer preparing local training data.")
     progress = dict(locked.progress or {})
+    previous = {"stage": progress.get("stage"), **(progress.get("diagnostics") or {})}
     activity = list(progress.get("activity") or [])
     if progress.get("stage") != stage:
         activity.append({"ts": int(time.time() * 1000), "kind": "stage", "message": message})
@@ -70,6 +142,16 @@ def record_preparation_stage(job, stage, message, *, completed=None, total=None,
         diagnostics["unit"] = unit
     progress.update(
         phase="preparing", stage=stage, diagnostics=diagnostics, activity=activity[-50:]
+    )
+    record_measured_stage_progress(
+        job,
+        progress,
+        stage=stage,
+        label=message,
+        completed=completed,
+        total=total,
+        unit=unit,
+        previous=previous,
     )
     FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
     job.progress = progress
@@ -111,6 +193,28 @@ def record_pre_dispatch_stage(job, stage, message, *, diagnostics=None, expected
         stage=stage,
         diagnostics=detail,
         activity=activity[-50:],
+    )
+    if detail.get("measurement") == "provider_acknowledged_files":
+        completed, total, unit = detail.get("files_completed"), detail.get("files_total"), "files"
+        prior = {
+            "stage": previous.get("stage") or progress.get("stage"),
+            "completed": previous.get("files_completed"),
+            "total": previous.get("files_total"),
+            "unit": "files",
+        }
+    else:
+        completed, total, unit = detail.get("completed"), detail.get("total"), detail.get("unit")
+        prior = {"stage": previous.get("stage") or progress.get("stage"), **previous}
+    record_measured_stage_progress(
+        job,
+        progress,
+        stage=detail.get("stage") or stage,
+        label=message,
+        completed=completed,
+        total=total,
+        unit=unit,
+        previous=prior,
+        measurement=detail.get("measurement"),
     )
     FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
     job.progress = progress
@@ -164,7 +268,7 @@ def unknown(job, error):
     ).get("attempt"):
         return
     FinetuningJob.objects.filter(pk=job.pk).update(
-        status="submission_unknown",
+        status=locked.status if locked.is_terminal else "submission_unknown",
         provider_submission={
             **locked.provider_submission,
             "state": "unknown",
@@ -182,12 +286,21 @@ def acknowledge(job, remote_id):
     FinetuningJob.objects.filter(pk=job.pk).update(
         remote_job_id=remote_id,
         provider_submission={
-            **locked.provider_submission,
+            **{
+                key: value
+                for key, value in locked.provider_submission.items()
+                if key != "cancellation"
+            },
             "state": "acknowledged",
             "remote_id": remote_id,
             "acknowledged_at": timezone.now().isoformat(),
         },
     )
+    if locked.status == "cancelled":
+        # Cancellation imports submission recovery; defer this boundary until acknowledgement is durable.
+        from overbae.services.training_cancellation import cancel
+
+        transaction.on_commit(lambda: cancel(FinetuningJob.objects.get(pk=job.pk)))
 
 
 def reconcile(job, remote_id):
@@ -215,7 +328,23 @@ def reconcile(job, remote_id):
 
 @transaction.atomic
 def dispatching(job, run_id):
-    locked = FinetuningJob.objects.select_for_update().get(pk=job.pk)
+    from overbae.services.platform_operations import (
+        training,
+    )  # Training admission uses the submission service.
+
+    Project.objects.lock(job.project_id)
+    locked = (
+        FinetuningJob.objects.select_for_update(of=("self",))
+        .select_related("cell__dataset", "validation_cell__dataset")
+        .get(pk=job.pk)
+    )
+    training.require_submission_authority(locked)
+    if locked.status in {"cancelled", "failed", "succeeded"}:
+        raise SubmissionUnresolvedError("The training job no longer permits provider dispatch.")
+    if locked.cell_id:
+        use.require_training_partition(locked.cell)
+    if locked.validation_cell_id:
+        use.require_training_partition(locked.validation_cell, development=True)
     if (
         locked.provider_submission.get("state") != "submitting"
         or not job.provider_submission.get("attempt")

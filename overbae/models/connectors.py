@@ -18,6 +18,7 @@ from cryptography.fernet import InvalidToken
 from django.db import models
 
 from overbae.core.encryption import decrypt, encrypt
+from overbae.models.leases import Leased
 
 
 class EncryptedField(models.TextField):
@@ -173,7 +174,7 @@ class ConnectorSyncConfig(models.Model):
         return f"{self.credential_id} config v{self.version}"
 
 
-class ConnectorSyncRun(models.Model):
+class ConnectorSyncRun(Leased):
     """One poll / backfill / import window — source of UI sync stats."""
 
     class Mode(models.TextChoices):
@@ -223,3 +224,28 @@ class ConnectorSyncRun(models.Model):
 
     def __str__(self) -> str:
         return f"{self.credential_id} {self.mode} {self.status}"
+
+    @staticmethod
+    def project_counts(result, counts):
+        publication = result.get("publication", {})
+        default = (
+            "pending_readback" if publication and not publication.get("accounted") else "observed"
+        )
+        status = result.get("counts_status", default)
+        return {
+            "counts_status": status,
+            **{key: value if status == "observed" else None for key, value in counts.items()},
+        }
+
+    @property
+    def counts_status(self) -> str:
+        return self.project_counts(self.result, {})["counts_status"]
+
+    @property
+    def measured_counts(self) -> dict[str, int | None]:
+        values = self.project_counts(
+            self.result,
+            {key: getattr(self, key) for key in ("traces_seen", "spans_created", "spans_skipped")},
+        )
+        values.pop("counts_status")
+        return values

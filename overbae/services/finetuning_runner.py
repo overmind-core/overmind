@@ -579,8 +579,8 @@ class BaseFinetuningRunner(ABC):
     def poll(self, remote_id: str) -> PollSnapshot:
         """Retrieve the current state of a previously submitted job."""
 
-    def cancel(self, remote_id: str) -> None:
-        """Cancel a remote fine-tuning job. Providers must override."""
+    def cancel(self, remote_id: str) -> str | None:
+        """Raise if stopping is unacknowledged; return a separate metadata failure."""
         raise NotImplementedError(f"{type(self).__name__} does not support cancel")
 
     def fetch_epoch_losses(self, remote_id: str) -> list[dict]:
@@ -1163,17 +1163,20 @@ class ModalRunner(BaseFinetuningRunner):
             raw=snap,
         )
 
-    def cancel(self, remote_id: str) -> None:
+    def cancel(self, remote_id: str) -> str | None:
         import modal  # noqa: PLC0415
 
         run_id, call_id = self._parse_remote_id(remote_id)
+        modal.FunctionCall.from_id(call_id).cancel()
         try:
-            modal.FunctionCall.from_id(call_id).cancel()
-        finally:
             mark_cancelled_fn = modal.Function.from_name(
                 self._app_name, "mark_cancelled", environment_name=self._modal_env()
             )
             mark_cancelled_fn.remote(run_id)
+        except Exception as error:
+            logger.warning("Cancelled training call metadata unavailable for %s: %s", run_id, error)
+            return str(error)
+        return None
 
     def fetch_epoch_losses(self, remote_id: str) -> list[dict]:
         snapshot = self.poll(remote_id)

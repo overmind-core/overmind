@@ -35,6 +35,7 @@ import { useTableSort } from "@/hooks/use-table-sort";
 import { notify } from "@/lib/notify";
 import { backoffPolling } from "@/lib/poll";
 import { projectIdSearchSchema } from "@/lib/schemas";
+import { sessionStore } from "@/lib/storage";
 import { PROSE } from "@/lib/typography";
 import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import type { ConnectorCredential, ConnectorSyncRun } from "@/openapi";
@@ -413,10 +414,10 @@ function CredentialItem({
                             ) : null}
                           </TableCell>
                           <TableCell className="text-right text-xs">
-                            {run.tracesSeen.toLocaleString()}
+                            {run.tracesSeen?.toLocaleString() ?? "—"}
                           </TableCell>
                           <TableCell className="text-right text-xs">
-                            {run.spansCreated.toLocaleString()}
+                            {run.spansCreated?.toLocaleString() ?? "—"}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -556,6 +557,20 @@ function IntegrationsPage() {
   const authSearch = useSearch({ from: "/_auth" });
   const navigate = Route.useNavigate();
   const projectId = routeSearch.projectId ?? authSearch.projectId ?? "";
+  useEffect(() => {
+    if (!(routeSearch.slack || routeSearch.huggingface) || !projectId) return;
+    if (sessionStore.get("onboarding-integration-return") !== projectId) return;
+    sessionStore.remove("onboarding-integration-return");
+    void navigate({
+      replace: true,
+      search: {
+        integration: routeSearch.slack ? "slack" : "huggingface",
+        projectId,
+        step: "integrations",
+      },
+      to: "/onboarding",
+    });
+  }, [routeSearch.slack, routeSearch.huggingface, projectId, navigate]);
   const [query, setQuery] = useState("");
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [connectedOnly, setConnectedOnly] = useState(false);

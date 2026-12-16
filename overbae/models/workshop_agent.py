@@ -18,6 +18,9 @@ class WorkshopTask(models.Model):
         on_delete=models.PROTECT,
         related_name="workshop_tasks",
     )
+    owner_action = models.OneToOneField(
+        "overbae.AgentAction", null=True, on_delete=models.PROTECT, related_name="workshop_task"
+    )
     execution_mandate = models.JSONField(default=dict)
     mandate_fingerprint = models.CharField(max_length=64, default="")
     fingerprint = models.CharField(max_length=64)

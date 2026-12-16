@@ -66,3 +66,48 @@ class ContextSnapshot(models.Model):
                 fields=["project", "request_key"], name="context_snapshot_request"
             )
         ]
+
+
+class ContextChange(models.Model):
+    project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE, db_constraint=False)
+    reference = models.CharField(max_length=304)
+    operation = models.CharField(max_length=12)
+    previous = models.CharField(max_length=64)
+    revision = models.CharField(max_length=64)
+    pending = models.BooleanField(db_default=True)
+    before = models.JSONField(default=dict)
+    after = models.JSONField(default=dict)
+    fields = models.JSONField(default=list)
+    observed_at = models.DateTimeField()
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["project", "reference", "id"], name="context_change_subject"),
+            models.Index(
+                fields=["id"], condition=models.Q(pending=True), name="context_pending_changes"
+            ),
+        ]
+
+
+class ContextInterpretation(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
+    author = models.ForeignKey("overbae.User", on_delete=models.PROTECT)
+    request_key = models.CharField(max_length=128)
+    source_action = models.ForeignKey("overbae.AgentAction", null=True, on_delete=models.PROTECT)
+    supersedes = models.OneToOneField(
+        "self", null=True, related_name="replacement", on_delete=models.PROTECT
+    )
+    subject = models.CharField(max_length=304)
+    claim = models.TextField()
+    limitations = models.TextField()
+    evidence = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "request_key"], name="context_interpretation_request"
+            )
+        ]
+        indexes = [models.Index(fields=["project", "subject", "id"], name="context_memory_subject")]

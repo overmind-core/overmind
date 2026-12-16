@@ -231,7 +231,10 @@ def admitted_upload(monkeypatch, filename, content):
     files.append_chunk(upload_id, 0, content)
     files.inspect_upload(upload_id, size=files.upload_received(upload_id))
     dataset = dispatch.create_dataset(
-        project=make_project(), user=None, name="P", source={"uploads": [upload_id]}, intent="train"
+        project=make_project(),
+        user=None,
+        name="P",
+        source={"uploads": [upload_id]},
     )
     return dataset, DatasetImport.objects.get(dataset=dataset), upload_id
 

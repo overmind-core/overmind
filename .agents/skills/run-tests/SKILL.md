@@ -86,7 +86,7 @@ Collector-backed tests run the real Rust service with an isolated DuckDB directo
 docker build -f collector/Dockerfile -t overmind-collector-test .
 ```
 
-`COLLECTOR_TEST_IMAGE` can select another image built from the same checkout. On macOS, sandbox tests also need a matching image: the package runtime identity includes the exact Python version and `uv.lock`. Build with `--build-arg PYTHON_IMAGE=python:$(uv run python -c 'import platform; print(platform.python_version())')-slim-bookworm -t overmind-dev .`, or set `SANDBOX_TEST_IMAGE` to that image. The fixture copies sandbox source off the macOS bind mount so unprivileged child processes can read it.
+`COLLECTOR_TEST_IMAGE` selects a collector built from the same checkout. `SANDBOX_TEST_IMAGE`, `WORKSHOP_TEST_IMAGE` and `RESEARCH_TEST_IMAGE` select the actual built execution images. Run `make test-agent-images` with explicit tags. Execution identity comes from the installed manifest, not host Python or the application dependency lock. `manage.py inspect_agent_runtime --verify-profile` verifies that profile offline; it does not establish worker liveness or provider readiness.
 
 ## Journeys
 

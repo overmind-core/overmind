@@ -1,7 +1,6 @@
 from celery import shared_task
 
 from overbae.models import TrainingExperiment
-from overbae.services.datasets import heartbeat
 
 
 @shared_task(
@@ -10,19 +9,12 @@ from overbae.services.datasets import heartbeat
     time_limit=1260,
 )
 def prepare_experiment(identifier):
-    # Serializers load training task modules while importing the service.
-    from overbae.services.training_experiments import prepare
-
-    prepare(TrainingExperiment.objects.get(pk=identifier))
+    # Consume messages submitted before retirement without admitting work.
+    return None
 
 
 @shared_task(name="overbae.tasks.training_experiments.reconcile")
 def reconcile():
-    for identifier in TrainingExperiment.objects.filter(
-        heartbeat.lapsed(), state="preparing"
-    ).values_list("pk", flat=True):
-        prepare_experiment.delay(str(identifier))
-
     # The service imports this task through API serializers.
     from overbae.services.training_experiments import reconcile as reconcile_experiment
 

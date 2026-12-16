@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 
 interface CommitTag {
   label: string;
-  tone: "done" | "neutral";
+  tone: "done" | "neutral" | "warn" | "error";
 }
 interface CommitFileRef {
   path: string;
@@ -45,6 +45,8 @@ interface CommitHistoryClassNames {
   list?: string;
 }
 interface CommitHistoryProps {
+  defaultExpandedId?: string;
+  animateEntries?: boolean;
   disabled?: boolean;
   branch: string;
   branches?: readonly CommitBranch[];
@@ -603,7 +605,7 @@ const CommitTitle = ({
 const TagPill = ({ tag, className }: { tag: CommitTag; className?: string }) => (
   <span
     className={cn(
-      "inline-flex h-5 flex-none items-center rounded-[5px] bg-[color-mix(in_oklab,var(--commit-history-tone)_12%,var(--card))] px-1.5 text-[11px] leading-none font-medium text-(--commit-history-tone) [--commit-history-tone:var(--commit-history-accent)] data-[tone=done]:[--commit-history-tone:var(--commit-history-tag-done)] data-[tone=neutral]:[--commit-history-tone:var(--commit-history-tag-neutral)] data-[tone=plum]:[--commit-history-tone:var(--commit-history-tag-plum)] data-[tone=warn]:[--commit-history-tone:var(--commit-history-tag-warn)]",
+      "inline-flex h-5 flex-none items-center rounded-[5px] bg-[color-mix(in_oklab,var(--commit-history-tone)_12%,var(--card))] px-1.5 text-[11px] leading-none font-medium text-(--commit-history-tone) [--commit-history-tone:var(--commit-history-accent)] data-[tone=done]:[--commit-history-tone:var(--commit-history-tag-done)] data-[tone=neutral]:[--commit-history-tone:var(--commit-history-tag-neutral)] data-[tone=plum]:[--commit-history-tone:var(--commit-history-tag-plum)] data-[tone=warn]:[--commit-history-tone:var(--commit-history-tag-warn)] data-[tone=error]:[--commit-history-tone:var(--commit-history-error)]",
       className
     )}
     data-slot="commit-history-tag"
@@ -810,6 +812,7 @@ const ChildCommitRow = ({
 };
 
 const MainCommitRow = ({
+  entranceDelay = 0,
   commit,
   context,
   fadeId,
@@ -817,6 +820,7 @@ const MainCommitRow = ({
   isFirst,
   isLast,
 }: {
+  entranceDelay?: number;
   commit: CommitEntry;
   context: RowDisplayContext;
   fadeId: string;
@@ -872,14 +876,22 @@ const MainCommitRow = ({
         transition: { duration: reduce ? 0 : 0.18, ease: EASE_OUT },
       }}
       initial={{ height: 0, opacity: 0, overflow: "hidden" }}
-      transition={{ duration: reduce ? 0 : 0.34, ease: EASE_DRAW }}
+      transition={{
+        delay: reduce ? 0 : entranceDelay,
+        duration: reduce ? 0 : 0.34,
+        ease: EASE_DRAW,
+      }}
     >
       {/* Header + optional commit details wrapper (owns main-lane vertical rail) */}
       <motion.div
         animate={{ filter: "blur(0px)", opacity: 1, y: 0 }}
         className="relative"
         initial={reduce ? { opacity: 1, y: 0 } : { filter: "blur(3px)", opacity: 0, y: -8 }}
-        transition={{ duration: reduce ? 0 : 0.32, ease: EASE_DRAW }}
+        transition={{
+          delay: reduce ? 0 : entranceDelay,
+          duration: reduce ? 0 : 0.32,
+          ease: EASE_DRAW,
+        }}
       >
         {/* Main-lane rail behind the header row (and commit details when open) */}
         <div
@@ -1054,6 +1066,8 @@ const MainCommitRow = ({
 };
 
 export const CommitHistory = ({
+  animateEntries = false,
+  defaultExpandedId,
   disabled = false,
   branch,
   branches,
@@ -1073,7 +1087,9 @@ export const CommitHistory = ({
   const activeBranch =
     normalizedBranches.find((item) => item.name === branch) ?? normalizedBranches[0];
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [expandedMergeIds, setExpandedMergeIds] = useState<string[]>([]);
+  const [expandedMergeIds, setExpandedMergeIds] = useState<string[]>(
+    defaultExpandedId ? [defaultExpandedId] : []
+  );
   const setBranch = (next: string) => {
     setSelectedId(null);
     onBranchChange?.(next);
@@ -1223,12 +1239,13 @@ export const CommitHistory = ({
         data-slot="commit-history-list"
         key={activeBranch.name}
       >
-        <AnimatePresence initial={false}>
+        <AnimatePresence initial={animateEntries && !reduce}>
           {activeBranch.commits.map((commit, index) => {
             return (
               <MainCommitRow
                 commit={commit}
                 context={rowContext}
+                entranceDelay={animateEntries ? Math.min(index, 5) * 0.045 : 0}
                 fadeId={`${baseId}-fade-${commit.id}`}
                 isBranchOpen={expandedSet.has(commit.id)}
                 isFirst={index === 0}

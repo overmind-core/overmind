@@ -3,7 +3,10 @@ import time
 from unittest.mock import patch
 
 import pytest
+from django.urls import reverse
 from factories import make_user
+from mcp_fixtures import call_tool, mcp_context
+from rest_framework.test import APIClient
 
 from modal_shared import training_control
 from modal_shared.container_meter import STORE as METER_STORE
@@ -36,6 +39,7 @@ def job():
         provider=FinetuningJob.Provider.MODAL,
         status=FinetuningJob.Status.RUNNING,
         remote_job_id=f"{RUN}:fc-1",
+        progress={"monitoring": {"schedule": {"next_step": 40}}},
         requested_configuration={
             "runtime": {"environment": ENVIRONMENT, "controls": training_control.VERSION}
         },
@@ -199,9 +203,49 @@ def review_reply(**answer):
 
 
 @pytest.mark.django_db
+def test_disabled_supervision_blocks_reviews_and_stale_agent_interventions(job):
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": [check(20, 1.6)]})
+    stale_job = FinetuningJob.objects.get(pk=job.pk)
+    detail = training_agent.set_supervision(job, enabled=False)
+    assert detail["supervision_enabled"] is False
+    assert training_agent.review_check(job.validation_runs.get(step=20).pk) is None
+    assert not job.training_reviews.exists()
+    with pytest.raises(InputValidationError, match="supervision is disabled"):
+        change(stale_job, "set_learning_rate", {"value": 1e-4}, author=TrainingControl.Author.AGENT)
+    assert training_agent.set_supervision(job, enabled=True)["supervision_enabled"] is True
+    assert (
+        change(
+            stale_job, "set_learning_rate", {"value": 1e-4}, author=TrainingControl.Author.AGENT
+        ).state
+        == "requested"
+    )
+
+
+@pytest.mark.django_db
+def test_disabling_supervision_preserves_human_controls_and_spend_limits(job):
+    job.hyperparameters["execution_limits"]["max_cost_usd"] = 1
+    job.cost_usd = 2
+    job.save(update_fields=["hyperparameters", "cost_usd"])
+    training_agent.set_supervision(job, enabled=False)
+    assert change(job, "set_learning_rate", {"value": 1e-4}).author == "person"
+    control = training_agent.enforce_allowance(job.pk)
+    assert control.operation == "stop"
+    assert control.request_key == "allowance"
+
+
+@pytest.mark.django_db
+def test_terminal_job_cannot_enable_supervision(job):
+    job.status = FinetuningJob.Status.SUCCEEDED
+    job.save(update_fields=["status"])
+    with pytest.raises(InputValidationError, match="ended"):
+        training_agent.set_supervision(job, enabled=True)
+
+
+@pytest.mark.django_db
 def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
     with patch("overbae.tasks.training_agent.review_check.delay"):
-        training_monitoring.ingest(job, {"checks": [check(10, 1.4), check(20, 1.6)]})
+        training_monitoring.ingest(job, {"checks": [check(0, 1.2), check(10, 1.4), check(20, 1.6)]})
     fake_llm.on(
         "training agent",
         review_reply(
@@ -224,7 +268,7 @@ def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
         {"value": 1e-4},
     )
     sent = json.loads(fake_llm.requests[-1].body["messages"][-1]["content"])
-    assert [item["metrics"]["eval_loss"] for item in sent["development_checks"]] == [1.4, 1.6]
+    assert [item["metrics"]["eval_loss"] for item in sent["development_checks"]] == [1.2, 1.4, 1.6]
 
 
 @pytest.mark.django_db
@@ -321,3 +365,113 @@ def test_the_trainer_takes_each_change_once(tmp_path):
     training_control.write_inbox(inbox, [first, second])
     assert reader.take() == [second]
     assert reader.take() == []
+
+
+@pytest.mark.django_db
+def test_console_and_mcp_share_the_saved_supervision_setting(job):
+    context = mcp_context(["read", "write"])
+    job.project = context.project
+    job.save(update_fields=["project"])
+    client = APIClient()
+    client.force_authenticate(context.user)
+    url = reverse("finetuningjob-training-agent", kwargs={"id": job.pk})
+    response = client.patch(url, {"enabled": False}, format="json")
+    assert response.status_code == 200, response.data
+    assert response.data["supervision_enabled"] is False
+    result = call_tool("set_training_supervision", {"job": str(job.pk), "enabled": True}, context)
+    assert not result.isError, result.structuredContent
+    assert result.structuredContent["agent"]["supervision_enabled"] is True
+    assert client.get(url).data["supervision_enabled"] is True
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("bounded", [False, True])
+def test_decision_review_acts_only_with_execution_limits(job, fake_llm, bounded):
+    job.hyperparameters["objective"] = "decision_cross_entropy"
+    if not bounded:
+        job.hyperparameters.pop("execution_limits")
+    job.save(update_fields=["hyperparameters"])
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": [check(0, 0.4), check(10, 0.8), check(20, 1.2)]})
+    fake_llm.on(
+        "training agent",
+        review_reply(
+            action="stop",
+            reason="Quality remains below the starting model. Stop without publishing a model.",
+        ),
+    )
+    review = training_agent.review_check(job.validation_runs.get(step=20).pk)
+    review.refresh_from_db()
+    assert review.decision == ("stop" if bounded else "refused")
+    assert job.training_controls.exists() == bounded
+    assert review.evidence["available_actions"] == (
+        ["continue", "stop"] if bounded else ["continue"]
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "obstacle", ["partial", "sample", "policy", "attempt", "pending", "effect", "schedule"]
+)
+def test_agent_cannot_adjust_without_comparable_evidence_and_an_observation_window(
+    job, fake_llm, obstacle
+):
+    records = [check(0, 0.4), check(10, 0.8), check(20, 1.2)]
+    if obstacle == "partial":
+        records[1]["coverage"]["scored"] = 32
+    elif obstacle in {"sample", "policy"}:
+        records[1][f"{obstacle}_fingerprint"] = "c" * 64
+    elif obstacle == "attempt":
+        records[-1]["attempt"] = 2
+    elif obstacle == "pending":
+        change(job, "set_learning_rate", {"value": 1e-4})
+    elif obstacle == "effect":
+        control = change(job, "set_learning_rate", {"value": 1e-4})
+        training_agent.receive(job, [{"id": str(control.pk), "state": "applied", "step": 20}])
+    elif obstacle == "schedule":
+        job.progress = {}
+        job.save(update_fields=["progress"])
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": records})
+    fake_llm.on("training agent", review_reply(action="set_learning_rate", value=5e-5))
+    review = training_agent.review_check(job.validation_runs.get(step=20).pk)
+    review.refresh_from_db()
+    assert review.decision == "refused"
+    assert not job.training_controls.filter(author="agent").exists()
+
+
+@pytest.mark.django_db
+def test_later_review_receives_intervention_receipt_and_expected_outcome(job, fake_llm):
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": [check(0, 0.4), check(10, 0.8), check(20, 1.2)]})
+    fake_llm.on("training agent", review_reply(action="set_learning_rate", value=1e-4))
+    with patch("overbae.tasks.training_agent.send_controls.delay"):
+        first = training_agent.review_check(job.validation_runs.get(step=20).pk)
+    training_agent.receive(
+        job, [{"id": str(first.control.pk), "state": "applied", "step": 21, "previous": 2e-4}]
+    )
+    followup = check(30, 0.7)
+    followup["observed_at"] = time.time() + 1
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": [followup]})
+    fake_llm.on("training agent", review_reply())
+    second = training_agent.review_check(job.validation_runs.get(step=30).pk)
+    second.refresh_from_db()
+    action = second.evidence["changes"][0]
+    assert action["state"] == "applied"
+    assert action["step"] == 21
+    assert action["result"] == {"previous": 2e-4}
+    assert action["expected_effect"] == "Loss keeps falling."
+    assert action["falsified_by"] == "Loss rises at the next check."
+    assert "set_learning_rate" in second.evidence["available_actions"]
+
+
+@pytest.mark.django_db
+def test_final_development_check_does_not_propose_an_action_after_training(job, fake_llm):
+    job.progress = {"trained_steps": 20, "total_steps": 20}
+    job.save(update_fields=["progress"])
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": [check(0, 0.4), check(10, 0.3), check(20, 0.2)]})
+    assert training_agent.review_check(job.validation_runs.get(step=20).pk) is None
+    assert not job.training_reviews.exists()
+    assert not fake_llm.requests

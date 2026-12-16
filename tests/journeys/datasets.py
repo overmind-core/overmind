@@ -22,6 +22,7 @@ def tickets(tmp_path, n=3):
                 ]
             },
             "expected_output": GOOD_REPLY,
+            "output": GOOD_REPLY,
         }
         for i in range(n)
     ]

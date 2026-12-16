@@ -325,9 +325,11 @@ def assign(cell, recipe, destination, *, progress=None, held=frozenset()):
         }
 
 
-def prepared_member_rows(source, role):
+def prepared_member_rows(source, role, *, public_identity=False):
     for line in source:
         record = json.loads(line)
+        if not public_identity:
+            record.pop(store.SOURCE_ROW, None)
         decision = native_decision(record)
         if role in {"calibration", "final"} and decision is not None:
             # This is a lossless native wire projection; interpretation remains Workshop-owned.
@@ -339,6 +341,26 @@ def prepared_member_rows(source, role):
 def require_owner(plan):
     """A partition that Research or a Workshop task requested is built only while that owner
     may still prepare data from its source."""
+    if plan.request_key.startswith("agent-partition:"):
+        # Native admission uses the partition service.
+        from overbae.models import AgentAction
+        from overbae.services.platform_operations import lifecycle as native_lifecycle
+
+        action = (
+            AgentAction.objects.select_related("run__task")
+            .filter(
+                pk=plan.request_key.removeprefix("agent-partition:"),
+                run__task__project_id=plan.project_id,
+                operation="partition_dataset",
+            )
+            .first()
+        )
+        if action is None or plan.source_cell.fingerprint != plan.source_fingerprint:
+            raise InputValidationError("The partition's retained authority is unavailable")
+        native_lifecycle.require_authority(
+            action, {"kind": "partition", "id": str(plan.pk), "request_key": plan.request_key}
+        )
+        return
     if not plan.request_key.startswith(("research:", "workshop:")):
         return
     # Lazy: research and Workshop services admit partitions through this module.
@@ -496,7 +518,6 @@ def build(plan_id):
                             "project": plan.project,
                             "name": f"{plan.name[: 252 - len(role)]} · {role}",
                             "brief": plan.source_cell.dataset.brief,
-                            "intent": "eval" if role in {"calibration", "final"} else "train",
                             "state": Dataset.State.LANDING,
                         },
                     )
@@ -504,7 +525,15 @@ def build(plan_id):
                         land.commit(
                             dataset,
                             land.Landing(
-                                prepared_member_rows(source, role),
+                                prepared_member_rows(
+                                    source,
+                                    role,
+                                    public_identity=bool(
+                                        plan.source_cell.stats.get("public_row_identity")
+                                        or store.SOURCE_ROW
+                                        in plan.source_cell.stats.get("public_columns", [])
+                                    ),
+                                ),
                                 inherited=inherited[role],
                                 spec={
                                     "partition_plan": str(plan.pk),

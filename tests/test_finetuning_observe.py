@@ -42,7 +42,10 @@ def _job(**kwargs) -> FinetuningJob:
     from overbae.models import Dataset, Project
 
     project = Project.objects.create(name=f"observe-{uuid.uuid4().hex[:6]}")
-    dataset = Dataset.objects.create(project=project, name="observe-ds", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="observe-ds",
+    )
     defaults = {
         "project": project,
         "dataset": dataset,

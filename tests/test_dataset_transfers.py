@@ -259,7 +259,7 @@ def test_completion_refreshes_metadata_after_another_api_task_uploaded_bytes(
     [
         {"sha256": "f" * 64},
         {"size": 999},
-        {"intent": "train"},
+        {"filename": "other.json"},
         {"brief": "different"},
     ],
 )

@@ -3,6 +3,7 @@
 from overbae.api.otlp import process_span
 
 from . import (  # noqa: E402
+    agents,
     assistant,
     billing,
     capability_rebind,
@@ -19,6 +20,7 @@ from . import (  # noqa: E402
     inference_requests,
     innermind,
     model_deployment,
+    platform_graph,
     queue_metrics,
     research,
     slack,
@@ -30,6 +32,7 @@ from . import (  # noqa: E402
 from .dataset_context import refresh_dataset_context
 
 __all__ = [
+    "agents",
     "assistant",
     "billing",
     "capability_rebind",
@@ -45,6 +48,7 @@ __all__ = [
     "inference_controller",
     "inference_requests",
     "innermind",
+    "platform_graph",
     "queue_metrics",
     "model_deployment",
     "process_span",

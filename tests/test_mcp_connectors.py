@@ -179,6 +179,28 @@ def test_connector_lookup_is_project_scoped():
     assert result.structuredContent["error"]["code"] == "connector_not_found"
 
 
+@pytest.mark.parametrize("counts_status", ["observed", "pending_readback", "unavailable"])
+def test_inspection_preserves_unknown_publication_counts(counts_status):
+    context = mcp_context()
+    connector = _connector(context)
+    run = ConnectorSyncRun.objects.create(
+        credential=connector,
+        mode="manual",
+        status="running",
+        traces_seen=2,
+        spans_created=3,
+        spans_skipped=1,
+        result={"counts_status": counts_status},
+    )
+    result = _call("inspect_connectors", {"connector": str(connector.pk)}, context)
+    assert result.isError is False, result
+    measured = result.structuredContent["connectors"][0]["sync_runs"][0]
+    assert measured["id"] == str(run.pk)
+    assert measured["counts_status"] == counts_status
+    for field, expected in (("traces_seen", 2), ("spans_created", 3), ("spans_skipped", 1)):
+        assert measured[field] == (expected if counts_status == "observed" else None)
+
+
 def test_configure_uses_existing_capabilities_and_rejects_unknown_targets():
     context = mcp_context(permission=["read", "write"])
     connector = _connector(context)

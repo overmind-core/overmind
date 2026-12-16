@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import api from "@/client";
@@ -19,10 +19,29 @@ it("shows itemised zero scores and unknown aggregates on read-only cards", () =>
     <CriteriaCard
       criteria={[{ name: "Correct", source: "Correct?", type: "llm" }]}
       name="Benchmark"
-      summary={{ metrics: { Correct: { mean: 0, n: 1 } }, score: null }}
+      runs={[
+        {
+          id: "first",
+          label: "Model A",
+          summary: { metrics: { Correct: { mean: 0, n: 1 } }, score: 0 },
+        },
+        {
+          id: "second",
+          label: "Model B",
+          summary: { metrics: { Correct: { mean: 0.75, n: 4 } }, score: 0.75 },
+        },
+        { id: "third", label: "Model C", summary: null },
+      ]}
     />
   );
-  expect(screen.getByText("0%")).toBeTruthy();
+  for (const [name, score] of [
+    ["Model A", "0%"],
+    ["Model B", "75%"],
+    ["Model C", "Not scored"],
+  ]) {
+    const row = within(screen.getByRole("row", { name: new RegExp(name) }));
+    expect(row.getAllByText(score)).toHaveLength(2);
+  }
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Correct/ }));

@@ -2,9 +2,11 @@ import base64
 import hashlib
 import io
 import json
+import posixpath
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from copy import deepcopy
+from pathlib import PurePosixPath
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +15,7 @@ import modal
 import pytest
 from django.db import close_old_connections, connection, connections
 from factories import make_project, make_user
+from fakes.modal import FakeProcess
 from test_research_experiments import continuation, execute_saved, invoke, start
 from test_research_team import invoke as invoke_native
 from test_research_team import specialist
@@ -478,7 +481,11 @@ def research_source_sandbox(fake_modal, monkeypatch):
 
     def path(value):
         value = str(value)
-        return value if value.startswith("/") else "/workspace/work/" + value
+        return (
+            str(PurePosixPath(value))
+            if value.startswith("/")
+            else posixpath.normpath("/workspace/work/" + value)
+        )
 
     class WrittenFile(io.StringIO):
         def __init__(self, sandbox, name):
@@ -490,7 +497,7 @@ def research_source_sandbox(fake_modal, monkeypatch):
                 self.sandbox.files[self.name] = self.getvalue().encode()
             super().close()
 
-    def execute(*arguments, sandbox, **kwargs):
+    def execute(*arguments, sandbox, input_payload=None, **kwargs):
         if arguments[:2] == ("du", "-sb"):
             return SimpleNamespace(
                 stdout=io.StringIO(f"{sum(map(len, sandbox.files.values()))} /workspace\n"),
@@ -508,10 +515,17 @@ def research_source_sandbox(fake_modal, monkeypatch):
                 sandbox.__dict__.pop("kernel", None)
                 return process()
             raise AssertionError(f"Unimplemented sandbox command: {arguments!r}")
-        assert arguments[:3] == ("python", "-m", "agent_runtime.session"), arguments
+        assert arguments[1:3] == ("-m", "agent_runtime.session"), arguments
         operation = arguments[5]
-        payload = json.loads(base64.b64decode(arguments[7])) if len(arguments) > 6 else None
+        payload = input_payload
         session_calls.append((sandbox.object_id, operation, deepcopy(payload)))
+        if operation == "stage":
+            data = sandbox.files.pop("/workspace/.session/transfer-" + payload["transfer"])
+            assert hashlib.sha256(data).hexdigest() == payload["sha256"]
+            sandbox.files["/workspace/inputs/" + payload["path"]] = data
+            return process(
+                {"path": payload["path"], "sha256": payload["sha256"], "bytes": len(data)}
+            )
         if operation == "ensure":
             return process({"ready": True})
         if operation == "file":
@@ -570,7 +584,22 @@ def research_source_sandbox(fake_modal, monkeypatch):
         if sandbox.object_id not in deferred:
             original_terminate(sandbox, **kwargs)
 
-    fake_modal.sandbox_exec_handler = execute
+    def transport(*arguments, sandbox, **kwargs):
+        if arguments[1:3] != ("-m", "agent_runtime.session"):
+            return execute(*arguments, sandbox=sandbox, **kwargs)
+
+        def finish(data):
+            reply = execute(
+                *arguments,
+                sandbox=sandbox,
+                input_payload=json.loads(data) if data else None,
+                **kwargs,
+            )
+            return reply.wait(), reply.stdout.read(), reply.stderr.read()
+
+        return FakeProcess(0, "", "", input_handler=finish)
+
+    fake_modal.sandbox_exec_handler = transport
     monkeypatch.setattr(modal.Sandbox, "snapshot_directory", snapshot_directory, raising=False)
     monkeypatch.setattr(modal.Sandbox, "mount_image", mount_image, raising=False)
     monkeypatch.setattr(modal.Sandbox, "terminate", terminate)

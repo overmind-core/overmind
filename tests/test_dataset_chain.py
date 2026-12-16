@@ -16,8 +16,11 @@ def _project() -> Project:
     return Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
 
 
-def _landed(project: Project, rows, name="ds", intent="pending") -> Dataset:
-    dataset = Dataset.objects.create(project=project, name=name, intent=intent)
+def _landed(project: Project, rows, name="ds") -> Dataset:
+    dataset = Dataset.objects.create(
+        project=project,
+        name=name,
+    )
     land.land_rows(dataset, rows)
     dataset.refresh_from_db()
     return dataset
@@ -40,23 +43,23 @@ def _source(tmp_path, rows=ROWS):
     return path
 
 
-def test_landing_writes_cell_zero_and_keeps_unspecified_intent_pending():
+def test_landing_writes_cell_zero_with_measured_training_fit():
     dataset = _landed(_project(), [dict(r) for r in TRAIN_ROWS])
     source = dataset.source
     assert source is not None and source.position == 0 and source.state == "ok"
     assert source.rows == len(TRAIN_ROWS)
-    assert dataset.intent == "pending"
+    assert source.fits("train")[0]
     assert dataset.state == "idle"
     assert dataset.versions()[source.id] == "1.0"
     assert paths.cell_path(dataset.id, source.id).exists()
 
 
-def test_landing_keeps_a_chosen_intent_and_ranks_capabilities():
+def test_landing_ranks_capabilities_from_source_rows():
     project = _project()
     capability = Capability.objects.create(project=project, name="KB", slug="kb")
     rows = [{**r, "capability_id": str(capability.id)} for r in EVAL_ROWS]
-    dataset = _landed(project, rows, intent="train")
-    assert dataset.intent == "train"
+    dataset = _landed(project, rows)
+    assert dataset.source.fits("eval")[0]
     assert dataset.capability_id == capability.id
     assert dataset.capability_rank[0]["capability_id"] == str(capability.id)
     assert dataset.capability_rank[0]["score"] == 1.0
@@ -92,16 +95,16 @@ def test_run_executes_queued_cells_in_order_and_numbers_versions():
     assert shape.fits("eval") == (True, "")
 
 
-def test_use_refuses_a_wrong_intent_and_a_failing_contract():
-    dataset = _landed(_project(), ROWS, intent="eval")
-    with pytest.raises(DatasetError, match="needs train"):
+def test_use_reports_missing_columns_for_each_consumer():
+    dataset = _landed(_project(), ROWS)
+    with pytest.raises(DatasetError, match="no messages column"):
         use.use(dataset, "train")
     with pytest.raises(DatasetError, match="no input column"):
         use.use(dataset, "eval")
 
 
 def test_use_marks_the_cell_and_starts_a_new_major(django_assert_num_queries):
-    dataset = _landed(_project(), ROWS, intent="eval")
+    dataset = _landed(_project(), ROWS)
     keep = import_version(
         dataset,
         [dict(r, source_row=i) for i, r in enumerate(ROWS) if r["tag"] == "keep"],
@@ -126,7 +129,7 @@ def test_use_marks_the_cell_and_starts_a_new_major(django_assert_num_queries):
     keep.refresh_from_db()
     assert keep.frozen and shape.frozen and not later.frozen
     with pytest.raises(DatasetError, match="fixed"):
-        lifecycle.set_intent(dataset, "train")
+        lifecycle.set_train_format(dataset, "decision")
     # A second use of the same cell changes nothing.
     assert use.use(dataset, "eval", cell=shape).used_at == cell.used_at
     assert dataset.versions()[shape.id] == "2.0"
@@ -152,7 +155,7 @@ def test_versions_see_a_use_made_after_the_cells_were_prefetched():
 
 def test_a_used_cell_is_protected_and_blocks_deletion():
     project = _project()
-    dataset = _landed(project, [dict(r) for r in EVAL_ROWS], intent="eval")
+    dataset = _landed(project, [dict(r) for r in EVAL_ROWS])
     cell = use.use(dataset, "eval")
     EvalRun.objects.create(project=project, name="r", dataset=dataset, cell=cell)
     assert "used by runs" in lifecycle.delete_blocked_reason(dataset)

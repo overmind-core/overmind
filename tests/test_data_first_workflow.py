@@ -9,32 +9,26 @@ from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
 from overbae.management.commands.seed_demo import (
-    reset_research_demo,
     seed_model_workflows,
-    seed_research_experiment,
+    seed_support_agent,
 )
 from overbae.models import (
+    AgentTask,
     DataPartitionPlan,
     Dataset,
     DecisionPerformanceRun,
     NativeEvaluationPlan,
     Project,
     ProjectMembership,
-    ResearchAssignment,
     ResearchExperiment,
-    ResearchTriggerEvent,
     TrainingPlan,
     User,
 )
 from overbae.services import (
-    experiment_conversation,
     native_evaluation,
-    research,
-    research_experiments,
 )
 from overbae.services.datasets import (
     land,
-    lifecycle,
     partition_assignment,
     paths,
     rows,
@@ -54,7 +48,7 @@ def workspace():
     client = APIClient()
     client.force_authenticate(user)
     dataset = Dataset.objects.create(
-        project=project, name="Observations", intent="train", brief="Classify supplied evidence"
+        project=project, name="Observations", brief="Classify supplied evidence"
     )
     records = []
     for i in range(40):
@@ -152,31 +146,13 @@ def test_data_first_partition_api_preserves_duplicates_lineage_and_explicit_hold
     assert client.post(url, {**body, "project": str(foreign.pk)}, format="json").status_code == 404
 
     final = plan.members.select_related("cell__dataset").get(role="final").cell
-    lifecycle.set_intent(final.dataset, "eval")
-    use.use(final.dataset, "eval", cell=final)
-    with pytest.raises(ValueError, match="intent is fixed"):
-        lifecycle.set_intent(final.dataset, "train")
-
-
-def test_a_version_pinned_as_a_source_leaves_an_undeclared_intent_open():
-    project = Project.objects.create(name="Pinned", slug="pinned-source")
-    dataset = Dataset.objects.create(project=project, name="Upload")
-    land.land_rows(dataset, [{"value": i} for i in range(4)])
-    dataset.refresh_from_db()
-    # An experiment or a partition pins the version it reads; nothing has consumed it.
-    use.freeze(dataset.active_cell)
-    lifecycle.set_intent(dataset, "eval")
-    assert dataset.intent == "eval"
-    with pytest.raises(ValueError, match="intent is fixed"):
-        lifecycle.set_intent(dataset, "train")
+    assert use.use(final.dataset, "eval", cell=final) == final
 
 
 def test_standalone_comparison_runs_three_participants_without_training_or_calibration(settings):
 
     settings.STRIPE_SECRET_KEY = ""
     project, client, dataset = workspace()
-    dataset.intent = "eval"
-    dataset.save()
     body = {
         "project": str(project.pk),
         "name": "Screen foundations",
@@ -264,8 +240,6 @@ def test_standalone_comparison_runs_three_participants_without_training_or_calib
 def test_calibration_and_final_cannot_share_group_identity(settings):
 
     project, _, dataset = workspace()
-    dataset.intent = "eval"
-    dataset.save()
     with pytest.raises(ValueError, match="separate"):
         native_evaluation.create_plan(
             project,
@@ -292,7 +266,6 @@ def test_native_agent_imports_declared_mean_without_inventing_probabilities(sett
     dataset = Dataset.objects.create(
         project=project,
         name="Ratings",
-        intent="eval",
         brief="Evaluate relevance using the supplied mean ratings",
     )
     land.land_rows(
@@ -360,7 +333,10 @@ def test_native_agent_imports_declared_mean_without_inventing_probabilities(sett
 def test_changing_an_existing_mean_publishes_a_version_and_preserves_source():
 
     project = Project.objects.create(name="Mean review", slug="mean-review")
-    dataset = Dataset.objects.create(project=project, name="Means", intent="train")
+    dataset = Dataset.objects.create(
+        project=project,
+        name="Means",
+    )
     request = {
         "state": "Evidence",
         "question": "Rate",
@@ -419,44 +395,14 @@ def test_a_partition_with_fewer_free_groups_than_roles_is_still_refused(tmp_path
         partition_assignment.assign(records, len(records), recipe, tmp_path)
 
 
-def test_the_demo_experiment_is_finished_wakes_no_agent_and_resets(
-    django_capture_on_commit_callbacks,
-):
+def test_demo_agent_has_a_role_and_seeding_never_wakes_it():
     project, _, _ = workspace()
-    user = project.memberships.get().user
-    with (
-        patch("overbae.tasks.research.advance.delay") as advanced,
-        patch("overbae.tasks.research.dispatch_wakes.delay") as woken,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        experiment = seed_research_experiment(project, user)
-    assert not advanced.called and not woken.called
-    run = ResearchAssignment.objects.get(project=project)
-    assert run.state == "completed"
-    assert set(run.agents.values_list("state", flat=True)) <= research.TERMINAL
-    assert not run.agents.filter(actions__state__in=["pending", "running"]).exists()
-    said = [
-        (message["role"], message["status"])
-        for message in experiment_conversation.conversation(experiment)
-    ]
-    assert said[0] == ("user", "delivered") and said[-1] == ("assistant", "completed")
-    assert "split" in [
-        node["id"] for node in research_experiments.describe(experiment)["document"]["nodes"]
-    ]
-    event = ResearchTriggerEvent.objects.create(
-        project=project,
-        source_kind="dataset",
-        source_id="demo-publication",
-        source_version="a" * 64,
-        fingerprint="b" * 64,
-        payload={"bindings": {}},
-        occurred_at=run.created_at,
-        matched_at=run.created_at,
-    )
-    reset_research_demo([project.slug])
-    assert not ResearchTriggerEvent.objects.filter(pk=event.pk).exists()
+    owner = project.memberships.get().user
+    bot = seed_support_agent(project, owner)
+    assert seed_support_agent(project, owner).pk == bot.pk
+    assert bot.goal and not bot.workflows.exists()
+    assert not AgentTask.objects.filter(project=project).exists()
     assert not ResearchExperiment.objects.filter(project=project).exists()
-    assert not ResearchAssignment.objects.filter(project=project).exists()
 
 
 def test_demo_model_workflows_remain_terminal_and_reset_without_provider_work():

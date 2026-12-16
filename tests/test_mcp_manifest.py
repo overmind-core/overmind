@@ -107,6 +107,9 @@ def test_input_schemas_keep_strict_validation_without_secret_fields():
 
 def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
     expected = {
+        "overmind_task": (False, True, True, "compute", "sync"),
+        "configure_agent": (False, True, False, "free", "sync"),
+        "agent_triggers": (False, True, True, "compute", "sync"),
         "run_evaluation": (False, False, True, "llm", "job"),
         "start_finetune": (False, False, True, "gpu", "job"),
         "retry_deployment": (False, False, True, "gpu", "job"),
@@ -125,12 +128,8 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
         "create_native_evaluation": (False, True, False, "compute", "job"),
         "resume_native_evaluation": (False, False, True, "gpu", "job"),
         "cancel_native_evaluation": (False, True, False, "compute", "job"),
-        "create_training_experiment": (False, True, False, "compute", "job"),
-        "launch_training_experiment": (False, True, True, "gpu", "job"),
         "measure_decision_performance": (False, True, True, "gpu", "job"),
         "resume_decision_performance": (False, True, True, "gpu", "job"),
-        "start_experiment_run": (False, True, True, "compute", "job"),
-        "inspect_experiment": (True, True, False, "free", "sync"),
     }
     definitions = {definition.name: definition for definition in CATALOG.definitions()}
 

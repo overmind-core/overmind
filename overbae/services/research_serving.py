@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 
 from django.db import transaction
@@ -22,6 +23,8 @@ from overbae.services import (
     serving_lease,
 )
 from overbae.services.serving_context import job_serving_plan
+
+logger = logging.getLogger(__name__)
 
 
 def deployments(assignment):
@@ -370,21 +373,53 @@ def stop(model, *, actor=None):
             pk=model.pk, deployment_generation=model.deployment_generation
         ).update(deployment_deadline=now, deployment_next_poll_at=now)
     for request in requests(model).filter(state__in=inference_requests.ACTIVE):
-        if (
-            request.remote_id
-            and deployment.cancel_operation(request.remote_id)
-            or request.state == "queued"
-        ):
-            InferenceRequest.objects.filter(pk=request.pk).update(
-                state="failed",
-                error_code="cancelled",
-                completed_at=now,
-                claim=None,
-                claim_until=None,
-            )
+        observed = cancel_observation(request.remote_id) if request.remote_id else None
+        with transaction.atomic():
+            current = InferenceRequest.objects.select_for_update().get(pk=request.pk)
+            if (
+                current.state not in inference_requests.ACTIVE
+                or current.remote_id != request.remote_id
+            ):
+                continue
+            if observed:
+                current.result = {**current.result, "cancellation": observed}
+                current.save(update_fields=["result"])
+            if (observed and observed["terminal"]) or (
+                current.state == "queued" and not current.remote_id
+            ):
+                InferenceRequest.objects.filter(pk=current.pk).update(
+                    state="failed",
+                    error_code="cancelled",
+                    completed_at=now,
+                    claim=None,
+                    claim_until=None,
+                )
     archive = model.serving_runtime.get("archive_call_id")
-    if archive and deployment.cancel_operation(archive):
-        mark_archive_terminal(model)
+    if archive and not model.serving_runtime.get("archive_terminal"):
+        observed = cancel_observation(archive)
+        with transaction.atomic():
+            current = DeployedModel.objects.select_for_update().get(pk=model.pk)
+            runtime = current.serving_runtime
+            if (
+                current.deployment_generation == model.deployment_generation
+                and runtime.get("archive_call_id") == archive
+                and not runtime.get("archive_terminal")
+            ):
+                runtime["archive_cancellation"] = observed
+                if observed["terminal"]:
+                    runtime["archive_terminal"] = True
+                current.save(update_fields=["serving_runtime"])
+
+
+def cancel_observation(call_id):
+    observed = {"call_id": call_id, "observed_at": timezone.now().isoformat()}
+    try:
+        return {**observed, "terminal": deployment.cancel_operation(call_id)}
+    except Exception as exc:
+        logger.warning(
+            "Provider cancellation unconfirmed for call %s (%s)", call_id, type(exc).__name__
+        )
+        return {**observed, "terminal": None, "error_type": type(exc).__name__}
 
 
 @transaction.atomic
@@ -411,7 +446,11 @@ def reconcile(assignment, *, cancelling=False):
             inference_requests.advance(request.pk)
         model.refresh_from_db()
         archive = model.serving_runtime.get("archive_call_id")
-        if archive and not model.serving_runtime.get("archive_terminal"):
+        if (
+            archive
+            and not (cancelling or expired)
+            and not model.serving_runtime.get("archive_terminal")
+        ):
             state, _ = deployment.poll_operation(archive)
             if state in {"complete", "failed"}:
                 mark_archive_terminal(model)

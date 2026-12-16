@@ -41,7 +41,6 @@ export const useProjectDatasetsForEvalQuery = (projectId: string | undefined) =>
     enabled: !!projectId,
     queryFn: () =>
       apiClient.datasets.datasetsList({
-        intent: "eval",
         pageSize: 200,
         project: projectId,
       }),

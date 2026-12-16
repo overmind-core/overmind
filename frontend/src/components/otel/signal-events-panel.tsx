@@ -8,6 +8,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { InspectorSection } from "@/components/traces/inspector-section";
 import { TracePayload } from "@/components/traces/SpanDetailView";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
@@ -211,17 +212,18 @@ export function SignalEventsPanel({
       },
       {
         cell: ({ row }) => (
-          <span
-            className={cn(
+          <Badge
+            size="chip"
+            variant={
               row.original.severity === "high"
-                ? "text-destructive"
+                ? "error"
                 : row.original.severity === "medium"
-                  ? "text-warning"
-                  : "text-muted-foreground"
-            )}
+                  ? "warning"
+                  : "neutral"
+            }
           >
             {fieldLabel(row.original.severity)}
-          </span>
+          </Badge>
         ),
         header: "Severity",
         id: "severity",

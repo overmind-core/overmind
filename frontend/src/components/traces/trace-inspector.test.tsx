@@ -3,10 +3,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { SpanRow } from "@/hooks/use-traces";
 import type { TraceReceiptCall, TraceUsage } from "@/openapi";
 import { TraceDataProvider } from "./contexts/TraceDataContext";
 import { TraceSelectionProvider } from "./contexts/TraceSelectionContext";
+import { buildSpanTree } from "./lib/tree-building";
 import { SpanDetailView } from "./SpanDetailView";
 import { SpanTree } from "./SpanTree";
 import { TracePanelDetail } from "./TracePanelDetail";
@@ -60,7 +62,9 @@ function Fixture({
     <TraceDataProvider
       value={{ isLoading: false, projectId: "project", receipt, spans, traceId: "trace", usage }}
     >
-      <TraceSelectionProvider initialSpanId={initialSpanId}>{children}</TraceSelectionProvider>
+      <TooltipProvider>
+        <TraceSelectionProvider initialSpanId={initialSpanId}>{children}</TraceSelectionProvider>
+      </TooltipProvider>
     </TraceDataProvider>
   );
 }
@@ -80,6 +84,179 @@ const call: TraceReceiptCall = {
 };
 
 describe("Trace inspector", () => {
+  it.each(["Tree", "Waterfall"])("filters %s by chip type across hidden ancestors", (view) => {
+    render(
+      <Fixture
+        spans={[
+          { ...root, name: "Tool planner", spanAttributes: { "overmind.span.type": "function" } },
+          { ...child, spanType: "tool_call" },
+          {
+            ...child,
+            name: "Reason",
+            parentSpanId: "child",
+            spanId: "model",
+            spanType: "llm_call",
+          },
+          {
+            ...child,
+            name: "Execute",
+            parentSpanId: "model",
+            spanAttributes: { "overmind.span.type": "tool" },
+            spanId: "nested",
+          },
+        ]}
+      >
+        <TracePanelNavigation />
+      </Fixture>
+    );
+    fireEvent.mouseDown(screen.getByRole("tab", { name: view }), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Tool planner" }));
+    const search = screen.getByRole("searchbox", { name: "Search spans" });
+    fireEvent.change(search, { target: { value: " ToOl " } });
+    expect(screen.getByText("Lookup")).toBeTruthy();
+    expect(screen.getByText("Execute")).toBeTruthy();
+    expect(screen.queryByText("Tool planner")).toBeNull();
+    expect(screen.queryByText("Reason")).toBeNull();
+    expect(screen.getAllByText("Tool")).toHaveLength(2);
+    fireEvent.change(search, { target: { value: "model" } });
+    expect(screen.getByText("Reason")).toBeTruthy();
+    expect(screen.queryByText("Lookup")).toBeNull();
+    expect(screen.queryByText("Execute")).toBeNull();
+    fireEvent.change(search, { target: { value: "workflow" } });
+    expect(screen.getByText("No matching spans")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByText("Tool planner")).toBeTruthy();
+    expect(screen.queryByText("Lookup")).toBeNull();
+    expect(screen.getByRole("button", { name: "Expand Tool planner" })).toBeTruthy();
+  });
+  it.each([
+    "ambiguous",
+    "different assignment",
+    "recorded parent",
+  ])("preserves recorded ancestry when delegation is %s", (caseName) => {
+    const assignment = { ...root, name: "research.assignment" };
+    const attrs = {
+      "research.action.id": "action-1",
+      "research.action.tool": "workshop",
+      "research.assignment.id": "assignment-1",
+    };
+    const action = { ...child, name: "research.action", spanAttributes: attrs };
+    const other = {
+      ...child,
+      name: caseName === "ambiguous" ? "research.action" : "Wrapper",
+      spanAttributes: attrs,
+      spanId: "other",
+    };
+    const call = {
+      ...child,
+      name: "research.workshop.model",
+      parentSpanId: caseName === "recorded parent" ? "other" : "root",
+      spanAttributes: {
+        ...attrs,
+        "research.assignment.id":
+          caseName === "different assignment" ? "another-assignment" : "assignment-1",
+      },
+      spanId: "call",
+    };
+    const tree = buildSpanTree([assignment, action, other, call]);
+    const parent =
+      caseName === "recorded parent"
+        ? tree[0].children.find((node) => node.id === "other")!
+        : tree[0];
+    expect(parent.children.some((node) => node.id === "call")).toBe(true);
+  });
+
+  it.each([
+    "Tree",
+    "Waterfall",
+  ])("groups recorded Workshop delegation calls in %s without rewriting span parents", (view) => {
+    const assignment = { ...root, name: "research.assignment" };
+    const delegation = {
+      ...child,
+      name: "research.action",
+      spanAttributes: {
+        "research.action.id": "action-1",
+        "research.action.tool": "workshop",
+        "research.assignment.id": "assignment-1",
+      },
+    };
+    const call = {
+      ...child,
+      name: "research.workshop.model",
+      spanAttributes: {
+        "research.action.id": "action-1",
+        "research.assignment.id": "assignment-1",
+      },
+      spanId: "call",
+      spanType: "llm_call" as const,
+    };
+    const otherCall = {
+      ...call,
+      name: "research.workshop.other",
+      spanAttributes: { ...call.spanAttributes, "research.action.id": "other-action" },
+      spanId: "other",
+    };
+    render(
+      <Fixture initialSpanId="call" spans={[assignment, delegation, call, otherCall]}>
+        <TracePanelNavigation />
+      </Fixture>
+    );
+    fireEvent.mouseDown(screen.getByRole("tab", { name: view }), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse research.action" }));
+    expect(
+      screen.queryByRole("button", { name: /research.workshop.model/, pressed: true })
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /research.workshop.other/, pressed: false })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Expand research.action" }));
+    expect(
+      screen.getByRole("button", { name: /research.workshop.model/, pressed: true })
+    ).toBeTruthy();
+    expect(call.parentSpanId).toBe("root");
+  });
+
+  it("keeps waterfall descendants together and collapses branches without changing selection", () => {
+    const sibling = { ...child, name: "Sibling", spanId: "sibling", startTimeUnixNano: 20 };
+    const nested = {
+      ...child,
+      name: "Generate",
+      parentSpanId: "child",
+      spanId: "nested",
+      spanType: "llm_call" as const,
+      startTimeUnixNano: 30,
+    };
+    render(
+      <Fixture
+        initialSpanId="nested"
+        spans={[sibling, nested, { ...child, spanType: "tool_call" }, root]}
+      >
+        <TracePanelNavigation />
+        <TracePanelDetail />
+      </Fixture>
+    );
+    const waterfall = screen.getByRole("region", { name: "Trace waterfall" });
+    const selectedRows = () =>
+      Array.from(waterfall.querySelectorAll("button[aria-pressed]")).map((row) => row.textContent);
+    expect(selectedRows().map((label) => label?.split("—")[0])).toEqual([
+      expect.stringContaining("Agent"),
+      expect.stringContaining("Lookup"),
+      expect.stringContaining("Generate"),
+      expect.stringContaining("Sibling"),
+    ]);
+    expect(within(waterfall).getByText("Model")).toBeTruthy();
+    expect(within(waterfall).getByText("Tool")).toBeTruthy();
+    fireEvent.click(within(waterfall).getByRole("button", { name: "Collapse Lookup" }));
+    expect(within(waterfall).queryByRole("button", { name: /Generate/, pressed: true })).toBeNull();
+    expect(within(waterfall).getByRole("button", { name: /Sibling/, pressed: false })).toBeTruthy();
+    fireEvent.click(within(waterfall).getByRole("button", { name: "Expand Lookup" }));
+    expect(within(waterfall).getByRole("button", { name: /Generate/, pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse all spans" }));
+    expect(selectedRows()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Expand all spans" }));
+    expect(selectedRows()).toHaveLength(4);
+  });
+
   it("renders retained tool source as code rather than an escaped JSON string", async () => {
     const source = 'import json\n\n# Keep this comment\nprint("<result>", 2 ** 3)\n';
     render(
@@ -260,7 +437,7 @@ describe("Trace inspector", () => {
     expect(within(waterfall).getByRole("button", { name: /Lookup/, pressed: true })).toBeTruthy();
     expect(screen.getByText("Failed lookup input")).toBeTruthy();
 
-    fireEvent.click(within(waterfall).getByRole("button", { name: /Agent/ }));
+    fireEvent.click(within(waterfall).getByRole("button", { name: /Agent/, pressed: false }));
     expect(screen.getByText("Run result")).toBeTruthy();
     expect(screen.queryByText("Failed lookup input")).toBeNull();
   });
@@ -281,14 +458,18 @@ describe("Trace inspector", () => {
     expect(within(waterfall).getByRole("button", { name: /Agent/, pressed: true })).toBeTruthy();
     expect(screen.getByText("Linked call output")).toBeTruthy();
   });
-  it("resizes the waterfall from the keyboard and keeps the selected span", () => {
+  it.each([
+    "Tree",
+    "Waterfall",
+  ])("resizes %s from the keyboard and keeps the selected span", (view) => {
     render(
       <Fixture>
         <TracePanelNavigation />
       </Fixture>
     );
-    const handle = screen.getByRole("separator", { name: "Resize waterfall" });
-    const chart = screen.getByRole("region", { name: "Trace waterfall" });
+    fireEvent.mouseDown(screen.getByRole("tab", { name: view }), { button: 0 });
+    const handle = screen.getByRole("separator", { name: `Resize ${view.toLowerCase()}` });
+    const chart = document.getElementById(handle.getAttribute("aria-controls")!)!;
     const start = Number(handle.getAttribute("aria-valuenow"));
     const selected = within(chart).getByRole("button", { pressed: true });
     fireEvent.keyDown(handle, { key: "ArrowDown" });

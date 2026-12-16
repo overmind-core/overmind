@@ -21,6 +21,7 @@ from overbae.services import (
     experiment_conversation,
     experiment_partitions,
     experiment_training,
+    managed_agents,
     research,
     research_agent,
     research_catalogue,
@@ -241,6 +242,52 @@ def test_a_draft_is_saved_in_one_call_and_delivered_without_running_anything():
     )
     run.refresh_from_db()
     assert run.state == "completed" and completion["delivery"] == "definition"
+    assert not research_evidence.flows(run).exists()
+
+
+def test_bot_author_publishes_an_export_without_selecting_a_dataset():
+    experiment, user, _ = setup_experiment()
+    bot = managed_agents.create(
+        experiment.project,
+        user,
+        name="Exporter",
+        goal="Export on request",
+        icon="agent",
+        workflows=[{"name": "Export", "objective": "Export a requested project dataset"}],
+        request_key="exporter",
+    )
+    workflow = bot.workflows.get()
+    managed_agents.build(bot, user, workflow=workflow.pk)
+    workflow.refresh_from_db()
+    run = experiment_conversation.lead_run(workflow.experiment)
+    lead = run.agents.get(parent__isnull=True)
+    invoke(lead, "experiment", {"operation": "inspect"})
+    _, drafted = invoke(
+        lead,
+        "experiment",
+        {
+            "operation": "define",
+            "parameter_definitions": {"cell": {"type": "string", "required": True}},
+            "flow": [
+                {"id": "source", "kind": "data", "settings": {"cell": {"$parameter": "cell"}}},
+                {
+                    "id": "export",
+                    "kind": "export_data",
+                    "inputs": {"data": "source"},
+                    "settings": {"format": "jsonl"},
+                },
+            ],
+        },
+    )
+    assert drafted["ready"], drafted["issues"]
+    assert drafted["parameter_definitions"]["cell"]["required"]
+    invoke(
+        lead,
+        "finish",
+        {"delivery": "definition", "outcome": "completed", "summary": "Saved export"},
+    )
+    workflow.refresh_from_db()
+    assert managed_agents.workflow_record(workflow)["status"] == "created"
     assert not research_evidence.flows(run).exists()
 
 
@@ -583,7 +630,10 @@ def test_a_flow_builds_on_the_publication_a_trainer_can_read():
     prepared, plan = publish(run, dataset)
     # Retain a separate native evaluation publication to exercise selection among receipts.
     task = research_workshop.owned(run).get()
-    evaluation = Dataset.objects.create(project=run.project, name="Evaluation", intent="eval")
+    evaluation = Dataset.objects.create(
+        project=run.project,
+        name="Evaluation",
+    )
     land.land_rows(evaluation, [{"age": 30 + i, "approved": i % 2} for i in range(40)])
     evaluation.refresh_from_db()
     held = partition_plans.request_plan(

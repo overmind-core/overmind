@@ -19,10 +19,12 @@ import {
 } from "./lib/guest";
 import { dismissSessionRecovery, requireSessionRecovery } from "./lib/session-recovery";
 import { localStore } from "./lib/storage";
-import type { ModelSwapPrompt } from "./openapi";
 import {
   ActivityApi,
   AgentApi,
+  AgentChatsApi,
+  AgentSubscriptionsApi,
+  AgentTasksApi,
   AssistantThreadsApi,
   AuthApi,
   BillingApi,
@@ -46,10 +48,10 @@ import {
   EvalRunsApi,
   EvalScoresApi,
   EvalSetsApi,
-  ExperimentAssetsApi,
   FeedbackApi,
   FinetuningJobsApi,
   InferenceRequestsApi,
+  ManagedAgentsApi,
   McpConnectionsApi,
   McpOauthApi,
   ModelsApi,
@@ -57,13 +59,11 @@ import {
   ProjectSetupApi,
   ProjectsApi,
   ResearchAssignmentsApi,
-  ResearchExperimentsApi,
   ResponseError,
   SessionsApi,
   SlackIntegrationsApi,
   TracesApi,
   TrainingCampaignsApi,
-  TrainingExperimentsApi,
   TrainingPlansApi,
   TrainingPreparationsApi,
   UploadsApi,
@@ -447,14 +447,15 @@ export class API {
   uploads: UploadsApi;
   trainingPreparations: TrainingPreparationsApi;
   researchAssignments: ResearchAssignmentsApi;
-  researchExperiments: ResearchExperimentsApi;
-  experimentAssets: ExperimentAssetsApi;
+  agentChats: AgentChatsApi;
+  agentTasks: AgentTasksApi;
+  agentSubscriptions: AgentSubscriptionsApi;
+  managedAgents: ManagedAgentsApi;
   contextGraphs: ContextGraphsApi;
   contextSnapshots: ContextSnapshotsApi;
   dataPartitions: DataPartitionsApi;
   nativeEvaluations: NativeEvaluationsApi;
   trainingCampaigns: TrainingCampaignsApi;
-  trainingExperiments: TrainingExperimentsApi;
   trainingPlans: TrainingPlansApi;
   decisionJobs: DecisionJobsApi;
   decisionModels: DecisionModelsApi;
@@ -500,14 +501,15 @@ export class API {
     this.uploads = new UploadsApi(this.cfg);
     this.trainingPreparations = new TrainingPreparationsApi(this.cfg);
     this.researchAssignments = new ResearchAssignmentsApi(this.cfg);
-    this.researchExperiments = new ResearchExperimentsApi(this.cfg);
-    this.experimentAssets = new ExperimentAssetsApi(this.cfg);
+    this.agentChats = new AgentChatsApi(this.cfg);
+    this.agentTasks = new AgentTasksApi(this.cfg);
+    this.agentSubscriptions = new AgentSubscriptionsApi(this.cfg);
+    this.managedAgents = new ManagedAgentsApi(this.cfg);
     this.contextGraphs = new ContextGraphsApi(this.cfg);
     this.contextSnapshots = new ContextSnapshotsApi(this.cfg);
     this.dataPartitions = new DataPartitionsApi(this.cfg);
     this.nativeEvaluations = new NativeEvaluationsApi(this.cfg);
     this.trainingCampaigns = new TrainingCampaignsApi(this.cfg);
-    this.trainingExperiments = new TrainingExperimentsApi(this.cfg);
     this.trainingPlans = new TrainingPlansApi(this.cfg);
     this.decisionJobs = new DecisionJobsApi(this.cfg);
     this.decisionModels = new DecisionModelsApi(this.cfg);
@@ -526,13 +528,3 @@ export class API {
 
 export const api = new API(config);
 export default api;
-
-export function modelSwapPrompt({
-  id,
-  pin,
-}: {
-  id: string;
-  pin: boolean;
-}): Promise<ModelSwapPrompt> {
-  return api.finetuningJobs.finetuningJobsModelSwapPromptRetrieve({ id, pin });
-}

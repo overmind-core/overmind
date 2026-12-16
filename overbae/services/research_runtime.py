@@ -326,7 +326,7 @@ def admit_model_call(identity, body):
     return action, request
 
 
-def settle_model_call(action, *, generation, usage, model, error=None):
+def settle_model_call(action, *, generation, usage, served_model, error=None):
     """Charge an answered call to its run and record it on its action. A call the provider
     never answered costs nothing; one whose cost did not arrive is priced later."""
     assignment = action.agent.assignment
@@ -335,11 +335,12 @@ def settle_model_call(action, *, generation, usage, model, error=None):
         "prompt_tokens": getattr(usage, "prompt_tokens", None),
         "completion_tokens": getattr(usage, "completion_tokens", None),
     }
+    requested = openrouter_slug(action.arguments["model"])
     if generation:
         model_meter.settle(
             generation,
             cost,
-            model=model,
+            model=served_model or requested,
             found=billing_ledger.cause(
                 assignment.project_id,
                 BillingService.RESEARCH,
@@ -351,10 +352,15 @@ def settle_model_call(action, *, generation, usage, model, error=None):
         )
     research.complete(
         action,
-        {"generation": generation, "model": model, **({"error": error} if error else {})},
-        state="completed" if generation else "failed",
+        {"generation": generation, "model": served_model, **({"error": error} if error else {})},
+        state="completed" if generation and not error else "failed",
         cost=cost,
-        usage=tokens,
+        usage={
+            **tokens,
+            "requested_model": requested,
+            **({"served_model": served_model} if served_model else {}),
+            **({"provider_request_id": generation} if generation else {}),
+        },
     )
 
 

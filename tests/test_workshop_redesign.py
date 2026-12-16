@@ -290,7 +290,9 @@ def test_invalid_recipes_are_rejected_and_metadata_updates_are_atomic():
         assert result.status_code == 400
     use.use(dataset, "eval", cell=dataset.active_cell)
     response = client.patch(
-        f"/api/datasets/{dataset.pk}/", {"name": "Uncommitted", "intent": "train"}, format="json"
+        f"/api/datasets/{dataset.pk}/",
+        {"name": "Uncommitted", "capability": "invalid"},
+        format="json",
     )
     assert response.status_code == 400
     dataset.refresh_from_db()

@@ -72,6 +72,17 @@ export function ActivityTaskLink({
   projectId: string;
   onClick?: () => void;
 }) {
+  if (kind === "agent_chat" || kind === "bot")
+    return (
+      <Link
+        className={rowLinkClass}
+        onClick={onClick}
+        search={{ projectId, ...(kind === "agent_chat" ? { chat: id } : { bot: id }) }}
+        to={kind === "agent_chat" ? "/" : "/bots"}
+      >
+        Agent task
+      </Link>
+    );
   if (kind === "dataset_run")
     return (
       <Link

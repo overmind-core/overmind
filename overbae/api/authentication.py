@@ -107,7 +107,7 @@ class APITokenBackend(BaseAuthentication):
 
         if not ip_allowed(token, request.META.get("REMOTE_ADDR")):
             raise exceptions.AuthenticationFailed("The API key is not valid for this address.")
-        if not token.is_account_scoped and not token.allowed_project_ids():
+        if not token.is_account_scoped and not token.allowed_project_ids().exists():
             raise exceptions.AuthenticationFailed("The API key has no accessible project.")
 
         APIToken.objects.filter(pk=token.pk).update(last_used_at=timezone.now())

@@ -6,6 +6,7 @@ import { Icon } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 
 const kinds = {
+  "Agent run": Icon.agent,
   Benchmark: Icon.evaluations,
   Capability: Icon.capability,
   Dataset: Icon.dataset,
@@ -14,16 +15,30 @@ const kinds = {
   Experiment: Icon.ai,
   Model: Icon.inferenceTitle,
   Step: Icon.gitBranch,
+  Trace: Icon.observability,
   "Training run": Icon.finetuning,
 };
 
-type CitationKind = keyof typeof kinds;
+export type CitationKind = keyof typeof kinds;
 type CitationRange = { start: number; end: number; entity: { href: string } };
 export type CitationTarget =
   | { kind: CitationKind; href: string }
   | { kind: CitationKind; onOpen: () => void; title?: string };
 export type ResolveCitation = (href: string) => CitationTarget | undefined;
-const citationFace = "rounded-sm border-border/70";
+const citationFace = "rounded-sm border-current/30";
+const tones: Record<CitationKind, { chip: string; text: string }> = {
+  "Agent run": { chip: "bg-cat-3/15 text-cat-3 hover:bg-cat-3/25", text: "text-cat-3" },
+  Benchmark: { chip: "bg-cat-3/15 text-cat-3 hover:bg-cat-3/25", text: "text-cat-3" },
+  Capability: { chip: "bg-cat-3/15 text-cat-3 hover:bg-cat-3/25", text: "text-cat-3" },
+  Dataset: { chip: "bg-cat-2/15 text-cat-2 hover:bg-cat-2/25", text: "text-cat-2" },
+  "Dataset version": { chip: "bg-cat-2/15 text-cat-2 hover:bg-cat-2/25", text: "text-cat-2" },
+  "Evaluation run": { chip: "bg-cat-3/15 text-cat-3 hover:bg-cat-3/25", text: "text-cat-3" },
+  Experiment: { chip: "bg-cat-6/15 text-cat-6 hover:bg-cat-6/25", text: "text-cat-6" },
+  Model: { chip: "bg-cat-4/15 text-cat-4 hover:bg-cat-4/25", text: "text-cat-4" },
+  Step: { chip: "bg-cat-1/15 text-cat-1 hover:bg-cat-1/25", text: "text-cat-1" },
+  Trace: { chip: "bg-cat-1/15 text-cat-1 hover:bg-cat-1/25", text: "text-cat-1" },
+  "Training run": { chip: "bg-cat-5/15 text-cat-5 hover:bg-cat-5/25", text: "text-cat-5" },
+};
 
 export const entityCitation: ResolveCitation = (href) => {
   if (!href.startsWith("/") || href.startsWith("//") || /[\\\s]/.test(href)) return;
@@ -56,12 +71,13 @@ export function ChatInlineCitation({
   const Glyph = kinds[target.kind];
   const label = (
     <>
-      <Glyph aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+      <Glyph aria-hidden className="size-3 shrink-0" />
       <span className="min-w-0 truncate">{children}</span>
     </>
   );
   const className = cn(
     citationFace,
+    tones[target.kind].chip,
     "mx-0.5 inline-flex max-w-full gap-1 px-1.5 align-baseline text-xs leading-4"
   );
 
@@ -95,7 +111,7 @@ export function ChatInlineCitation({
         className="flex max-w-[calc(100vw-1.5rem)] flex-col gap-1 p-3 text-xs"
         sideOffset={4}
       >
-        <span className="text-muted-foreground">{target.kind}</span>
+        <span className={tones[target.kind].text}>{target.kind}</span>
         <span className="break-words font-medium">
           {"title" in target ? (target.title ?? children) : children}
         </span>

@@ -45,7 +45,6 @@ export function PreparationActions({
         dataset_name: dataset.name,
         dataset_url: `${window.location.origin}/datasets/${dataset.id}?projectId=${dataset.project}`,
         error: dataset.error,
-        intent: dataset.intent,
         latest_run: run,
         operation: dataset.operation,
         preparation: dataset.work,
@@ -57,7 +56,7 @@ export function PreparationActions({
       null,
       2
     ),
-    "Inspect the dataset workbench, exact run, source cells, retained originals, capability contract and available errors/logs through the connected catalogue. Verify the pinned source fingerprint; the active cell may differ from the failed run's input. Inspect reported rows and fields rather than guessing. If no source exists, use the brief to establish the required evidence. Ask about missing intent or target meaning before authoring transformations.",
+    "Inspect the dataset workbench, exact run, source cells, retained originals, capability contract and available errors/logs through the connected catalogue. Verify the pinned source fingerprint; the active cell may differ from the failed run's input. Inspect reported rows and fields rather than guessing. If no source exists, use the brief to establish the required evidence. Ask about missing target meaning before authoring transformations.",
     "Preserve original evidence, row lineage and frozen consumer inputs. Observed trace outputs and scores are not verified reference answers. Do not fabricate labels, silently delete examples or treat format compatibility as semantic quality.",
     "Follow the connected author-dataset-transformation workflow. Reuse a compatible retained recipe or author a Python package, upload with the Overmind CLI and save against this dataset. Validate and preview before publication. Repair the same recipe family from its pinned original source; do not create an unrelated dataset or blindly rerun a failed recipe. External results must retain source-row lineage. Diagnose infrastructure or import interruptions separately from data defects; resume only when the recorded operation permits it.",
     "Follow each run with get_job until it ends. Inspect the published output and its fingerprint, row changes and consumer compatibility. Report remaining uncertainties and new version identifiers. Leave training, evaluation and inference unlaunched.",

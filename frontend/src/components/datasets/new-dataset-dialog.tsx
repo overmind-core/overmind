@@ -44,13 +44,6 @@ import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 import type { Dataset, SourceRequest } from "@/openapi";
 
-type IntentChoice = "train" | "eval" | "split" | "pending";
-const INTENTS: Array<{ value: IntentChoice; label: string }> = [
-  { label: "Not set", value: "pending" },
-  { label: "Eval", value: "eval" },
-  { label: "Train", value: "train" },
-  { label: "Train + eval", value: "split" },
-];
 const POSITIONS: Array<{ value: SplitPosition; label: string }> = [
   { label: "First rows", value: "head" },
   { label: "Last rows", value: "tail" },
@@ -98,8 +91,8 @@ export function NewDatasetDialog({
   const defaultCapabilityId =
     initialCapabilityId ?? (sourceType === "traces" ? NO_CAPABILITY : AUTO_CAPABILITY);
   const [capabilityId, setCapabilityId] = useState(defaultCapabilityId);
-  const [fileIntent, setIntent] = useState<IntentChoice>("pending");
-  const intent = sourceType === "traces" ? "pending" : fileIntent;
+  const [splitFile, setSplitFile] = useState(false);
+  const split = sourceType === "file" && splitFile;
   const [percentInput, setPercentInput] = useState("30");
   const [position, setPosition] = useState<SplitPosition>("tail");
   const [picked, setPicked] = useState<TraceSelectionState>({ status: "counting" });
@@ -124,7 +117,7 @@ export function NewDatasetDialog({
     setName("");
     setNameTouched(false);
     setCapabilityId(defaultCapabilityId);
-    setIntent("pending");
+    setSplitFile(false);
     setBrief("");
     setPercentInput("30");
     setPosition("tail");
@@ -168,7 +161,7 @@ export function NewDatasetDialog({
   const canStart = ready || (sourceType === "file" && upload.files.length === 0 && !!brief.trim());
   const rows = ready ? readiness.rows : undefined;
   const splitError =
-    intent === "split"
+    split
       ? !validPercent
         ? "Enter a percentage from 1 to 99."
         : rows !== undefined && rows < 2
@@ -203,7 +196,7 @@ export function NewDatasetDialog({
   );
 
   const handleSubmit = async () => {
-    if (!canStart || busy || splitError || (intent === "split" && !ready)) return;
+    if (!canStart || busy || splitError || (split && !ready)) return;
     setError(null);
     const base = {
       brief: sourceType === "traces" ? "" : brief.trim(),
@@ -214,13 +207,12 @@ export function NewDatasetDialog({
             ? null
             : capabilityId,
       name: name.trim() || suggestedName || "Untitled dataset",
-      // A stated intent or brief starts the assistant's first pass once the source lands.
-      prepare: !!ready && (intent !== "pending" || !!brief.trim()),
+      prepare: !!ready && (split || !!brief.trim()),
       projectId,
       source: ready ? readiness.source : undefined,
     };
     try {
-      if (intent === "split") {
+      if (split) {
         const pair = await createSplit.mutateAsync({
           ...base,
           deduplicate: true,
@@ -230,7 +222,7 @@ export function NewDatasetDialog({
         });
         finish(pair.train);
       } else {
-        finish(await create.mutateAsync({ ...base, intent }));
+        finish(await create.mutateAsync(base));
       }
     } catch (err) {
       setError(errorMessage(err, "Couldn't create the dataset."));
@@ -320,31 +312,28 @@ export function NewDatasetDialog({
             </div>
             {sourceType === "file" && (
               <div className="flex min-w-0 flex-col gap-1.5">
-                <Label className="text-xs text-muted-foreground" htmlFor="dataset-intent">
-                  Intent
+                <Label className="text-xs text-muted-foreground" htmlFor="dataset-split">
+                  Split rows
                 </Label>
                 <Select
                   disabled={busy}
-                  onValueChange={(value) => setIntent(value as IntentChoice)}
+                  onValueChange={(value) => setSplitFile(value === "split")}
                   required
-                  value={intent}
+                  value={split ? "split" : "single"}
                 >
-                  <SelectTrigger className="w-full" id="dataset-intent">
-                    <SelectValue placeholder="Select intent" />
+                  <SelectTrigger className="w-full" id="dataset-split">
+                    <SelectValue placeholder="Split rows" />
                   </SelectTrigger>
                   <SelectContent>
-                    {INTENTS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
+                    <SelectItem value="single">Keep together</SelectItem>
+                    <SelectItem value="split">Train + eval</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
             )}
           </div>
 
-          {intent === "split" && (
+          {split && (
             <section aria-label="Data split" className="flex flex-col gap-3">
               <div className="grid grid-cols-1 gap-x-5 gap-y-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
@@ -458,7 +447,7 @@ export function NewDatasetDialog({
                 ? rows === undefined
                   ? null
                   : `${rows.toLocaleString()} ${rows === 1 ? "row" : "rows"}`
-                : canStart && intent !== "split"
+                : canStart && !split
                   ? null
                   : readiness.hint}
             </span>
@@ -467,11 +456,11 @@ export function NewDatasetDialog({
             Cancel
           </Button>
           <Button
-            disabled={!canStart || busy || !!splitError || (intent === "split" && !ready)}
+            disabled={!canStart || busy || !!splitError || (split && !ready)}
             onClick={() => void handleSubmit()}
           >
             {busy ? <Spinner className="size-4" /> : <Icon.datasetAdd />}
-            {intent === "split" ? "Create datasets" : "Create dataset"}
+            {split ? "Create datasets" : "Create dataset"}
           </Button>
         </DialogFooter>
       </DialogContent>

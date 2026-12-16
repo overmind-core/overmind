@@ -19,6 +19,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from overbae.api.auth_registration import UserMeSerializer
 from overbae.auth import ClerkAuthentication
 from overbae.models import IntegrationType, Project, ProjectMembership, User, UserOnboarding
+from overbae.services import managed_agents
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,8 @@ def claim_guest(*, guest: User, clerk_token: str) -> tuple[User, Project]:
             raise PermissionDenied("No workspace to claim.")
         for membership in memberships:
             ProjectMembership.objects.get_or_create(user=owner, project=membership.project)
-            Project.objects.filter(pk=membership.project_id, owner=guest).update(owner=owner)
+            if Project.objects.filter(pk=membership.project_id, owner=guest).update(owner=owner):
+                managed_agents.install_specialists(membership.project)
         ProjectMembership.objects.filter(user=guest).delete()
         guest.is_active = False
         guest.save(update_fields=["is_active"])

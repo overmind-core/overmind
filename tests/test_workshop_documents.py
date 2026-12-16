@@ -79,7 +79,7 @@ def test_intent_first_then_source_keeps_the_original_request(
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.brief == brief and dataset.capability_id is None
-    assert dataset.source is None and dataset.intent == "pending"
+    assert dataset.source is None
     upload_id, inspection = upload(
         client, "handbook.md", b"# Delivery\n\nStandard delivery takes three days.\n"
     )

@@ -106,11 +106,11 @@ def test_adaptive_schedule_records_conflicts_without_changing_the_probe():
         schedule.observe_step(30)
     decision = schedule.completed(step=14, duration=120)
     assert decision["overhead_interval_steps"] == 36
-    assert schedule.next_step == 36
+    assert schedule.next_step == 50
     assert decision["basis"] == "measured_optimizer_time"
     restored = MonitoringSchedule(policy, total_steps=133, state=schedule.state())
     assert restored.state() == schedule.state()
-    assert not restored.due(35) and restored.due(36)
+    assert not restored.due(49) and restored.due(50)
     for bad in (0, -1, math.inf, math.nan):
         with pytest.raises(ValueError):
             restored.observe_step(bad)
@@ -163,12 +163,10 @@ def test_adaptive_schedule_keeps_noise_stable_and_restores_its_adaptation_state(
     slow_check = schedule.completed(step=120, duration=2)
     assert slow_check == restored.completed(step=120, duration=2)
     assert slow_check["candidate_interval_steps"] == 90
-    assert slow_check["effective_interval_steps"] == 20
-    assert slow_check["next_step"] == 140
-    assert slow_check["adaptation"] == "bounded_change"
-    assert slow_check["conflicts"] == [
-        "monitoring_budget_conflict: bounded cadence cannot yet meet overhead target"
-    ]
+    assert slow_check["effective_interval_steps"] == 90
+    assert slow_check["next_step"] == 210
+    assert slow_check["adaptation"] == "monitoring_overhead"
+    assert slow_check["conflicts"] == []
 
 
 def test_adaptive_budget_conflict_distinguishes_overhead_from_normal_end():
@@ -176,10 +174,10 @@ def test_adaptive_budget_conflict_distinguishes_overhead_from_normal_end():
     schedule = MonitoringSchedule(policy, total_steps=10)
     schedule.observe_step(1)
     decision = schedule.completed(step=2, duration=2)
-    assert decision["next_step"] == 3
-    assert decision["stop_reason"] is None
+    assert decision["next_step"] is None
+    assert decision["stop_reason"] == "run_boundary"
     assert decision["conflicts"] == [
-        "monitoring_budget_conflict: bounded cadence cannot yet meet overhead target"
+        "monitoring_budget_conflict: overhead target prevents another periodic check"
     ]
     explicit = MonitoringSchedule({**policy, "mode": "steps", "interval_steps": 20}, 10)
     explicit.observe_step(1)
@@ -417,12 +415,47 @@ def test_generation_selection_probes_every_check_and_keeps_the_best_passing_chec
     assert monitor.summary()["selected_checkpoint"] == "1:20"
 
 
-def test_short_adaptive_run_keeps_intermediate_evidence_despite_slow_checks():
+def test_short_adaptive_run_preserves_overhead_limit_and_final_check():
     policy = resolve_policy(None, has_development=True, provider="modal")
     schedule = MonitoringSchedule(policy, total_steps=60)
     schedule.observe_step(0.2)
     decision = schedule.completed(step=0, duration=5)
-    assert decision["next_step"] == 10
-    assert decision["adaptation"] == "run_length_cadence"
-    assert decision["conflicts"]
+    assert decision["next_step"] is None
+    assert decision["stop_reason"] == "run_boundary"
+    assert decision["adaptation"] == "first_measurement"
     assert schedule.final_required(60)
+
+
+def test_applied_action_brings_forward_only_an_affordable_comparable_check():
+    policy = resolve_policy(
+        {"target_seconds": 60, "max_checks": 24}, has_development=True, provider="modal"
+    )
+    schedule = MonitoringSchedule(policy, total_steps=1000)
+    for _ in range(30):
+        schedule.observe_step(1)
+    schedule.completed(step=100, duration=5)
+    assert schedule.next_step == 160
+    schedule.next_step = 200
+    decision = schedule.follow_up(120)
+    assert decision["adaptation"] == "action_follow_up"
+    assert schedule.next_step == 180
+    assert schedule.follow_up(121) is None
+    restored = MonitoringSchedule(policy, total_steps=1000, state=schedule.state())
+    assert restored.state() == schedule.state()
+    costly = MonitoringSchedule(policy, total_steps=1000)
+    for _ in range(30):
+        costly.observe_step(1)
+    costly.completed(step=100, duration=30)
+    costly.next_step = 200
+    assert costly.follow_up(120) is None
+
+
+def test_first_adaptive_check_uses_observed_step_speed():
+    policy = resolve_policy({"target_seconds": 60}, has_development=True, provider="modal")
+    schedule = MonitoringSchedule(policy, total_steps=1000)
+    assert schedule.next_step == 100
+    for _ in range(3):
+        schedule.observe_step(2)
+    assert schedule.next_step == 30
+    restored = MonitoringSchedule(policy, total_steps=1000, state=schedule.state())
+    assert restored.next_step == 30

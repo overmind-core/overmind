@@ -30,7 +30,7 @@ def _open(stack: ExitStack, url: str, key: str, **headers) -> httpx.Response:
 def test_open_dataset_streams_hold_no_database_connection(
     workshop, cli, sample_agent, live_api, worker, tmp_path
 ):
-    dataset = upload(cli, sample_agent, tickets(tmp_path), "--intent", "eval")
+    dataset = upload(cli, sample_agent, tickets(tmp_path))
     drain(worker)
     url = f"{live_api.url}/api/datasets/{dataset}/events/"
     key = cli.project_key(sample_agent)

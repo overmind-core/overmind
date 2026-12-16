@@ -11,6 +11,7 @@ class ResearchExperiment(models.Model):
     request_key = models.CharField(max_length=128)
     fingerprint = models.CharField(max_length=64)
     name = models.CharField(max_length=255)
+    icon = models.TextField(default="agent")
     objective = models.TextField()
     version = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -50,7 +51,28 @@ class ResearchExperimentRevision(models.Model):
         ]
 
 
+class ResearchAssignmentQuerySet(models.QuerySet):
+    def independent(self):
+        return (
+            self.filter(experiment_revision__isnull=True)
+            .filter(
+                models.Q(execution_mandate__experiment__isnull=True)
+                | models.Q(execution_mandate__experiment=None)
+            )
+            .filter(
+                models.Q(specification__task__isnull=True)
+                | ~models.Q(specification__task__has_key="flow_run")
+            )
+            .exclude(
+                specification__contains={"task": {"operator": True}},
+                specification__task__has_key="experiment",
+            )
+        )
+
+
 class ResearchAssignment(models.Model):
+    objects = ResearchAssignmentQuerySet.as_manager()
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey("overbae.Project", on_delete=models.PROTECT)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -69,6 +91,7 @@ class ResearchAssignment(models.Model):
     deadline = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True)
+    cleanup_completed_at = models.DateTimeField(null=True, db_index=True)
     trace_context = models.JSONField(default=dict)
 
     class Meta:
@@ -202,6 +225,14 @@ class ResearchAction(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        indexes = [
+            models.Index(
+                models.F("agent"),
+                models.F("arguments__request__tools_fingerprint"),
+                condition=models.Q(arguments__request__has_key="tool_definitions"),
+                name="research_request_schema_idx",
+            )
+        ]
         constraints = [
             models.UniqueConstraint(fields=["agent", "request_key"], name="research_action_key")
         ]

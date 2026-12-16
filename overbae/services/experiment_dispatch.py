@@ -4,14 +4,11 @@ from overbae.core.errors import InputValidationError
 from overbae.models import DatasetPipelineRun, ExperimentExecution, ResearchAction
 from overbae.services import (
     context_graph,
-    experiment_engine,
-    experiment_operator,
     experiment_training,
     research,
     research_benchmarks,
     research_evidence,
     research_science,
-    research_team,
 )
 from overbae.services.research_contract import Artifact
 
@@ -75,98 +72,6 @@ def observations(assignment, *, include_reports=False):
             for run in owned(assignment).order_by("created_at", "pk")
         ],
     )
-
-
-@transaction.atomic
-def launch(action, request, revision):
-    # The task imports the executor at delivery, after this transaction commits.
-    from overbae.tasks.research import advance_flow
-
-    agent = action.agent
-    if agent.parent_id:
-        raise InputValidationError("Only the research lead admits flow execution")
-    allocation = research.claim(
-        agent,
-        f"flow-allocation:{action.pk}",
-        "flow_allocation",
-        action.arguments,
-    )
-    if allocation.state == "denied":
-        raise InputValidationError(allocation.result["error"])
-    previous = (
-        owned(agent.assignment)
-        .filter(specification__task__controller_action=str(action.pk))
-        .first()
-    )
-    if previous:
-        return {"run": str(previous.pk), "state": previous.state}
-    research_team.admit_mutation(agent)
-    allowance = research.allowance(agent.assignment)
-    seconds = min(request.max_seconds, allowance["remaining_seconds"])
-    if seconds < 60:
-        raise InputValidationError("There is insufficient time remaining to execute the flow")
-
-    def start(reuse):
-        return experiment_engine.start(
-            revision.experiment,
-            agent.assignment.created_by,
-            revision=revision.number,
-            request_key=str(action.pk),
-            parameters=request.parameters,
-            budget={"max_seconds": seconds},
-            controller=action,
-            reuse_run=reuse,
-            rerun_from=request.rerun_from if reuse else [],
-            plan_fingerprint=request.plan_fingerprint,
-            admission=request.admission.model_dump(mode="json") if request.admission else None,
-            # A run an operator starts stays under the autonomy it was given.
-            operator=experiment_operator.autonomy(agent.assignment)
-            if experiment_operator.is_operator(agent.assignment)
-            else "suggest",
-        )
-
-    # Unless another run is named, results come from this assignment's latest settled run:
-    # what a later stage takes further is what was measured, not a second execution of it.
-    latest = (
-        owned(agent.assignment)
-        .filter(state__in=["completed", "unmet"])
-        .order_by("-created_at")
-        .first()
-    )
-    if request.plan_fingerprint or request.reuse_run or latest is None:
-        run = start(request.reuse_run)
-    else:
-        try:
-            with transaction.atomic():
-                run = start(latest.pk)
-        except InputValidationError:
-            # That run cannot be reused as it stands; execute the flow in full.
-            run = start(None)
-    allocation.result = {"run": str(run.pk)}
-    allocation.state = "running"
-    allocation.save(update_fields=["result", "state"])
-    transaction.on_commit(lambda: advance_flow.delay(str(run.pk)))
-    return {
-        "run": str(run.pk),
-        "state": run.state,
-        "revision": revision.number,
-    }
-
-
-@transaction.atomic
-def reopen_allocation(run):
-    controller = run.specification["task"].get("controller_action")
-    if not controller:
-        return
-    owner = ResearchAction.objects.select_related("agent__assignment").get(pk=controller)
-    assignment = type(run).objects.select_for_update().get(pk=owner.agent.assignment_id)
-    if assignment.state != "running" or not research.authorized(assignment):
-        raise InputValidationError("The controlling research assignment is no longer active")
-    allocation = owner.agent.actions.select_for_update().get(
-        request_key=f"flow-allocation:{controller}"
-    )
-    allocation.state, allocation.cost_usd = "running", None
-    allocation.save(update_fields=["state", "cost_usd"])
 
 
 def reconcile(assignment, *, stopping=False):
