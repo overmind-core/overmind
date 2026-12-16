@@ -1,11 +1,14 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import pytest
+from django.db import connection
 from factories import make_member, make_project, make_user
 from job_queue import queued
 
 from overbae.core.llms import IncompleteCompletionError, call_llm, stream_llm_tools
+from overbae.innermind.evals import throttled
 from overbae.models import BillingService, BillingTelemetry
 from overbae.services import billing_ledger, model_meter
 from overbae.tasks.billing import price_generation
@@ -96,3 +99,40 @@ def test_a_call_with_no_cause_is_named_and_charged_to_no_one(fake_llm, caplog):
     call_llm("hi")
     assert usage_rows() == []
     assert "OpenRouter generation without a billing cause" in caplog.text
+
+
+def drop_connections():
+    """What the database proxy does to a connection that was idle for long."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            " AND backend_type = 'client backend'"
+        )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_judge_thread_is_charged_after_its_connection_was_dropped(project, caplog):
+    cause = billing_ledger.cause(project.pk, "evaluation", "eval_run", "r")
+    with ThreadPoolExecutor(1) as judge:
+        for generation in ("gen-1", "gen-2"):
+            judge.submit(
+                throttled, model_meter.settle, generation, 0.01, model="m", found=cause
+            ).result()
+            drop_connections()
+    assert [row.provider_ref for row in usage_rows()] == ["gen-1", "gen-2"]
+    assert "failed" not in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_charge_that_meets_a_dropped_connection_is_made_later(project):
+    cause = billing_ledger.cause(project.pk, "evaluation", "eval_run", "r")
+    with ThreadPoolExecutor(1) as caller:
+        for generation in ("gen-1", "gen-2"):
+            caller.submit(model_meter.settle, generation, 0.01, model="m", found=cause).result()
+            drop_connections()
+        caller.submit(lambda: connection.close()).result()
+    (later,) = queued(price_generation)
+    assert later["generation"] == "gen-2"
+    price_generation(**later)
+    assert [row.provider_ref for row in usage_rows()] == ["gen-1", "gen-2"]

@@ -6,6 +6,8 @@ import logging
 import threading
 from abc import ABC, abstractmethod
 
+from django.db import connections
+
 from overbae.core.decisions import ChoiceQuestion, DecisionError, decide
 from overbae.core.llms import call_llm
 from overbae.core.model_registry import TaskType, decision_model, model_chain
@@ -42,8 +44,12 @@ _judge_slots = threading.BoundedSemaphore(MAX_CONCURRENT_JUDGES)
 def throttled(call, *args, **kwargs):
     """Runs a blocking judge call in a worker thread under the process-wide cap. Every
     task has its own event loop, so only a thread-level lock bounds the whole worker."""
-    with _judge_slots:
-        return call(*args, **kwargs)
+    try:
+        with _judge_slots:
+            return call(*args, **kwargs)
+    finally:
+        # The thread outlives the call, and the database proxy drops an idle connection.
+        connections.close_all()
 
 
 def matches(row: EvalMatrix, span: Span) -> bool:

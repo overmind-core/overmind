@@ -23,6 +23,12 @@ def record(name):
 
 
 @task("interactive")
+def record_slowly(name):
+    note(f"{name}:started")
+    time.sleep(2)
+
+
+@task("interactive")
 def defer_then_roll_back(name):
     class UndoneError(Exception):
         pass

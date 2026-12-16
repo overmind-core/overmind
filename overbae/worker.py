@@ -140,7 +140,10 @@ async def _serve(workers, middleware, stop, threads=None):
     stop(lambda: loop.call_soon_threadsafe(end))
     with suppress(asyncio.CancelledError):
         async with app.with_connector(_connector()).open_async() as source:
-            await asyncio.gather(*(lane(source, *each) for each in workers))
+            # Unlike gather, a group keeps the connection open until every lane has ended.
+            async with asyncio.TaskGroup() as lanes:
+                for each in workers:
+                    lanes.create_task(lane(source, *each))
 
 
 def _on_sigterm(call):

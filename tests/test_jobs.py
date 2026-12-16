@@ -1,6 +1,7 @@
 """Jobs commit with their work, and the worker keeps every promise a job declares."""
 
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from procrastinate.job_context import AbortReason
 
 from overbae.jobs import JobAborted, NextLookError, cancel, enqueue, execute, run_lost_again
 from overbae.models import Activity
-from overbae.worker import Interrupts
+from overbae.worker import Interrupts, wait_process
 
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("topology")]
@@ -191,6 +192,19 @@ def test_only_a_cancel_interrupts_a_job_and_never_a_worker_that_stops(reason, ra
     with interrupts.guard(SimpleNamespace(abort_reason=lambda: reason), None):
         time.sleep(2.5)
     assert thrown == raised
+
+
+def test_a_worker_that_stops_saves_how_its_last_jobs_ended():
+    stop = queue.SimpleQueue()
+    # Queues that only this worker serves. The second one has nothing to finish.
+    lanes = [(["stopping"], 1), (["idle"], 1)]
+    thread = threading.Thread(target=wait_process, args=(lanes, stop.put))
+    thread.start()
+    jobs_probe.record_slowly.configure(queue="stopping").defer(name="last")
+    seen("last:started")
+    stop.get()()
+    thread.join(timeout=30)
+    settled("last", "succeeded", seconds=1)
 
 
 def doing(job, *args):
