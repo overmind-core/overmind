@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from django.test import override_settings
 from rest_framework.exceptions import ValidationError
 
-from overbae.api.serializers import FinetuningJobSerializer
+from overbae.api.serializers import (
+    FinetuningCatalogTrainingTypeSerializer,
+    FinetuningJobSerializer,
+)
+from overbae.modal.training_type import normalize_training_type, training_context_length
 from overbae.services.finetuning_policy import (
     TrainingPlanError,
     default_epochs,
     derive_training_plan,
+    estimated_training_context_length,
     qlora_learning_rate,
     should_pack,
 )
@@ -73,6 +80,52 @@ def test_context_gpu_comes_from_the_model():
     assert gpu("grafanalabs/gavel-1-nano", 16384) == ("H200", 1)
     assert gpu("Nanbeige/Nanbeige4.3-3B", 16384) == ("H200", 1)
     assert gpu("JetBrains/Mellum2.1-12B-A2.5B-Instruct", 16384) == ("H100", 1)
+
+
+def test_dataset_length_selects_the_context_gpu():
+    """A dataset's longest row snaps to a context bucket, and that bucket picks the GPU."""
+    catalog = json.loads(Path("overbae/modal/models.json").read_text())
+    runner = ModalRunner()
+
+    def gpu_for_rows(model_id: str, tokens: int, kind: str = "Lora") -> tuple[int, tuple[str, int]]:
+        entry = runner.model_config(model_id)
+        wire = "lora" if kind == "Lora" else "full"
+        context = estimated_training_context_length(
+            tokens, model_max=training_context_length(entry, wire)
+        )
+        job = SimpleNamespace(
+            base_model=model_id,
+            hyperparameters={"training_type": {"type": kind}, "context_length": context},
+        )
+        return context, runner._select_training_gpu(job, context_length=context)
+
+    assert gpu_for_rows("Nanbeige/Nanbeige4.3-3B", 7_000) == (8192, ("H100", 1))
+    assert gpu_for_rows("Nanbeige/Nanbeige4.3-3B", 15_000) == (16384, ("H200", 1))
+    assert gpu_for_rows("grafanalabs/gavel-1-nano", 7_000) == (8192, ("H100", 1))
+    assert gpu_for_rows("grafanalabs/gavel-1-nano", 15_000) == (16384, ("H200", 1))
+
+    for entry in catalog["models"]:
+        assert "context_gpus" not in entry["finetuning"]
+        rendered = FinetuningCatalogTrainingTypeSerializer(
+            entry["finetuning"]["training_type"]
+        ).data
+        assert set(rendered) == {"lora", "full"}
+        public = normalize_training_type(entry["finetuning"]["training_type"])
+        for kind, wire in (("lora", "Lora"), ("full", "Full")):
+            block = entry["finetuning"]["training_type"][kind]
+            assert "context_gpus" not in public[kind]
+            if not block.get("enabled"):
+                assert "context_gpus" not in block
+                continue
+            bands = block["context_gpus"]
+            assert bands and [band["max_context_length"] for band in bands] == sorted(
+                band["max_context_length"] for band in bands
+            )
+            if entry.get("disabled"):
+                continue
+            context, selected = gpu_for_rows(entry["id"], 100, wire)
+            assert selected[0] in {"H100", "H200"} and selected[1] >= 1
+            assert context <= bands[-1]["max_context_length"]
 
 
 def test_gpt_oss_lora_records_4bit():
