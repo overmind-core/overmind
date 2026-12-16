@@ -641,7 +641,7 @@ class ModalRunner(BaseFinetuningRunner):
     # ≤72B LoRA stays on 1×H100 with QLoRA: 2–3×H100
     # device_map="balanced" splits OOMed on the last stage during Unsloth
     # gradient-checkpoint recompute. Context picks a card only through
-    # finetuning.context_gpus for that training type.
+    # training_type.<lora|full>.context_gpus for that training type.
     _GPU_TABLE = [
         (7, "H100", 1),
         (14, "H100", 1),
@@ -689,8 +689,8 @@ class ModalRunner(BaseFinetuningRunner):
 
         finetuning = cfg.get("finetuning") or {}
         kind = "full" if self._job_training_type(job) == "Full" else "lora"
-        configured = finetuning.get("context_gpus")
-        bands = configured.get(kind) if isinstance(configured, dict) else None
+        kind_cfg = (finetuning.get("training_type") or {}).get(kind) or {}
+        bands = kind_cfg.get("context_gpus") if isinstance(kind_cfg, dict) else None
         if isinstance(bands, list) and bands:
             chosen = bands[-1]
             for band in bands:

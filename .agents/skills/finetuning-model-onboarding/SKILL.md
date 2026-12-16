@@ -46,7 +46,7 @@ How to fix — do **not** branch in `engine_unsloth.py` / `pretok.py`:
 
 ## 3. If a model fails on its assigned environment, re-derive the GPU, don't patch around it
 
-GPU selection for training reads `finetuning.context_gpus` for the job's training type: the first band whose `max_context_length` covers the requested context supplies `gpu_type` and `gpu_count`. A request past every band uses the last band. `clamp_training_gpus` still applies. `_GPU_TABLE` / `_GPU_TABLE_FULL` are the fallback when that training type has no bands. A Gemma 4 run the table puts on more than one GPU moves to 1×H200, because Unsloth's `device_map="balanced"` multi-GPU split is broken for it.
+GPU selection for training reads `training_type.lora.context_gpus` or `training_type.full.context_gpus`: the first band whose `max_context_length` covers the requested context supplies `gpu_type` and `gpu_count`. A request past every band uses the last band. `clamp_training_gpus` still applies. `_GPU_TABLE` / `_GPU_TABLE_FULL` are the fallback when that training type has no bands. A Gemma 4 run the table puts on more than one GPU moves to 1×H200, because Unsloth's `device_map="balanced"` multi-GPU split is broken for it.
 
 If a new model OOMs or errors on its assigned GPU:
 
@@ -61,7 +61,7 @@ For every new model, before it's usable for finetuning:
 1. **Find the real max context length.** This is the HF `max_position_embeddings` (no RoPE/YaRN scaling) — it goes in `finetuning.context_length` in `models.json`, distinct from the top-level `context_length` (published inference window, which may be YaRN-extended). A decision runtime that rejects a shorter window records that window. Gavel Flash raises past 32,768.
 1. **Probe each enabled training type (`full`, `lora`) independently.** Run tiny real Modal jobs (`MAX_STEPS=2`) at increasing `MAX_LENGTH` and read `vram_peak_gb` from the run's metrics records to find the largest context that trains without OOM. The repo has no calibration script for this sweep.
 1. **Try H100 first, then H200.** `TRAINING_GPU_VRAM_GB = {"H100": 80.0, "H200": 141.0}` (`finetuning_policy.py`) — H100 has less VRAM, so it's the cheaper GPU and must be tried first. Move a longer context to H200 only after a step finishes there.
-1. **Record the GPU with the length** in `finetuning.context_gpus.<full|lora>`: bands of `max_context_length`, `gpu_type`, and `gpu_count`, ascending. A band stops at the longest context a step finished on that GPU. There is no global context cutoff.
+1. **Record the GPU with the length** on that training type, `training_type.<full|lora>.context_gpus`: bands of `max_context_length`, `gpu_type`, and `gpu_count`, ascending. A band stops at the longest context a step finished on that GPU. Put the bands only on a training type that is enabled. There is no global context cutoff.
 1. **Record the result per training type** in `models.json` under `finetuning.training_type.<full|lora>`:
    - `context_length`: the largest context that trained successfully (equal to `finetuning.context_length` if the full ceiling was reached, lower otherwise).
    - `validated_context_length: true` once probed — this flag means "this number came from an actual training run on H100/H200," not an assumption.
