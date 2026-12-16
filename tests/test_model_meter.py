@@ -1,11 +1,14 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import pytest
+from django.db import connection, transaction
 from factories import make_member, make_project, make_user
 from job_queue import queued
 
 from overbae.core.llms import IncompleteCompletionError, call_llm, stream_llm_tools
+from overbae.innermind.evals import throttled
 from overbae.models import BillingService, BillingTelemetry
 from overbae.services import billing_ledger, model_meter
 from overbae.tasks.billing import price_generation
@@ -96,3 +99,49 @@ def test_a_call_with_no_cause_is_named_and_charged_to_no_one(fake_llm, caplog):
     call_llm("hi")
     assert usage_rows() == []
     assert "OpenRouter generation without a billing cause" in caplog.text
+
+
+def drop_connection(thread):
+    """What the database proxy does to a connection that a thread left idle for long."""
+    left = thread.submit(lambda: connection.connection and connection.connection.info.backend_pid)
+    if pid := left.result():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_terminate_backend(%s, 5000)", [pid])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_judge_thread_is_charged_after_its_connection_was_dropped(project, caplog):
+    cause = billing_ledger.cause(project.pk, "evaluation", "eval_run", "r")
+    with ThreadPoolExecutor(1) as judge:
+        for generation in ("gen-1", "gen-2"):
+            judge.submit(
+                throttled, model_meter.settle, generation, 0.01, model="m", found=cause
+            ).result()
+            drop_connection(judge)
+    assert [row.provider_ref for row in usage_rows()] == ["gen-1", "gen-2"]
+    assert "failed" not in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_charge_that_meets_a_dropped_connection_is_made_later(project):
+    cause = billing_ledger.cause(project.pk, "evaluation", "eval_run", "r")
+    with ThreadPoolExecutor(1) as caller:
+        for generation in ("gen-1", "gen-2"):
+            caller.submit(model_meter.settle, generation, 0.01, model="m", found=cause).result()
+            drop_connection(caller)
+        caller.submit(lambda: connection.close()).result()
+    (later,) = queued(price_generation)
+    assert later["generation"] == "gen-2"
+    price_generation(**later)
+    assert [row.provider_ref for row in usage_rows()] == ["gen-1", "gen-2"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_failed_charge_keeps_the_callers_transaction(project):
+    cause = billing_ledger.cause(project.pk, "evaluation", "eval_run", "r")
+    with transaction.atomic():
+        written = make_user()
+        model_meter.settle("gen-1", 1e30, model="m", found=cause)  # More than the column holds.
+    written.refresh_from_db()
+    (later,) = queued(price_generation)
+    assert later["generation"] == "gen-1"

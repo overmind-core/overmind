@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 from django.conf import settings
-from django.db import connections
+from django.db import connection, connections
 
 from overbae.core.model_registry import OPENROUTER_BASE_URL
 from overbae.jobs import enqueue
@@ -109,6 +109,10 @@ def _charge(found: Cause, generation: str, priced: Decimal | None, model: str, u
             return
     except Exception:
         logger.exception("Charging OpenRouter generation %s failed; it is retried", generation)
+        # It may have failed because this thread's connection was dropped. A caller's open
+        # transaction stays: closing its connection would undo the caller's own writes.
+        if not connection.in_atomic_block:
+            connection.close()
     # Lazy: tasks import services.
     from overbae.tasks.billing import price_generation
 

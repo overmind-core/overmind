@@ -23,6 +23,12 @@ def record(name):
 
 
 @task("interactive")
+def record_slowly(name):
+    note(f"{name}:started")
+    time.sleep(2)
+
+
+@task("interactive")
 def defer_then_roll_back(name):
     class UndoneError(Exception):
         pass
@@ -50,6 +56,11 @@ def compute_past_deadline(name):
         time.sleep(60)
     except DeadlineExceededError:
         note(name, "interrupted")
+
+
+@task("compute-interactive", deadline=60)
+def compute_long(name):
+    time.sleep(50)
 
 
 @task("compute-batch", deadline=60)

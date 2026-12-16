@@ -6,7 +6,13 @@ set -euo pipefail
 logs=/tmp/backend-setup
 mkdir -p "$logs"
 
+# Docker Hub sometimes refuses the shared runners; the mirror serves the same images.
+image() {
+  timeout 60 docker pull -q "$1" ||
+    { timeout 120 docker pull -q "mirror.gcr.io/$1" && docker tag "mirror.gcr.io/$1" "$1"; }
+}
 postgres() {
+  image pgvector/pgvector:pg16 || return
   # The database lives for one job: memory storage and no durability.
   docker run -d --name postgres -p 5432:5432 --tmpfs /var/lib/postgresql/data --shm-size 1g \
     -e POSTGRES_DB=overbae -e POSTGRES_USER=overbae -e POSTGRES_PASSWORD=overbae \
@@ -15,7 +21,7 @@ postgres() {
   # Over TCP: the server that initializes the cluster listens on its socket alone.
   until docker exec postgres pg_isready -q -h 127.0.0.1 -U overbae; do sleep 0.2; done
 }
-redis() { docker run -d --name redis -p 6379:6379 redis:7-alpine; }
+redis() { image library/redis:7-alpine && docker run -d --name redis -p 6379:6379 library/redis:7-alpine; }
 console() {
   (cd frontend && bun install --frozen-lockfile)
   python3 tests/journeys/console_build.py "$JOURNEY_CONSOLE"
@@ -41,8 +47,9 @@ start() {
 finish() {
   status=0
   for part in "$@"; do
-    until [[ -s $logs/$part.exit ]]; do sleep 0.1; done
-    code=$(< "$logs/$part.exit")
+    until [[ -s $logs/$part.exit ]] || ((SECONDS > 480)); do sleep 0.1; done
+    # A part that hangs fails here with its log, well before the job's own time limit.
+    code=$(cat "$logs/$part.exit" 2>/dev/null || echo 124)
     echo "::group::$part (exit $code)"
     cat "$logs/$part.log"
     echo "::endgroup::"

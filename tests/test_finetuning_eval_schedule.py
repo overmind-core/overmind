@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import TRAIN_ROWS, frozen_dataset
+from django.utils import timezone
 from factories import make_matrix_row, prepare_training, start_training
 from job_queue import queued
 
@@ -327,6 +328,57 @@ def test_unresolved_baseline_does_not_change_running_training(
         n for n in fake_modal.spawns() if not n.startswith(("sft_", "prepare_", "fetch_"))
     ] == []
     assert fake_modal.cancelled == []
+
+
+@pytest.mark.parametrize("weights_gone", [False, True])
+def test_a_shared_base_model_is_booted_before_an_evaluation_relies_on_it(
+    job, fake_modal, serving, fake_llm, weights_gone
+):
+    fake_llm.catalog_models = []
+    job.eval_incumbent_before = False
+    job.eval_model_before = True
+    job.save()
+    base = DeployedModel.objects.create(
+        project=job.project,
+        model_id=deployment.base_model_slug(deployment.get_hf_base(job.base_model)),
+        base_model_id=job.base_model,
+        status="ready",
+        deployment_stage="ready",
+        weights_path="/weights/base",
+        inference_url="https://inference.test",
+        gpu_type="L4",
+        max_model_len=4096,
+    )
+
+    def advance():
+        DeployedModel.objects.filter(pk=base.pk).update(deployment_next_poll_at=timezone.now())
+        deployment.advance_deployment(base.pk)
+        base.refresh_from_db()
+
+    start_before_evals(job)
+    assert not job.job_evals.exists()
+    base.refresh_from_db()
+    assert base.deployment_stage == "warm"
+    if weights_gone:
+        DeployedModel.objects.filter(pk=base.pk).update(deployment_call_id="fc-boot")
+        fake_modal.adopt(
+            "fc-boot", "pre_warm", state="failed", error=RuntimeError("weights missing")
+        )
+        advance()
+        assert base.deployment_stage == "base"
+        assert not job.job_evals.exists()
+    for _ in range(10):
+        if job.job_evals.exists():
+            break
+        advance()
+
+    assert job.job_evals.get(kind="model_before").eval_run.model_ref.model_id == base.model_id
+    assert ("fetch_base_model" in fake_modal.spawns()) is weights_gone
+    started = len(fake_modal.spawns())
+    follow_training_evaluations(str(job.pk))
+    base.refresh_from_db()
+    assert base.status == "ready"
+    assert len(fake_modal.spawns()) == started
 
 
 def test_eval_score_sync_does_not_overwrite_newer_deployment_progress(job):

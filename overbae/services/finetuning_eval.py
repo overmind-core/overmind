@@ -283,8 +283,21 @@ def start_before_evals(job) -> None:
         progress["before_evals_started_at"] = timezone.now().timestamp()
         FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
         job.progress = progress
+        try:
+            _verify_shared_base(job)
+        except Exception:  # noqa: BLE001 — evaluation setup must not block GPU training
+            logger.exception("Base model check failed for FT job %s", job.id)
     follow(job)
     tick_job_evals(job)
+
+
+def _verify_shared_base(job) -> None:
+    from overbae.services import deployment
+
+    evaluates_base = job.eval_model_before or not resolve_baseline_model(job)
+    if not evaluates_base or not _is_self_hosted(job) or _base_target(job).kind != "gateway":
+        return
+    deployment.verify_base_for(job, _base_deployment(job, *deployment.ACTIVE_STATUSES))
 
 
 def follow(job) -> None:
@@ -392,9 +405,9 @@ def _ready_deployment(job):
     )
 
 
-def _base_deployment(job):
-    """READY Modal deployment of the job's UNTOUCHED base model, or None. Created by
-    deploy_base_model_for_eval and shared across jobs with the same base.
+def _base_deployment(job, *also):
+    """READY Modal deployment of the job's UNTOUCHED base model, or None. Shared across jobs
+    with the same base. ``also``: further statuses to accept.
 
     Context-length siblings share the slug prefix (``base--unsloth--qwen3-5-9b`` vs
     ``…-16k``). Prefer the longest ready context — a 4k leftover can be READY and
@@ -410,7 +423,7 @@ def _base_deployment(job):
     return (
         DeployedModel.objects.filter(
             Q(model_id=slug) | Q(model_id__startswith=f"{slug}-"),
-            status=DeployedModel.Status.READY,
+            status__in=(DeployedModel.Status.READY, *also),
         )
         .exclude(inference_url="")
         .order_by("-max_model_len")
@@ -527,7 +540,9 @@ def _base_target(job) -> _BaselineTarget:
             True,
         )
     gateway = (settings.INFERENCE_API_URL or "").rstrip("/")
-    base = _base_deployment(job)
+    from overbae.services.deployment import ACTIVE_STATUSES  # Deployments call this module back.
+
+    base = _base_deployment(job, *ACTIVE_STATUSES)
     return _BaselineTarget(
         kind="gateway" if base else "unavailable",
         model_id=base.model_id if base else job.base_model,
@@ -535,7 +550,7 @@ def _base_target(job) -> _BaselineTarget:
         base_url=f"{gateway}/v1",
         api_key_ref="INFERENCE_API_KEY",
         label=f"Base model · {job.base_model}",
-        ready=base is not None and bool(gateway),
+        ready=base is not None and base.status == "ready" and bool(gateway),
     )
 
 
