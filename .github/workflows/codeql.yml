@@ -1,0 +1,109 @@
+name: CodeQL
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # The start of an ISO week, when every saved Rust result expires.
+    - cron: "0 0 * * 1"
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript, python]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+
+  # The result depends only on the files in the key, so a commit that leaves them alone
+  # uploads the saved result.
+  rust:
+    name: Analyze (rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Without `bundled`, libduckdb-sys copies its pregenerated bindings and skips about
+      # 11 minutes of C++. Nothing links here, so the directory does not have to exist.
+      DUCKDB_LIB_DIR: /opt/duckdb
+      # CodeQL enables every feature unless it is given a list.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: client
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
+      # A PR scan reports only the changed lines by default. A saved result needs them all.
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Key the Rust sources
+        id: key
+        run: |
+          sources=$(git ls-files -s -- '*.rs' '*Cargo.toml' Cargo.lock api buf.yaml buf.lock .github/workflows/codeql.yml | sha256sum | cut -c1-40)
+          echo "key=codeql-rust-$(date -u +%G-%V)-$sources" >> "$GITHUB_OUTPUT"
+
+      - name: Look for a saved result
+        id: saved
+        uses: actions/cache/restore@v5
+        with:
+          path: sarif
+          key: ${{ steps.key.outputs.key }}
+
+      # The build scripts generate the Connect stubs with buf.
+      - uses: bufbuild/buf-action@v1
+        if: steps.saved.outputs.cache-hit != 'true'
+        with:
+          setup_only: true
+
+      - uses: github/codeql-action/init@v4
+        if: steps.saved.outputs.cache-hit != 'true'
+        with:
+          languages: rust
+          build-mode: none
+          config: |
+            paths-ignore:
+              - packages/*/tests/**
+            query-filters:
+              - exclude:
+                  kind: [diagnostic, metric]
+
+      - uses: github/codeql-action/analyze@v4
+        if: steps.saved.outputs.cache-hit != 'true'
+        with:
+          upload: never
+          output: sarif
+
+      - name: Save the result
+        if: steps.saved.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: sarif
+          key: ${{ steps.key.outputs.key }}
+
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: sarif
+          category: /language:rust
