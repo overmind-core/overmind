@@ -101,14 +101,12 @@ def test_a_call_with_no_cause_is_named_and_charged_to_no_one(fake_llm, caplog):
     assert "OpenRouter generation without a billing cause" in caplog.text
 
 
-def drop_connections():
-    """What the database proxy does to a connection that was idle for long."""
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity"
-            " WHERE datname = current_database() AND pid <> pg_backend_pid()"
-            " AND backend_type = 'client backend'"
-        )
+def drop_connection(thread):
+    """What the database proxy does to a connection that a thread left idle for long."""
+    left = thread.submit(lambda: connection.connection and connection.connection.info.backend_pid)
+    if pid := left.result():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_terminate_backend(%s, 5000)", [pid])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -119,7 +117,7 @@ def test_a_judge_thread_is_charged_after_its_connection_was_dropped(project, cap
             judge.submit(
                 throttled, model_meter.settle, generation, 0.01, model="m", found=cause
             ).result()
-            drop_connections()
+            drop_connection(judge)
     assert [row.provider_ref for row in usage_rows()] == ["gen-1", "gen-2"]
     assert "failed" not in caplog.text
 
@@ -130,7 +128,7 @@ def test_a_charge_that_meets_a_dropped_connection_is_made_later(project):
     with ThreadPoolExecutor(1) as caller:
         for generation in ("gen-1", "gen-2"):
             caller.submit(model_meter.settle, generation, 0.01, model="m", found=cause).result()
-            drop_connections()
+            drop_connection(caller)
         caller.submit(lambda: connection.close()).result()
     (later,) = queued(price_generation)
     assert later["generation"] == "gen-2"

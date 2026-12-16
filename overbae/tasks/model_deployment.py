@@ -1,4 +1,5 @@
 from overbae.jobs import task
+from overbae.models import FinetuningJob
 from overbae.services import dedicated, deployment, finetuning_eval, model_activation
 
 
@@ -22,5 +23,6 @@ def advance_model_activation(activation_id):
 
 @task("background", recheck=60)
 def follow_training_evaluations(job_id):
-    deployment.ensure_baseline_deployment(job_id)
+    if job := FinetuningJob.objects.filter(pk=job_id).first():
+        finetuning_eval.tick_job_evals(job)
     return finetuning_eval.next_look(job_id)

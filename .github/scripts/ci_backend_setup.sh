@@ -41,8 +41,9 @@ start() {
 finish() {
   status=0
   for part in "$@"; do
-    until [[ -s $logs/$part.exit ]]; do sleep 0.1; done
-    code=$(< "$logs/$part.exit")
+    until [[ -s $logs/$part.exit ]] || ((SECONDS > 480)); do sleep 0.1; done
+    # A part that hangs fails here with its log, well before the job's own time limit.
+    code=$(cat "$logs/$part.exit" 2>/dev/null || echo 124)
     echo "::group::$part (exit $code)"
     cat "$logs/$part.log"
     echo "::endgroup::"

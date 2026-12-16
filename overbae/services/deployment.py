@@ -152,12 +152,12 @@ def saved_base_identity(deployed: DeployedModel) -> str:
     return ""
 
 
-def _reset(deployed: DeployedModel) -> None:
+def _reset(deployed: DeployedModel, stage: str = "") -> None:
     now = timezone.now()
     deployed.status = DeployedModel.Status.QUEUED
     deployed.status_changed_at = now
     deployed.deployment_generation = uuid.uuid4()
-    deployed.deployment_stage = "weights" if serving_lease.policy(deployed) else "base"
+    deployed.deployment_stage = stage or ("weights" if serving_lease.policy(deployed) else "base")
     deployed.deployment_attempts = 1
     deployed.deployment_call_id = ""
     deployed.deployment_dispatching = False
@@ -247,6 +247,16 @@ def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | No
         _reset(deployed)
         FinetuningJob.objects.filter(pk=job.pk).update(status="deploying", error_message="")
         return deployed
+
+
+def verify_base_for(job: FinetuningJob, base: DeployedModel) -> None:
+    """Boot a shared base model before the job's evaluation relies on it: its weights may have
+    left the Volume since it was last ready. A failed boot fetches them again."""
+    with transaction.atomic():
+        deployed = DeployedModel.objects.select_for_update().get(pk=base.pk)
+        deployed.deployment_waiters.add(job)
+        if deployed.status == "ready":
+            _reset(deployed, stage="warm")
 
 
 def ensure_baseline_deployment(job_id: str) -> DeployedModel | None:
