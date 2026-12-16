@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
+from overbae.modal import register_model
 from overbae.modal.register_model import (
     _base_model_dir,
     _snapshot_is_complete,
     cached_base_ready,
+    mark_cohere_text_channel_special,
     seal_ready_base,
 )
 
@@ -119,3 +121,33 @@ def test_rejects_missing_dir(tmp_path: Path):
 
 def test_base_dir_is_flattened_repo_id():
     assert _base_model_dir("Qwen/Qwen2.5-72B-Instruct").name == "Qwen--Qwen2.5-72B-Instruct"
+
+
+def test_base_fetch_does_not_import_weight_ops():
+    text = Path(register_model.__file__).read_text()
+    start = text.index("def fetch_base_model")
+    body = text[start : text.index("\n@app.function", start)]
+    assert "weight_ops" not in body
+    assert "mark_cohere_text_channel_special" in body
+
+
+def test_cohere_text_channel_markers_become_special(tmp_path: Path):
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "added_tokens_decoder": {
+                    "1": {"content": "<|START_TEXT|>", "special": False},
+                    "2": {"content": "plain", "special": False},
+                }
+            }
+        )
+    )
+    (tmp_path / "tokenizer.json").write_text(
+        json.dumps({"added_tokens": [{"content": "<|END_TEXT|>", "special": False}]})
+    )
+    mark_cohere_text_channel_special(tmp_path)
+    decoder = json.loads((tmp_path / "tokenizer_config.json").read_text())
+    added = json.loads((tmp_path / "tokenizer.json").read_text())
+    assert decoder["added_tokens_decoder"]["1"]["special"] is True
+    assert decoder["added_tokens_decoder"]["2"]["special"] is False
+    assert added["added_tokens"][0]["special"] is True

@@ -88,6 +88,17 @@ def test_runai_streamer_loads_from_the_volume(tmp_path: Path) -> None:
     assert cmd[cmd.index("--load-format") + 1] == "runai_streamer"
     extra = json.loads(cmd[cmd.index("--model-loader-extra-config") + 1])
     assert extra == {"distributed": True}
+    local = build_vllm_args(
+        VllmServeContext(
+            model_path="/tmp/overmind-fp8-names",
+            model_name="deploy-1",
+            max_model_len=8192,
+            port=8000,
+        ),
+        resolve("mistralai/Devstral-Small-2-24B-Instruct-2512"),
+        stream_weights=False,
+    )
+    assert local[local.index("--load-format") + 1] == "safetensors"
 
 
 def test_graphs_captured_when_serving_an_adapter(tmp_path: Path) -> None:
@@ -156,6 +167,14 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
         gpu_type="L4",
     )
     assert ada[ada.index("--attention-backend") + 1] == "flashinfer"
+    inkling = build_sglang_args(
+        model_path="/tmp/folded",
+        served_name="dedicated/ft",
+        port=8000,
+        gpu_type="B200",
+        model="thinkingmachines/Inkling-2-Mini",
+    )
+    assert inkling[inkling.index("--attention-backend") + 1] == "fa4"
     oss = build_sglang_args(
         model_path="/tmp/folded",
         served_name="dedicated/ft",
@@ -528,6 +547,67 @@ def test_folded_sglang_checkpoint_keeps_only_named_leaves(tmp_path: Path) -> Non
     assert torch.equal(weight, torch.full((4, 4), 2.0))
 
 
+def test_folded_vision_adapter_matches_language_model_prefix(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    from modal_shared.serving.merge import write_folded_checkpoint
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text("{}")
+    save_file(
+        {"language_model.model.layers.0.mlp.down_proj.weight": torch.zeros(4, 4)},
+        base / "model.safetensors",
+    )
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(json.dumps({"r": 2, "lora_alpha": 2}))
+    save_file(
+        {
+            "base_model.model.model.language_model.layers.0.mlp.down_proj.lora_A.weight": torch.ones(
+                2, 4
+            ),
+            "base_model.model.model.language_model.layers.0.mlp.down_proj.lora_B.weight": torch.ones(
+                4, 2
+            ),
+        },
+        adapter / "adapter_model.safetensors",
+    )
+    folded = tmp_path / "folded"
+    write_folded_checkpoint(base, adapter, folded)
+    weight = load_file(folded / "model.safetensors")[
+        "language_model.model.layers.0.mlp.down_proj.weight"
+    ]
+    assert torch.equal(weight, torch.full((4, 4), 2.0))
+
+
+def test_all_linear_adapter_drops_peft_base_layer(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    from modal_shared.serving.sglang import normalize_sglang_adapter
+
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"r": 2, "lora_alpha": 2, "target_modules": ".*"})
+    )
+    save_file(
+        {
+            "model.layers.0.mlp.down_proj.lora_A.weight": torch.ones(2, 4),
+            "model.layers.0.mlp.down_proj.lora_B.weight": torch.ones(4, 2),
+            "model.layers.0.mlp.experts.base_layer.lora_A.weight": torch.ones(2, 4),
+            "model.layers.0.mlp.experts.base_layer.lora_B.weight": torch.ones(4, 2),
+        },
+        adapter / "adapter_model.safetensors",
+    )
+    normalize_sglang_adapter(adapter)
+    keys = set(load_file(adapter / "adapter_model.safetensors"))
+    assert "model.layers.0.mlp.down_proj.lora_A.weight" in keys
+    assert not any("base_layer" in key for key in keys)
+
+
 def test_fold_hook_stops_the_child_when_install_fails(tmp_path: Path) -> None:
     import os
     import subprocess
@@ -551,3 +631,133 @@ def test_fold_hook_stops_the_child_when_install_fails(tmp_path: Path) -> None:
         "os._exit(1)"
         in Path(hooked["PYTHONPATH"].split(os.pathsep)[0], "sitecustomize.py").read_text()
     )
+
+
+def test_unsloth_fp8_scale_names_match_vllm(tmp_path):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import save_file
+
+    from modal_shared.serving.fp8_names import renamed_key, rewrite_unsloth_fp8
+
+    assert renamed_key("language_model.model.layers.0.mlp.down_proj.weight_scale_inv") == (
+        "language_model.model.layers.0.mlp.down_proj.weight_scale"
+    )
+    source = tmp_path / "src"
+    source.mkdir()
+    save_file(
+        {
+            "model.layers.0.mlp.down_proj.weight": torch.zeros(2, 2),
+            "model.layers.0.mlp.down_proj.weight_scale_inv": torch.ones(1),
+            "model.layers.0.mlp.down_proj.activation_scale": torch.ones(1),
+        },
+        source / "model-00001-of-00001.safetensors",
+    )
+    (source / "config.json").write_text("{}")
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "model.layers.0.mlp.down_proj.weight": "model-00001-of-00001.safetensors",
+                    "model.layers.0.mlp.down_proj.weight_scale_inv": "model-00001-of-00001.safetensors",
+                    "model.layers.0.mlp.down_proj.activation_scale": "model-00001-of-00001.safetensors",
+                }
+            }
+        )
+    )
+    dest = rewrite_unsloth_fp8(source, tmp_path / "out")
+    mapped = json.loads((dest / "model.safetensors.index.json").read_text())["weight_map"]
+    assert "model.layers.0.mlp.down_proj.weight_scale" in mapped
+    assert "model.layers.0.mlp.down_proj.input_scale" in mapped
+    assert "model.layers.0.mlp.down_proj.weight_scale_inv" not in mapped
+    (source / ".base-manifest.json").write_text(json.dumps({"identity": "rev-a"}))
+    (dest / "marker").write_text("stale")
+    again = rewrite_unsloth_fp8(source, dest)
+    assert not (again / "marker").exists()
+    assert (again / ".source-identity").read_text() == "rev-a"
+    kept = rewrite_unsloth_fp8(source, dest)
+    assert (kept / "marker").exists() is False
+    (kept / "marker").write_text("current")
+    assert (rewrite_unsloth_fp8(source, dest) / "marker").read_text() == "current"
+
+
+def test_inkling_server_requires_an_admin_key_and_a_rank_of_16() -> None:
+    from modal_shared.serving.inkling import build_args
+
+    cmd = build_args(
+        model_path="/tmp/base",
+        served_name="base",
+        port=8000,
+        gpu_type="B200",
+        model="thinkingmachines/Inkling-2-Mini",
+        enable_lora=True,
+        max_lora_rank=8,
+        lora_target_modules="gate_up_proj,down_proj",
+    )
+    assert cmd[cmd.index("--admin-api-key") + 1]
+    assert cmd[cmd.index("--max-lora-rank") + 1] == "16"
+    assert cmd[cmd.index("--max-loras-per-batch") + 1] == "1"
+    assert cmd[cmd.index("--attention-backend") + 1] == "fa4"
+    targets = cmd[cmd.index("--lora-target-modules") + 1 : cmd.index("--lora-target-modules") + 3]
+    assert targets == ["gate_up_proj", "down_proj"]
+
+
+def test_unsloth_fused_expert_lora_becomes_sglang_modules(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    from modal_shared.serving.sglang import normalize_sglang_adapter
+
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    experts, rank = 4, 2
+    # gate_up is the inner wrapper (base_layer): in=6, out=8. down is experts: in=3, out=6.
+    gate_a = torch.arange(experts * rank * 6, dtype=torch.float32).reshape(experts * rank, 6)
+    gate_b = torch.arange(8 * rank * experts, dtype=torch.float32).reshape(8, rank * experts)
+    down_a = torch.arange(experts * rank * 3, dtype=torch.float32).reshape(experts * rank, 3)
+    down_b = torch.arange(6 * rank * experts, dtype=torch.float32).reshape(6, rank * experts)
+    save_file(
+        {
+            "model.layers.0.mlp.experts.base_layer.lora_A.weight": gate_a,
+            "model.layers.0.mlp.experts.base_layer.lora_B.weight": gate_b,
+            "model.layers.0.mlp.experts.lora_A.weight": down_a,
+            "model.layers.0.mlp.experts.lora_B.weight": down_b,
+        },
+        adapter / "adapter_model.safetensors",
+    )
+    (adapter / "adapter_config.json").write_text(
+        json.dumps(
+            {
+                "r": rank,
+                "target_modules": [],
+                "target_parameters": ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+                "unsloth_fused_expert_lora": {
+                    "lora_B_layout": "rank_major",
+                    "parameters": {"gate_up_proj": {"num_experts": experts}},
+                },
+            }
+        )
+    )
+    normalize_sglang_adapter(adapter, keep_targets="gate_up_proj,down_proj")
+    loaded = load_file(adapter / "adapter_model.safetensors")
+    assert set(loaded) == {
+        "model.layers.0.mlp.experts.gate_up_proj.lora_A.weight",
+        "model.layers.0.mlp.experts.gate_up_proj.lora_B.weight",
+        "model.layers.0.mlp.experts.down_proj.lora_A.weight",
+        "model.layers.0.mlp.experts.down_proj.lora_B.weight",
+    }
+    assert tuple(loaded["model.layers.0.mlp.experts.gate_up_proj.lora_A.weight"].shape) == (
+        experts,
+        rank,
+        6,
+    )
+    assert tuple(loaded["model.layers.0.mlp.experts.down_proj.lora_B.weight"].shape) == (
+        experts,
+        6,
+        rank,
+    )
+    # rank_major packs (E, out, r) as permute(1, 2, 0) then flatten the last two dims.
+    restored = gate_b.reshape(8, rank, experts).permute(2, 0, 1)
+    assert torch.equal(loaded["model.layers.0.mlp.experts.gate_up_proj.lora_B.weight"], restored)
+    config = json.loads((adapter / "adapter_config.json").read_text())
+    assert config["target_modules"] == ["gate_up_proj", "down_proj"]
+    assert config["target_parameters"] == []

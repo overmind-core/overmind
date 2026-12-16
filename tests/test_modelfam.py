@@ -468,7 +468,10 @@ def test_inkling_lora_targets() -> None:
     assert spec.train_image == "inkling_174067b"
     assert spec.serve_image == "sglang_inkling"
     assert spec.lora_target_modules == "gate_up_proj,down_proj"
+    assert spec.sglang_runtime_lora is True
+    assert spec.sglang_args_module == "modal_shared.serving.inkling"
     assert spec.emit_thinking_kwargs is False
+    assert spec.default_reasoning_effort == "minimal"
     assert spec.hooks_module == "families.inkling"
 
 

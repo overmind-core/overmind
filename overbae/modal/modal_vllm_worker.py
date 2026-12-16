@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -85,15 +86,33 @@ MAX_CONTAINERS_PER_MODEL = 1  # queue excess; raise if sustained load needs fan-
 VLLM_PORT = 8000
 
 
+def _load_boot_lora(*, name: str, path: str, admin_key: str) -> None:
+    payload = json.dumps({"lora_name": name, "lora_path": path}).encode()
+    headers = {"Content-Type": "application/json"}
+    if admin_key:
+        headers["Authorization"] = f"Bearer {admin_key}"
+    request = urllib.request.Request(
+        f"http://localhost:{VLLM_PORT}/load_lora_adapter",
+        data=payload,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:  # noqa: S310
+            text = response.read().decode()
+    except urllib.error.HTTPError as exc:
+        text = exc.read().decode()
+        raise RuntimeError(f"loading adapter {name!r} failed: {exc.code} {text[:500]}") from exc
+    print(f"[serve] adapter {name!r} ready from {path}: {text[:200]}")
+
+
 def _request_body(worker, path: str, body: bytes, adapter) -> bytes:
     prepared = completion_body(path, body)
     engine = str(getattr(worker, "engine", "vllm"))
-    if (
-        adapter
-        and engine.startswith("sglang")
-        and path in {"/v1/chat/completions", "/v1/completions"}
-    ):
-        return select_sglang_adapter(prepared, adapter[0])
+    if engine.startswith("sglang") and path in {"/v1/chat/completions", "/v1/completions"}:
+        name = adapter[0] if adapter else getattr(worker, "_boot_lora_name", "")
+        if name:
+            return select_sglang_adapter(prepared, name)
     return prepared
 
 
@@ -189,6 +208,19 @@ def _vllm_control(path: str):
         return json.loads(body) if body else None
 
 
+def _engine_log_tail(proc: subprocess.Popen | None) -> str:
+    handle = getattr(proc, "_overmind_log", None) if proc is not None else None
+    if handle is None:
+        return ""
+    handle.flush()
+    path = getattr(handle, "name", "")
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return ""
+    return text[-4000:]
+
+
 def _wait_for_vllm(
     timeout: int = 30 * MINUTES, *, proc: subprocess.Popen | None = None, journal=None
 ) -> None:
@@ -204,8 +236,10 @@ def _wait_for_vllm(
     reported_at = started - 15
     while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
+            tail = _engine_log_tail(proc)
+            detail = f"\n{tail}" if tail else ""
             raise RuntimeError(
-                f"engine exited before becoming healthy (exit_code={proc.returncode})"
+                f"engine exited before becoming healthy (exit_code={proc.returncode}){detail}"
             )
         now = time.monotonic()
         if journal and now - reported_at >= 15:
@@ -217,6 +251,12 @@ def _wait_for_vllm(
             with urllib.request.urlopen(url, timeout=5) as r:
                 if r.status == 200:
                     return
+        except urllib.error.HTTPError as exc:
+            # 503 is vLLM's not-ready response while the engine is still loading.
+            if exc.code != 503:
+                detail = exc.read().decode(errors="replace")[:800]
+                tail = _engine_log_tail(proc)
+                raise RuntimeError(f"engine health {exc.code}: {detail}\n{tail[-1500:]}") from exc
         except (urllib.error.URLError, OSError):
             pass
         time.sleep(3)
@@ -310,12 +350,15 @@ def _make_worker(
     enable_lora: bool = False,
     max_lora_rank: int = 16,
     base_identity: str = "",
+    adapter_path: str = "",
 ):
     cls_name = worker_cls_name(gpu_type, serve_image, enable_lora=enable_lora)
     worker_cls = modal.Cls.from_name(APP_NAME, cls_name)
     identity = {}
     if enable_lora:
         identity["base_identity"] = base_identity or _base_identity(model_path)
+    if adapter_path:
+        identity["adapter_path"] = adapter_path
     return worker_cls(
         model_path=model_path,
         model_name=model_name,
@@ -463,6 +506,21 @@ class _BaseVLLMWorker:
                 f"weights missing at {full_path} (model_name={self.model_name!r}); "
                 "refusing to start — re-register the deployment"
             )
+        from modal_shared.serving.fp8_names import rewrite_unsloth_fp8
+
+        source = Path(full_path)
+        source_repo = ""
+        manifest_path = source / BASE_MANIFEST
+        if manifest_path.is_file():
+            source_repo = _json.loads(manifest_path.read_text()).get("repo") or ""
+        rewritten = rewrite_unsloth_fp8(source)
+        if rewritten != Path(full_path):
+            print(f"[vLLM] renamed Unsloth FP8 scales in {rewritten}")
+            weights_vol.commit()
+            # Commit publishes the shards. The mount still has the writable
+            # copy until reload, and publication rejects that copy.
+            weights_vol.reload()
+            full_path = str(rewritten)
 
         adapter_rel = getattr(self, "adapter_path", "") or ""
         # The staged dir has no .meta.json repo, so the draft map would miss.
@@ -515,9 +573,8 @@ class _BaseVLLMWorker:
             elif engine.startswith("sglang"):
                 from modal_shared.modelfam import resolve
                 from modal_shared.serving.merge import write_folded_checkpoint
-                from modal_shared.serving.sglang import normalize_sglang_adapter
+                from modal_shared.serving.sglang import BOOT_ADAPTER_NAME, normalize_sglang_adapter
 
-                # Unmatched LoRA leaves make the fold raise, and this server cannot load them.
                 spec = resolve(base_model or folded_repo)
                 staged_adapter = Path("/tmp/overmind-fold-adapter")
                 if staged_adapter.exists():
@@ -526,10 +583,16 @@ class _BaseVLLMWorker:
                 keep = spec.sglang_adapter_targets or spec.lora_target_modules or ""
                 if keep:
                     normalize_sglang_adapter(staged_adapter, keep_targets=keep)
-                folded = Path("/tmp/overmind-folded")
-                write_folded_checkpoint(base_path, staged_adapter, folded)
-                full_path = str(folded)
-                print(f"[serve] folded {adapter_dir} into {folded}")
+                if spec.sglang_runtime_lora:
+                    # Packed experts have no bf16 base tensor. The server loads this file.
+                    self.enable_lora = True
+                    self._boot_lora_name = BOOT_ADAPTER_NAME
+                    self._boot_lora_path = str(staged_adapter)
+                else:
+                    folded = Path("/tmp/overmind-folded")
+                    write_folded_checkpoint(base_path, staged_adapter, folded)
+                    full_path = str(folded)
+                    print(f"[serve] folded {adapter_dir} into {folded}")
             else:
                 if (adapter_dir / "joint_head.safetensors").is_file():
                     raise RuntimeError("A Clef fine-tune serves its merged checkpoint on SGLang")
@@ -544,7 +607,15 @@ class _BaseVLLMWorker:
         # instead of booting its own container.
         if self.enable_lora and not getattr(self, "_kev_checkpoint", ""):
             _os.environ["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "1"
-            base_model = read_base_manifest(Path(full_path))["repo"]
+            manifest = Path(full_path) / BASE_MANIFEST
+            # A rewritten FP8 dir has no manifest. The sealed base still does,
+            # and tests stub read_base_manifest without writing the file.
+            if manifest.is_file():
+                base_model = read_base_manifest(Path(full_path))["repo"]
+            elif source_repo:
+                base_model = source_repo
+            else:
+                base_model = read_base_manifest(Path(full_path))["repo"]
 
         from modal_shared.modelfam import resolve
         from modal_shared.serving.args import (
@@ -667,6 +738,7 @@ class _BaseVLLMWorker:
                     mtp_tokens=VLLM_MTP_TOKENS if mtp else 0,
                 ),
                 spec,
+                stream_weights=".fp8-scales" not in full_path,
             )
             if self.snapshot_weights:
                 if not self.enable_lora:
@@ -683,14 +755,14 @@ class _BaseVLLMWorker:
             if "--chat-template" in cmd:
                 print(f"[vLLM] Using checkpoint chat template: {full_path}/chat_template.jinja")
 
-            if _is_text_only_finetune_of_multimodal_base(base_model, full_path, self.model_name):
-                # Skip vLLM's multimodal init entirely, or it looks for the
-                # preprocessor_config.json this checkpoint does not have.
-                print(
-                    f"[vLLM] {base_model!r}/{self.model_name!r} is natively multimodal "
-                    "but checkpoint has no preprocessor/processor_config.json — "
-                    "serving language-model-only"
-                )
+            text_only = _is_text_only_finetune_of_multimodal_base(
+                base_model,
+                full_path,
+                self.model_name,
+                folding=bool(_os.environ.get("OVERMIND_FOLD_ADAPTER")),
+            )
+            if text_only:
+                print(f"[vLLM] {base_model!r}/{self.model_name!r} serving language-model-only")
                 cmd += multimodal_text_only_args()
 
         print(f"Starting {engine}:", " ".join(cmd))
@@ -707,8 +779,19 @@ class _BaseVLLMWorker:
 
             launch_env = fold_process_env(launch_env)
         self._sglang_admin_key = (launch_env or {}).get("SGLANG_ADMIN_API_KEY", "")
-        self._proc = subprocess.Popen(cmd, env=launch_env)  # noqa: S603
+        engine_log = open("/tmp/overmind-engine.log", "wb")  # noqa: SIM115
+        self._proc = subprocess.Popen(  # noqa: S603
+            cmd, env=launch_env, stdout=engine_log, stderr=subprocess.STDOUT
+        )
+        self._proc._overmind_log = engine_log  # type: ignore[attr-defined]
         _wait_for_vllm(proc=self._proc, journal=self._journal)
+        boot_lora = getattr(self, "_boot_lora_path", "")
+        if boot_lora:
+            _load_boot_lora(
+                name=self._boot_lora_name,
+                path=boot_lora,
+                admin_key=self._sglang_admin_key,
+            )
         if getattr(self, "snapshot_engine", False):
             # Level 1 copies weights into CPU memory so the snapshot keeps them.
             # Level 2 discards the weights, and the next container has nothing to wake.
@@ -820,8 +903,12 @@ class _BaseVLLMWorker:
             else:
                 load_url = f"http://localhost:{VLLM_PORT}/v1/load_lora_adapter"
                 payload = lora_load_request(name, str(staged))
-            async with httpx.AsyncClient(timeout=300) as client:
-                resp = await client.post(load_url, json=payload, headers=headers)
+            try:
+                async with httpx.AsyncClient(timeout=300) as client:
+                    resp = await client.post(load_url, json=payload, headers=headers)
+            except httpx.ConnectError as exc:
+                tail = _engine_log_tail(getattr(self, "_proc", None))
+                raise RuntimeError(f"engine is not listening: {exc}\n{tail[-1500:]}") from exc
             text = resp.text or ""
             # vLLM answers 400 "has already been loaded" when another container in this pool
             # got there first, which is success as far as the caller is concerned.
@@ -996,9 +1083,13 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
             headers={"content-type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
-            body = response.read()
-            return json.loads(body) if body else None
+        try:
+            with urllib.request.urlopen(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
+                body = response.read()
+                return json.loads(body) if body else None
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")[:800]
+            raise RuntimeError(f"{path} returned {exc.code}: {detail}") from exc
 
     def _base_rpc(self, method, *args):
         response = self._control("/collective_rpc", {"method": method, "args": list(args)})
@@ -1021,16 +1112,33 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
             self._start()
             if self._startup_error:
                 return
-            artifacts_vol.reload()
-            self._journal.emit("preparing_snapshot_artifact", base_identity=self.base_identity)
-            self._artifact = self._base_rpc(
-                "prepare_shared_base", ARTIFACTS_MOUNT, self.base_identity, self._serve_command
-            )
-            artifacts_vol.commit()
-            self._journal.emit(
-                "snapshot_artifact_ready", artifact_identity=self._artifact.get("identity")
-            )
-            self._control("/sleep?level=2")
+            try:
+                artifacts_vol.reload()
+                self._journal.emit("preparing_snapshot_artifact", base_identity=self.base_identity)
+                self._artifact = self._base_rpc(
+                    "prepare_shared_base", ARTIFACTS_MOUNT, self.base_identity, self._serve_command
+                )
+                artifacts_vol.commit()
+                self._journal.emit(
+                    "snapshot_artifact_ready", artifact_identity=self._artifact.get("identity")
+                )
+            except Exception as error:
+                print(f"[vLLM] shared-base snapshot skipped: {error}")
+                self._live_engine = True
+                self._journal.emit("snapshot_skipped")
+                return
+            try:
+                self._control("/sleep?level=2")
+            except RuntimeError as error:
+                # An HTTP error means the server refused sleep and is still serving.
+                print(f"[vLLM] shared-base snapshot skipped: {error}")
+                self._live_engine = True
+                self._journal.emit("snapshot_skipped")
+                return
+            except Exception as error:
+                # The request may have landed. Do not admit an engine that dropped its weights.
+                self._fail_startup(error)
+                return
             print(
                 json.dumps(
                     {
@@ -1053,7 +1161,12 @@ class _SharedBaseVLLMWorker(_BaseVLLMWorker):
         self._adapter_lock = None
         started = time.monotonic()
         self._restore_metrics = {}
-        if self._startup_error:
+        if self._startup_error or getattr(self, "_live_engine", False):
+            if getattr(self, "_live_engine", False):
+                try:
+                    _wait_for_vllm(proc=getattr(self, "_proc", None))
+                except Exception as error:
+                    self._fail_startup(error)
             return
         try:
             weights_vol.reload()
@@ -1196,7 +1309,7 @@ def _normalize_model_blob(*parts: str) -> str:
 
 
 def _is_text_only_finetune_of_multimodal_base(
-    base_model: str, full_path: str, model_name: str = ""
+    base_model: str, full_path: str, model_name: str = "", *, folding: bool = False
 ) -> bool:
     """Detection must not rest on ``.meta.json``'s ``base_model`` alone: older registers wrote it
     empty, which skipped ``--language-model-only`` and crash-looped vLLM on a missing
@@ -1205,6 +1318,16 @@ def _is_text_only_finetune_of_multimodal_base(
     import os as _os
 
     from modal_shared.modelfam import is_natively_multimodal_blob
+
+    # A folded text adapter serves the base snapshot, which still has the vision
+    # processor. vLLM then inits the tower and exits. Bolt's id does not say
+    # gemma, so the processor file is the signal.
+    if folding and (
+        is_natively_multimodal_blob(base_model, model_name)
+        or _os.path.exists(f"{full_path}/preprocessor_config.json")
+        or _os.path.exists(f"{full_path}/processor_config.json")
+    ):
+        return True
 
     # Qwen-VL / Gemma4 ship preprocessor_config.json; Muse ships processor_config.json.
     if _os.path.exists(f"{full_path}/preprocessor_config.json") or _os.path.exists(

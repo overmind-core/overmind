@@ -852,6 +852,62 @@ def _download_base_snapshot(repo_id: str, dest: Path, *, ignore_patterns: list[s
     shutil.rmtree(stage)
 
 
+_COHERE_TEXT_CHANNEL = {"<|START_TEXT|>", "<|END_TEXT|>"}
+
+
+def _mark_decoder_special(path: Path) -> None:
+    if not path.is_file():
+        return
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    decoder = cfg.get("added_tokens_decoder")
+    if not isinstance(decoder, dict):
+        return
+    changed = False
+    for entry in decoder.values():
+        if (
+            isinstance(entry, dict)
+            and entry.get("content") in _COHERE_TEXT_CHANNEL
+            and entry.get("special") is not True
+        ):
+            entry["special"] = True
+            changed = True
+    if changed:
+        path.write_text(json.dumps(cfg) + "\n")
+
+
+def _mark_added_special(path: Path) -> None:
+    if not path.is_file():
+        return
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    added = cfg.get("added_tokens")
+    if not isinstance(added, list):
+        return
+    changed = False
+    for entry in added:
+        if (
+            isinstance(entry, dict)
+            and entry.get("content") in _COHERE_TEXT_CHANNEL
+            and entry.get("special") is not True
+        ):
+            entry["special"] = True
+            changed = True
+    if changed:
+        path.write_text(json.dumps(cfg) + "\n")
+
+
+def mark_cohere_text_channel_special(model_dir: Path) -> None:
+    # ponytail: same repair as weight_ops.mark_cohere_text_channel_special. This
+    # download image has no torch, so it cannot import that module.
+    _mark_decoder_special(model_dir / "tokenizer_config.json")
+    _mark_added_special(model_dir / "tokenizer.json")
+
+
 @app.function(
     image=download_image,
     timeout=4 * 60 * 60,
@@ -885,8 +941,6 @@ def fetch_base_model(*, base_model: str) -> dict:
     base_dir = _base_model_dir(base_model)
     cached = cached_base_ready(base_dir, base_model)
     if cached:
-        from overbae.modal.weight_ops import mark_cohere_text_channel_special
-
         mark_cohere_text_channel_special(base_dir)
         manifest = seal_ready_base(base_dir, base_model)
         print(f"[base] {base_model} already cached at {base_dir}")
@@ -908,8 +962,6 @@ def fetch_base_model(*, base_model: str) -> dict:
                 f"Base snapshot for {base_model} is incomplete after download "
                 f"({base_dir}) — refusing to hand a partial base to the LoRA merge"
             )
-        from overbae.modal.weight_ops import mark_cohere_text_channel_special
-
         mark_cohere_text_channel_special(base_dir)
         manifest = seal_ready_base(base_dir, base_model)
         print(f"[base] {base_model} ready at {base_dir}")

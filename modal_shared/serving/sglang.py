@@ -52,6 +52,9 @@ def _position_limit(model_path: str) -> int | None:
 def attention_backend(gpu_type: str, *, model: str = "") -> str:
     # fa3 is the Hopper kernel. On Ada and Ampere it dies during graph capture.
     lowered = model.lower()
+    # The Inkling server asserts FA4. flashinfer dies in its autotune.
+    if "inkling" in lowered:
+        return "fa4"
     if "lfm3" in lowered:
         # The LFM3 server picks flashinfer itself. fa3 mismatches the conv blocks.
         return ""
@@ -172,6 +175,10 @@ def build_sglang_args(
     return cmd
 
 
+# Dedicated traffic hits the engine tunnel, so it must send this same name.
+BOOT_ADAPTER_NAME = "ft"
+
+
 def select_sglang_adapter(body: bytes, name: str) -> bytes:
     """A loaded adapter is applied only when ``lora_path`` is that name.
 
@@ -191,6 +198,10 @@ def normalize_sglang_adapter(adapter_dir, *, keep_targets: str = "") -> None:
     import json
     from pathlib import Path
 
+    # Local: inkling imports build_sglang_args from this module.
+    from modal_shared.serving.inkling import rewrite_fused_expert_adapter
+
+    rewrite_fused_expert_adapter(Path(adapter_dir))
     path = Path(adapter_dir) / "adapter_config.json"
     if not path.is_file():
         return
@@ -201,16 +212,50 @@ def normalize_sglang_adapter(adapter_dir, *, keep_targets: str = "") -> None:
         cfg["target_modules"] = wanted
         path.write_text(json.dumps(cfg))
         _keep_lora_leaves(Path(adapter_dir), set(wanted))
+        _drop_peft_base_layer(Path(adapter_dir))
         return
     if not isinstance(targets, str) or targets in {"all", "all-linear"}:
+        _drop_peft_base_layer(Path(adapter_dir))
         return
     cfg["target_modules"] = "all-linear"
     path.write_text(json.dumps(cfg))
+    _drop_peft_base_layer(Path(adapter_dir))
+
+
+def _drop_peft_base_layer(adapter_dir) -> None:
+    """Unsloth writes LoRA on PEFT's ``base_layer`` wrapper. SGLang has no such module."""
+    _keep_lora_leaves_unless(adapter_dir, drop_leaf="base_layer")
+
+
+def _keep_lora_leaves_unless(adapter_dir, *, drop_leaf: str) -> None:
+    weight_path = Path(adapter_dir) / "adapter_model.safetensors"
+    if not weight_path.is_file():
+        return
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    suffixes = (
+        ".lora_A.weight",
+        ".lora_B.weight",
+        ".lora_A.default.weight",
+        ".lora_B.default.weight",
+    )
+    kept = {}
+    with safe_open(weight_path, framework="pt") as handle:
+        for key in handle.keys():  # noqa: SIM118
+            name = key
+            for suffix in suffixes:
+                if name.endswith(suffix):
+                    name = name[: -len(suffix)]
+                    break
+            if name.split(".")[-1] == drop_leaf:
+                continue
+            kept[key] = handle.get_tensor(key)
+    if kept:
+        save_file(kept, weight_path)
 
 
 def _keep_lora_leaves(adapter_dir, leaves: set[str]) -> None:
-    from pathlib import Path
-
     weight_path = Path(adapter_dir) / "adapter_model.safetensors"
     if not weight_path.is_file():
         return
