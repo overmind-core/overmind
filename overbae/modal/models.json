@@ -1,5 +1,5 @@
 {
-  "comment": "Single source of truth for all models supported by the Overmind platform. Each entry carries a 'backend' field naming the provider that trains and serves it (modal | decision). Models available on several backends appear as separate entries with their own inference/finetuning sub-configs. inference.gpu_type is the default for base-model inference (BF16 serving, single GPU). inference.lora_supported declares verified shared-base LoRA support for MoE models; dense models support it by default. inference.min_vram_gb is a measured minimum GPU capacity enforced for automatic inference selection, including short contexts. num_attn_layers/num_kv_heads/head_dim are used by gpu_selector.py to derive the optimal GPU + concurrency for a model at its serving max_model_len, including input and reserved output. For hybrid models (Qwen3.5), num_attn_layers counts only full-attention layers. Use model_registry.py helpers to filter by backend. To add/remove models, edit only this file. inference.dedicated_engine and inference.serverless_engine name the measured serve stack for that row. Omit a key to use the family serve image. modal models train LoRA or Full on H100s/H200s via our train.py; finetuning.context_length is the model's max trainable context = HF config max_position_embeddings (Qwen2.5 32768, Qwen3 dense 40960, Qwen3.5/3.6/3.8/Coder 262144, Qwen4 1048576, Llama 3.x / GPT-OSS / Antares-1B 131072, Antares-350M 32768, Granite 4.2 131072, Bolt E2B 131072, DR-Tulu2 262144, North Mini Code 500000, MiniCPM5 524288, Mellum 131072, LFM3-1.7B 262144, LFM2.5-230M/350M/1.2B 32768 per Liquid's documented window, LFM2.5-8B-A1B 128000, LFM2.5-2.6B 131072; train.py applies no RoPE scaling). context_length (top-level) is the published inference window (YaRN-extended where the vendor documents it: Qwen2.5\u22657B and Qwen3 dense \u2192 131072; Qwen2.5-0.5B stays 32768). The runner snaps the actual training MAX_LENGTH up from dataset stats using finetuning_providers.<backend> policy below. finetuning.gpu_type, when set, is the measured training GPU and replaces the params table. pricing.train_from_usd is the 'from' price of a typical small LoRA run at cost: its typical GPU-minutes \u00d7 Modal's H100 rate ($3.95/h, modal.com/pricing, retrieved 2026-11-20) on 1\u00d7H100 (\u226472B). pricing.run_from_usd_per_1m_output is serving per 1M output tokens (Modal L4/L40S self-hosted vLLM floors; MoE uses active-param band). group is the marketing library tab label (Group on /models specs); provider comes from providers.display_names. model.marketing holds buyer-facing copy per model (pitch, description, overview, good_for) for the marketing site detail pages. group is only the library tab/filter label. library_filters defines the marketing /models multi-select filters (use_case, tier, context); each model.use_cases lists which use-case filter ids apply. tier/context filters match model.tier and model.context_length against library_filters entries. The order of the models array is the catalog display order within a tier (newest generation first); recommendation ranking is decided by benchmark grades, not by this order.",
+  "comment": "Single source of truth for all models supported by the Overmind platform. Each entry carries a 'backend' field naming the provider that trains and serves it (modal | decision). Models available on several backends appear as separate entries with their own inference/finetuning sub-configs. inference.gpu_type is the default for base-model inference (BF16 serving, single GPU). inference.lora_supported declares verified shared-base LoRA support for MoE models; dense models support it by default. inference.min_vram_gb is a measured minimum GPU capacity enforced for automatic inference selection, including short contexts. num_attn_layers/num_kv_heads/head_dim are used by gpu_selector.py to derive the optimal GPU + concurrency for a model at its serving max_model_len, including input and reserved output. For hybrid models (Qwen3.5), num_attn_layers counts only full-attention layers. Use model_registry.py helpers to filter by backend. To add/remove models, edit only this file. inference.dedicated_engine and inference.serverless_engine name the measured serve stack for that row. Omit a key to use the family serve image. modal models train LoRA or Full on H100s/H200s via our train.py; finetuning.context_length is the model's max trainable context = HF config max_position_embeddings (Qwen2.5 32768, Qwen3 dense 40960, Qwen3.5/3.6/3.8/Coder 262144, Qwen4 1048576, Llama 3.x / GPT-OSS / Antares-1B 131072, Antares-350M 32768, Granite 4.2 131072, Bolt E2B 131072, DR-Tulu2 262144, North Mini Code 500000, MiniCPM5 524288, Mellum 131072, LFM3-1.7B 262144, LFM2.5-230M/350M/1.2B 32768 per Liquid's documented window; train.py applies no RoPE scaling). context_length (top-level) is the published inference window (YaRN-extended where the vendor documents it: Qwen2.5\u22657B and Qwen3 dense \u2192 131072; Qwen2.5-0.5B stays 32768). The runner snaps the actual training MAX_LENGTH up from dataset stats using finetuning_providers.<backend> policy below. finetuning.gpu_type, when set, is the measured training GPU and replaces the params table. pricing.train_from_usd is the 'from' price of a typical small LoRA run at cost: its typical GPU-minutes \u00d7 Modal's H100 rate ($3.95/h, modal.com/pricing, retrieved 2026-11-20) on 1\u00d7H100 (\u226472B). pricing.run_from_usd_per_1m_output is serving per 1M output tokens (Modal L4/L40S self-hosted vLLM floors; MoE uses active-param band). group is the marketing library tab label (Group on /models specs); provider comes from providers.display_names. model.marketing holds buyer-facing copy per model (pitch, description, overview, good_for) for the marketing site detail pages. group is only the library tab/filter label. library_filters defines the marketing /models multi-select filters (use_case, tier, context); each model.use_cases lists which use-case filter ids apply. tier/context filters match model.tier and model.context_length against library_filters entries. The order of the models array is the catalog display order within a tier (newest generation first); recommendation ranking is decided by benchmark grades, not by this order.",
   "providers": {
     "comment": "Friendly display name per model-id prefix (the part before the first '/'), keyed lowercase, under display_names. Used by overbae.services.model_library to label each model's family/provider on the public /library pages. Unknown prefixes fall back to a title-cased version of the raw prefix \u2014 add an entry here instead of hardcoding it in Python.",
     "display_names": {
@@ -63,7 +63,7 @@
           "lora": {
             "enabled": true,
             "context_length": 8192,
-            "validated_context_length": false
+            "validated_context_length": true
           }
         },
         "real_max_context_length": 524288,
@@ -122,7 +122,7 @@
           "full": {
             "enabled": true,
             "context_length": 8192,
-            "validated_context_length": false
+            "validated_context_length": true
           },
           "lora": {
             "enabled": true,
@@ -130,7 +130,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 8192,
+        "real_max_context_length": 262144,
         "unsloth_image": "u2026_10_7"
       },
       "num_attn_layers": 8,
@@ -194,7 +194,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 8192,
+        "real_max_context_length": 131072,
         "unsloth_image": "u2026_10_7"
       },
       "num_attn_layers": 13,
@@ -262,7 +262,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 8192,
+        "real_max_context_length": 131072,
         "unsloth_image": "u2026_10_7"
       },
       "num_attn_layers": 7,
@@ -321,7 +321,7 @@
           "full": {
             "enabled": true,
             "context_length": 8192,
-            "validated_context_length": false
+            "validated_context_length": true
           },
           "lora": {
             "enabled": true,
@@ -329,7 +329,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 8192,
+        "real_max_context_length": 131072,
         "unsloth_image": "u2026_10_7"
       },
       "num_attn_layers": 40,
@@ -394,7 +394,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 8192,
+        "real_max_context_length": 131072,
         "unsloth_image": "u2026_10_7"
       },
       "num_attn_layers": 64,
@@ -459,7 +459,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 8192
+        "real_max_context_length": 524288
       },
       "num_attn_layers": 44,
       "num_kv_heads": 8,
@@ -523,7 +523,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 131072
+        "real_max_context_length": 262144
       },
       "num_attn_layers": 8,
       "num_kv_heads": 4,
@@ -588,7 +588,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 131072
+        "real_max_context_length": 262144
       },
       "num_attn_layers": 6,
       "num_kv_heads": 2,
@@ -653,7 +653,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 131072
+        "real_max_context_length": 262144
       },
       "num_attn_layers": 6,
       "num_kv_heads": 2,
@@ -958,7 +958,7 @@
           "full": {
             "enabled": true,
             "context_length": 8192,
-            "validated_context_length": false
+            "validated_context_length": true
           },
           "lora": {
             "enabled": true,
@@ -966,7 +966,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 131072
+        "real_max_context_length": 262144
       },
       "disabled": false,
       "disabled_reason": null,
@@ -993,66 +993,6 @@
       ],
       "benchmark_hf_model_ids": [
         "LiquidAI/LFM3-1.7B"
-      ]
-    },
-{
-      "id": "LiquidAI/LFM2.5-2.6B",
-      "openrouter_id": "liquid/lfm-2.5-2.6b:free",
-      "backend": "modal",
-      "display": "LFM2.5 2.6B",
-      "hf_model_id": "LiquidAI/LFM2.5-2.6B",
-      "tier": "compact",
-      "params": "2.6B",
-      "total_params_b": 2.6,
-      "context_length": 131072,
-      "supports_tool_calling": true,
-      "type": "chat",
-      "hidden_size": 2048,
-      "fp8_supported": false,
-      "inference": {
-        "gpu_type": "L40S",
-        "max_model_len": 8192
-      },
-      "finetuning": {
-        "context_length": 131072,
-        "max_batch_size": 8,
-        "min_batch_size": 1,
-        "training_type": {
-          "full": {
-            "enabled": false,
-            "context_length": 131072,
-            "validated_context_length": false
-          },
-          "lora": {
-            "enabled": false,
-            "context_length": 131072,
-            "validated_context_length": false
-          }
-        },
-        "real_max_context_length": 131072
-      },
-      "disabled": true,
-      "disabled_reason": "Pure reasoning checkpoint \u2014 chat template always opens <think>; thinking cannot be disabled at serve time",
-      "num_attn_layers": 8,
-      "num_kv_heads": 8,
-      "head_dim": 64,
-      "group": "LFM2.5",
-      "pricing": {
-        "train_from_usd": 0.33,
-        "run_from_usd_per_1m_output": 4.0
-      },
-      "marketing": {
-        "pitch": "Agentic 128K hybrid \u2014 post-trained for tool-heavy workloads.",
-        "description": "Liquid AI hybrid models for on-device and edge deployment. Fast decode, low memory, and agentic post-training across the ladder.",
-        "overview": "LFM2.5-2.6B extends the hybrid architecture to a 128K context with agentic SFT, distillation, and RL. Best when the job needs longer traces than the 1.2B tier without jumping to the MoE.",
-        "good_for": [
-          "Long-context agent loops at compact size",
-          "Multilingual tool calling beyond the 1.2B tier",
-          "Domain LoRA when 1.2B saturates"
-        ]
-      },
-      "use_cases": [
-        "tool-calling"
       ]
     },
 {
@@ -1463,7 +1403,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 131072
+        "real_max_context_length": 262144
       },
       "num_attn_layers": 8,
       "num_kv_heads": 4,
@@ -1523,10 +1463,10 @@
           "lora": {
             "enabled": true,
             "context_length": 131072,
-            "validated_context_length": false
+            "validated_context_length": true
           }
         },
-        "real_max_context_length": 131072
+        "real_max_context_length": 262144
       },
       "num_attn_layers": 8,
       "num_kv_heads": 4,
@@ -1781,7 +1721,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 4096
+        "real_max_context_length": 524288
       },
       "num_attn_layers": 52,
       "num_kv_heads": 8,
@@ -1808,128 +1748,6 @@
       ],
       "benchmark_hf_model_ids": [
         "Nanbeige/Nanbeige4.3-33B"
-      ]
-    },
-{
-      "id": "LiquidAI/LFM2.5-24B-A2B",
-      "openrouter_id": null,
-      "backend": "modal",
-      "display": "LFM2.5 24B-A2B",
-      "hf_model_id": "unsloth/LFM2.5-24B-A2B",
-      "tier": "mid",
-      "params": "24B (2.45B active)",
-      "total_params_b": 24.0,
-      "moe": true,
-      "context_length": 131072,
-      "supports_tool_calling": true,
-      "type": "chat",
-      "hidden_size": 2048,
-      "fp8_supported": false,
-      "inference": {
-        "gpu_type": "H100",
-        "max_model_len": 8192
-      },
-      "finetuning": {
-        "context_length": 131072,
-        "max_batch_size": 2,
-        "min_batch_size": 1,
-        "training_type": {
-          "full": {
-            "enabled": false,
-            "context_length": 131072,
-            "validated_context_length": false
-          },
-          "lora": {
-            "enabled": false,
-            "context_length": 131072,
-            "validated_context_length": false
-          }
-        },
-        "real_max_context_length": 131072
-      },
-      "disabled": true,
-      "disabled_reason": "Chat template always opens <think> on the generation prompt; thinking cannot be disabled at serve time",
-      "num_attn_layers": 10,
-      "num_kv_heads": 8,
-      "head_dim": 64,
-      "group": "LFM2.5",
-      "pricing": {
-        "train_from_usd": 1.22,
-        "run_from_usd_per_1m_output": 4.0
-      },
-      "marketing": {
-        "pitch": "24B MoE, 2.45B active, 128K context. Thinking cannot be turned off.",
-        "description": "Liquid's LFM2.5 MoE. 40 hybrid layers, 64 experts, 4 active, 128K positions.",
-        "overview": "The unsloth and Liquid chat templates both open <think> in the generation prompt and have no enable_thinking switch. The row stays in the catalog and is not offered for training or serving.",
-        "good_for": [
-          "Reference for the LFM2.5 24B-A2B checkpoint"
-        ]
-      },
-      "use_cases": [
-        "tool-calling"
-      ],
-      "benchmark_hf_model_ids": [
-        "LiquidAI/LFM2.5-24B-A2B"
-      ]
-    },
-{
-      "id": "LiquidAI/LFM2.5-8B-A1B",
-      "openrouter_id": null,
-      "backend": "modal",
-      "display": "LFM2.5 8B-A1B",
-      "hf_model_id": "LiquidAI/LFM2.5-8B-A1B",
-      "tier": "small",
-      "params": "8.3B (1.5B active)",
-      "total_params_b": 8.3,
-      "context_length": 128000,
-      "supports_tool_calling": true,
-      "type": "chat",
-      "hidden_size": 2048,
-      "fp8_supported": false,
-      "inference": {
-        "gpu_type": "L40S",
-        "max_model_len": 8192
-      },
-      "finetuning": {
-        "context_length": 128000,
-        "max_batch_size": 4,
-        "min_batch_size": 1,
-        "training_type": {
-          "full": {
-            "enabled": false,
-            "context_length": 128000,
-            "validated_context_length": false
-          },
-          "lora": {
-            "enabled": false,
-            "context_length": 128000,
-            "validated_context_length": false
-          }
-        },
-        "real_max_context_length": 128000
-      },
-      "disabled": false,
-      "disabled_reason": null,
-      "num_attn_layers": 6,
-      "num_kv_heads": 8,
-      "head_dim": 64,
-      "group": "LFM2.5",
-      "pricing": {
-        "train_from_usd": 0.46,
-        "run_from_usd_per_1m_output": 4.0
-      },
-      "marketing": {
-        "pitch": "Laptop MoE assistant \u2014 8.3B total, 1.5B active, 128K context.",
-        "description": "Liquid AI hybrid models for on-device and edge deployment. Fast decode, low memory, and agentic post-training across the ladder.",
-        "overview": "LFM2.5-8B-A1B is Liquid's MoE personal-assistant tier: 8.3B total / 1.5B active with reasoning-oriented post-training and 128K context. Serve cost tracks active params; train as LoRA on the hybrid stack.",
-        "good_for": [
-          "Personal-assistant style agents on a single GPU",
-          "Reasoning + tool use without dense-8B VRAM",
-          "128K context jobs that still need edge-friendly decode"
-        ]
-      },
-      "use_cases": [
-        "tool-calling"
       ]
     },
 {
@@ -2223,7 +2041,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 8192
+        "real_max_context_length": 262144
       },
       "num_attn_layers": 24,
       "num_kv_heads": 8,
@@ -2282,7 +2100,7 @@
           "lora": {
             "enabled": true,
             "context_length": 262144,
-            "validated_context_length": false
+            "validated_context_length": true
           }
         },
         "real_max_context_length": 262144
@@ -2481,7 +2299,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 65536
+        "real_max_context_length": 1048576
       },
       "num_attn_layers": 10,
       "num_kv_heads": 2,
@@ -2510,73 +2328,6 @@
       ],
       "benchmark_hf_model_ids": [
         "Qwen/Qwen4-35B-A3B"
-      ]
-    },
-{
-      "id": "Qwen/Qwen3.6-35B-A3B",
-      "openrouter_id": null,
-      "hf_model_id": "unsloth/Qwen3.6-35B-A3B",
-      "display": "Qwen 3.6 35B MoE",
-      "tier": "large",
-      "params": "35B MoE (3B active)",
-      "total_params_b": 35.0,
-      "moe": true,
-      "context_length": 262144,
-      "supports_tool_calling": true,
-      "type": "chat",
-      "hidden_size": 2048,
-      "fp8_supported": true,
-      "inference": {
-        "dedicated_engine": "sglang",
-        "serverless_engine": "sglang",
-        "gpu_type": "H100",
-        "max_model_len": 16384
-      },
-      "finetuning": {
-        "context_length": 262144,
-        "max_batch_size": 2,
-        "min_batch_size": 1,
-        "training_type": {
-          "full": {
-            "enabled": false,
-            "context_length": 262144,
-            "validated_context_length": false
-          },
-          "lora": {
-            "enabled": false,
-            "context_length": 262144,
-            "validated_context_length": false
-          }
-        },
-        "real_max_context_length": 262144
-      },
-      "num_attn_layers": 10,
-      "num_kv_heads": 2,
-      "head_dim": 256,
-      "backend": "modal",
-      "disabled": false,
-      "disabled_reason": null,
-      "group": "Qwen 3.6",
-      "pricing": {
-        "train_from_usd": 1.52,
-        "run_from_usd_per_1m_output": 8.0
-      },
-      "marketing": {
-        "pitch": "Qwen 3.6 MoE: 35B total, 3B active, same shape as Qwen 3.5 35B-A3B.",
-        "description": "Qwen3.6-35B-A3B is a 256-expert mixture with 10 full-attention layers and a 256K window. Chat, tools, and vision.",
-        "overview": "Architecture matches Qwen 3.5 35B-A3B: hidden size 2048, 2 KV heads, head dim 256, 262,144 positions. BF16 LoRA runs out of memory on the H100 a 4,096-token job is assigned, and on one H200 from 65,536 tokens up. Full fine-tuning stays off above 30B.",
-        "good_for": [
-          "Serving the Qwen 3.6 MoE",
-          "Serve cost that tracks 3B active parameters",
-          "Side-by-side runs against Qwen 3.5 35B-A3B"
-        ]
-      },
-      "use_cases": [
-        "tool-calling",
-        "coding"
-      ],
-      "benchmark_hf_model_ids": [
-        "Qwen/Qwen3.6-35B-A3B"
       ]
     },
 {
@@ -2741,7 +2492,7 @@
           "lora": {
             "enabled": true,
             "context_length": 262144,
-            "validated_context_length": false
+            "validated_context_length": true
           }
         },
         "real_max_context_length": 262144
@@ -3053,7 +2804,7 @@
           "lora": {
             "enabled": true,
             "context_length": 8192,
-            "validated_context_length": false
+            "validated_context_length": true
           }
         },
         "real_max_context_length": 131072,
@@ -3108,7 +2859,7 @@
         "context_length": 65536,
         "max_batch_size": 4,
         "min_batch_size": 1,
-        "unsloth_image": "u2026_8_tf510",
+        "unsloth_image": "u2026_11_9",
         "training_type": {
           "full": {
             "enabled": false,
@@ -3117,8 +2868,8 @@
           },
           "lora": {
             "enabled": true,
-            "context_length": 65536,
-            "validated_context_length": false
+            "context_length": 8192,
+            "validated_context_length": true
           }
         },
         "real_max_context_length": 65536
@@ -3235,15 +2986,18 @@
         "max_model_len": 32768
       },
       "finetuning": {
-        "context_length": 32768,
+        "context_length": 65536,
         "max_batch_size": 8,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 65536,
+            "validated_context_length": true
           }
         }
       },
@@ -3351,7 +3105,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 65536
+        "real_max_context_length": 262144
       },
       "decision": {
         "family": "kev",
@@ -3401,7 +3155,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 65536
+        "real_max_context_length": 262144
       },
       "decision": {
         "family": "kev",
@@ -3451,7 +3205,7 @@
             "validated_context_length": true
           }
         },
-        "real_max_context_length": 65536
+        "real_max_context_length": 262144
       },
       "decision": {
         "family": "kev",
@@ -3471,56 +3225,6 @@
       "disabled_reason": null
     },
 {
-      "id": "jaredpalmer/kev-27b",
-      "openrouter_id": null,
-      "backend": "decision",
-      "display": "kev-27b",
-      "hf_model_id": "jaredpalmer/kev-27b",
-      "tier": "large",
-      "params": "25.6B",
-      "total_params_b": 25.6,
-      "context_length": 262144,
-      "supports_tool_calling": false,
-      "type": "decision",
-      "hidden_size": 5120,
-      "inference": {
-        "gpu_type": "H100",
-        "max_model_len": 2048
-      },
-      "finetuning": {
-        "context_length": 262144,
-        "max_batch_size": 1,
-        "min_batch_size": 1,
-        "training_type": {
-          "full": {
-            "enabled": false
-          },
-          "lora": {
-            "enabled": false,
-            "context_length": 262144,
-            "validated_context_length": false
-          }
-        },
-        "real_max_context_length": 262144
-      },
-      "decision": {
-        "family": "kev",
-        "limits": {
-          "options": 255,
-          "score_levels": 10,
-          "questions": 64
-        },
-        "decision_index": null,
-        "decision_index_edition": null
-      },
-      "pricing": {
-        "train_from_usd": 1.22,
-        "run_from_usd_per_1m_output": 15.0
-      },
-      "disabled": true,
-      "disabled_reason": "Checkpoint is full weights (lora 0); the Kev trainer refuses a LoRA continuation. Pinned SGLang warmup scores non-finite values on H100 and H200"
-    },
-{
       "id": "Cloudflare/clef-flash",
       "openrouter_id": null,
       "backend": "decision",
@@ -3538,15 +3242,18 @@
         "max_model_len": 32768
       },
       "finetuning": {
-        "context_length": 32768,
+        "context_length": 24576,
         "max_batch_size": 8,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 24576,
+            "validated_context_length": true
           }
         }
       },
@@ -3581,15 +3288,18 @@
         "max_model_len": 32768
       },
       "finetuning": {
-        "context_length": 32768,
+        "context_length": 262144,
         "max_batch_size": 8,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 262144,
+            "validated_context_length": true
           }
         }
       },
@@ -3624,15 +3334,18 @@
         "max_model_len": 32768
       },
       "finetuning": {
-        "context_length": 32768,
+        "context_length": 262144,
         "max_batch_size": 8,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 262144,
+            "validated_context_length": true
           }
         }
       },
@@ -3908,50 +3621,6 @@
       "disabled_reason": "Exact training and verified serving runtime not yet qualified"
     },
 {
-      "id": "LiquidAI/d1-omni-600M",
-      "openrouter_id": null,
-      "backend": "decision",
-      "display": "d1-omni-600M",
-      "hf_model_id": "LiquidAI/d1-omni-600M",
-      "tier": "compact",
-      "params": "0.587144B",
-      "total_params_b": 0.587143681,
-      "context_length": 16384,
-      "supports_tool_calling": false,
-      "type": "decision",
-      "hidden_size": 1024,
-      "inference": {
-        "gpu_type": "L4",
-        "max_model_len": 16384,
-        "enabled": false
-      },
-      "finetuning": {
-        "context_length": 16384,
-        "max_batch_size": 4,
-        "min_batch_size": 1,
-        "training_type": {
-          "full": {
-            "enabled": false
-          },
-          "lora": {
-            "enabled": false
-          }
-        }
-      },
-      "decision": {
-        "family": "d1",
-        "limits": {
-          "options": 255,
-          "score_levels": 10,
-          "questions": 100
-        },
-        "decision_index": 9.1,
-        "decision_index_edition": "0.3.2"
-      },
-      "disabled": true,
-      "disabled_reason": "vLLM 0.33.0 cannot load this checkpoint: text_config has no num_attention_heads."
-    },
-{
       "id": "LiquidAI/d1-3B",
       "openrouter_id": null,
       "backend": "decision",
@@ -4012,15 +3681,18 @@
         "max_model_len": 16384
       },
       "finetuning": {
-        "context_length": 16384,
+        "context_length": 16000,
         "max_batch_size": 1,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 16000,
+            "validated_context_length": true
           }
         }
       },
@@ -4059,15 +3731,18 @@
         "max_model_len": 16384
       },
       "finetuning": {
-        "context_length": 16384,
+        "context_length": 16000,
         "max_batch_size": 1,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 16000,
+            "validated_context_length": true
           }
         }
       },
@@ -4106,16 +3781,19 @@
         "max_model_len": 16384
       },
       "finetuning": {
-        "context_length": 16384,
+        "context_length": 16000,
         "gpu_type": "H200",
         "max_batch_size": 1,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 16000,
+            "validated_context_length": true
           }
         }
       },
@@ -4154,16 +3832,19 @@
         "max_model_len": 131072
       },
       "finetuning": {
-        "context_length": 131072,
+        "context_length": 32768,
         "gpu_type": "H200",
         "max_batch_size": 1,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 32768,
+            "validated_context_length": true
           }
         }
       },
@@ -4202,15 +3883,18 @@
         "max_model_len": 131072
       },
       "finetuning": {
-        "context_length": 131072,
+        "context_length": 65536,
         "max_batch_size": 1,
         "min_batch_size": 1,
+        "real_max_context_length": 262144,
         "training_type": {
           "full": {
             "enabled": false
           },
           "lora": {
-            "enabled": true
+            "enabled": true,
+            "context_length": 65536,
+            "validated_context_length": true
           }
         }
       },
@@ -4264,8 +3948,8 @@
           },
           "lora": {
             "enabled": true,
-            "context_length": 32768,
-            "validated_context_length": false
+            "context_length": 8192,
+            "validated_context_length": true
           }
         },
         "real_max_context_length": 32768
@@ -4320,8 +4004,8 @@
           },
           "lora": {
             "enabled": true,
-            "context_length": 32768,
-            "validated_context_length": false
+            "context_length": 8192,
+            "validated_context_length": true
           }
         },
         "real_max_context_length": 32768
@@ -4343,7 +4027,7 @@
       "disabled": false,
       "disabled_reason": null
     }
-  ],
+],
   "finetuning_providers": {
     "modal": {
       "comment": "MAX_LENGTH snapping policy for train.py \u2014 our choice, not a provider limit: power-of-two buckets keep padding/packing predictable; headroom covers chat-template/special tokens beyond the raw JSON token estimate.",

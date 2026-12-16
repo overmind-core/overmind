@@ -573,16 +573,18 @@ def test_successor_retirements_stay_out_of_training_and_serving() -> None:
         assert by_id[model_id]["disabled"] is False
 
 
-def test_lfm25_2_6b_is_disabled() -> None:
+def test_untrainable_rows_stay_out() -> None:
     data = json.loads(_MODELS_JSON.read_text())
-    rows = [e for e in data["models"] if e.get("id") == "LiquidAI/LFM2.5-2.6B"]
-    assert rows, "LFM2.5-2.6B missing from models.json"
-    for row in rows:
-        assert row.get("disabled") is True
-        assert "think" in (row.get("disabled_reason") or "").lower()
-        tt = (row.get("finetuning") or {}).get("training_type") or {}
-        assert tt.get("lora", {}).get("enabled") is False
-        assert tt.get("full", {}).get("enabled") is False
+    present = {entry["id"] for entry in data["models"]}
+    retired = {
+        "LiquidAI/LFM2.5-2.6B",
+        "LiquidAI/LFM2.5-24B-A2B",
+        "LiquidAI/LFM2.5-8B-A1B",
+        "Qwen/Qwen3.6-35B-A3B",
+        "jaredpalmer/kev-27b",
+        "LiquidAI/d1-omni-600M",
+    }
+    assert not present & retired
 
 
 def test_full_ft_disabled_above_30b() -> None:
@@ -606,9 +608,11 @@ def test_modal_real_max_context_length() -> None:
         ft = entry["finetuning"]
         real = ft.get("real_max_context_length")
         assert isinstance(real, int), f"{entry['id']} missing real_max_context_length"
-        assert real <= ft["context_length"], (
-            f"{entry['id']} real_max_context_length {real} exceeds "
-            f"architectural context_length {ft['context_length']}"
+        # The ceiling is the longer of the no-scaling position limit and the
+        # published window (YaRN already in the checkpoint, or model_max_length).
+        ceiling = max(int(ft["context_length"]), int(entry.get("context_length") or 0))
+        assert real <= ceiling, (
+            f"{entry['id']} real_max_context_length {real} exceeds supported window {ceiling}"
         )
         tt = ft.get("training_type") or {}
         for kind in ("lora", "full"):

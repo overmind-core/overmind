@@ -91,7 +91,7 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
         format="json",
     )
     assert refused.status_code == 400
-    assert "full weights" in str(refused.data)
+    assert "Unknown decision model" in str(refused.data)
     first = client.post("/api/decision-jobs/", payload, format="json")
     second = client.post("/api/decision-jobs/", payload, format="json")
 

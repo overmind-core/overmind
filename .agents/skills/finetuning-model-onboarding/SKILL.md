@@ -64,7 +64,7 @@ For every new model, before it's usable for finetuning:
 1. **Record the result per training type** in `models.json` under `finetuning.training_type.<full|lora>`:
    - `context_length`: the largest context that trained successfully (equal to `finetuning.context_length` if the full ceiling was reached, lower otherwise).
    - `validated_context_length: true` once probed — this flag means "this number came from an actual training run on H100/H200," not an assumption.
-1. Set `finetuning.real_max_context_length` to the max across validated training types, and keep every `training_type.*.context_length <= real_max_context_length`.
+1. Set `finetuning.real_max_context_length` to the longest context training can use: the native position length, or the long-context stage when the release continued training there. It is the ceiling to probe toward, not the longest run that has succeeded here, and not the inference window. Leave out YaRN that is only applied at inference, a sampling context longer than the training context, and a position table larger than the context the model was trained at. Keep every `training_type.*.context_length <= real_max_context_length`.
 
 `tests/test_modelfam.py::test_modal_real_max_context_length` enforces this shape for every `backend: "modal"` entry — run it before considering onboarding done.
 
@@ -94,7 +94,7 @@ If the family has no existing icon mapping, it falls through to a generic simple
 
 A catalog row that only trains is unfinished. Serving is measured on Modal `--env overmind-dev`. Independent GPU jobs run at the same time.
 
-1. **Thinking has to turn off.** `is_always_on_thinking_template` must be false for the live `hf_model_id` chat template. Then one completion with `chat_template_kwargs.enable_thinking=false` (dedicated serving sets this on every request). `content` has to be the answer. An open `<think>`, or an empty `content` whose answer sits only in `reasoning_content`, is the LFM2.5-2.6B failure: leave the row `disabled` and do not train it.
+1. **Thinking has to turn off.** `is_always_on_thinking_template` must be false for the live `hf_model_id` chat template. Then one completion with `chat_template_kwargs.enable_thinking=false` (dedicated serving sets this on every request). `content` has to be the answer. An open `<think>`, or an empty `content` whose answer sits only in `reasoning_content`, is the failure that retired LFM2.5-2.6B. A new checkpoint with that template stays `disabled` and is not trained.
 1. **Engine.** First boot the pinned dedicated vLLM image and the pinned SGLang image on L4. If both refuse the architecture, try the vendor image and record which image actually loaded. A new serve stack is a new image key (`modal_shared/stacks.py`), not a pin edit on an existing key. Record the winner on the catalog row as `inference.dedicated_engine` and `inference.serverless_engine`. Omit a key to use the family `serve_image`. `engine_for` and `serverless_engine` read that row, then the family. Do not add the id to a Python set.
 1. **Speculative decoding.** Native MTP only when the checkpoint config has the MTP head (`mtp_for`). DFlash or DFlash2 only when a draft repo exists (`draft_for`). EAGLE with no draft is a refusal. No draft means the server stays on the base.
 1. **GPUs.** After one engine loads, repeat on every dedicated GPU that fits: L4, L40S, A100-80GB, H100, H200. Record tokens/s. A missing cell in `serving_benchmarks.json` stays unmeasured in the Console.
@@ -130,7 +130,7 @@ A row leaves finetuning, serverless inference, and dedicated inference together 
 
 Retire a row when a newer model in a similar parameter range already scores higher on shared benchmark percentiles, and the older size is not worth keeping. A family with no in-family successor stays (Llama stays, even where a smaller Qwen scores higher). A near-tie on a short overlap stays (`Qwen3-0.6B`). A different serving shape stays (a MoE whose active-parameter cost is the point of the row).
 
-Current successor removals: every Qwen 2.5 row, Qwen 3 except `Qwen3-0.6B`, `Qwen3-Coder-30B-A3B-Instruct`, and `Qwen3.5-27B` (successor `Qwen3.6-27B`). Each had a newer model in a similar size range with stronger benchmarks.
+Current successor removals: every Qwen 2.5 row, Qwen 3 except `Qwen3-0.6B`, `Qwen3-Coder-30B-A3B-Instruct`, and `Qwen3.5-27B` (successor `Qwen3.6-27B`). Each had a newer model in a similar size range with stronger benchmarks. Also removed because neither training kind was enabled: `LFM2.5-2.6B`, `LFM2.5-24B-A2B`, `LFM2.5-8B-A1B`, `Qwen3.6-35B-A3B`, `kev-27b`, and `d1-omni-600M`.
 
 A missing catalog row is not unused family code. `qwen3_coder` still resolves serving (tool parser, DFlash draft, dedicated engine) for that retired id. `phi4` and `olmo` stay as training-family hooks and templates; they are not offered until a model completes this onboarding, including the context probe and the serving bake-off. Do not add a catalog row to make the family "used".
 
@@ -142,7 +142,7 @@ A missing catalog row is not unused family code. `qwen3_coder` still resolves se
 - [ ] `finetuning.context_length` set to the real HF max position embeddings, or the shorter window the decision runtime enforces
 - [ ] Context probed per training type, H100 before H200, with real Modal runs
 - [ ] `training_type.{full,lora}.context_length` + `validated_context_length` set from actual probe results
-- [ ] `real_max_context_length` set and consistent with validated training types
+- [ ] `real_max_context_length` set to the release window training should reach, at or above each probed `training_type` context
 - [ ] `tests/test_modelfam.py` passes, including `test_modal_real_max_context_length`
 - [ ] `total_params_b` set correctly (drives auto-computed training cost — no manual rate needed)
 - [ ] `pricing.train_from_usd` + `pricing.run_from_usd_per_1m_output` set for the model library display

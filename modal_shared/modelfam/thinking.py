@@ -2,7 +2,8 @@
 
 Console policy: only ship bases where thinking can be disabled (Qwen/Gemma
 ``enable_thinking``, or instruct templates that never open ``<think>``).
-Pure-reasoning checkpoints (e.g. LFM2.5-2.6B) must stay ``disabled`` in models.json.
+Pure-reasoning checkpoints (LFM2.5-2.6B, the 24B-A2B template) stay out of models.json.
+The id set below rejects an enabled re-add.
 """
 
 from __future__ import annotations
