@@ -65,7 +65,7 @@ def test_failed_deployment_keeps_io_consuming(monkeypatch, failure):
     def register(*_):
         if failure == "register":
             raise RuntimeError("registration failed")
-        return {}, {"taskDefinitionArn": "new:1"}
+        return {}, {"taskDefinitionArn": "new:1", "containerDefinitions": []}
 
     def unavailable(*_, **__):
         raise RuntimeError("update failed")

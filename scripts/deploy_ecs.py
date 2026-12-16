@@ -254,11 +254,11 @@ def deploy(cluster, service_name, image, timeout=4200, desired_count=None):
         raise ValueError(f"{service_name} is scaled to zero; pass --desired-count to restore it.")
     service, definition = register(cluster, service_name, image)
     arn = definition["taskDefinitionArn"]
-    if service_name == "celery-io-worker":
-        drain_io(cluster, image, timeout)
     count = desired_count
     options = ["--desired-count", str(count)] if count is not None else []
     options += detach_options(service, definition)
+    if service_name == "celery-io-worker":
+        drain_io(cluster, image, timeout)
     aws(
         "ecs",
         "update-service",
