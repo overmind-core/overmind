@@ -23,11 +23,11 @@ def collector_server(*, llm_url=None):
     name = "overmind-collector-test-" + secrets.token_hex(6)
     database = connection.settings_dict
     host = "host.docker.internal"
-    listen = "0.0.0.0:4318"
+    listen, live = "0.0.0.0:4318", "0.0.0.0:4317"
     network = ["--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::4318"]
     if sys.platform == "linux":
         # Per-test bridge interfaces abort concurrent Chromium requests with ERR_NETWORK_CHANGED.
-        listen = "127.0.0.1:0"
+        listen = live = "127.0.0.1:0"
         host = "127.0.0.1"
         network = ["--network", "host"]
     env = {
@@ -37,6 +37,7 @@ def collector_server(*, llm_url=None):
             f"@{host}:{database['PORT'] or 5432}/{database['NAME']}"
         ),
         "OTEL_LISTEN_ADDR": listen,
+        "OTEL_LIVE_ADDR": live,
         "DJANGO_SECRET_KEY": settings.SECRET_KEY,
         "OPENROUTER_BASE_URL": (llm_url or "").replace("127.0.0.1", host),
         "OPENROUTER_API_KEY": "sk-test" if llm_url else "",
@@ -61,6 +62,8 @@ def collector_server(*, llm_url=None):
             "DATA_DIR=/data",
             "-e",
             "OTEL_LISTEN_ADDR",
+            "-e",
+            "OTEL_LIVE_ADDR",
             "-e",
             "RUST_LOG=info",
             "-e",
