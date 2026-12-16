@@ -58,6 +58,11 @@ def compute_past_deadline(name):
         note(name, "interrupted")
 
 
+@task("compute-interactive", deadline=60)
+def compute_long(name):
+    time.sleep(50)
+
+
 @task("compute-batch", deadline=60)
 def die_once(name):
     from overbae.models import Activity

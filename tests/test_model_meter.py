@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from factories import make_member, make_project, make_user
 from job_queue import queued
 
@@ -136,3 +136,14 @@ def test_a_charge_that_meets_a_dropped_connection_is_made_later(project):
     assert later["generation"] == "gen-2"
     price_generation(**later)
     assert [row.provider_ref for row in usage_rows()] == ["gen-1", "gen-2"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_failed_charge_keeps_the_callers_transaction(project):
+    cause = billing_ledger.cause(project.pk, "evaluation", "eval_run", "r")
+    with transaction.atomic():
+        written = make_user()
+        model_meter.settle("gen-1", 1e30, model="m", found=cause)  # More than the column holds.
+    written.refresh_from_db()
+    (later,) = queued(price_generation)
+    assert later["generation"] == "gen-1"

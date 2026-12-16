@@ -127,12 +127,12 @@ def test_a_job_is_interrupted_at_its_deadline(worker, job):
 
 
 def test_cancel_interrupts_a_running_job(worker):
-    enqueue(jobs_probe.compute_past_deadline, "running")
+    enqueue(jobs_probe.compute_long, "running")
     deadline = time.monotonic() + 20
     while not ProcrastinateJob.objects.filter(args={"name": "running"}, status="doing").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    cancel(jobs_probe.compute_past_deadline, name="running")
+    cancel(jobs_probe.compute_long, name="running")
     settled("running", "aborted")
 
 
@@ -200,10 +200,14 @@ def test_a_worker_that_stops_saves_how_its_last_jobs_ended():
     lanes = [(["stopping"], 1), (["idle"], 1)]
     thread = threading.Thread(target=wait_process, args=(lanes, stop.put))
     thread.start()
-    jobs_probe.record_slowly.configure(queue="stopping").defer(name="last")
-    seen("last:started")
-    stop.get()()
-    thread.join(timeout=30)
+    end = stop.get(timeout=20)
+    try:
+        jobs_probe.record_slowly.configure(queue="stopping").defer(name="last")
+        seen("last:started")
+    finally:
+        end()
+        thread.join(timeout=30)
+    assert not thread.is_alive()
     settled("last", "succeeded", seconds=1)
 
 
