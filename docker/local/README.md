@@ -53,13 +53,9 @@ retains the conversation, journal, contract and volumes, and records the upgrade
 Resume through the experiment's normal control afterward. It does not admit an
 SDK dependency change or recover a missing image by substituting another release.
 
-Each Celery queue has a dedicated consumer. Scientific planner calls run on the prefork `interactive` worker; campaign reconciliation runs on the separate `io` worker so a blocked model call cannot delay cancellation or provider recovery. `make worker` starts this local compose worker fleet. Queue coverage is checked against the configured task routes.
+The `worker` service runs every background job: threads for work that waits on another service, and one process for data work (`WORKER_COMPUTE`).
 
 ECS releases require provisioned `research-agent` and `workshop-agent` services connected to the deployment's Temporal namespace. Release preflight checks both services before migrations; the release updates their commands and images alongside the other workers. This local compose file does not provision remote infrastructure.
-
-The optional `scheduler` profile starts main’s Celery beat scheduler. It is disabled by default against the retained local database. Enable it only after validating that database’s migration history and reviewing its pending work. The former native-training reconciliation driver is not compatible with main’s backend.
-
-The `slack-notifications` service dispatches only configured Slack project notifications to the existing `io` worker every 30 seconds. It does not start beat or admit research, evaluation or training work. Its OAuth app configuration and approval steps are in `docs/integrations/slack.md`.
 
 After a dependency change, rebuild the image and recreate the services. After frontend dependency changes, run `docker compose -p overmind-research-home -f docker-compose.local.yml run --rm --no-deps frontend bun install --frozen-lockfile`.
 

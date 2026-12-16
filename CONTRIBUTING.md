@@ -8,7 +8,7 @@ Requirements: Docker, [uv](https://docs.astral.sh/uv/), [Bun](https://bun.sh/).
 
 ```bash
 cp .env.example .env      # fill in at minimum OPENROUTER_API_KEY
-docker compose up         # API, Console, Postgres, Redis, Celery workers
+docker compose up         # API, Console, Postgres, Redis, worker
 make install-hooks        # pre-commit
 ```
 
@@ -32,7 +32,7 @@ Run the same checks CI runs:
 
 - `main` is protected. Branch from `main`, open a PR, and fill in `.github/PULL_REQUEST_TEMPLATE.md`. The Verification section takes the commands you ran, not the ones you would run.
 - Keep a PR to one change. Fix the stated thing plus its real prerequisites; list adjacent findings in the PR body instead of fixing them.
-- A change is finished when every surface reflecting it is updated: MCP (`overbae/services/mcp/`), Celery routing, `manage.py seed_demo`, the generated OpenAPI client (`make generate_api_client`), and `AGENTS.md` or the skill that describes the behaviour. The PR template walks this list.
+- A change is finished when every surface reflecting it is updated: MCP (`overbae/services/mcp/`), `manage.py seed_jobs` and `seed_demo`, the generated OpenAPI client (`make generate_api_client`), and `AGENTS.md` or the skill that describes the behaviour. The PR template walks this list.
 - Frontend code uses the generated client in `frontend/src/openapi/`; never edit it by hand.
 - Commit messages: short subject plus at most one body line. No co-author trailers.
 - SDK changes (`overmind/`) bump `overmind/pyproject.toml` `version` and add a `CHANGELOG.md` entry.

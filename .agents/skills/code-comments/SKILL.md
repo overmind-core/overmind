@@ -57,7 +57,7 @@ re-spells the name (`"""Serializer for EvalRun."""`), and delete Args/Returns bl
 that restate typed parameters. Keep a parameter line only for a unit, a range, an
 ownership rule or a caller obligation the type cannot express.
 
-Keep, compressed: idempotency and retry expectations on a Celery task, which queue a
+Keep, compressed: idempotency and retry expectations on a job, which queue a
 task must run on, transaction and locking order, and why a write uses
 `.filter().update()` — that pattern is deliberate here, it skips signals and leaves
 the in-memory object stale.

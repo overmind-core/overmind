@@ -1,6 +1,6 @@
 ---
 name: seed-demo-data
-description: Run or modify the seed_demo management command (the one-project Support Copilot demo) without breaking the beat-safety invariants that keep celery workers from re-driving seeded rows. Use when seeding demo data or editing overbae/management/commands/seed_demo.py.
+description: Run or modify the seed_demo management command (the one-project Support Copilot demo) without breaking the invariants that keep the worker from driving seeded rows. Use when seeding demo data or editing overbae/management/commands/seed_demo.py.
 ---
 
 # Demo seed (`manage.py seed_demo`)
@@ -30,13 +30,14 @@ account is created with password `password` when it does not exist. Plaintext
 API keys print at the end. Activity and onboarding examples are terminal receipts
 labelled Demo; they never imply that a real coding agent performed the seeded work.
 
-## Beat-safety invariants — never break these
+## Invariants — never break these
 
-Celery beat + reconcilers stay running against the seeded DB. Violations cause
-workers to re-drive seeded rows against **real providers** and spend credits:
+The worker stays running against the seeded DB, and the seed's own writes enqueue
+jobs. Violations make those jobs drive seeded rows against **real providers** and
+spend credits:
 
 - Every `EvalRun` / `FinetuningJob` / dataset `Cell`
-  is TERMINAL (reconcilers re-drive non-terminal rows within 10–60s).
+  is TERMINAL, so a job that reads it ends without work.
 - The span sweep re-scores any span whose `eval_attributes` lacks a `score`
   key, and the trajectory sweep any root from the last day with a `score` but
   no `trajectory`. So every span is written with a final `eval_attributes`
