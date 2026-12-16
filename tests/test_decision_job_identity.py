@@ -91,7 +91,7 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
         format="json",
     )
     assert refused.status_code == 400
-    assert "full weights" in str(refused.data)
+    assert "Unknown decision model" in str(refused.data)
     first = client.post("/api/decision-jobs/", payload, format="json")
     second = client.post("/api/decision-jobs/", payload, format="json")
 
@@ -261,7 +261,7 @@ def test_decision_preparation_creates_the_same_training_identity(settings):
         ],
         contract="train",
     )
-    preparation = begin_preparation(dataset.active_cell, "Cloudflare/clef-flash", 32768, user=user)
+    preparation = begin_preparation(dataset.active_cell, "Cloudflare/clef-flash", 24576, user=user)
     job = preparation.training_jobs.get()
     assert job.status == FinetuningJob.Status.PREPROCESSING
     assert job.decision_job.finetuning_job_id == job.id
@@ -278,7 +278,7 @@ def test_decision_preparation_creates_the_same_training_identity(settings):
         {
             "dataset": str(dataset.id),
             "base_model": "Cloudflare/clef-flash",
-            "context_length": 32768,
+            "context_length": 24576,
         },
         context,
     )

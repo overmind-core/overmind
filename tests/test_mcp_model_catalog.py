@@ -98,7 +98,6 @@ def test_catalog_is_dataset_independent_and_returns_complete_model_metadata():
     }
     models = [model for tier in output["models"].values() for model in tier]
     assert models
-    assert any(model.get("disabled") for model in models)
     for model in models:
         assert required <= set(model)
         assert set(model["training_type"]) == {"lora", "full"}

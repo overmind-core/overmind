@@ -289,8 +289,8 @@ ANTARES = FamilySpec(
     hooks_module="families.antares",
 )
 
-# Before BOLT: the tf510 image now resolves transformers 5.24, which refuses E2B's
-# per-layer head_dim. Gemma 4's capped 2026.11.9 image loads it. E4B stays on tf510.
+# tf510 resolves transformers that refuse per-layer head_dim. Both Bolt sizes
+# train on the capped Gemma 4 image, which loads that config.
 BOLT_E2B = FamilySpec(
     key="bolt_e2b",
     patterns=("nemotron-3.5-bolt-e2b",),
@@ -307,11 +307,11 @@ BOLT_E2B = FamilySpec(
 BOLT = FamilySpec(
     key="bolt",
     patterns=("nemotron-3.5-bolt",),
-    train_image=TRAIN_U2026_8_TF510,
+    train_image=TRAIN_U2026_11_9,
     tool_call_parser="gemma4",
     pretok_headers=(r"<\|turn>(\w+)\n",),
     force_mask_pairs=(("<|tool_response>", "<tool_response|>"),),
-    notes="Gemma 4 E2B and E4B finetunes. FastModel, SDPA, checkpointing off.",
+    notes="Gemma 4 E4B finetune. FastModel, SDPA, checkpointing off. 8192 LoRA fits one H100.",
     hooks_module="families.bolt",
     forced_tool_regex=_GEMMA_TOOL_REGEX,
 )
