@@ -52,6 +52,29 @@ def test_dense_baselabs_lora_uses_the_measured_gpu():
     assert gpu("baselabs/bison-1") == ("H200", 1)
 
 
+def test_context_gpu_comes_from_the_model():
+    runner = ModalRunner()
+
+    def gpu(model_id: str, context: int, kind: str = "Lora") -> tuple[str, int]:
+        job = SimpleNamespace(
+            base_model=model_id,
+            hyperparameters={"training_type": {"type": kind}},
+        )
+        return runner._select_training_gpu(job, context_length=context)
+
+    assert gpu("Qwen/Qwen3.5-0.8B", 262144) == ("H100", 1)
+    assert gpu("nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16", 8192) == ("H100", 1)
+    assert gpu("nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16", 16384) == ("H200", 1)
+    assert gpu("nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16", 65536, "Full") == ("H100", 1)
+    assert gpu("google/gemma-4-31B-it", 8192) == ("H100", 1)
+    assert gpu("google/gemma-4-31B-it", 65536, "Full") == ("H200", 1)
+    assert gpu("grafanalabs/gavel-1-flash", 8192) == ("H100", 1)
+    assert gpu("grafanalabs/gavel-1-flash", 32768) == ("H100", 1)
+    assert gpu("grafanalabs/gavel-1-nano", 16384) == ("H200", 1)
+    assert gpu("Nanbeige/Nanbeige4.3-3B", 16384) == ("H200", 1)
+    assert gpu("JetBrains/Mellum2.1-12B-A2.5B-Instruct", 16384) == ("H100", 1)
+
+
 def test_gpt_oss_lora_records_4bit():
     plan = _plan(model_id="openai/gpt-oss-20b", params_b=21.0)
     assert ModalRunner._training_env(plan, "openai/gpt-oss-20b")["LOAD_IN_4BIT"] == "1"
