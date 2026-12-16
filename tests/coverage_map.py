@@ -149,14 +149,14 @@ COVERAGE_MAP: dict[str, Entry] = {
     "topology": Entry(
         S2,
         INVARIANT,
-        "Celery routes, compose, make worker and the worker topology agree; every "
-        "scheduled task is registered; a release drains workers.",
+        "A job commits with its work and keeps what it declares when its worker stops; "
+        "a release retires the old workers before the new one starts.",
     ),
     "recovery": Entry(
         S2,
         INVARIANT,
         "Work never stays stuck: lost tasks, worker loss and provider interruptions are "
-        "reconciled; locks expire; periodic tasks recover.",
+        "reconciled; locks expire.",
     ),
     "capacity": Entry(
         S2,

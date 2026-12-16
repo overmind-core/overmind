@@ -1,15 +1,15 @@
-"""Celery dispatch is stubbed: only the API contract and DB state are asserted."""
+"""The API contract and the database state of fine-tunes; their jobs stay queued."""
 
 from __future__ import annotations
 
 import uuid
-from unittest.mock import patch
 
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
 from django.db import transaction
 from django.urls import reverse
 from factories import auth_client, make_capability, make_matrix_row, make_project, make_user
+from job_queue import queued
 from rest_framework.test import APIClient
 
 from overbae.models import (
@@ -22,10 +22,9 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
+from overbae.tasks.finetuning import follow_training
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("tenancy")]
-
-CELERY_PATH = "overbae.tasks.finetuning.run_finetuning.apply_async"
 
 
 def _dataset(capability: Capability, *, n_points: int = 2) -> Dataset:
@@ -69,55 +68,21 @@ def _setup_project_with_dataset() -> tuple[User, Project, Capability, Dataset]:
     return u, p, a, ds
 
 
-class _FakeAsyncResult:
-    def __init__(self, task_id: str = "task-id-1"):
-        self.id = task_id
-
-
-@pytest.mark.django_db(transaction=True)
 @pytest.mark.covers("work-once")
-def test_new_job_dispatch_waits_for_commit_and_skips_rollback():
+def test_a_new_job_is_followed_once_it_commits_and_not_when_it_rolls_back():
     user, project, _, dataset = _setup_project_with_dataset()
     payload = _job_payload(project_id=str(project.pk), dataset_id=str(dataset.pk))
-
-    with patch(CELERY_PATH, return_value=_FakeAsyncResult("committed-task")) as dispatch:
-        with transaction.atomic():
-            created = auth_client(user).post(reverse("finetuningjob-list"), payload, format="json")
-            assert created.status_code == 201, created.data
-            dispatch.assert_not_called()
-
-        dispatch.assert_called_once_with(kwargs={"job_id": created.data["id"]})
-        assert FinetuningJob.objects.get(pk=created.data["id"]).celery_task_id == "committed-task"
-
-        with pytest.raises(RuntimeError), transaction.atomic():
-            rolled_back = auth_client(user).post(
-                reverse("finetuningjob-list"), {**payload, "name": "rolled back"}, format="json"
-            )
-            assert rolled_back.status_code == 201, rolled_back.data
-            dispatch.assert_called_once()
-            raise RuntimeError("roll back the launch")
-
-        dispatch.assert_called_once()
-        assert not FinetuningJob.objects.filter(pk=rolled_back.data["id"]).exists()
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.covers("work-once")
-def test_new_job_dispatch_failure_marks_the_committed_job_failed():
-    user, project, _, dataset = _setup_project_with_dataset()
-    payload = _job_payload(project_id=str(project.pk), dataset_id=str(dataset.pk))
-
-    with patch(CELERY_PATH, side_effect=RuntimeError("broker unavailable")) as dispatch:
-        with transaction.atomic():
-            created = auth_client(user).post(reverse("finetuningjob-list"), payload, format="json")
-            assert created.status_code == 201, created.data
-            dispatch.assert_not_called()
-
-        dispatch.assert_called_once_with(kwargs={"job_id": created.data["id"]})
-        job = FinetuningJob.objects.get(pk=created.data["id"])
-        assert job.status == FinetuningJob.Status.FAILED
-        assert job.error_message == "Could not queue the job. Retry it."
-        assert not job.celery_task_id
+    created = auth_client(user).post(reverse("finetuningjob-list"), payload, format="json")
+    assert created.status_code == 201, created.data
+    assert queued(follow_training) == [{"job_id": created.data["id"]}]
+    with pytest.raises(RuntimeError), transaction.atomic():
+        rolled_back = auth_client(user).post(
+            reverse("finetuningjob-list"), {**payload, "name": "rolled back"}, format="json"
+        )
+        assert rolled_back.status_code == 201, rolled_back.data
+        assert len(queued(follow_training)) == 2
+        raise RuntimeError("roll back the launch")
+    assert queued(follow_training) == [{"job_id": created.data["id"]}]
 
 
 @pytest.mark.covers("authentication")
@@ -132,16 +97,15 @@ def test_create_rejects_dataset_from_other_project():
     foreign_capability = make_capability(foreign_project)
     foreign_ds = _dataset(foreign_capability)
 
-    with patch(CELERY_PATH) as mock_apply:
-        r = auth_client(u).post(
-            reverse("finetuningjob-list"),
-            _job_payload(project_id=str(p.id), dataset_id=str(foreign_ds.id)),
-            format="json",
-        )
+    r = auth_client(u).post(
+        reverse("finetuningjob-list"),
+        _job_payload(project_id=str(p.id), dataset_id=str(foreign_ds.id)),
+        format="json",
+    )
 
     assert r.status_code == 400
     assert "dataset" in r.data
-    mock_apply.assert_not_called()
+    assert not queued(follow_training)
 
 
 @pytest.mark.covers("authentication")
@@ -149,16 +113,15 @@ def test_create_rejects_when_user_not_project_member():
     u_member, p, _, ds = _setup_project_with_dataset()
     outsider = make_user("outsider@example.com")
 
-    with patch(CELERY_PATH) as mock_apply:
-        r = auth_client(outsider).post(
-            reverse("finetuningjob-list"),
-            _job_payload(project_id=str(p.id), dataset_id=str(ds.id)),
-            format="json",
-        )
+    r = auth_client(outsider).post(
+        reverse("finetuningjob-list"),
+        _job_payload(project_id=str(p.id), dataset_id=str(ds.id)),
+        format="json",
+    )
 
     assert r.status_code == 400
     assert "project" in r.data
-    mock_apply.assert_not_called()
+    assert not queued(follow_training)
     list_r = auth_client(outsider).get(reverse("finetuningjob-list"))
     assert list_r.status_code == 200
     assert list_r.data["count"] == 0
@@ -170,20 +133,19 @@ def test_create_rejects_capability_from_other_project():
     other_project = make_project("other")
     other_capability = make_capability(other_project)
 
-    with patch(CELERY_PATH) as mock_apply:
-        r = auth_client(u).post(
-            reverse("finetuningjob-list"),
-            _job_payload(
-                project_id=str(p.id),
-                dataset_id=str(ds.id),
-                capability=str(other_capability.id),
-            ),
-            format="json",
-        )
+    r = auth_client(u).post(
+        reverse("finetuningjob-list"),
+        _job_payload(
+            project_id=str(p.id),
+            dataset_id=str(ds.id),
+            capability=str(other_capability.id),
+        ),
+        format="json",
+    )
 
     assert r.status_code == 400
     assert "capability" in r.data
-    mock_apply.assert_not_called()
+    assert not queued(follow_training)
 
 
 def test_create_refuses_a_version_sent_without_its_dataset():
@@ -215,7 +177,7 @@ def test_retrieve_404_for_foreign_job():
 
 
 @pytest.mark.covers("state-machines")
-def test_retry_dispatches_celery_for_failed_job():
+def test_retry_follows_a_failed_job_again():
     u, p, _, ds = _setup_project_with_dataset()
     job = FinetuningJob.objects.create(
         project=p,
@@ -226,15 +188,13 @@ def test_retry_dispatches_celery_for_failed_job():
         remote_job_id="failed-provider-job",
     )
 
-    with patch(CELERY_PATH, return_value=_FakeAsyncResult("retry-task")) as mock_apply:
-        r = auth_client(u).post(reverse("finetuningjob-retry", kwargs={"id": job.id}))
+    r = auth_client(u).post(reverse("finetuningjob-retry", kwargs={"id": job.id}))
 
     assert r.status_code == 200
     job.refresh_from_db()
     assert job.status == FinetuningJob.Status.QUEUED
     assert job.error_message == ""
-    assert job.celery_task_id == "retry-task"
-    mock_apply.assert_called_once_with(kwargs={"job_id": str(job.id)})
+    assert queued(follow_training) == [{"job_id": str(job.id)}]
 
 
 @pytest.mark.covers("state-machines")
@@ -244,11 +204,10 @@ def test_retry_rejects_non_failed_job():
         project=p, dataset=ds, base_model="m", status=FinetuningJob.Status.RUNNING
     )
 
-    with patch(CELERY_PATH) as mock_apply:
-        r = auth_client(u).post(reverse("finetuningjob-retry", kwargs={"id": job.id}))
+    r = auth_client(u).post(reverse("finetuningjob-retry", kwargs={"id": job.id}))
 
     assert r.status_code == 400
-    mock_apply.assert_not_called()
+    assert not queued(follow_training)
 
 
 @pytest.mark.covers("http-api")

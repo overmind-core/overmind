@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from job_queue import land_sources
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -83,6 +84,7 @@ def test_create_split_lands_disjoint_readable_sources_without_diagnosis():
         eval_percent=20,
         position="tail",
     )
+    land_sources()
     train.refresh_from_db()
     evaluation.refresh_from_db()
     assert (train.name, train.intent, train.state) == ("Support train", "train", "idle")
@@ -147,6 +149,7 @@ def test_raw_decisions_split_by_evidence_and_options_without_splitting_target_va
         eval_percent=50,
         position="head",
     )
+    land_sources()
     train.refresh_from_db()
     evaluation.refresh_from_db()
     assert train.state == evaluation.state == "idle"
@@ -172,6 +175,7 @@ def test_split_endpoint_returns_the_pair_and_validates_the_cut():
         "position": "head",
     }
     res = client.post("/api/datasets/split/", body, format="json")
+    land_sources()
     assert res.status_code == 201, res.content
     assert res.data["train"]["intent"] == "train" and res.data["eval"]["intent"] == "eval"
     assert res.data["train"]["name"] == "Support train"
@@ -179,8 +183,10 @@ def test_split_endpoint_returns_the_pair_and_validates_the_cut():
     evaluation = Dataset.objects.get(pk=res.data["eval"]["id"])
     assert train.source.rows == 7 and evaluation.source.rows == 3
     bad = client.post("/api/datasets/split/", {**body, "eval_percent": 100}, format="json")
+    land_sources()
     assert bad.status_code == 400 and "eval_percent" in bad.data
     bad = client.post("/api/datasets/split/", {**body, "position": "middle"}, format="json")
+    land_sources()
     assert bad.status_code == 400 and "position" in bad.data
 
 
@@ -231,6 +237,7 @@ def test_mcp_create_from_traces_with_split_returns_both_datasets():
     body = result.structuredContent
     assert body["dataset"]["name"] == "T train" and body["eval_dataset"]["name"] == "T eval"
     assert body["traces"] == 4 and len(body["resource_links"]) == 4
+    land_sources()
     train = Dataset.objects.get(pk=body["dataset"]["id"])
     evaluation = Dataset.objects.get(pk=body["eval_dataset"]["id"])
     assert train.source.rows == 3 and evaluation.source.rows == 1

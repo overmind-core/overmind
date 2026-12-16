@@ -2,13 +2,13 @@ import json
 import uuid
 from copy import deepcopy
 from datetime import timedelta
-from unittest.mock import patch
 
 import pytest
 from conftest import frozen_dataset
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-from factories import make_project, make_user
+from factories import make_project, make_user, settle_stop
+from job_queue import queued
 from pydantic import ValidationError as ContractError
 from rest_framework.test import APIClient
 
@@ -56,6 +56,7 @@ from overbae.services import (
 )
 from overbae.services.datasets import land, partition_plans
 from overbae.services.research_contract import Artifact, Benchmark, Finish, Serving
+from overbae.tasks.research import advance, follow_run
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -1700,14 +1701,8 @@ def test_conversation_packet_tracks_current_workflow_after_agent_revision():
     assert current["working_brief"]["objective"] == original["working_brief"]["objective"]
 
 
-def test_home_send_starts_once_and_rejects_changed_retry(
-    django_capture_on_commit_callbacks, monkeypatch
-):
-    from overbae.tasks.research import advance
-
+def test_home_send_starts_once_and_rejects_changed_retry():
     experiment, user, dataset = setup_experiment()
-    sent = []
-    monkeypatch.setattr(advance, "delay", lambda identifier: sent.append(identifier))
     client = APIClient()
     client.force_authenticate(user)
     body = {
@@ -1717,12 +1712,11 @@ def test_home_send_starts_once_and_rejects_changed_retry(
         "cells": [str(dataset.active_cell.pk)],
         "request_key": "home-send",
     }
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post("/api/research-experiments/", body, format="json")
+    response = client.post("/api/research-experiments/", body, format="json")
     assert response.status_code == 201, response.data
     identifier = response.data["id"]
     assert response.data["state"] == "running"
-    assert len(sent) == 1
+    assert queued(advance)
     assert response.data["messages"][0]["text"] == body["objective"]
     repeated = client.post("/api/research-experiments/", body, format="json")
     assert repeated.status_code == 201, repeated.data
@@ -1821,11 +1815,8 @@ def test_followups_are_ordered_and_editable_until_they_are_delivered():
 
 
 @pytest.mark.parametrize("resource", ["deadline", "calls"])
-def test_chat_followup_renews_exhausted_resources_without_losing_evidence(
-    resource, django_capture_on_commit_callbacks, monkeypatch, settings
-):
+def test_chat_followup_renews_exhausted_resources_without_losing_evidence(resource, settings):
     from overbae.services import experiment_conversation
-    from overbae.tasks.research import advance
 
     experiment, user, _ = setup_experiment()
     run = experiment_conversation.send(
@@ -1850,16 +1841,13 @@ def test_chat_followup_renews_exhausted_resources_without_losing_evidence(
     with pytest.raises(InputValidationError):
         research.resume(run, request_key="strict-resume", instructions="Continue")
 
-    sent = []
-    monkeypatch.setattr(advance, "delay", lambda identifier: sent.append(identifier))
     client = APIClient()
     client.force_authenticate(user)
     path = f"/api/research-experiments/{experiment.pk}/messages/"
     body = {"text": "Continue from the retained findings", "request_key": "followup"}
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post(path, body, format="json")
+    response = client.post(path, body, format="json")
     assert response.status_code == 200, response.data
-    assert sent == [str(lead.pk)]
+    assert {"agent_id": str(lead.pk)} in queued(advance)
     run.refresh_from_db()
     lead.refresh_from_db()
     allowance = research.allowance(run, lead)
@@ -2063,20 +2051,14 @@ def test_a_request_reports_what_it_measured_and_leaves_the_unreported_unknown():
     assert research_experiments.describe(experiment)["runs"][0]["metrics"] == unknown
 
 
-def test_a_stop_settles_at_once_and_asking_again_starts_no_second_chain(
-    django_capture_on_commit_callbacks,
-):
+def test_a_stop_settles_at_the_next_look_however_often_it_is_asked():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
-    with (
-        patch("overbae.tasks.research.settle_stop.delay") as settling,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        research.stop(run)
-        research.stop(run)
-    assert [call.args for call in settling.call_args_list] == [(str(run.pk),)]
-    # Nothing outside the platform to wait for: one settlement ends the run.
-    assert research_agent.settle_stop(run.pk) is True
+    research.stop(run)
+    research.stop(run)
+    assert queued(follow_run) == [{"assignment_id": str(run.pk)}]
+    # Nothing outside the platform to wait for: one look ends the run.
+    assert settle_stop(run.pk) is True
     run.refresh_from_db()
     assert run.state == "cancelled"
     assert set(run.agents.values_list("state", flat=True)) == {"cancelled"}

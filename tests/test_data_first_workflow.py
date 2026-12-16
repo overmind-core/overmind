@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from django.urls import reverse
+from job_queue import run_jobs
 from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
@@ -115,15 +116,12 @@ def test_data_first_partition_api_preserves_duplicates_lineage_and_explicit_hold
             "holdouts": [{"field": "family", "values": ["held"], "role": "final"}],
         },
     }
-    with patch("overbae.tasks.data_partitions.build_plan.delay"):
-        first = client.post(url, body, format="json")
-        assert first.status_code == 202, first.content
-        second = client.post(url, body, format="json")
-        assert second.json()["id"] == first.json()["id"]
-        changed = client.post(
-            url, {**body, "recipe": {**body["recipe"], "seed": 12}}, format="json"
-        )
-        assert changed.status_code == 400
+    first = client.post(url, body, format="json")
+    assert first.status_code == 202, first.content
+    second = client.post(url, body, format="json")
+    assert second.json()["id"] == first.json()["id"]
+    changed = client.post(url, {**body, "recipe": {**body["recipe"], "seed": 12}}, format="json")
+    assert changed.status_code == 400
     plan = DataPartitionPlan.objects.get(pk=first.json()["id"])
     build(plan.pk)
     plan.refresh_from_db()
@@ -200,19 +198,17 @@ def test_standalone_comparison_runs_three_participants_without_training_or_calib
         patch.object(
             native_evaluation, "runtime", return_value={"app": "offline", "environment": "test"}
         ),
-        patch("overbae.tasks.native_evaluation.advance_plan.delay"),
     ):
         response = client.post(reverse("native-evaluation-list"), body, format="json")
         assert response.status_code == 201, response.content
         repeated = client.post(reverse("native-evaluation-list"), body, format="json")
         assert repeated.json()["id"] == response.json()["id"]
-    with patch("overbae.tasks.native_evaluation.advance_plan.delay"):
-        launched = client.post(
-            reverse("native-evaluation-launch-evaluation", args=[response.json()["id"]]),
-            {},
-            format="json",
-        )
-        assert launched.status_code == 202
+    launched = client.post(
+        reverse("native-evaluation-launch-evaluation", args=[response.json()["id"]]),
+        {},
+        format="json",
+    )
+    assert launched.status_code == 202
     plan = NativeEvaluationPlan.objects.get(pk=response.json()["id"])
     assert plan.job_id is None and plan.calibration_cell_id is None
     submitted = []
@@ -419,18 +415,11 @@ def test_a_partition_with_fewer_free_groups_than_roles_is_still_refused(tmp_path
         partition_assignment.assign(records, len(records), recipe, tmp_path)
 
 
-def test_the_demo_experiment_is_finished_wakes_no_agent_and_resets(
-    django_capture_on_commit_callbacks,
-):
+def test_the_demo_experiment_is_finished_wakes_no_agent_and_resets():
     project, _, _ = workspace()
     user = project.memberships.get().user
-    with (
-        patch("overbae.tasks.research.advance.delay") as advanced,
-        patch("overbae.tasks.research.dispatch_wakes.delay") as woken,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        experiment = seed_research_experiment(project, user)
-    assert not advanced.called and not woken.called
+    experiment = seed_research_experiment(project, user)
+    run_jobs()
     run = ResearchAssignment.objects.get(project=project)
     assert run.state == "completed"
     assert set(run.agents.values_list("state", flat=True)) <= research.TERMINAL

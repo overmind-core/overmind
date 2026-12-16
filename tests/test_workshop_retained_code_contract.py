@@ -1,13 +1,14 @@
 import uuid
-from unittest.mock import patch
 
 import pytest
+from job_queue import land_sources, queued
 from mcp_fixtures import call_tool
 
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetPipeline, DatasetPipelineBinding, DatasetPipelineRun
 from overbae.services.datasets import pipeline_bindings, workbench
 from overbae.services.mcp.contracts.workbench import SaveInput
+from overbae.tasks.datasets import execute_pipeline
 from tests.test_workshop_redesign import workspace
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("sandbox")]
@@ -20,6 +21,7 @@ def historical_workspace():
         {"project": str(project.pk), "name": "Source", "source": {"rows": [{"text": "evidence"}]}},
         format="json",
     )
+    land_sources()
     assert response.status_code == 201, response.data
     dataset = Dataset.objects.get(pk=response.data["id"])
     recipe = DatasetPipeline.objects.create(
@@ -85,12 +87,10 @@ def test_historical_recipe_is_readable_but_cannot_create_new_work():
             request_key="blocked-run",
         ),
     ):
-        with patch("overbae.tasks.datasets.execute_pipeline.delay") as dispatch:
-            with pytest.raises(DatasetError, match="package") as error:
-                action()
-            assert error.value.code == "pipeline_package_required"
-            dispatch.assert_not_called()
-    assert not DatasetPipelineRun.objects.exists()
+        with pytest.raises(DatasetError, match="package") as error:
+            action()
+        assert error.value.code == "pipeline_package_required"
+    assert not DatasetPipelineRun.objects.exists() and not queued(execute_pipeline)
     dataset.refresh_from_db()
     assert dataset.active_cell.pk == source.pk
     assert dataset.state == Dataset.State.IDLE

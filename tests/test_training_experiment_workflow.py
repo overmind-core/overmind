@@ -1,15 +1,17 @@
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 from conftest import frozen_dataset
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from job_queue import queued
 
 from modal_shared.decision_checkpoint_policy import select_checkpoint, validate_policy
 from modal_shared.runtime_profile import representative_order
 from overbae.models import Dataset, FinetuningJob, Project, ProjectMembership, User
 from overbae.services import native_evaluation, training_experiments
 from overbae.services.datasets import land, rows
+from overbae.tasks.finetuning import follow_training
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
@@ -35,9 +37,7 @@ def data(project, name):
     return dataset
 
 
-def test_experiment_freezes_variants_and_launches_each_saved_candidate_once(
-    settings, monkeypatch, django_capture_on_commit_callbacks
-):
+def test_experiment_freezes_variants_and_launches_each_saved_candidate_once(settings, monkeypatch):
 
     settings.FINETUNING_BACKEND = "modal"
     monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
@@ -80,19 +80,13 @@ def test_experiment_freezes_variants_and_launches_each_saved_candidate_once(
         == group.pk
     )
     assert train.cells.get(pk=train.active_cell.pk).used_at
-    with (
-        patch(
-            "overbae.tasks.finetuning.run_finetuning.apply_async", return_value=Mock(id="queued")
-        ) as dispatch,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        with CaptureQueriesContext(connection) as preparation_queries:
-            training_experiments.prepare(group)
-        assert sum('FROM "overbae_cell"' in q["sql"] for q in preparation_queries) == 2
-        training_experiments.launch(group, user=user)
+    with CaptureQueriesContext(connection) as preparation_queries:
         training_experiments.prepare(group)
-        training_experiments.launch(group, user=user)
-    assert dispatch.call_count == 2
+    assert sum('FROM "overbae_cell"' in q["sql"] for q in preparation_queries) == 2
+    training_experiments.launch(group, user=user)
+    training_experiments.prepare(group)
+    training_experiments.launch(group, user=user)
+    assert len(queued(follow_training)) == 2
     jobs = list(FinetuningJob.objects.filter(group_id=group.id).order_by("name"))
     assert [job.hyperparameters["pre_training_baseline"] for job in jobs] == [False, True]
     assert all(job.validation_enabled for job in jobs)
@@ -263,13 +257,10 @@ def test_saved_experiment_budget_blocks_unknown_quote_without_launching(settings
         ],
         constraints={"max_training_run_usd": 70},
     )
-    with (
-        patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch,
-        pytest.raises(ValueError, match="forecast"),
-    ):
+    with pytest.raises(ValueError, match="forecast"):
         training_experiments.prepare(group)
         training_experiments.launch(group, user=user)
-    dispatch.assert_not_called()
+    assert not queued(follow_training)
     assert not FinetuningJob.objects.filter(group_id=group.pk).exists()
 
 
@@ -337,8 +328,7 @@ def test_experiment_reports_missing_native_artifact_instead_of_completion(settin
         ],
     )
     training_experiments.prepare(experiment)
-    with patch.object(training_experiments, "dispatch"):
-        training_experiments.launch(experiment, user=user)
+    training_experiments.launch(experiment, user=user)
     FinetuningJob.objects.filter(group_id=experiment.pk).update(status="succeeded", result={})
     experiment.refresh_from_db()
     training_experiments.reconcile(experiment)

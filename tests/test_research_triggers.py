@@ -4,20 +4,25 @@ from datetime import timedelta
 from decimal import Decimal
 from random import Random
 from threading import Barrier, Event
-from unittest.mock import patch
 
 import modal
 import pytest
-from asgiref.sync import async_to_sync
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
-from factories import ingest_spans, make_capability, make_connector, make_span, make_user
+from factories import (
+    ingest_spans,
+    make_capability,
+    make_connector,
+    make_span,
+    make_user,
+    settle_stop,
+)
+from job_queue import queued, run_jobs
 from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
 from test_research_questions import question_run
 
 from overbae.core.errors import InputValidationError
-from overbae.innermind import span_processor
 from overbae.models import (
     BillingService,
     BillingTelemetry,
@@ -36,7 +41,6 @@ from overbae.models import (
     ResearchTriggerEvent,
     ResearchTriggerFire,
     ResearchTriggerMutation,
-    ResearchWake,
 )
 from overbae.services import (
     execution_mandates,
@@ -54,7 +58,7 @@ from overbae.services.research_contract import TOOLS
 from overbae.services.research_triggers import TriggerError
 from overbae.services.workshop_agent import agent as workshop_agent
 from overbae.services.workshop_agent import sandbox as workshop_sandbox
-from overbae.tasks.research import fire_triggers
+from overbae.tasks.research import advance, follow_triggers
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -175,7 +179,8 @@ def test_schedule_journals_one_window_and_starts_a_fresh_assignment_after_settle
     run = first.assignment
     assert run.events.filter(kind="request_received").count() == 1
     assert run.events.filter(kind="trigger_evidence").count() == 1
-    assert ResearchWake.objects.get(assignment=run).generation >= 1
+    lead = run.agents.get(parent__isnull=True)
+    assert {"agent_id": str(lead.pk)} in queued(advance)
     assert research_triggers.admit(first.pk).assignment_id == run.pk
     later = occurrence(trigger)
     assert research_triggers.admit(later.pk).reason_code == "active_work"
@@ -575,22 +580,18 @@ def test_a_trigger_or_event_holding_a_value_the_store_cannot_keep_is_refused(val
     assert not experiment.triggers.exists()
 
 
-def test_a_finished_run_settles_its_fire_without_waiting_for_the_periodic_pass(
-    django_capture_on_commit_callbacks,
-):
+def test_a_finished_run_settles_its_fire_without_waiting_for_the_periodic_pass():
     experiment, user, _ = setup_experiment()
     trigger, _ = subscription(experiment, user)
     fire = research_triggers.admit(occurrence(trigger).pk)
     assert fire.state == "admitted"
     terminal(fire.assignment)
 
-    with (
-        patch("overbae.tasks.research.fire_triggers.delay") as settle,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        research_triggers.wake_pending(experiment.pk)
+    research_triggers.wake_pending(experiment.pk)
 
-    settle.assert_called_once_with()
+    run_jobs(follow_triggers)
+    fire.refresh_from_db()
+    assert fire.state == "completed"
 
 
 def test_failure_subscription_starts_at_activation_and_reenable_boundaries():
@@ -680,11 +681,7 @@ def test_same_project_wake_burst_queues_continuation_until_finite_work_drains():
     ResearchExperimentTrigger.objects.filter(pk=trigger.pk).update(max_sends=20)
     for index in range(9):
         research_triggers.receive(experiment, user, payload(f"burst-{index}"))
-    with patch("overbae.tasks.research.fire_triggers.delay") as continuation:
-        for index in range(9):
-            continuation.reset_mock()
-            fire_triggers.run()
-            assert continuation.called is (index < 8)
+    run_jobs(follow_triggers)
     assert trigger.fires.filter(state="completed").count() == 9
     assert owner.events.filter(kind="trigger_evidence").count() == 9
 
@@ -775,7 +772,7 @@ def test_generated_trigger_history_retains_authority_and_exact_effect_identities
             execution_mandate__experiment=str(experiment.pk)
         ).exclude(state__in=research.TERMINAL):
             research.stop(run)
-            research_agent.settle_stop(str(run.pk))
+            settle_stop(str(run.pk))
         research_triggers.reconcile()
     assert not trigger.fires.filter(state="admitted").exists(), (seed, trace)
 
@@ -1150,11 +1147,11 @@ def test_recoverable_outage_keeps_trigger_slot_until_recovery_or_terminal_settle
         research_agent.recover_provider(owner)
         owner.refresh_from_db()
         assert owner.state == "running"
-        research_triggers.wake_pending(experiment.pk, enqueue=False)
+        research_triggers.wake_pending(experiment.pk)
         assert research_triggers.admit(later.pk).state == "pending"
         research.stop(owner)
-        research_agent.settle_stop(owner.pk)
-        research_triggers.wake_pending(experiment.pk, enqueue=False)
+        settle_stop(owner.pk)
+        research_triggers.wake_pending(experiment.pk)
         result = research_triggers.admit(later.pk)
     assert result.state == "admitted" and result.assignment_id != owner.pk
     trigger.refresh_from_db()
@@ -1236,8 +1233,7 @@ def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring(t
     assert not trigger.fires.exists()
 
     late.eval_attributes = {"score": 0.2, "metrics": {}}
-    assert async_to_sync(span_processor.persist)(late)
-    assert not async_to_sync(span_processor.persist)(late)
+    late.save(update_fields=["eval_attributes"])
     measured = scan()
     assert (measured.total, measured.evaluated, measured.failing) == (5, 3, 3)
     assert measured.measurement_fingerprint != initial.measurement_fingerprint
@@ -1274,7 +1270,7 @@ def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring(t
     errored.refresh_from_db()
     assert errored.status_code != 2
     errored.eval_attributes = {"score": 0.95, "metrics": {}}
-    assert async_to_sync(span_processor.persist)(errored)
+    errored.save(update_fields=["eval_attributes"])
     recovered = scan()
     assert (recovered.total, recovered.evaluated, recovered.failing) == (5, 4, 2)
     assert recovered.measurement_fingerprint != measured.measurement_fingerprint
@@ -1317,7 +1313,7 @@ def test_cancelled_investigation_retains_unknown_workshop_and_trigger_slot(fake_
     [accepted] = fake_modal.sandboxes.values()
 
     research.stop(owner)
-    assert research_agent.settle_stop(owner.pk) is False
+    assert settle_stop(owner.pk) is False
     owner.refresh_from_db()
     assert owner.state == "stopping"
     assert workshop_agent.run(task.pk, None)["settlement_pending"]
@@ -1332,7 +1328,7 @@ def test_cancelled_investigation_retains_unknown_workshop_and_trigger_slot(fake_
 
     fake_modal.sandbox_lookup_error = None
     assert workshop_agent.run(task.pk, None)["state"] == "cancelled"
-    assert research_agent.settle_stop(owner.pk)
+    assert settle_stop(owner.pk)
     research_triggers.reconcile()
     first.refresh_from_db()
     later.refresh_from_db()
@@ -1376,7 +1372,7 @@ def test_unresolved_trigger_owners_do_not_starve_another_experiments_settlement(
         owner.result = {}
         owner.save(update_fields=["result"])
         terminal(owner)
-        research_triggers.wake_pending(fire.trigger.experiment_id, enqueue=False)
+        research_triggers.wake_pending(fire.trigger.experiment_id)
     research_triggers.reconcile(limit=2)
     assert (
         ResearchTriggerFire.objects.filter(
@@ -1525,7 +1521,7 @@ def test_exhausted_trigger_retains_owned_effects_but_not_observed_work(effect, o
         assert later.state == "pending" and later.assignment_id is None
         assert later.reason_code == "active_work"
         type(record).objects.filter(pk=record.pk).update(**settled)
-        research_triggers.wake_pending(experiment.pk, enqueue=False)
+        research_triggers.wake_pending(experiment.pk)
         research_triggers.reconcile()
         first.refresh_from_db()
         later.refresh_from_db()
@@ -1570,7 +1566,7 @@ def queued_api_fire(experiment, user, trigger, key):
 def stop_and_settle_lead(client, assignment):
     response = client.post(f"/api/research-assignments/{assignment.pk}/stop/")
     assert response.status_code == 200, response.data
-    assert research_agent.settle_stop(assignment.pk)
+    assert settle_stop(assignment.pk)
     assignment.refresh_from_db()
     assert assignment.state == "cancelled"
 

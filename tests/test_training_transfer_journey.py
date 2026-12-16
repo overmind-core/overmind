@@ -2,25 +2,28 @@ import hashlib
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from factories import look_at_training
+from job_queue import queued
 from rest_framework.test import APIClient
 from starlette.testclient import TestClient
 from test_data_first_workflow import workspace
 from test_mcp_research_journey import call
 
 from modal_shared.training_data import materialize_files, row_key
+from overbae.jobs import enqueue
 from overbae.models import APIToken, FinetuningJob
 from overbae.services import training_submission
 from overbae.services.mcp.server import create_mcp_application
-from overbae.services.training_transfer import stage_data
-from overbae.tasks.finetuning_reconciler import _reconcile
+from overbae.services.training_transfer import select_rows, stage_data
+from overbae.tasks.finetuning import export_training, submit_training
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("lineage")]
 
 
-def test_active_transfer_reconciles_real_rows_into_console_and_mcp_without_dispatch(tmp_path):
+def test_an_active_transfer_shows_its_measured_rows_in_console_and_mcp_and_is_left_alone(tmp_path):
     project, _, dataset = workspace()
     user = project.memberships.select_related("user").first().user
     key, _ = APIToken.create_for_user(user, project=project)
@@ -30,7 +33,6 @@ def test_active_transfer_reconciles_real_rows_into_console_and_mcp_without_dispa
         base_model="fixture",
         status="preparing",
         provider="modal",
-        celery_task_id="live-staging",
         requested_configuration={"runtime": {"environment": "test"}},
     )
     training_submission.claim(job)
@@ -68,21 +70,14 @@ def test_active_transfer_reconciles_real_rows_into_console_and_mcp_without_dispa
     volume = Volume()
     rest = APIClient()
     rest.force_authenticate(user)
-    app = MagicMock()
-    inspector = app.control.inspect.return_value
-    inspector.active.return_value = {"worker": [{"id": "live-staging"}]}
-    inspector.reserved.return_value = inspector.scheduled.return_value = {"worker": []}
+    enqueue(submit_training, job.pk, {}, {})
 
     with TestClient(create_mcp_application()) as mcp:
 
         def report(frame):
             volume.frame = frame
-            with (
-                patch("overbae.celery.get_celery_app", return_value=app),
-                patch("modal.Volume.from_name", return_value=volume),
-            ):
-                result = _reconcile()
-                assert result["kicked"] == 0
+            with patch("modal.Volume.from_name", return_value=volume):
+                look_at_training(job)
             job.refresh_from_db()
             response = rest.get(f"/api/finetuning-jobs/{job.pk}/loss-curves/")
             assert response.status_code == 200
@@ -118,10 +113,9 @@ def test_active_transfer_reconciles_real_rows_into_console_and_mcp_without_dispa
             "modal.Function.from_name",
             side_effect=AssertionError("Status must not invoke provider functions"),
         ):
-            stage_data(
-                job, paths, "fixture-run", preparation, volume, Provider(), num_examples=3002
-            )
-    app.send_task.assert_not_called()
+            selections = select_rows(paths, tmp_path, progress=lambda *_: None)
+            stage_data(job, tmp_path, selections, "fixture-run", preparation, volume, Provider())
+    assert len(queued(submit_training)) == 1 and not queued(export_training)
     assert collected[-1]["completed"] == 3004
     assert [
         json.loads(line)["input_ids"][0]

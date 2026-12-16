@@ -42,18 +42,7 @@ def langfuse(fake_llm, slept) -> LangfuseAPI:
 
 
 @pytest.fixture
-def continuations(monkeypatch) -> list:
-    queued: list = []
-    monkeypatch.setattr(
-        connector_sync.sync_connector_chunk,
-        "apply_async",
-        lambda *a, **k: queued.append(k.get("args", list(a))[0]),
-    )
-    return queued
-
-
-@pytest.fixture
-def credential(langfuse, continuations) -> ConnectorCredential:
+def credential(langfuse) -> ConnectorCredential:
     return make_connector("langfuse", base_url=langfuse.host, api_secret="sk", lookback_days=None)
 
 
@@ -66,6 +55,11 @@ def _traces(api: LangfuseAPI, count: int, *, day: int = 1, first: int = 0) -> No
 
 def _spans(credential) -> int:
     return len(stored_spans(credential.project))
+
+
+def _follow(credential) -> float | None:
+    """One look of the connector's job. Returns the seconds until its next."""
+    return connector_sync.follow_connector(str(credential.id))
 
 
 def _chunk(credential) -> dict:
@@ -130,23 +124,21 @@ def test_a_trace_that_appears_after_its_poll_window_is_still_imported(credential
     assert len([span for span in stored_spans(credential.project) if span.name == "late"]) == 1
 
 
-def test_a_paged_live_poll_queues_the_next_chunk(credential, langfuse, continuations):
+def test_a_paged_live_poll_continues_at_once(credential, langfuse):
     _traces(langfuse, 3)
     sync_until_live(credential)
-    continuations.clear()
     langfuse.page_size = 1
     _traces(langfuse, 2, first=5)
+    ConnectorCredential.objects.filter(id=credential.id).update(next_poll_at=None)
 
-    result = _chunk(credential)
+    assert _follow(credential) == 2
     credential.refresh_from_db()
 
-    assert result["status"] == "live_continuing"
     assert credential.sync_status == ConnectorCredential.SyncStatus.LIVE
     assert credential.sync_cursor["next_cursor"]
-    assert continuations == [str(credential.id)]
 
 
-def test_an_interrupted_backfill_resumes_without_restarting_or_duplicating(langfuse, continuations):
+def test_an_interrupted_backfill_resumes_without_restarting_or_duplicating(langfuse):
     credential = make_connector(
         "langfuse",
         base_url=langfuse.host,
@@ -181,44 +173,38 @@ def test_a_vendor_outage_backs_off_and_imports_nothing(credential, langfuse):
     assert _spans(credential) == 0
 
 
-def test_the_poller_queues_only_due_active_auto_syncing_connectors(credential, continuations):
-    ConnectorCredential.objects.filter(id=credential.id).update(auto_sync_enabled=True)
-    later = make_connector("langfuse", project=credential.project)
-    ConnectorCredential.objects.filter(id=later.id).update(
-        auto_sync_enabled=True, next_poll_at=timezone.now() + timedelta(hours=1)
-    )
-    inactive = make_connector("langfuse", project=credential.project)
-    ConnectorCredential.objects.filter(id=inactive.id).update(
-        auto_sync_enabled=True, is_active=False
-    )
-    make_connector("langfuse", project=credential.project)
+def test_a_connector_is_looked_at_again_only_while_it_syncs_by_itself(credential, langfuse):
+    _traces(langfuse, 1)
+    sync_until_live(credential)
+    rows = ConnectorCredential.objects.filter(id=credential.id)
 
-    result = connector_sync.poll_connectors()
-
-    assert result["enqueued"] == 1
-    assert continuations == [str(credential.id)]
+    rows.update(next_poll_at=None)
+    assert _follow(credential) is None
+    rows.update(next_poll_at=None, auto_sync_enabled=True)
+    assert _follow(credential) > 2
+    rows.update(is_active=False)
+    assert _follow(credential) is None
 
 
-def test_the_poller_leaves_a_running_chunk_alone_while_its_lease_lasts(
-    credential, langfuse, continuations, monkeypatch
+def test_a_second_look_leaves_a_running_chunk_alone_while_its_lease_lasts(
+    credential, langfuse, monkeypatch
 ):
     _traces(langfuse, 1)
-    ConnectorCredential.objects.filter(id=credential.id).update(auto_sync_enabled=True)
     langfuse.status = 429
     still_running = timedelta(seconds=heartbeat.STALE_SECONDS - 60)
-    polled: list[int] = []
+    looks: list = []
 
     def vendor_backoff(_seconds):
-        if polled:
+        if looks:
             return
         langfuse.status = 200
         with time_machine.travel(timezone.now() + still_running):
-            polled.append(connector_sync.poll_connectors()["enqueued"])
+            looks.append(_follow(credential))
 
     monkeypatch.setattr(time, "sleep", vendor_backoff)
     _chunk(credential)
 
-    assert polled == [0]
+    assert looks[0] > 2
     assert _spans(credential) == 1
 
 
@@ -360,12 +346,11 @@ def test_all_history_clears_the_previous_lookback(credential):
     assert save_sync_config(credential, lookback_days=None).lookback_days is None
 
 
-def test_manual_import_resumes_after_provider_throttling(credential, langfuse, continuations):
+def test_manual_import_resumes_after_provider_throttling(credential, langfuse):
     langfuse.status = 429
-    result = _chunk(credential)
-    assert result["status"] == "error"
-    assert continuations == [str(credential.id)]
+    assert _follow(credential) > 0
     credential.refresh_from_db()
+    assert credential.sync_status == ConnectorCredential.SyncStatus.ERROR
     assert credential.auto_sync_enabled is False
 
 
@@ -522,18 +507,6 @@ def test_a_chunk_without_new_traces_keeps_the_import_active(credential, langfuse
     with time_machine.travel(timezone.now() + timedelta(minutes=10), tick=False):
         checkpoint_progress(credential, credential.sync_cursor["progress"], gained=0, done=False)
         assert sync_progress(credential).state != "waiting"
-
-
-def test_the_poller_resumes_a_backfill_whose_worker_died_with_auto_sync_off(
-    credential, continuations
-):
-    ConnectorCredential.objects.filter(id=credential.id).update(
-        sync_status=ConnectorCredential.SyncStatus.BACKFILLING,
-        next_poll_at=timezone.now() - timedelta(minutes=1),
-    )
-
-    assert connector_sync.poll_connectors()["enqueued"] == 1
-    assert continuations == [str(credential.id)]
 
 
 def test_saving_the_same_settings_again_keeps_the_running_import(credential):

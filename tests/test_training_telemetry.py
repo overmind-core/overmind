@@ -106,7 +106,7 @@ def test_modal_preparation_and_gpu_stages_remain_visible_after_polling():
     job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
     training_submission.claim(job)
     training_submission.record_pre_dispatch_stage(
-        job, "preparing_base_model", "Checking base model weights"
+        job, "starting_training_worker", "Starting training worker"
     )
 
     snap = PollSnapshot(
@@ -121,7 +121,7 @@ def test_modal_preparation_and_gpu_stages_remain_visible_after_polling():
     job.refresh_from_db()
     assert job.progress["stage"] == "loading_model"
     assert [line["message"] for line in job.progress["activity"]] == [
-        "Checking base model weights",
+        "Starting training worker",
         "Loading base model onto GPU",
     ]
 
@@ -216,7 +216,9 @@ def test_transfer_observations_keep_counts_freshness_and_ownership_separate():
         job, "transferring", "Uploading row selections", diagnostics=first
     )
     assert job.progress["diagnostics"]["completed"] == 320
-    training_submission.record_pre_dispatch_stage(job, "preparing_base_model", "Checking weights")
+    training_submission.record_pre_dispatch_stage(
+        job, "starting_training_worker", "Starting worker"
+    )
     assert "completed" not in job.progress["diagnostics"]
     FinetuningJob.objects.filter(pk=job.pk).update(status="cancelled")
     with pytest.raises(training_submission.SubmissionUnresolvedError):
@@ -233,7 +235,7 @@ def test_transfer_counts_only_acknowledged_files_and_retains_provider_progress(
     from contextlib import contextmanager
     from types import SimpleNamespace
 
-    from overbae.services.training_transfer import observe, stage_data
+    from overbae.services.training_transfer import observe, select_rows, stage_data
 
     project = Project.objects.create(name="Transfer journey", slug="transfer-journey")
     dataset = Dataset.objects.create(project=project)
@@ -245,6 +247,7 @@ def test_transfer_counts_only_acknowledged_files_and_retains_provider_progress(
     source.write_text(
         json.dumps({"messages": [{"role": "assistant", "content": "example"}]}) + "\n"
     )
+    selections = select_rows({"data": source}, tmp_path, progress=lambda *_: None)
     snapshots = []
 
     class Volume:
@@ -275,14 +278,12 @@ def test_transfer_counts_only_acknowledged_files_and_retains_provider_progress(
     preparation = SimpleNamespace(id="prep", report={"artifact_sha256": "digest"})
     if fail_upload:
         with pytest.raises(OSError):
-            stage_data(
-                job, {"data": source}, "run-fixture", preparation, Volume(), remote, num_examples=1
-            )
+            stage_data(job, tmp_path, selections, "run-fixture", preparation, Volume(), remote)
         assert snapshots[-1]["completed"] == 0
         assert snapshots[-1]["files_completed"] == 0
         remote.remote.assert_not_called()
         return
-    stage_data(job, {"data": source}, "run-fixture", preparation, Volume(), remote, num_examples=1)
+    stage_data(job, tmp_path, selections, "run-fixture", preparation, Volume(), remote)
     assert snapshots[-1]["completed"] == 0
     remote.remote.assert_called_once()
     job.refresh_from_db()
@@ -293,8 +294,8 @@ def test_transfer_counts_only_acknowledged_files_and_retains_provider_progress(
     assert job.progress["diagnostics"]["completed"] == 1
     assert job.progress["diagnostics"]["stage"] == "selecting_prepared_rows"
     training_submission.record_pre_dispatch_stage(
-        job, "preparing_base_model", "Checking weights", diagnostics={"source_at": 2000000001}
+        job, "starting_training_worker", "Starting worker", diagnostics={"source_at": 2000000001}
     )
     observe(job, volume=Volume())
     job.refresh_from_db()
-    assert job.progress["stage"] == "preparing_base_model"
+    assert job.progress["stage"] == "starting_training_worker"

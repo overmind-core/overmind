@@ -14,13 +14,14 @@ import httpx
 import pytest
 import tiktoken
 from asgiref.sync import SyncToAsync, async_to_sync
-from django.db import connections, transaction
+from django.db import connections
 from django.test import TransactionTestCase
 from fakes.clerk import ClerkAPI
 from fakes.http import ScriptedAPI
 from fakes.llm import FakeLLM, Network
 from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
+from procrastinate.schema import SchemaManager
 from temporalio.testing import WorkflowEnvironment
 
 # tiktoken fetches its encodings on first use. Tests read them from a per-machine cache that
@@ -123,6 +124,11 @@ def _truncate_written_tables(self):
                 tables,
             )
             written = [row[0] for row in cursor.fetchall()]
+            # Django does not list Procrastinate's unmanaged tables. Its workers stay: a worker
+            # that runs for a whole module keeps its registration.
+            cursor.execute(
+                "DELETE FROM procrastinate_periodic_defers; DELETE FROM procrastinate_jobs"
+            )
             if written:
                 # DELETE skips TRUNCATE's per-table file work; replica mode skips FK order.
                 cursor.execute(
@@ -179,16 +185,6 @@ def _no_outside_sockets(monkeypatch):
         monkeypatch.setenv(proxy, "http://127.0.0.1:9")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
-
-
-@pytest.fixture
-def eager(monkeypatch):
-    """Celery tasks and on-commit hooks run inline; the test transaction never commits."""
-    from overbae.celery import app as celery_app  # noqa: PLC0415 — Django is configured per test
-
-    monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
-    monkeypatch.setattr(celery_app.conf, "task_eager_propagates", True)
-    monkeypatch.setattr(transaction, "on_commit", lambda func, *args, **kwargs: func())
 
 
 @pytest.fixture(autouse=True)
@@ -358,20 +354,6 @@ def _media_root(settings, tmp_path):
     settings.MEDIA_ROOT = tmp_path / "media"
 
 
-@pytest.fixture(autouse=True)
-def _inline_dataset_tasks(monkeypatch):
-    """Landing and runs execute in-process: no worker in tests, and the API's
-    202 answers still leave a finished version behind."""
-    from overbae.tasks import datasets as dataset_tasks
-
-    for task in (dataset_tasks.land,):
-        monkeypatch.setattr(
-            task,
-            "apply_async",
-            lambda kwargs, task_id=None, _t=task, **_: _t.apply(kwargs=kwargs, task_id=task_id),
-        )
-
-
 def _lift_messages(row):
     """The old canonical shape kept the transcript under ``input``; the product
     table carries it as a ``messages`` column."""
@@ -412,7 +394,6 @@ def frozen_dataset(project, rows=None, *, capability=None, name="ds", contract=N
 
 
 def import_version(dataset, records, *, name="Native transformation"):
-    from unittest.mock import patch
     from uuid import uuid4
 
     from overbae.services.datasets import workbench
@@ -429,17 +410,16 @@ def import_version(dataset, records, *, name="Native transformation"):
             "artifact_cell": artifact.source.pk,
             "artifact_fingerprint": artifact.source.fingerprint,
         }
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        run = workbench.submit(
-            dataset,
-            None,
-            source_cell=source.pk,
-            source_fingerprint=source.fingerprint,
-            request_key=str(uuid4()),
-            name=name,
-            **imported,
-            provenance="Explicit transformation supplied by the test's native-agent fixture.",
-        )
+    run = workbench.submit(
+        dataset,
+        None,
+        source_cell=source.pk,
+        source_fingerprint=source.fingerprint,
+        request_key=str(uuid4()),
+        name=name,
+        **imported,
+        provenance="Explicit transformation supplied by the test's native-agent fixture.",
+    )
     workbench.execute(run.pk)
     run.refresh_from_db()
     assert run.state == "completed", run.error
@@ -599,6 +579,15 @@ socketserver.ThreadingTCPServer(('0.0.0.0',8080),Relay).serve_forever()
 @pytest.fixture(autouse=True)
 def _sandbox(settings, sandbox_server):
     settings.SANDBOX_URL, settings.SANDBOX_TOKEN = sandbox_server
+
+
+@pytest.fixture(scope="session")
+def django_db_setup(django_db_setup, django_db_blocker):
+    """Procrastinate's tables come from its own SQL, which ``--nomigrations`` skips."""
+    with django_db_blocker.unblock(), connections["default"].cursor() as cursor:
+        cursor.execute("SELECT to_regclass('procrastinate_jobs')")
+        if cursor.fetchone()[0] is None:
+            cursor.execute(SchemaManager.get_schema())
 
 
 @pytest.fixture(scope="session")

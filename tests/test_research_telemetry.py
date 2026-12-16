@@ -2,7 +2,6 @@ import json
 from datetime import timedelta
 
 import pytest
-from celery.signals import worker_process_shutdown, worker_shutdown
 from django.utils import timezone
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from test_research_team import assignment
@@ -53,7 +52,7 @@ def test_native_receipts_export_correlated_usage_without_payloads(settings, tele
         research_telemetry.span("research.failure", work, agent=lead),
     ):
         raise ValueError("private-credential")
-    worker_process_shutdown.send(sender=None)
+    research_telemetry.flush()
     spans = [
         span
         for packet in packets
@@ -89,7 +88,7 @@ def test_native_receipts_export_correlated_usage_without_payloads(settings, tele
 
     with research_telemetry.span("research.recycled", work, agent=lead):
         pass
-    worker_shutdown.send(sender=None)
+    research_telemetry.flush()
     assert any(b"research.recycled" in packet for packet in packets)
 
     statuses.append(400)

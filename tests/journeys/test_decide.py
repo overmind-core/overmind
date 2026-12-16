@@ -9,10 +9,6 @@ from .stack import drain
 
 pytestmark = pytest.mark.covers("decide")
 
-PREPARE = "overbae.tasks.training_preparation.reconcile"
-TRAIN = "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs"
-DEPLOY = "overbae.tasks.inference_controller.reconcile_deployments"
-EVALUATE = "overbae.tasks.native_evaluation.reconcile"
 MODEL = "OvermindLab/qwen-3.5-0.8B-decision"
 FOUNDATION = "Qwen/Qwen3.5-0.8B"
 QUESTION = "Approve refund?"
@@ -109,19 +105,17 @@ def test_decide(
     def finetune():
         return workshop.read(f"overmind://finetunes/{job}")
 
-    until(beat, lambda: fake_modal.pending("prepare_"), PREPARE, TRAIN)
+    until(beat, lambda: fake_modal.pending("prepare_"))
     fake_modal.release("prepare_")
-    until(beat, lambda: fake_modal.pending("sft_"), PREPARE, TRAIN)
+    until(beat, lambda: fake_modal.pending("sft_"))
     fake_modal.release("sft_")
-    until(beat, lambda: finetune()["deployed_model"], PREPARE, TRAIN, DEPLOY)
+    until(beat, lambda: finetune()["deployed_model"])
     deployment = finetune()["deployed_model"]
     until(
         beat,
         lambda: workshop.read(f"overmind://deployments/{deployment}")["status"] == "ready",
-        TRAIN,
-        DEPLOY,
     )
-    until(beat, lambda: finetune()["status"] == "succeeded", TRAIN, DEPLOY)
+    until(beat, lambda: finetune()["status"] == "succeeded")
     record = finetune()["record"]
     assert record["contract"]["inference_contract"] == "decision"
     assert record["artifact"]["reload_verification"]["decisions"] > 0
@@ -150,7 +144,7 @@ def test_decide(
     def measured():
         return workshop.call("inspect_native_evaluation", {"evaluation": evaluation})
 
-    until(beat, lambda: measured()["monitoring"]["evaluation_state"] == "completed", EVALUATE)
+    until(beat, lambda: measured()["monitoring"]["evaluation_state"] == "completed")
     arms = {arm["key"]: arm["benchmarks"][0] for arm in measured()["monitoring"]["arms"]}
     assert arms["base"]["scored"] == arms["trained"]["scored"] == 12
     before, after = arms["base"]["raw"], arms["trained"]["raw"]

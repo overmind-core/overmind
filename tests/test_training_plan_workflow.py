@@ -1,7 +1,7 @@
 import json
-from unittest.mock import patch
 
 import pytest
+from job_queue import queued
 from starlette.testclient import TestClient
 
 from overbae.models import (
@@ -19,6 +19,7 @@ from overbae.services import training_experiments
 from overbae.services.datasets import land
 from overbae.services.datasets.partition_plans import build
 from overbae.services.mcp.server import create_mcp_application
+from overbae.tasks.finetuning import follow_training
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("plans")]
 
@@ -99,22 +100,21 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
             {**arguments, "task": {**task, "objective": "Changed task"}},
             error=True,
         )
-        with patch("overbae.tasks.data_partitions.build_plan.delay"):
-            partition = invoke(
-                client,
-                key,
-                "create_data_partition",
-                {
-                    "name": "Case split",
-                    "request_key": "case-split",
-                    "source_cell": source,
-                    "recipe": {
-                        "seed": 37,
-                        "group_by": ["case_id"],
-                        "fractions": {"train": 0.7, "development": 0.2, "final": 0.1},
-                    },
+        partition = invoke(
+            client,
+            key,
+            "create_data_partition",
+            {
+                "name": "Case split",
+                "request_key": "case-split",
+                "source_cell": source,
+                "recipe": {
+                    "seed": 37,
+                    "group_by": ["case_id"],
+                    "fractions": {"train": 0.7, "development": 0.2, "final": 0.1},
                 },
-            )["workflow"]["id"]
+            },
+        )["workflow"]["id"]
         build(partition)
         prepared = invoke(
             client,
@@ -204,11 +204,9 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
             },
         )["workflow"]["id"]
         training_experiments.prepare(TrainingExperiment.objects.get(pk=direct_full))
-        with patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch:
-            dispatch.return_value.id = "direct-full-fixture-dispatch"
-            invoke(client, key, "launch_training_experiment", {"experiment": direct_full})
-            invoke(client, key, "launch_training_experiment", {"experiment": direct_full})
-        assert dispatch.call_count == 1
+        invoke(client, key, "launch_training_experiment", {"experiment": direct_full})
+        invoke(client, key, "launch_training_experiment", {"experiment": direct_full})
+        assert len(queued(follow_training)) == 1
         direct_job = FinetuningJob.objects.get(group_id=direct_full)
         assert direct_job.requested_configuration["training_plan"]["selection"] is None
         assert direct_job.requested_configuration["training_plan"]["stage"] == "full"
@@ -216,9 +214,7 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
         pilot = invoke(client, key, "create_training_experiment", experiment)["workflow"]["id"]
         saved = TrainingExperiment.objects.get(pk=pilot)
         training_experiments.prepare(saved)
-        with patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch:
-            dispatch.return_value.id = "fixture-dispatch"
-            invoke(client, key, "launch_training_experiment", {"experiment": pilot})
+        invoke(client, key, "launch_training_experiment", {"experiment": pilot})
         job = FinetuningJob.objects.get(group_id=pilot)
         FinetuningJob.objects.filter(pk=job.pk).update(status="succeeded")
         check = TrainingValidationRun.objects.create(
@@ -280,11 +276,9 @@ def test_mcp_training_plan_keeps_task_data_and_selection_bound(mode, settings):
         accepted = invoke(client, key, "create_training_experiment", full)["workflow"]["id"]
         assert invoke(client, key, "create_training_experiment", full)["workflow"]["id"] == accepted
         training_experiments.prepare(TrainingExperiment.objects.get(pk=accepted))
-        with patch("overbae.tasks.finetuning.run_finetuning.apply_async") as dispatch:
-            dispatch.return_value.id = "full-fixture-dispatch"
-            invoke(client, key, "launch_training_experiment", {"experiment": accepted})
-            invoke(client, key, "launch_training_experiment", {"experiment": accepted})
-        assert dispatch.call_count == 1
+        invoke(client, key, "launch_training_experiment", {"experiment": accepted})
+        invoke(client, key, "launch_training_experiment", {"experiment": accepted})
+        assert len(queued(follow_training)) == 3
         full_job = FinetuningJob.objects.get(group_id=accepted)
         assert full_job.requested_configuration["training_plan"]["id"] == selected
         assert full_job.requested_configuration["training_plan"]["selection"]["measurement"][

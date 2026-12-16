@@ -9,19 +9,19 @@ import uuid
 
 import pytest
 from conftest import frozen_dataset
-from factories import make_capability
+from factories import make_capability, make_project, make_user
 
-from overbae.models import LiveScoringWork, Project, Span
 from overbae.models.finetuning import FinetuningJob
 from overbae.models.inference import DeployedModel, InferenceCall
 from overbae.services.datasets.llm_calls import call_record
 from overbae.services.deployed_chat import record_inference_call
+from overbae.services.otel_collector import iter_spans
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("measured-facts")]
 
 
 def _model() -> DeployedModel:
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = make_project(member=make_user())
     return DeployedModel.objects.create(
         project=project,
         model_id=f"ft-{uuid.uuid4().hex[:8]}",
@@ -30,7 +30,7 @@ def _model() -> DeployedModel:
     )
 
 
-def test_warm_call_uses_vllm_metrics_not_wall_clock() -> None:
+def test_warm_call_uses_vllm_metrics_not_wall_clock(trace_collector) -> None:
     m = _model()
     record_inference_call(
         m,
@@ -47,7 +47,7 @@ def test_warm_call_uses_vllm_metrics_not_wall_clock() -> None:
     assert call.tokens_per_second == pytest.approx(103.2)
     assert call.latency_ms == pytest.approx(85.2 + 1240.5)
     assert call.ttft_ms == pytest.approx(85.2)
-    assert not Span.objects.filter(project=m.project).exists()
+    assert not list(iter_spans(m.project_id))
 
 
 def test_cold_call_keeps_wall_clock_for_boot_overhead() -> None:
@@ -95,7 +95,7 @@ def test_record_clears_warming_stamp() -> None:
 
 
 @pytest.mark.covers("llm-gateway")
-def test_served_call_becomes_a_scored_capability_span() -> None:
+def test_served_call_becomes_a_capability_span_in_the_collector(trace_collector) -> None:
     m = _model()
     capability = make_capability(m.project)
     job = FinetuningJob.objects.create(
@@ -119,15 +119,14 @@ def test_served_call_becomes_a_scored_capability_span() -> None:
         streaming=True,
         finish_reason="stop",
     )
-    span = Span.objects.get(project=m.project)
+    (span,) = iter_spans(m.project_id)
     assert span.trace_id == "0123456789abcdef0123456789abcdef"
     assert span.parent_span_id == "0123456789abcdef"
-    assert span.capability_id == capability.id
+    assert span.attributes["overmind.capability.id"] == str(capability.id)
     assert span.service_name == "overmind.inference"
     assert span.attributes["genai.time_to_first_token_seconds"] == pytest.approx(0.04)
     assert "genai.cost" not in span.attributes
     assert call_record(span)["messages"][-1]["content"] == "Hello"
-    assert LiveScoringWork.objects.filter(project=m.project, key=span.span_id).exists()
 
 
 def _dataset(capability):

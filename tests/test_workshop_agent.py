@@ -7,13 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import modal
 import pytest
 import time_machine
 from django.db import close_old_connections
 from fakes.responses_api import ResponsesAPI, response
+from job_queue import working
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
@@ -27,29 +27,19 @@ from overbae.services import research, research_tools, research_workshop
 from overbae.services.datasets import (
     land,
     partition_plans,
-    pipeline_runner,
     preparation,
     store,
-    workbench,
 )
 from overbae.services.workshop_agent import agent, conversation, lifecycle, model_stream, sandbox
 from overbae.services.workshop_agent.contracts import SendMessage, StartTask
+from overbae.tasks.datasets import execute_pipeline
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("work-once")]
 
 
 @pytest.fixture(autouse=True)
-def workers():
-    """The interactive worker, run in place: a queued pipeline run executes when it is sent."""
-    with (
-        patch("overbae.tasks.research.dispatch_wakes.delay"),
-        patch(
-            "overbae.tasks.datasets.execute_pipeline.delay",
-            side_effect=lambda run: workbench.execute(
-                run, script_executor=pipeline_runner.execute_script
-            ),
-        ),
-    ):
+def worker():
+    with working(execute_pipeline):
         yield
 
 

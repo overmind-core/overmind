@@ -4,10 +4,10 @@ diff marks, a raw export, and the settings freeze once a version is used."""
 from __future__ import annotations
 
 import uuid
-from unittest.mock import patch
 
 import pytest
 from conftest import EVAL_ROWS, import_version
+from job_queue import land_sources
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -15,6 +15,7 @@ from collector import seed_trace_rows
 from overbae.models import (
     Capability,
     Dataset,
+    DatasetLandingWork,
     EvalRun,
     Project,
     ProjectMembership,
@@ -57,6 +58,7 @@ def _create(client, project, rows=ROWS, **extra):
         format="json",
     )
     assert res.status_code == 201, res.content
+    land_sources()
     return Dataset.objects.get(pk=res.data["id"])
 
 
@@ -90,10 +92,10 @@ def test_create_from_traces_validates_the_selection_before_creating():
     empty = post({"trace_ids": [uuid.uuid4().hex]})
     assert empty.status_code == 400 and "No traces match" in str(empty.data["source"])
     assert Dataset.objects.filter(project=project).count() == 0
-    with patch("overbae.tasks.datasets.land.apply_async") as queued:
-        created = post({"trace_ids": [trace, trace], "grain": "turn"})
+    created = post({"trace_ids": [trace, trace], "grain": "turn"})
     assert created.status_code == 201, created.content
-    assert queued.call_args.kwargs["kwargs"]["source"] == {"traces": {"trace_ids": [trace]}}
+    work = DatasetLandingWork.objects.get(dataset=created.data["id"])
+    assert work.inputs["source"] == {"traces": {"trace_ids": [trace]}}
 
 
 @pytest.mark.covers("tenancy")

@@ -9,16 +9,17 @@ import pytest
 from asgiref.sync import async_to_sync
 from django.db import connection
 from django.utils import timezone
+from job_queue import queued, run_jobs
 from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Activity, APIToken, Project, ProjectMembership, User
+from overbae.models import APIToken, Project, ProjectMembership, User
 from overbae.models.slack import SlackAuthorization, SlackConnection, SlackDelivery
-from overbae.services import slack
+from overbae.services import activity, slack
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
-from overbae.tasks.slack import deliver_notifications
+from overbae.tasks.slack import deliver_notification
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
 
@@ -109,16 +110,19 @@ def test_membership_removal_and_non_slack_webhook_are_rejected(setup, scripted):
 def test_notification_delivery_deduplicates_and_respects_pause(setup, scripted):
     connected, _, _ = connect(setup, scripted)
     vendor = scripted("https://hooks.slack.com").reply(text="ok")
-    Activity.objects.create(
-        project=setup[1],
+    activity.record(
+        project_id=setup[1].pk,
         key="run-complete",
         kind="task",
         task_kind="evaluation",
-        status="completed",
+        task_id="run",
+        status="running",
         action="Private prompt <!channel>",
     )
-    deliver_notifications()
-    deliver_notifications()
+    assert queued(deliver_notification) == []
+    for _ in range(2):
+        activity.update_task(setup[1].pk, "evaluation", "run", "completed")
+    run_jobs()
     assert len(vendor.calls) == 1
     assert "Private prompt" not in str(vendor.calls[0].json)
     assert SlackDelivery.objects.get().status == "sent"
@@ -127,15 +131,15 @@ def test_notification_delivery_deduplicates_and_respects_pause(setup, scripted):
     slack.update_connection(setup[1], enabled=False)
     with pytest.raises(InputValidationError):
         slack.queue_test(setup[1], uuid4())
-    Activity.objects.create(
-        project=setup[1],
+    activity.record(
+        project_id=setup[1].pk,
         key="run-failed",
         kind="task",
         task_kind="evaluation",
         status="failed",
         action="Failed",
     )
-    deliver_notifications()
+    run_jobs()
     assert len(vendor.calls) == 1
 
 
@@ -149,19 +153,23 @@ def test_rate_limit_retries_but_uncertain_acknowledgement_does_not(setup, script
     key = uuid4()
     delivery = slack.queue_test(setup[1], key)
     assert slack.queue_test(setup[1], key).pk == delivery.pk
-    slack.deliver_pending()
+    run_jobs()
     delivery.refresh_from_db()
     assert delivery.status == "pending" and delivery.next_attempt_at > timezone.now()
-    SlackDelivery.objects.filter(pk=delivery.pk).update(next_attempt_at=timezone.now())
-    slack.deliver_pending()
+    assert queued(deliver_notification) == [{"delivery_id": str(delivery.pk)}]
+    deliver_notification(str(delivery.pk))
     assert len(vendor.calls) == 2
     vendor.fail(httpx.ReadTimeout("unknown"))
     second = slack.queue_test(setup[1], uuid4())
-    slack.deliver_pending()
+    deliver_notification(str(second.pk))
     second.refresh_from_db()
     assert second.status == "unknown"
-    slack.deliver_pending()
-    assert len(vendor.calls) == 3
+    lost = slack.queue_test(setup[1], uuid4())
+    SlackDelivery.objects.filter(pk=lost.pk).update(status="sending")
+    for sent in (second, lost):
+        deliver_notification(str(sent.pk))
+    lost.refresh_from_db()
+    assert lost.status == "unknown" and len(vendor.calls) == 3
 
 
 def test_disconnect_clears_credentials_and_pending_delivery(setup, scripted):
@@ -210,18 +218,15 @@ def test_run_notification_is_opt_in_project_scoped_and_delivered_once(state, scr
     assert client.get(url).json()["enabled"] is False
     response = client.patch(url, {"enabled": True}, format="json")
     assert response.status_code == 200 and response.json()["enabled"]
-    slack.queue_notifications()
     assert not SlackDelivery.objects.filter(connection=connection).exists()
-    type(run).objects.filter(pk=run.pk).update(state=state, completed_at=timezone.now())
-    slack.queue_notifications()
-    slack.queue_notifications()
+    run.state = state
+    for _ in range(2):
+        slack.run_ended(run)
     delivery = SlackDelivery.objects.get(connection=connection)
     assert str(experiment.pk) in delivery.text and str(run.pk) in delivery.text
     assert run.specification.get("objective", "PRIVATE_SENTINEL") not in delivery.text
     provider = scripted("https://hooks.slack.com").reply(text="ok")
-    slack.deliver_pending()
-    slack.queue_notifications()
-    slack.deliver_pending()
+    run_jobs(deliver_notification)
     delivery.refresh_from_db()
     assert delivery.status == "sent" and len(provider.calls) == 1
 
@@ -241,10 +246,10 @@ def test_turning_off_run_notification_cancels_queued_delivery_and_rejects_other_
     with pytest.raises(InputValidationError):
         slack.run_notification(other, run.pk, enabled=True)
     slack.run_notification(experiment.project, run.pk, enabled=True)
-    type(run).objects.filter(pk=run.pk).update(state="completed", completed_at=timezone.now())
-    slack.queue_notifications()
+    run.state = "completed"
+    slack.run_ended(run)
     slack.run_notification(experiment.project, run.pk, enabled=False)
-    slack.deliver_pending()
+    run_jobs(deliver_notification)
     assert SlackDelivery.objects.get(connection=connection).status == "cancelled"
 
 

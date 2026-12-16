@@ -1,37 +1,36 @@
 import json
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
 
 import pytest
+from job_queue import queued
 from mcp_fixtures import call_tool, mcp_context, training_setup
 
 from overbae.models import FinetuningJob, TrainingCampaign
 from overbae.services import training_campaigns, training_monitoring
+from overbae.tasks.finetuning import follow_training
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("training-campaigns")]
 
 
 def finish(job, loss):
     FinetuningJob.objects.filter(pk=job.pk).update(status=FinetuningJob.Status.SUCCEEDED)
-    with patch("overbae.tasks.training_agent.review_check.delay"):
-        training_monitoring.ingest(
-            job,
-            {
-                "checks": [
-                    {
-                        "key": "1:development:10",
-                        "attempt": 1,
-                        "stream": "development",
-                        "step": 10,
-                        "state": "completed",
-                        "policy_fingerprint": "a" * 64,
-                        "sample_fingerprint": "b" * 64,
-                        "metrics": {"eval_loss": loss},
-                        "coverage": {"expected": 8, "scored": 8},
-                    }
-                ]
-            },
-        )
+    training_monitoring.ingest(
+        job,
+        {
+            "checks": [
+                {
+                    "key": "1:development:10",
+                    "attempt": 1,
+                    "stream": "development",
+                    "step": 10,
+                    "state": "completed",
+                    "policy_fingerprint": "a" * 64,
+                    "sample_fingerprint": "b" * 64,
+                    "metrics": {"eval_loss": loss},
+                    "coverage": {"expected": 8, "scored": 8},
+                }
+            ]
+        },
+    )
 
 
 def test_a_campaign_plans_each_run_after_the_last_and_keeps_the_best(settings, fake_llm):
@@ -45,23 +44,21 @@ def test_a_campaign_plans_each_run_after_the_last_and_keeps_the_best(settings, f
         "eval_model_before": False,
         "eval_model_after": False,
     }
-    dispatch = Mock(return_value=SimpleNamespace(id="dispatch"))
-    with patch("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch):
-        started = call_tool(
-            "start_training_campaign", {"run": run, "trials": 2, "request_key": "c"}, context
-        )
-        again = call_tool(
-            "start_training_campaign", {"run": run, "trials": 2, "request_key": "c"}, context
-        )
-        changed = call_tool(
-            "start_training_campaign", {"run": run, "trials": 3, "request_key": "c"}, context
-        )
+    started = call_tool(
+        "start_training_campaign", {"run": run, "trials": 2, "request_key": "c"}, context
+    )
+    again = call_tool(
+        "start_training_campaign", {"run": run, "trials": 2, "request_key": "c"}, context
+    )
+    changed = call_tool(
+        "start_training_campaign", {"run": run, "trials": 3, "request_key": "c"}, context
+    )
     assert not started.isError, started.structuredContent
     assert again.structuredContent["campaign"]["id"] == started.structuredContent["campaign"]["id"]
     assert changed.isError
     campaign = TrainingCampaign.objects.get()
     first = campaign.trials.get().job
-    assert dispatch.call_count == 1
+    assert queued(follow_training) == [{"job_id": str(first.pk)}]
 
     # The newest run still trains: nothing is planned.
     training_campaigns.advance(campaign.pk)
@@ -79,8 +76,7 @@ def test_a_campaign_plans_each_run_after_the_last_and_keeps_the_best(settings, f
             }
         ),
     )
-    with patch("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch):
-        training_campaigns.advance(campaign.pk)
+    training_campaigns.advance(campaign.pk)
     second = campaign.trials.get(index=2)
     # The second run keeps the first run's recipe and changes only the planned values.
     recipe = {

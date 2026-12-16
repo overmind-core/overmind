@@ -18,7 +18,7 @@ from overbae.models import (
 from overbae.services import model_workflows, native_evaluation
 from overbae.services.mcp.contracts.model_workflows import ListWorkflowsInput
 from overbae.services.mcp.tools_model_workflows import list_workflows
-from overbae.tasks.native_evaluation import advance_plan
+from overbae.tasks.native_evaluation import follow_evaluation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("identity")]
 
@@ -113,7 +113,7 @@ def test_idle_runs_can_be_deleted_and_stale_tasks_do_not_restart_them(evaluation
     plan.state = state
     plan.save()
     assert client.delete(reverse("native-evaluation-detail", args=[plan.id])).status_code == 204
-    advance_plan(str(plan.id))
+    assert follow_evaluation(str(plan.id)) is None
     plan.refresh_from_db()
     assert native_evaluation.ready_stages(plan) == []
     assert plan.state == state

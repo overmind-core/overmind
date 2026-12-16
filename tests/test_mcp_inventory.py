@@ -11,8 +11,6 @@ from overbae.models import (
     APIToken,
     BillingTelemetry,
     Capability,
-    ConnectorCredential,
-    ConnectorSyncConfig,
     Dataset,
     DecisionJob,
     DeployedModel,
@@ -363,40 +361,20 @@ def test_revision_rename_conflict_reports_the_name_field():
     assert row.name == "free" and not row.revisions.exists()
 
 
-def test_retryable_failure_releases_the_request_key_and_a_refusal_keeps_it(monkeypatch):
+def test_retryable_failure_releases_the_request_key_and_a_refusal_keeps_it():
     context = mcp_context(["read", "write"])
-    connector = ConnectorCredential.objects.create(
-        project=context.project,
-        name="Langfuse",
-        connector_type=ConnectorCredential.ConnectorType.LANGFUSE,
-        api_key="provider-key",
-        api_secret="provider-secret",
-        verified_at=timezone.now(),
-        capability_mapping_confirmed=True,
-    )
-    ConnectorSyncConfig.objects.create(
-        credential=connector,
-        version=1,
-        source_project_id="source-project",
-        lookback_days=7,
-        effective_from=timezone.now(),
-    )
-    args = {"connector": str(connector.pk), "request_key": "sync-once"}
+    dataset = Dataset.objects.create(project=context.project, state="landing")
+    args = {"dataset": str(dataset.pk), "intent": "eval", "request_key": "update-once"}
+    failed = call_tool("update_dataset", args, context)
+    assert failed.structuredContent["error"]["retryable"], failed.structuredContent
+    assert not MCPMutation.objects.filter(request_key="update-once").exists()
 
-    def broker_down(*_, **__):
-        raise ConnectionError
-
-    target = "overbae.tasks.connector_sync.sync_connector_chunk.apply_async"
-    monkeypatch.setattr(target, broker_down)
-    failed = call_tool("sync_connector", args, context)
-    assert failed.structuredContent["error"]["retryable"]
-    assert not MCPMutation.objects.filter(request_key="sync-once").exists()
-
-    queued = []
-    monkeypatch.setattr(target, lambda args, **_: queued.append(args[0]))
-    assert not call_tool("sync_connector", args, context).isError
-    assert not call_tool("sync_connector", args, context).isError
-    assert queued == [str(connector.pk)]
+    Dataset.objects.filter(pk=dataset.pk).update(state="idle")
+    changed = call_tool("update_dataset", args, context)
+    assert not changed.isError, changed.structuredContent
+    Dataset.objects.filter(pk=dataset.pk).update(intent="train")
+    assert call_tool("update_dataset", args, context).structuredContent == changed.structuredContent
+    assert Dataset.objects.get(pk=dataset.pk).intent == "train"
 
     refused = {"name": "bad", "type": "deterministic", "source": "x =", "request_key": "bad-check"}
     first = call_tool("create_eval_matrix_row", refused, context)

@@ -5,11 +5,11 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from job_queue import land_sources
 
 from overbae.core.errors import DatasetError
-from overbae.models import Dataset, Project, User
-from overbae.services.datasets import dispatch
-from overbae.tasks.datasets import land as land_task
+from overbae.models import Dataset, DatasetLandingWork, Project, User
+from overbae.services.datasets import admission, dispatch
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("work-once")]
 
@@ -32,24 +32,16 @@ def _dataset(project, *, state=Dataset.State.IDLE, name="ds") -> Dataset:
     return Dataset.objects.create(project=project, name=name, state=state)
 
 
-def _queued(monkeypatch, task) -> list:
-    calls: list = []
-    monkeypatch.setattr(task, "apply_async", lambda kwargs, **_: calls.append(kwargs))
-    return calls
-
-
-def test_create_dataset_with_traces_lands_and_queues(monkeypatch):
+def test_create_dataset_with_traces_lands_and_queues():
     project, user = _project(), _user()
-    queued = _queued(monkeypatch, land_task)
     source = {"traces": {"trace_ids": ["abc"]}}
     dataset = dispatch.create_dataset(project=project, user=user, name="from traces", source=source)
     assert dataset.state == Dataset.State.LANDING
     assert dataset.intent == Dataset.Intent.PENDING
     assert dataset.source_kind == Dataset.SourceKind.TRACES
-    assert len(queued) == 1
-    assert queued[0]["dataset_id"] == str(dataset.id)
-    assert queued[0]["source"] == source
-    assert queued[0]["user_id"] == str(user.id)
+    work = DatasetLandingWork.objects.get(dataset=dataset)
+    assert work.inputs["source"] == source
+    assert work.inputs["user_id"] == str(user.id)
 
 
 def test_create_dataset_with_two_source_keys_raises():
@@ -63,20 +55,23 @@ def test_create_dataset_with_two_source_keys_raises():
         )
 
 
-def test_redelivered_unclaimed_import_lands_both_split_datasets_once():
+def test_a_landing_fills_both_split_datasets_once():
     project = _project()
     train = _dataset(project, state=Dataset.State.LANDING)
     evaluation = _dataset(project, state=Dataset.State.LANDING)
-    land_task.push_request(delivery_info={"redelivered": True})
-    try:
-        result = land_task.run(
-            dataset_id=str(train.id),
-            source={"rows": [{"question": "one"}, {"question": "two"}]},
-            split={"eval_dataset_id": str(evaluation.id), "eval_percent": 50, "position": "head"},
-        )
-    finally:
-        land_task.pop_request()
-    assert result["status"] == "ok"
+    admission.enqueue(
+        {
+            "dataset_id": str(train.id),
+            "source": {"rows": [{"question": "one"}, {"question": "two"}]},
+            "split": {
+                "eval_dataset_id": str(evaluation.id),
+                "eval_percent": 50,
+                "position": "head",
+            },
+        },
+        uuid.uuid4(),
+    )
+    land_sources()
     for dataset in (train, evaluation):
         dataset.refresh_from_db()
         assert dataset.state == Dataset.State.IDLE

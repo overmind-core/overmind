@@ -1,5 +1,4 @@
 import json
-from unittest.mock import patch
 
 import pytest
 from factories import make_member, make_project
@@ -69,10 +68,9 @@ def source(rows=PASSENGERS):
 
 
 def run(dataset, user, spec, key="first", **options):
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        submitted = prepare.prepare(
-            dataset, user, source_cell=dataset.source.pk, spec=spec, request_key=key, **options
-        )
+    submitted = prepare.prepare(
+        dataset, user, source_cell=dataset.source.pk, spec=spec, request_key=key, **options
+    )
     workbench.execute(submitted.pk, script_executor=pipeline_runner.execute_script)
     submitted.refresh_from_db()
     return submitted
@@ -299,15 +297,13 @@ def over_mcp(spec=SPEC, **changes):
 @pytest.mark.covers("mcp-surface")
 def test_an_external_agent_prepares_from_a_spec_and_reads_what_was_checked():
     grant, dataset, arguments = over_mcp()
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        started = call_tool("prepare_dataset", arguments, grant)
+    started = call_tool("prepare_dataset", arguments, grant)
     assert not started.isError, started
     receipt = started.structuredContent
     assert receipt["job"]["kind"] == "dataset_pipeline" and receipt["run"]["state"] == "queued"
     workbench.execute(receipt["run"]["id"], script_executor=pipeline_runner.execute_script)
     # The same request reads the same run: nothing is prepared twice.
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        again = call_tool("prepare_dataset", arguments, grant).structuredContent
+    again = call_tool("prepare_dataset", arguments, grant).structuredContent
     assert again["run"]["id"] == receipt["run"]["id"] and again["run"]["state"] == "completed"
     checks = again["run"]["result"]["steps"][-1]["preparation"]
     assert checks["failed"] == [] and checks["rows"] == 40

@@ -19,7 +19,7 @@ from factories import make_user  # noqa: E402
 
 import overmind  # noqa: E402
 from overbae.models import APIToken  # noqa: E402
-from overbae.tasks.research import advance  # noqa: E402
+from overbae.services import research_orchestration  # noqa: E402
 
 from .browser import (  # noqa: E402
     PASSWORD,
@@ -28,7 +28,7 @@ from .browser import (  # noqa: E402
     serve_console,
 )
 from .console_build import FRONTEND, build_console  # noqa: E402
-from .stack import RUNS, LiveAPI, celery_worker, drain  # noqa: E402
+from .stack import RUNS, LiveAPI, Worker, drain  # noqa: E402
 from .surfaces import CliSurface, McpSurface, RestSurface, SampleAgent  # noqa: E402
 
 
@@ -41,11 +41,6 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(items):
     for item in items:
         item.add_marker(pytest.mark.journey)
-
-
-@pytest.fixture(autouse=True)
-def _inline_dataset_tasks():
-    yield
 
 
 @pytest.fixture(autouse=True)
@@ -70,35 +65,25 @@ def live_api():
 
 
 @pytest.fixture(scope="session")
-def _worker_ledger():
+def _worker(django_db_setup):
     import redis
 
     redis.from_url(os.environ["TEST_REDIS_URL"]).flushdb()
-    with celery_worker() as ledger:
-        yield ledger
-
-
-def _release_connector_chunks(ledger) -> None:
-    from overbae.models import ConnectorCredential
-
-    # A live chunk publishes its continuation with an eta. drain() ignores those,
-    # and one already past its active check still calls out after the next test
-    # installs a different vendor mock.
-    ConnectorCredential.objects.filter(is_active=True).update(is_active=False)
-    deadline = time.monotonic() + 8
-    while ledger.unfinished("sync_connector_chunk") and time.monotonic() < deadline:
-        time.sleep(0.05)
+    running = Worker().start()
+    yield running
+    running.stop()
 
 
 @pytest.fixture
-def worker(_worker_ledger):
-    failed_before = set(_worker_ledger.failed())
-    yield _worker_ledger
-    _release_connector_chunks(_worker_ledger)
-    drain(_worker_ledger)
-    _worker_ledger.revoke_scheduled()
-    failed = {k: v for k, v in _worker_ledger.failed().items() if k not in failed_before}
-    assert not failed, f"Background tasks failed: {failed}"
+def worker(_worker, transactional_db):
+    yield _worker
+    try:
+        drain(_worker)
+    finally:
+        _worker.report = {"failed": _worker.failed(), "scheduled": _worker.scheduled()}
+        _worker.clear()
+    failed = _worker.report["failed"]
+    assert not failed, f"Background jobs failed: {failed}"
 
 
 @pytest.fixture
@@ -106,7 +91,11 @@ def agent_wakes(monkeypatch) -> list:
     """A deployment hands each research agent's wake to its Temporal workflow; a journey has
     no Temporal server, so the wakes are recorded for the journey to run or ignore."""
     woken = []
-    monkeypatch.setattr(advance, "delay", lambda agent, wake=True: woken.append(agent))
+
+    async def start(agent, **_):
+        woken.append(agent)
+
+    monkeypatch.setattr(research_orchestration, "start", start)
     return woken
 
 
@@ -192,7 +181,7 @@ def pytest_runtest_makereport(item, call):
         failed = report.failed or item.journey_report.failed
         report_for_record = report if report.failed else item.journey_report
         llm = item.funcargs.get("fake_llm")
-        ledger = item.funcargs.get("worker")
+        running = item.funcargs.get("worker")
         record = {
             "node": item.nodeid,
             "command": " ".join(sys.argv),
@@ -214,10 +203,7 @@ def pytest_runtest_makereport(item, call):
                 "unscripted": len(llm.unscripted) if llm else 0,
                 "refused": list(llm.network.refused) if llm else [],
             },
-            "tasks": {
-                "failed": ledger.failed() if ledger else {},
-                "scheduled": dict(ledger.scheduled) if ledger else {},
-            },
+            "jobs": running.report if running else {},
             "error": str(report_for_record.longrepr)[-4000:] if failed else None,
         }
         RUNS.mkdir(parents=True, exist_ok=True)
@@ -257,12 +243,10 @@ def clock():
 
 @pytest.fixture
 def beat(worker, clock):
-    from overbae.celery import app
+    """Let the time of one look pass: each followed item is looked at once."""
 
-    def tick(*tasks: str) -> None:
+    def tick() -> None:
         clock.shift(16)
-        for task in tasks:
-            app.send_task(task)
         drain(worker)
 
     return tick

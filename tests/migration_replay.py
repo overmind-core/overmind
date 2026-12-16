@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-import psycopg2
+import psycopg
 from django.db import connections
 from django.db.backends.postgresql.base import DatabaseWrapper
 from django.test import override_settings
@@ -23,14 +23,14 @@ def scratch_database(django_db_blocker) -> Iterator[DatabaseWrapper]:
     """Swap an empty database in as `default`; build a `MigrationExecutor` on it."""
     settings = connections["default"].settings_dict
     name = f"migration_{uuid.uuid4().hex[:12]}"
-    admin = psycopg2.connect(
+    admin = psycopg.connect(
         dbname="postgres",
         user=settings["USER"],
         password=settings["PASSWORD"],
         host=settings["HOST"],
         port=settings["PORT"],
+        autocommit=True,
     )
-    admin.autocommit = True
     admin.cursor().execute(f'CREATE DATABASE "{name}"')
     original = connections["default"]
     database = DatabaseWrapper({**settings, "NAME": name}, alias="default")

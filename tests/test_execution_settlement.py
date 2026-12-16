@@ -5,13 +5,13 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import timedelta
 from threading import Event
-from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 import pytest
 from django.db import close_old_connections, connections
 from django.utils import timezone
+from job_queue import queued
 from test_experiment_assets import inputs
 from test_experiment_engine import investigating
 
@@ -41,6 +41,7 @@ from overbae.services.experiment_asset_contract import ComponentRequest
 from overbae.services.isolated_execution import RuntimeUnavailableError, execute_jsonl
 from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.contracts import StartTask
+from overbae.tasks.research import follow_run
 from sandbox import packages
 from sandbox.protocol import header_bytes
 from tests.workshop_script_fixtures import identity_script, retained_package
@@ -439,11 +440,9 @@ def revoke_owner(effect, parent, reason):
         ).delete()
         return
     assert parent is not None
-    # Capture only task dispatch: executing stop propagation here would hide the
-    # worker boundary under test. This is the repository's permitted Celery seam.
-    with patch("overbae.tasks.research.settle_stop.delay") as dispatch:
-        research.stop(parent)
-    assert dispatch.called
+    # The job that propagates the stop waits: the worker boundary under test comes before it.
+    research.stop(parent)
+    assert {"assignment_id": str(parent.pk)} in queued(follow_run)
     parent.refresh_from_db()
     effect.work.refresh_from_db()
     assert parent.state == "stopping"

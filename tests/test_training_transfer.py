@@ -12,7 +12,7 @@ from conftest import frozen_dataset
 from modal_shared.training_data import file_digest, row_key
 from overbae.modal import modal_sft_worker as worker
 from overbae.models import FinetuningJob, Project
-from overbae.services import finetuning_runner, training_submission
+from overbae.services import finetuning_runner, training_submission, training_transfer
 from overbae.services.training_preparation import request_preparation
 
 pytestmark = pytest.mark.covers("lineage")
@@ -158,14 +158,15 @@ def test_runner_transfers_only_bound_selections_and_worker_restores_exact_tokens
     def lookup(app, name, **kwargs):
         if name == "upload_dataset":
             return SimpleNamespace(remote=upload)
-        if name == "fetch_base_model":
-            return SimpleNamespace(remote=lambda **kwargs: None)
         return train_function
 
     monkeypatch.setattr(modal.Function, "from_name", lookup)
     training_submission.claim(job)
+    selections = training_transfer.select_rows(
+        {"data": train, "val": val}, tmp_path, progress=lambda *_: None
+    )
     result = finetuning_runner.ModalRunner(release=prep.config["runtime"]).submit(
-        job, str(train), 3, str(val)
+        job, tmp_path, selections
     )
     run_id = result.remote_id.split(":")[0]
     run_dir = volume_root / "runs" / run_id

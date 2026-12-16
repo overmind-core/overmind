@@ -5,7 +5,6 @@ from fakes.llm import tool_call
 
 from overbae.services import workspaces
 from overbae.services.assistant import threads, turn
-from overbae.tasks.assistant import run_turn
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("assistant-results")]
 
@@ -44,10 +43,7 @@ def present(image):
     )
 
 
-def test_a_result_carries_the_kernels_rows_and_image_and_refuses_a_file_that_is_not_one(
-    fake_llm, monkeypatch
-):
-    monkeypatch.setattr(run_turn, "delay", lambda *a: None)
+def test_a_result_carries_the_kernels_rows_and_image_and_refuses_a_file_that_is_not_one(fake_llm):
     user = make_user()
     project = make_project(member=user)
     thread = threads.open_thread(frozen_dataset(project, user=user))

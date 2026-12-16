@@ -1,7 +1,6 @@
-from unittest.mock import patch
-
 import pytest
 from django.contrib.auth import get_user_model
+from job_queue import land_sources
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
@@ -55,6 +54,7 @@ def test_pipeline_conflicts_and_project_isolation_preserve_the_source():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     recipe = call(
@@ -104,6 +104,7 @@ def test_failed_external_lineage_and_cancelled_runs_never_publish():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     arguments = {
@@ -141,7 +142,9 @@ def test_failed_external_lineage_and_cancelled_runs_never_publish():
             "pipeline": recipe["pipeline"]["id"],
         },
     )
+    land_sources()
     cancelled = client.post(f"/api/datasets/{dataset.pk}/cancel/", {}, format="json")
+    land_sources()
     assert cancelled.status_code == 202
     execute(receipt["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
@@ -171,6 +174,7 @@ def test_external_output_records_attribution_and_preserves_frozen_inputs():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     use.use(dataset, "eval", cell=source)
@@ -204,6 +208,7 @@ def test_external_output_records_attribution_and_preserves_frozen_inputs():
     selected = call(
         context, "update_dataset", {"dataset": str(dataset.pk), "active": str(source.pk)}
     )
+    land_sources()
     assert selected["dataset"] == str(dataset.pk)
     dataset.refresh_from_db()
     assert dataset.active_id == source.pk
@@ -222,6 +227,7 @@ def test_large_external_artifact_is_project_scoped_and_retained():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     identity = next(store.iter_rows(paths.cell_path(dataset.pk, source.pk)))["source_row"]
@@ -239,6 +245,7 @@ def test_large_external_artifact_is_project_scoped_and_retained():
         },
         format="json",
     )
+    land_sources()
     artifact = Dataset.objects.get(pk=artifact_response.data["id"]).active_cell
     receipt = call(
         context,
@@ -254,6 +261,7 @@ def test_large_external_artifact_is_project_scoped_and_retained():
             "artifact_fingerprint": artifact.fingerprint,
         },
     )
+    land_sources()
     execute(receipt["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     assert dataset.active_cell.rows == 2100
@@ -276,6 +284,7 @@ def test_invalid_recipes_are_rejected_and_metadata_updates_are_atomic():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     for step in ({"operation": []}, {"operation": "rename", "mapping": {"input": []}}):
         result = client.post(
@@ -287,6 +296,7 @@ def test_invalid_recipes_are_rejected_and_metadata_updates_are_atomic():
             },
             format="json",
         )
+        land_sources()
         assert result.status_code == 400
     use.use(dataset, "eval", cell=dataset.active_cell)
     response = client.patch(
@@ -298,19 +308,16 @@ def test_invalid_recipes_are_rejected_and_metadata_updates_are_atomic():
 
 
 def test_queued_source_cancellation_releases_the_dataset_without_publishing():
-    from overbae.tasks import datasets as tasks
-
     project, client, _ = workspace()
-    with patch.object(tasks.land, "apply_async"):
-        created = client.post(
-            "/api/datasets/",
-            {
-                "project": str(project.pk),
-                "name": "Queued source",
-                "source": {"rows": [{"text": "Evidence"}]},
-            },
-            format="json",
-        )
+    created = client.post(
+        "/api/datasets/",
+        {
+            "project": str(project.pk),
+            "name": "Queued source",
+            "source": {"rows": [{"text": "Evidence"}]},
+        },
+        format="json",
+    )
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.state == "landing"
@@ -318,6 +325,6 @@ def test_queued_source_cancellation_releases_the_dataset_without_publishing():
     assert client.post(f"/api/datasets/{dataset.pk}/cancel/", {}, format="json").status_code == 202
     dataset.refresh_from_db()
     assert dataset.state == "idle"
-    tasks.land(dataset_id=str(dataset.pk), source={"rows": [{"text": "Evidence"}]})
+    land_sources()
     dataset.refresh_from_db()
     assert dataset.state == "idle" and not dataset.cells.exists()

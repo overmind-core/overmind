@@ -1,6 +1,5 @@
 from copy import deepcopy
 from datetime import timedelta
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -213,8 +212,7 @@ def test_adaptive_child_checks_its_retained_parent_before_workshop_admission(cha
     parent, receipt, child = investigating(experiment, user)
     assert execution_mandates.require(child, "prepare")["authority"] == "act"
     if changed == "stop":
-        with patch("overbae.tasks.research.settle_stop.delay"):
-            research.stop(parent)
+        research.stop(parent)
     elif changed == "deadline":
         parent.deadline = timezone.now() - timedelta(seconds=1)
         parent.save(update_fields=["deadline"])

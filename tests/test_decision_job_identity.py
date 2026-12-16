@@ -51,11 +51,6 @@ def decision_dataset(project):
 def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
     settings.FINETUNING_BACKEND = "modal"
     monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
-    monkeypatch.setattr(
-        finetuning.run_finetuning,
-        "apply_async",
-        lambda **_: SimpleNamespace(id="queued-task"),
-    )
     user = make_user()
     project = make_project(member=user)
     dataset = decision_dataset(project)
@@ -213,13 +208,8 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
 
 
 @pytest.mark.django_db
-def test_general_training_launch_exposes_decision_identity(monkeypatch, settings):
+def test_general_training_launch_exposes_decision_identity(settings):
     settings.FINETUNING_BACKEND = "modal"
-    monkeypatch.setattr(
-        finetuning.run_finetuning,
-        "apply_async",
-        lambda **_: SimpleNamespace(id="queued-task"),
-    )
     user = make_user()
     project = make_project(member=user)
     dataset = decision_dataset(project)
@@ -305,7 +295,7 @@ def test_existing_native_training_run_receives_decision_identity():
 
 
 @pytest.mark.django_db
-def test_name_resolution_before_a_provider_call_is_replayed(monkeypatch):
+def test_name_resolution_before_a_provider_call_is_replayed():
     user = make_user()
     project = make_project(member=user)
     dataset = decision_dataset(project)
@@ -317,14 +307,11 @@ def test_name_resolution_before_a_provider_call_is_replayed(monkeypatch):
         status=FinetuningJob.Status.PREPARING,
         max_retries=0,
     )
-    calls = []
-    monkeypatch.setattr(finetuning, "run_finetuning", lambda **kwargs: calls.append(kwargs))
     reason = "[Errno -3] Temporary failure in name resolution"
     finetuning._handle_failure(job, reason)
     job.refresh_from_db()
     assert job.status == FinetuningJob.Status.QUEUED
     assert job.retry_count == 1
-    assert calls == [{"job_id": str(job.id)}]
 
     job.retry_count = 2
     job.status = FinetuningJob.Status.PREPARING
@@ -345,4 +332,3 @@ def test_name_resolution_before_a_provider_call_is_replayed(monkeypatch):
     finetuning._handle_failure(acknowledged, reason)
     acknowledged.refresh_from_db()
     assert acknowledged.status == FinetuningJob.Status.FAILED
-    assert calls == [{"job_id": str(job.id)}]

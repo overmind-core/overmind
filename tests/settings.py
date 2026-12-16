@@ -41,6 +41,8 @@ DATABASES = {
     }
 }
 
+POSTGRES_LISTEN_HOST = DATABASES["default"]["HOST"]
+
 # Keep tests hermetic — never export Langfuse capability telemetry from the suite
 # (the parent settings may have picked up real keys from a local .env).
 LANGFUSE_PUBLIC_KEY = ""
@@ -62,17 +64,9 @@ STRIPE_SECRET_KEY = "sk_test_billing"
 # overbae.urls registers internal Overwatch metrics only when this is set at import.
 SALES_DASHBOARD_TOKEN = "sales-test-token"
 
-# Local .env often points Celery at docker Redis, and an unmocked `.delay()` burns
-# ~20s on connect timeout. Celery reads CELERY_BROKER_URL from os.environ above app
-# config, so the env copy is overwritten too. In-memory transport accepts publishes
-# without running task bodies (no ALWAYS_EAGER).
+# A journey runs on a real Redis; other tests do without its streams and locks.
 JOURNEY_REDIS_URL = os.environ.get("TEST_REDIS_URL", "")
-CELERY_BROKER_URL = JOURNEY_REDIS_URL or "memory://"
-CELERY_RESULT_BACKEND = JOURNEY_REDIS_URL or "cache+memory://"
-# A broadcast waits its whole window for workers that may exist; here the one worker is local.
-WORKER_INVENTORY_SECONDS = 0.3
-os.environ["CELERY_BROKER_URL"] = CELERY_BROKER_URL
-os.environ["CELERY_RESULT_BACKEND"] = CELERY_RESULT_BACKEND
+REDIS_URL = JOURNEY_REDIS_URL or "memory://"
 
 
 def _journey_cache_url(url: str) -> str:

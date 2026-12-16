@@ -2,12 +2,12 @@ import hashlib
 import json
 import math
 from datetime import timedelta
-from unittest.mock import patch
 
 import httpx
 import pytest
 from conftest import frozen_dataset
 from django.utils import timezone
+from job_queue import queued, run_jobs
 
 from modal_shared.decision_inference import input_digest
 from overbae.models import DecisionProviderRequest, Project
@@ -17,7 +17,7 @@ from overbae.services import (
     native_evaluation,
     native_evaluation_monitor,
 )
-from overbae.tasks.native_evaluation import advance_plan, reconcile
+from overbae.tasks.native_evaluation import call_stage, follow_evaluation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("recovery")]
 
@@ -70,8 +70,7 @@ def evaluation(settings, monkeypatch, request):
         bootstrap_samples=2,
         inference={"concurrency": 1},
     )
-    with patch.object(advance_plan, "delay"):
-        native_evaluation.launch(plan)
+    native_evaluation.launch(plan)
     native_evaluation.advance(plan.pk, stage="verify_inputs")
     plan.refresh_from_db()
     return plan
@@ -108,9 +107,8 @@ def test_explicit_rate_limit_retries_only_rejected_prediction_and_finishes(evalu
     native_evaluation.advance(plan.pk, stage="final_external")
     assert len(provider.calls) == 2  # Backoff does not occupy a worker or replay work.
     retry_due(plan)
-    with patch.object(advance_plan, "delay") as dispatch:
-        reconcile()
-    assert str(plan.pk) in [call.args[0] for call in dispatch.call_args_list]
+    follow_evaluation(str(plan.pk))
+    assert queued(call_stage) == [{"plan_id": str(plan.pk), "stage": "final_external"}]
     native_evaluation.advance(plan.pk, stage="final_external")
     native_evaluation.advance(plan.pk, stage="score")
     plan.refresh_from_db()
@@ -421,13 +419,16 @@ def test_partial_export_keeps_external_responses_not_yet_in_monitor(evaluation, 
     assert len(list(native_evaluation.records(path))) == 2
 
 
-def test_paused_retry_does_not_restart(evaluation, scripted):
+def test_paused_retry_waits_for_its_resume(evaluation, scripted):
     provider = scripted("https://openrouter.ai/api/v1/systemone").reply(429)
     native_evaluation.advance(evaluation.pk, stage="final_external")
     retry_due(evaluation)
     native_evaluation.pause(evaluation)
-    native_evaluation.advance(evaluation.pk, stage="final_external")
-    assert len(provider.calls) == 2
+    run_jobs(follow_evaluation, call_stage)
+    assert len(provider.calls) == 2 and not queued(follow_evaluation)
+    native_evaluation.resume(evaluation)
+    run_jobs(follow_evaluation, call_stage)
+    assert len(provider.calls) == 4
 
 
 def test_retry_does_not_block_an_independent_participant(evaluation, scripted):

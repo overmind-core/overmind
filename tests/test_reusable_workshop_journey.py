@@ -5,10 +5,10 @@ import sys
 import time
 import uuid
 import zipfile
-from unittest.mock import patch
 
 import pytest
 from asgiref.sync import async_to_sync
+from job_queue import land_sources, run_jobs
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
@@ -26,6 +26,7 @@ from overbae.services.datasets import (
 )
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
+from overbae.tasks.datasets import follow_binding
 from tests.workshop_script_fixtures import (
     conversation_script,
     execute_fixture,
@@ -324,22 +325,22 @@ def source(client, project, name, records):
         format="json",
     )
     assert response.status_code == 201, response.data
+    land_sources()
     return Dataset.objects.get(pk=response.data["id"])
 
 
 def execute(context, dataset, recipe, key, *, source_cell=None, **kwargs):
     original = source_cell or dataset.active_cell
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        receipt = call(
-            context,
-            "run_dataset_pipeline",
-            dataset=str(dataset.pk),
-            pipeline=recipe["id"],
-            source_cell=str(original.pk),
-            source_fingerprint=original.fingerprint,
-            request_key=key,
-            **kwargs,
-        )
+    receipt = call(
+        context,
+        "run_dataset_pipeline",
+        dataset=str(dataset.pk),
+        pipeline=recipe["id"],
+        source_cell=str(original.pk),
+        source_fingerprint=original.fingerprint,
+        request_key=key,
+        **kwargs,
+    )
     workbench.execute(receipt["run"]["id"], script_executor=execute_fixture)
     return call(context, "get_job", kind="dataset_pipeline", id=receipt["run"]["id"])
 
@@ -366,18 +367,17 @@ def test_cell_transformation_inspection_binds_publication_not_review_claims():
     assert rest_cell["transformation"]["execution"] == "isolated_container"
     assert rest_cell["transformation"]["run"] == executed["id"]
     assert rest_cell["transformation"]["pipeline"] == recipe["id"]
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        imported = call(
-            context,
-            "import_dataset_version",
-            dataset=str(dataset.pk),
-            source_cell=str(published.pk),
-            source_fingerprint=published.fingerprint,
-            request_key="external",
-            name="External",
-            provenance="Authored in local Python; not executed by Overmind.",
-            imported_rows=[{"source_row": 0, "value": 2}],
-        )
+    imported = call(
+        context,
+        "import_dataset_version",
+        dataset=str(dataset.pk),
+        source_cell=str(published.pk),
+        source_fingerprint=published.fingerprint,
+        request_key="external",
+        name="External",
+        provenance="Authored in local Python; not executed by Overmind.",
+        imported_rows=[{"source_row": 0, "value": 2}],
+    )
     workbench.execute(imported["run"]["id"], script_executor=execute_fixture)
     inspected = client.get(f"/api/datasets/{dataset.pk}/").data["cells"]
     assert inspected[-1]["transformation"]["execution"] == "external_import"
@@ -582,16 +582,15 @@ def test_empty_result_later_step_failure_and_exact_cancel():
     result = execute(context, dataset, recipe, "broken")
     assert result["status"] == "failed"
     assert dataset.cells.count() == 2
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        run = call(
-            context,
-            "run_dataset_pipeline",
-            dataset=str(dataset.pk),
-            pipeline=recipe["id"],
-            source_cell=str(dataset.active_cell.pk),
-            source_fingerprint=dataset.active_cell.fingerprint,
-            request_key="cancel",
-        )["run"]
+    run = call(
+        context,
+        "run_dataset_pipeline",
+        dataset=str(dataset.pk),
+        pipeline=recipe["id"],
+        source_cell=str(dataset.active_cell.pk),
+        source_fingerprint=dataset.active_cell.fingerprint,
+        request_key="cancel",
+    )["run"]
     cancelled = call(context, "cancel_dataset_pipeline_run", run=run["id"])
     assert cancelled["run"]["state"] == "cancelled"
     workbench.execute(run["id"], script_executor=execute_fixture)
@@ -733,7 +732,7 @@ def test_binding_is_paused_then_reuses_revision_without_an_agent():
         trigger="ingestion",
     )["binding"]
     assert not binding["enabled"]
-    pipeline_bindings.tick()
+    run_jobs(follow_binding)
     assert destination.cells.count() == 1
     call(
         context,
@@ -742,14 +741,12 @@ def test_binding_is_paused_then_reuses_revision_without_an_agent():
         expected_version=binding["version"],
         enabled=True,
     )
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        pipeline_bindings.tick()
+    run_jobs(follow_binding)
     run = destination.pipeline_runs.get()
     workbench.execute(run.pk, script_executor=execute_fixture)
     destination.refresh_from_db()
     assert destination.active_cell.rows == 2
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        pipeline_bindings.tick()
+    pipeline_bindings.follow(binding["id"])
     assert destination.pipeline_runs.count() == 1
 
 
@@ -780,18 +777,17 @@ def test_failed_binding_stops_and_requires_an_explicit_retry():
         expected_version=1,
         enabled=True,
     )["binding"]
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        started = call(context, "run_dataset_pipeline_binding", binding=binding["id"])
+    started = call(context, "run_dataset_pipeline_binding", binding=binding["id"])
     assert started["job"]["id"] == started["run"]["id"]
     workbench.execute(started["run"]["id"], script_executor=execute_fixture)
     job = call(context, "get_job", kind="dataset_pipeline", id=started["run"]["id"])
     assert job["details"]["result"]["steps"][0]["state"] == "failed"
     destination.pipeline_bindings.update(next_check_at=None)
-    pipeline_bindings.tick()
+    pipeline_bindings.follow(binding["id"])
     saved = destination.pipeline_bindings.get()
     assert not saved.enabled and saved.error and saved.checkpoint == ""
     assert saved.runs_started == 1 and destination.pipeline_runs.count() == 1
-    pipeline_bindings.tick()
+    assert pipeline_bindings.follow(binding["id"]) is None
     assert destination.pipeline_runs.count() == 1
     call(
         context,
@@ -800,8 +796,7 @@ def test_failed_binding_stops_and_requires_an_explicit_retry():
         expected_version=enabled["version"],
         enabled=True,
     )
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        retried = call(context, "run_dataset_pipeline_binding", binding=binding["id"])
+    retried = call(context, "run_dataset_pipeline_binding", binding=binding["id"])
     assert retried["run"]["id"] != started["run"]["id"]
 
 
@@ -931,15 +926,13 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
         request_key="traces",
     )["binding"]
     seed_trace_rows(project)
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        first = pipeline_bindings.advance(project, binding["id"], manual=True)
+    first = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(first.pk, script_executor=execute_fixture)
     first.refresh_from_db()
     assert first.state == "completed", first.error
     Span.objects.filter(pk=span.pk).update(duration_ns=9000000, end_time_ns=9000001)
     seed_trace_rows(project)
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        second = pipeline_bindings.advance(project, binding["id"], manual=True)
+    second = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(second.pk, script_executor=execute_fixture)
     second.refresh_from_db()
     assert second.state == "completed", second.error
@@ -949,8 +942,7 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
     )
     Span.objects.filter(pk=span.pk).update(service_name="removed")
     seed_trace_rows(project)
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        third = pipeline_bindings.advance(project, binding["id"], manual=True)
+    third = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(third.pk, script_executor=execute_fixture)
     third.refresh_from_db()
     assert third.state == "completed", third.error
@@ -1006,8 +998,7 @@ def test_large_nested_data_repeated_runs_and_failed_binding_keep_exact_inputs():
         source_dataset=str(dataset.pk),
         request_key="bad-binding",
     )["binding"]
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        run = pipeline_bindings.advance(project, binding["id"], manual=True)
+    run = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(run.pk, script_executor=execute_fixture)
     run.refresh_from_db()
     assert run.state == "failed"

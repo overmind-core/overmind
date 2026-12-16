@@ -2,12 +2,13 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import Event
-from unittest.mock import patch
 
 import modal
 import pytest
 from django.db import close_old_connections, connection, transaction
 from django.urls import reverse
+from factories import settle_stop
+from job_queue import queued
 from rest_framework.test import APIClient
 from test_execution_settlement import final_response
 from test_experiment_engine import (
@@ -66,7 +67,6 @@ from overbae.services.research_contract import (
     Explore,
 )
 from overbae.tasks.datasets import execute_pipeline
-from overbae.tasks.native_evaluation import advance_plan
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -237,8 +237,7 @@ def test_confirmed_historical_workspace_exit_releases_later_final_selection(
         lead, "long-script", "workspace", {"operation": "python", "code": "run()"}
     )
     research.complete(script, {"state": submission_state, "execution": str(script.pk)}, cost=0)
-    with patch("overbae.tasks.research.settle_stop.delay"):
-        stopped = research.stop(owner)
+    stopped = research.stop(owner)
     with pytest.raises(InputValidationError, match="Settle all adaptive work"):
         research_science.freeze(stopped, **frozen_inputs(dataset))
     lead.refresh_from_db()
@@ -1156,7 +1155,7 @@ def test_new_final_reporter_keeps_explicit_provenance_after_resume_and_cannot_re
     original = start(experiment, user)
     frozen = research_science.freeze(original, **frozen_inputs(dataset))
     research.stop(original)
-    assert research_agent.settle_stop(str(original.pk))
+    assert settle_stop(str(original.pk))
     reporter = research_experiments.start(
         experiment,
         user,
@@ -1167,7 +1166,7 @@ def test_new_final_reporter_keeps_explicit_provenance_after_resume_and_cannot_re
     assert reporter.execution_mandate["authority"] == "observe"
     assert reporter.result["selection_locked"] == frozen["at"]
     research.stop(reporter)
-    assert research_agent.settle_stop(str(reporter.pk))
+    assert settle_stop(str(reporter.pk))
     reporter = research.resume(
         reporter, request_key="resume-report", instructions="Explain the retained final outcome"
     )
@@ -1240,8 +1239,7 @@ def failed_development_measurement(owner, cell, scripted, monkeypatch, settings)
     }
     plan.save(update_fields=["config"])
     provider = scripted("https://openrouter.ai/api/v1/systemone").reply(json_body=answer())
-    with patch.object(advance_plan, "delay"):
-        native_evaluation.launch(plan, user=owner.created_by)
+    native_evaluation.launch(plan, user=owner.created_by)
     native_evaluation.advance(plan.pk, stage="verify_inputs")
     native_evaluation.advance(plan.pk, stage="final_external")
     plan.refresh_from_db()
@@ -1299,10 +1297,9 @@ def test_public_preview_cannot_start_preparation_after_final_freeze():
     before = DatasetPipelineRun.objects.count()
     dataset.refresh_from_db()
     prior_state = (dataset.state, dataset.active_id, dataset.preparation_pipeline_id)
-    with patch.object(execute_pipeline, "delay") as dispatch:
-        response = client.post(path, payload, format="json")
+    response = client.post(path, payload, format="json")
     assert response.status_code == 400, response.data
-    dispatch.assert_not_called()
+    assert not queued(execute_pipeline)
     assert DatasetPipelineRun.objects.count() == before
     experiment.refresh_from_db()
     dataset.refresh_from_db()
@@ -1331,23 +1328,22 @@ def test_admitted_preview_holds_final_freeze_until_its_actual_execution_settles(
             ],
         )
     )
-    with patch.object(execute_pipeline, "delay") as dispatch:
-        if origin == "public":
-            response = client.post(path, payload, format="json")
-            assert response.status_code == 200, response.data
-            identifier = response.data["id"]
-        else:
-            result = invoke(
-                owner,
-                "preview",
-                revision=payload["revision"],
-                id=payload["node"],
-                step=payload["step"],
-                parameters=payload["parameters"],
-                preview_rows=payload["preview_rows"],
-            )
-            identifier = result["id"]
-        assert dispatch.call_count == 1
+    if origin == "public":
+        response = client.post(path, payload, format="json")
+        assert response.status_code == 200, response.data
+        identifier = response.data["id"]
+    else:
+        result = invoke(
+            owner,
+            "preview",
+            revision=payload["revision"],
+            id=payload["node"],
+            step=payload["step"],
+            parameters=payload["parameters"],
+            preview_rows=payload["preview_rows"],
+        )
+        identifier = result["id"]
+    assert len(queued(execute_pipeline)) == 1
     preview = DatasetPipelineRun.objects.get(pk=identifier)
     assert preview.state == "queued"
     assert preview.mode == "preview"
@@ -1378,15 +1374,12 @@ def test_admitted_preview_holds_final_freeze_until_its_actual_execution_settles(
 
     if origin == "public":
         before = DatasetPipelineRun.objects.count()
-        with patch.object(execute_pipeline, "delay") as dispatch:
-            replay = client.post(path, payload, format="json")
+        replay = client.post(path, payload, format="json")
         assert replay.status_code == 200, replay.data
         assert str(replay.data["id"]) == str(preview.pk)
         assert replay.data["state"] == "completed"
         assert DatasetPipelineRun.objects.count() == before
-        dispatch.assert_not_called()
-        with patch.object(execute_pipeline, "delay") as dispatch:
-            changed = client.post(path, {**payload, "parameters": {"factor": 3}}, format="json")
+        changed = client.post(path, {**payload, "parameters": {"factor": 3}}, format="json")
         assert changed.status_code == 400, changed.data
         assert DatasetPipelineRun.objects.count() == before
-        dispatch.assert_not_called()
+        assert len(queued(execute_pipeline)) == 1

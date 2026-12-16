@@ -4,11 +4,12 @@ best effort, completed evidence is kept, and nothing resumes or re-dispatches it
 import pytest
 from conftest import frozen_dataset
 from django.urls import reverse
+from job_queue import queued, run_jobs
 from rest_framework.test import APIClient
 
 from overbae.models import NativeEvaluationPlan, Project, ProjectMembership, User
 from overbae.services import model_workflows, native_evaluation
-from overbae.tasks.native_evaluation import advance_plan, reconcile
+from overbae.tasks.native_evaluation import follow_evaluation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -65,24 +66,19 @@ def running(monkeypatch):
     return client, plan, user, stopped
 
 
-def test_cancel_stops_provider_calls_and_ends_without_hanging(
-    running, monkeypatch, django_capture_on_commit_callbacks
-):
+def test_cancel_stops_provider_calls_and_ends_without_hanging(running):
     client, plan, user, stopped = running
-    dispatched = []
-    monkeypatch.setattr(advance_plan, "delay", lambda plan_id: dispatched.append(plan_id))
 
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post(reverse("native-evaluation-cancel", args=[plan.pk]))
+    response = client.post(reverse("native-evaluation-cancel", args=[plan.pk]))
 
     assert response.status_code == 202
     assert response.data["state"] == "cancelling"
-    assert dispatched == [str(plan.pk)]
+    assert queued(follow_evaluation) == [{"plan_id": str(plan.pk)}]
     plan.refresh_from_db()
     assert plan.config["cancellation"]["by"] == str(user.pk)
     assert native_evaluation.ready_stages(plan) == []
 
-    advance_plan(str(plan.pk))
+    run_jobs(follow_evaluation)
 
     plan.refresh_from_db()
     assert plan.state == "cancelled"
@@ -94,9 +90,7 @@ def test_cancel_stops_provider_calls_and_ends_without_hanging(
     assert plan.results == {"retained": "evidence"}
     assert model_workflows.next_actions("native_evaluation", plan) == ["get_job"]
 
-    dispatched.clear()
-    reconcile()
-    assert dispatched == []
+    assert not queued(follow_evaluation)
     assert (
         client.post(reverse("native-evaluation-cancel", args=[plan.pk])).data["state"]
         == "cancelled"

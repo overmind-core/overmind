@@ -11,7 +11,6 @@ from .datasets import until
 
 pytestmark = pytest.mark.covers("serve")
 
-DEPLOY = "overbae.tasks.inference_controller.reconcile_deployments"
 MESSAGES = [{"role": "user", "content": "Where is order 42?"}]
 
 
@@ -99,7 +98,7 @@ def test_serve(
     def status() -> str:
         return DedicatedDeployment.objects.get(pk=started["id"]).status
 
-    until(beat, lambda: status() == "online", DEPLOY)
+    until(beat, lambda: status() == "online")
     dedicated = client.chat.completions.create(model=started["model_id"], messages=MESSAGES)
     assert dedicated.choices[0].message.content == "Order 42 left the depot."
     assert started["model_id"] in {model.id for model in client.models.list().data}
@@ -116,7 +115,7 @@ def test_serve(
     console.press("Stop")
     console.press("Stop dedicated")
     fake_modal.worker_stats = {"num_total_runners": 0, "backlog": 0, "num_running_inputs": 0}
-    until(beat, lambda: status() == "offline", DEPLOY)
+    until(beat, lambda: status() == "offline")
     deployed = DeployedModel.objects.get(model_id="ft-sdk-journey")
     console.goto(f"/inference/{deployed.pk}?projectId={project.pk}")
     console.sees("Offline")

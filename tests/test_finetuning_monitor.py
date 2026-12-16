@@ -10,7 +10,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from overbae.models import FinetuningJob, Project, ProjectMembership, User
+from overbae.models import DeployedModel, FinetuningJob, Project, ProjectMembership, User
 from overbae.services.finetuning_runner import (
     PollSnapshot,
     progress_from_snapshot,
@@ -95,6 +95,7 @@ def test_provider_observation_retains_preparation_and_recovery_evidence(state):
         hyperparameters={"objective": "decision_cross_entropy"},
         progress={**evidence, "trained_steps": 1},
     )
+    DeployedModel.objects.create(project=job.project, finetuning_job=job, model_id="ft-observed")
     runner = MagicMock()
     runner.poll.return_value = PollSnapshot(state=state, step=2, total_steps=3)
     runner.is_terminal_ok.return_value = state == "succeeded"
@@ -121,20 +122,14 @@ def test_cancel_calls_remote_runner_and_sets_cancelled():
         status=FinetuningJob.Status.RUNNING,
         provider=FinetuningJob.Provider.MODAL,
         remote_job_id="proj-1:job-remote-1",
-        celery_task_id="celery-abc",
     )
 
     mock_runner = MagicMock()
-    with (
-        patch("overbae.services.training_cancellation.get_runner", return_value=mock_runner),
-        patch("overbae.services.training_cancellation.celery_app") as celery_app,
-        patch("overbae.tasks.finetuning.collect_training_evidence.apply_async"),
-    ):
+    with patch("overbae.services.training_cancellation.get_runner", return_value=mock_runner):
         r = _auth_client(u).post(reverse("finetuningjob-cancel", kwargs={"id": job.id}))
 
     assert r.status_code == 200
     mock_runner.cancel.assert_called_once_with("proj-1:job-remote-1")
-    celery_app.control.revoke.assert_called_once_with("celery-abc", terminate=True)
     job.refresh_from_db()
     assert job.status == FinetuningJob.Status.CANCELLED
 
@@ -153,7 +148,6 @@ def test_cancel_still_succeeds_when_remote_cancel_fails():
     mock_runner.cancel.side_effect = RuntimeError("provider down")
     with (
         patch("overbae.services.training_cancellation.get_runner", return_value=mock_runner),
-        patch("overbae.tasks.finetuning.collect_training_evidence.apply_async"),
     ):
         r = _auth_client(u).post(reverse("finetuningjob-cancel", kwargs={"id": job.id}))
     assert r.status_code == 200

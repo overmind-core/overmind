@@ -71,9 +71,9 @@ AGENT_RUN = textwrap.dedent(
     with newrelic.agent.BackgroundTask(application, name="health_check"):
         telemetry.ignore_transaction()
 
-    # A Celery parent process: no transaction is open when the child is killed.
+    # The worker's supervisor: no transaction is open when it kills a child.
     telemetry.report_failure(
-        "Celery task exceeded its hard time limit", task="overbae.tasks.x", time_limit_s=300
+        "A job passed its hard time limit", process="compute-0"
     )
 
     newrelic.agent.shutdown_agent(timeout=20.0)
@@ -142,9 +142,8 @@ def test_the_request_names_its_user_once_the_view_has_run(sent):
 
 
 def test_a_failure_outside_any_transaction_still_reaches_new_relic(sent):
-    (custom,) = _errors(sent, "Celery task exceeded its hard time limit")
-    assert custom["task"] == "overbae.tasks.x"
-    assert custom["time_limit_s"] == 300
+    (custom,) = _errors(sent, "A job passed its hard time limit")
+    assert custom["process"] == "compute-0"
 
 
 def test_health_checks_send_no_transaction(sent):

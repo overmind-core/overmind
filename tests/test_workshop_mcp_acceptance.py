@@ -7,14 +7,15 @@ from unittest.mock import patch
 import pytest
 from asgiref.sync import async_to_sync
 from django.utils import timezone
+from job_queue import land_sources
 from mcp_fixtures import call_tool
 from test_workshop_redesign import call, workspace
 
-from overbae.models import Dataset, DatasetPipelineRun
+from overbae.models import Dataset, DatasetLandingWork, DatasetPipelineRun
 from overbae.services.datasets import dispatch, paths, store, workbench
 from overbae.services.mcp.context import bind_context
 from overbae.services.mcp.resources import read_resource
-from overbae.tasks.datasets import land
+from overbae.tasks.datasets import execute_landing
 from tests.workshop_script_fixtures import (
     execute_fixture,
     filter_script,
@@ -36,6 +37,7 @@ def test_pipeline_poll_and_replay_keep_examples_in_drilldown_not_status(mode):
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     source = dataset.active_cell
     recipe = call(
@@ -88,6 +90,7 @@ def test_query_deadline_preserves_source_and_next_read(settings):
         {"project": str(project.pk), "source": {"rows": [{"value": 17}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     original = dataset.active_cell.fingerprint
     settings.DATASET_QUERY_TIMEOUT_SECONDS = 0.001
@@ -118,6 +121,7 @@ def test_unsafe_query_and_llm_call_source_return_public_mcp_contracts():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     before = dataset.active_cell.fingerprint
     for sql in (
@@ -144,6 +148,7 @@ def test_dense_document_metadata_pages_without_losing_extraction_facts(filename_
         {"project": str(project.pk), "source": {"rows": [{"text": "Evidence"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     sources = [
         {
@@ -209,6 +214,7 @@ def test_landing_job_reports_persisted_facts_without_using_old_version_rows_as_p
         {"project": str(project.pk), "source": {"rows": [{"text": "Prior"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     progress = {
         "filename": "scan.pdf",
@@ -228,12 +234,11 @@ def test_landing_job_reports_persisted_facts_without_using_old_version_rows_as_p
     detail = call(context, "inspect_dataset", {"dataset": str(dataset.pk)})
     assert detail["landing_progress"] == progress
     Dataset.objects.filter(pk=dataset.pk).update(state="error")
-    with patch.object(land, "apply_async"):
-        attached = client.post(
-            f"/api/datasets/{dataset.pk}/source/",
-            {"rows": [{"text": "Replacement"}]},
-            format="json",
-        )
+    attached = client.post(
+        f"/api/datasets/{dataset.pk}/source/",
+        {"rows": [{"text": "Replacement"}]},
+        format="json",
+    )
     assert attached.status_code == 202
     pending = call(context, "inspect_dataset", {"dataset": str(dataset.pk)})
     assert pending["landing_progress"] is None
@@ -249,6 +254,7 @@ def test_pipeline_job_exposes_measured_stage_and_completion_counts():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     source = dataset.active_cell
     recipe = call(
@@ -263,18 +269,17 @@ def test_pipeline_job_exposes_measured_stage_and_completion_counts():
             ),
         },
     )
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        run = call(
-            context,
-            "run_dataset_pipeline",
-            {
-                "dataset": str(dataset.pk),
-                "pipeline": recipe["pipeline"]["id"],
-                "source_cell": str(source.pk),
-                "source_fingerprint": source.fingerprint,
-                "request_key": "progress",
-            },
-        )
+    run = call(
+        context,
+        "run_dataset_pipeline",
+        {
+            "dataset": str(dataset.pk),
+            "pipeline": recipe["pipeline"]["id"],
+            "source_cell": str(source.pk),
+            "source_fingerprint": source.fingerprint,
+            "request_key": "progress",
+        },
+    )
     impact = workbench.measure.describe_frame
     observations = []
 
@@ -295,38 +300,31 @@ def test_pipeline_job_exposes_measured_stage_and_completion_counts():
     assert completed["progress"]["source_rows"] == 2 and completed["progress"]["rows"] == 1
 
 
-def test_cancelled_initial_delivery_cannot_replace_new_attachment(
-    django_capture_on_commit_callbacks,
-):
+def test_cancelled_initial_landing_cannot_replace_a_new_attachment():
     project, client, _ = workspace()
-    with patch.object(land, "apply_async") as dispatch:
-        response = client.post(
-            "/api/datasets/",
-            {
-                "project": str(project.pk),
-                "name": "Delayed source",
-                "source": {"rows": [{"text": "cancelled old source"}]},
-            },
-            format="json",
-        )
-        original = dispatch.call_args.kwargs["kwargs"]
-        dataset = Dataset.objects.get(pk=response.data["id"])
-        assert (
-            client.post(f"/api/datasets/{dataset.pk}/cancel/", {}, format="json").status_code == 202
-        )
-        with django_capture_on_commit_callbacks(execute=True):
-            attached = client.post(
-                f"/api/datasets/{dataset.pk}/source/",
-                {"rows": [{"text": "replacement"}]},
-                format="json",
-            )
-        assert attached.status_code == 202
-        replacement = dispatch.call_args.kwargs["kwargs"]
-    assert replacement["attachment_request"]
-    land.run(**original)
+    response = client.post(
+        "/api/datasets/",
+        {
+            "project": str(project.pk),
+            "name": "Delayed source",
+            "source": {"rows": [{"text": "cancelled old source"}]},
+        },
+        format="json",
+    )
+    dataset = Dataset.objects.get(pk=response.data["id"])
+    original = DatasetLandingWork.objects.get(dataset=dataset)
+    assert client.post(f"/api/datasets/{dataset.pk}/cancel/", {}, format="json").status_code == 202
+    attached = client.post(
+        f"/api/datasets/{dataset.pk}/source/",
+        {"rows": [{"text": "replacement"}]},
+        format="json",
+    )
+    assert attached.status_code == 202
+    # The worker that read the cancelled source is still at work.
+    execute_landing(original.pk, **original.inputs)
     dataset.refresh_from_db()
     assert dataset.state == "landing" and dataset.active_cell is None
-    land.run(**replacement)
+    land_sources()
     dataset.refresh_from_db()
     assert dataset.state == "idle"
     assert (
@@ -342,6 +340,7 @@ def test_workbench_pages_every_immutable_recipe_without_losing_older_records():
         {"project": str(project.pk), "brief": "Inspect a long transformation history"},
         format="json",
     )
+    land_sources()
     dataset = response.data["id"]
     saved = set()
     for index in range(105):
@@ -383,6 +382,7 @@ def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
         {"project": str(project.pk), "source": {"rows": [{"text": "preserved"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     original = paths.cell_path(dataset.pk, source.pk).read_bytes()
@@ -415,10 +415,9 @@ def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
         )
         return impact(*positional, **keyword)
 
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        first = call(context, "run_dataset_pipeline", args)
-        with patch.object(workbench.measure, "describe_frame", side_effect=interrupt):
-            workbench.execute(first["run"]["id"], script_executor=execute_fixture)
+    first = call(context, "run_dataset_pipeline", args)
+    with patch.object(workbench.measure, "describe_frame", side_effect=interrupt):
+        workbench.execute(first["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     assert dataset.active_cell.pk == source.pk and dataset.state == "running"
     assert dataset.cells.count() == 1
@@ -443,6 +442,7 @@ def test_a_run_whose_worker_stopped_runs_again_and_only_its_new_attempt_publishe
         {"project": str(project.pk), "source": {"rows": [{"text": "preserved"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     recipe = call(
@@ -461,23 +461,22 @@ def test_a_run_whose_worker_stopped_runs_again_and_only_its_new_attempt_publishe
         DatasetPipelineRun.objects.filter(pk=run["run"]["id"]).update(
             lease_until=timezone.now() - timedelta(seconds=1)
         )
-        workbench.expire_runs()
+        workbench.settle_lost(run["run"]["id"])
         return impact(*positional, **keyword)
 
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        run = call(
-            context,
-            "run_dataset_pipeline",
-            {
-                "dataset": str(dataset.pk),
-                "pipeline": recipe["pipeline"]["id"],
-                "source_cell": str(source.pk),
-                "source_fingerprint": source.fingerprint,
-                "request_key": "handed-off",
-            },
-        )
-        with patch.object(workbench.measure, "describe_frame", side_effect=stop_worker):
-            workbench.execute(run["run"]["id"], script_executor=execute_fixture)
+    run = call(
+        context,
+        "run_dataset_pipeline",
+        {
+            "dataset": str(dataset.pk),
+            "pipeline": recipe["pipeline"]["id"],
+            "source_cell": str(source.pk),
+            "source_fingerprint": source.fingerprint,
+            "request_key": "handed-off",
+        },
+    )
+    with patch.object(workbench.measure, "describe_frame", side_effect=stop_worker):
+        workbench.execute(run["run"]["id"], script_executor=execute_fixture)
     handed = DatasetPipelineRun.objects.get(pk=run["run"]["id"])
     assert (handed.state, handed.handoffs, dataset.cells.count()) == ("queued", 1, 1)
     workbench.execute(handed.pk, script_executor=execute_fixture)
@@ -493,6 +492,7 @@ def test_workbench_run_history_and_rest_pagination_remain_complete():
         {"project": str(project.pk), "source": {"rows": [{"text": "evidence"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     recipe = call(
@@ -506,21 +506,20 @@ def test_workbench_run_history_and_rest_pagination_remain_complete():
         },
     )
     saved = set()
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        for index in range(105):
-            receipt = call(
-                context,
-                "run_dataset_pipeline",
-                {
-                    "dataset": str(dataset.pk),
-                    "pipeline": recipe["pipeline"]["id"],
-                    "source_cell": str(source.pk),
-                    "source_fingerprint": source.fingerprint,
-                    "request_key": f"cancelled-{index}",
-                },
-            )
-            saved.add(receipt["run"]["id"])
-            workbench.cancel(dataset)
+    for index in range(105):
+        receipt = call(
+            context,
+            "run_dataset_pipeline",
+            {
+                "dataset": str(dataset.pk),
+                "pipeline": recipe["pipeline"]["id"],
+                "source_cell": str(source.pk),
+                "source_fingerprint": source.fingerprint,
+                "request_key": f"cancelled-{index}",
+            },
+        )
+        saved.add(receipt["run"]["id"])
+        workbench.cancel(dataset)
     found = []
     for offset in range(0, 120, 20):
         mcp = call(
@@ -542,20 +541,18 @@ def test_workbench_run_history_and_rest_pagination_remain_complete():
 
 def test_cancelled_split_member_does_not_strand_its_partner():
     project, client, context = workspace()
-    with patch.object(land, "apply_async") as queued:
-        train, evaluation = dispatch.create_split(
-            project=project,
-            user=context.user,
-            name="Paired source",
-            source={"rows": [{"input": f"Q{i}", "expected_output": f"A{i}"} for i in range(10)]},
-            eval_percent=20,
-            position="tail",
-        )
-    payload = queued.call_args.kwargs["kwargs"]
+    train, evaluation = dispatch.create_split(
+        project=project,
+        user=context.user,
+        name="Paired source",
+        source={"rows": [{"input": f"Q{i}", "expected_output": f"A{i}"} for i in range(10)]},
+        eval_percent=20,
+        position="tail",
+    )
     assert (
         client.post(f"/api/datasets/{evaluation.pk}/cancel/", {}, format="json").status_code == 202
     )
-    land.run(**payload)
+    land_sources()
     train.refresh_from_db()
     evaluation.refresh_from_db()
     assert train.state == "error"
@@ -567,6 +564,7 @@ def test_cancelled_split_member_does_not_strand_its_partner():
         ).status_code
         == 202
     )
+    land_sources()
     train.refresh_from_db()
     assert train.state == "idle" and train.active_cell.rows == 1
 
@@ -595,6 +593,7 @@ def test_landing_and_pipeline_preserve_scalar_values_without_lossy_coercion(valu
         {"project": str(project.pk), "source": {"rows": [{"value": v} for v in values]}},
         format="json",
     )
+    land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.state == "idle", dataset.error
@@ -655,6 +654,7 @@ def test_wide_query_fails_with_actionable_size_error_without_clipping_values():
         {"project": str(project.pk), "source": {"rows": [{"text": text}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     result = call_tool(
         "query_dataset", {"dataset": str(dataset.pk), "sql": "SELECT text FROM t"}, context
@@ -678,6 +678,7 @@ def test_wide_schema_query_does_not_omit_column_metadata():
     created = client.post(
         "/api/datasets/", {"project": str(project.pk), "source": {"rows": [row]}}, format="json"
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     result = call_tool(
         "query_dataset", {"dataset": str(dataset.pk), "sql": "SELECT * FROM t"}, context
@@ -717,6 +718,7 @@ def test_mcp_query_round_trips_native_json_without_decoding_text_columns():
         },
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     rows = call(
@@ -736,27 +738,26 @@ def test_mcp_query_round_trips_native_json_without_decoding_text_columns():
         },
         {"source_row": 1, "native": decision, "options": ["B", "A"], "literal": "null"},
     ]
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        receipt = call(
-            context,
-            "import_dataset_version",
-            {
-                "dataset": str(dataset.pk),
-                "source_cell": str(source.pk),
-                "source_fingerprint": source.fingerprint,
-                "name": "Preserved decisions",
-                "request_key": "query-copy",
-                "provenance": "Identity copy through MCP query.",
-                "imported_rows": [
-                    {
-                        "source_row": row["source_row"],
-                        "decision": row["native"],
-                        "literal": row["literal"],
-                    }
-                    for row in rows
-                ],
-            },
-        )
+    receipt = call(
+        context,
+        "import_dataset_version",
+        {
+            "dataset": str(dataset.pk),
+            "source_cell": str(source.pk),
+            "source_fingerprint": source.fingerprint,
+            "name": "Preserved decisions",
+            "request_key": "query-copy",
+            "provenance": "Identity copy through MCP query.",
+            "imported_rows": [
+                {
+                    "source_row": row["source_row"],
+                    "decision": row["native"],
+                    "literal": row["literal"],
+                }
+                for row in rows
+            ],
+        },
+    )
     workbench.execute(receipt["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     imported = list(store.iter_rows(paths.cell_path(dataset.pk, dataset.active_cell.pk)))
@@ -790,6 +791,7 @@ def test_document_source_identifiers_survive_bounded_mcp_metadata():
         },
         format="json",
     )
+    land_sources()
     assert response.status_code == 201
     dataset = response.data["id"]
     detail = call(context, "inspect_dataset", {"dataset": dataset})

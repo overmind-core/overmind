@@ -1,5 +1,3 @@
-from unittest.mock import patch
-
 import pytest
 from django.db import connections
 from fakes.responses_api import ResponsesAPI, response
@@ -17,8 +15,7 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
 @pytest.fixture(autouse=True)
 def wakes():
-    with patch("overbae.tasks.research.dispatch_wakes.delay"):
-        yield
+    yield
 
 
 def task_fixture():

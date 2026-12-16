@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from types import SimpleNamespace
 
 import pytest
 from django.urls import reverse
+from job_queue import queued
 from mcp_fixtures import call_tool, training_setup
 from rest_framework.test import APIClient
 
@@ -20,6 +20,7 @@ from overbae.models import (
 )
 from overbae.services.finetuning_validator import ValidationResult
 from overbae.services.mcp.context import MCPContext
+from overbae.tasks.finetuning import follow_training
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
@@ -80,10 +81,6 @@ def test_start_finetune_job_receipt_has_kind_and_preserves_reference(monkeypatch
         lambda *_args: {"training_type": {"type": "Lora"}},
     )
     monkeypatch.setattr("overbae.api.credit_gate.require_credits", lambda _user: None)
-    monkeypatch.setattr(
-        "overbae.tasks.finetuning.run_finetuning.apply_async",
-        lambda **_kwargs: SimpleNamespace(id="celery-ft"),
-    )
 
     result = _call(
         "start_finetune",
@@ -131,10 +128,6 @@ def test_retry_deployment_returns_named_deployment_job_receipt(monkeypatch):
         status=DeployedModel.Status.FAILED,
     )
     monkeypatch.setattr("overbae.api.credit_gate.require_credits", lambda _user: None)
-    monkeypatch.setattr(
-        "overbae.tasks.model_deployment.register_finetuned_model.delay",
-        lambda **_kwargs: None,
-    )
 
     result = _call("retry_deployment", {"deployment": str(deployment.id)}, context)
 
@@ -161,13 +154,7 @@ def test_recovering_a_launch_does_not_require_budget_for_another_job(monkeypatch
     context = _context()
     capability, train, _, _ = training_setup(context)
     monkeypatch.setattr("overbae.api.credit_gate.require_credits", lambda _: None)
-    dispatched = []
 
-    def dispatch(**kwargs):
-        dispatched.append(kwargs)
-        return SimpleNamespace(id="one-provider-submission")
-
-    monkeypatch.setattr("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch)
     recipe = {
         "dataset": str(train.id),
         "cell": str(train.active_cell.id),
@@ -186,7 +173,7 @@ def test_recovering_a_launch_does_not_require_budget_for_another_job(monkeypatch
     repeated = _call("start_finetune", recipe, context)
     assert not repeated.isError, repeated.structuredContent
     assert repeated.structuredContent["job"]["id"] == first.structuredContent["job"]["id"]
-    assert len(dispatched) == 1
+    assert len(queued(follow_training)) == 1
     changed = _call(
         "start_finetune",
         {**recipe, "hyperparameters": {**recipe["hyperparameters"], "learning_rate": 0.0002}},
@@ -198,22 +185,14 @@ def test_recovering_a_launch_does_not_require_budget_for_another_job(monkeypatch
     assert new.isError
     assert new.structuredContent["error"]["code"] == "insufficient_credits"
     assert FinetuningJob.objects.filter(project=context.project).count() == 1
-    assert len(dispatched) == 1
+    assert len(queued(follow_training)) == 1
 
 
-def test_console_recovers_an_existing_job_after_credits_are_exhausted(
-    monkeypatch, django_capture_on_commit_callbacks
-):
+def test_console_recovers_an_existing_job_after_credits_are_exhausted(monkeypatch):
     context = _context()
     _, train, _, _ = training_setup(context)
     monkeypatch.setattr("overbae.api.credit_gate.require_credits", lambda _: None)
-    dispatched = []
 
-    def dispatch(**kwargs):
-        dispatched.append(kwargs)
-        return SimpleNamespace(id="console-submission")
-
-    monkeypatch.setattr("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch)
     client = APIClient()
     client.force_authenticate(context.user)
     recipe = {
@@ -229,8 +208,7 @@ def test_console_recovers_an_existing_job_after_credits_are_exhausted(
         "request_key": "console-recovery",
     }
     url = reverse("finetuningjob-list")
-    with django_capture_on_commit_callbacks(execute=True):
-        first = client.post(url, recipe, format="json")
+    first = client.post(url, recipe, format="json")
     assert first.status_code == 201, first.data
 
     def exhausted(_user):
@@ -242,5 +220,5 @@ def test_console_recovers_an_existing_job_after_credits_are_exhausted(
     assert repeated.data["id"] == first.data["id"]
     new = client.post(url, {**recipe, "request_key": "new-console-job"}, format="json")
     assert new.status_code == 402, new.data
-    assert len(dispatched) == 1
+    assert len(queued(follow_training)) == 1
     assert FinetuningJob.objects.filter(project=context.project).count() == 1

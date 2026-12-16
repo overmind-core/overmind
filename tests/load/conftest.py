@@ -1,32 +1,23 @@
 import os
-import uuid
-from contextlib import ExitStack
 from copy import deepcopy
 from urllib.parse import urlparse
 
 import pytest
 import redis
-from celery.contrib.testing.worker import start_worker
-from journeys.stack import LiveAPI
+from journeys.stack import LiveAPI, Worker
 
-from overbae.celery import app
-from tests.load.processes import ProcessAPI, ProcessWorker
+from tests.load.processes import ProcessAPI
 
 
 @pytest.fixture(scope="session", autouse=True)
-def isolated_broker():
+def isolated_redis():
     url = os.environ["TEST_REDIS_URL"]
     parsed = urlparse(url)
     assert parsed.hostname in ("localhost", "127.0.0.1") and parsed.path in (
         "/12",
         "/13",
-    ), "Load tests require local broker 12 or 13; cache 14 and parent worker 15 are reserved."
+    ), "Load tests require the local Redis database 12 or 13; 14 and 15 belong to the journeys."
     redis.from_url(url).flushdb()
-
-
-@pytest.fixture(autouse=True)
-def _inline_dataset_tasks():
-    yield
 
 
 @pytest.fixture(autouse=True)
@@ -48,29 +39,11 @@ def _media_root(settings, tmp_path):
 
 
 @pytest.fixture
-def profile_workers(settings, tmp_path):
-    with ExitStack() as stack:
-        stack.enter_context(ProcessWorker(settings, tmp_path))
-        for queue, concurrency in (
-            ("control", 2),
-            ("io", 4),
-            ("io_traces", 4),
-            ("batch", 2),
-            ("landing", 2),
-        ):
-            stack.enter_context(
-                start_worker(
-                    app,
-                    pool="threads",
-                    concurrency=concurrency,
-                    queues=[queue],
-                    hostname=f"mixed-{queue}-{uuid.uuid4().hex}",
-                    perform_ping_check=False,
-                    use_eventloop=False,
-                    shutdown_timeout=120,
-                )
-            )
-        yield
+def worker(transactional_db):
+    """The worker's lanes inside this process, where the fakes answer them."""
+    running = Worker().start()
+    yield running
+    running.stop()
 
 
 @pytest.fixture(scope="session")

@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 from factories import auth_client, make_project, make_user
+from job_queue import run_jobs
 from mcp_fixtures import asgi_db, call_tool, mcp_context
 from rest_framework.test import APIClient
 from starlette.testclient import TestClient
@@ -12,6 +13,7 @@ from starlette.testclient import TestClient
 from overbae.models import APIToken, Feedback, Project, ProjectMembership, User
 from overbae.services.feedback import AGENT_REPORTS_PER_HOUR
 from overbae.services.mcp.server import create_mcp_application
+from overbae.tasks.feedback import post_to_slack
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("privacy")]
 
@@ -43,7 +45,7 @@ def report(**fields):
 
 
 @pytest.fixture
-def slack(settings, scripted, eager):
+def slack(settings, scripted):
     settings.SLACK_FEEDBACK_WEBHOOK_URL = SLACK
     return scripted("https://hooks.slack.com").reply(text="ok")
 
@@ -113,6 +115,7 @@ def test_reports_keep_platform_behaviour_and_drop_what_identifies_the_customer(s
     for secret in ("alice", "acme", "10.2.3.4", "sk-live", "ghp_", "opaque-example", "MIIEp"):
         assert secret not in saved
     assert stored.message.startswith("Upload of [path] for [email] failed at [link]")
+    run_jobs(post_to_slack)
     [posted] = slack.calls
     body = json.dumps(posted.json)
     for secret in ("alice", "acme", "sk-live", "ghp_", "<!channel>", "<@U123>"):
@@ -128,6 +131,7 @@ def test_a_resent_report_updates_it_and_a_repeated_problem_posts_once(slack):
     again = call_tool("submit_feedback", report(), reporting())
     other = call_tool("submit_feedback", first, reporting())
 
+    run_jobs(post_to_slack)
     assert resent.structuredContent["created"] is False
     assert Feedback.objects.get(pk=first["report_id"]).outcome == "resolved"
     assert again.structuredContent["created"] is True
@@ -220,6 +224,7 @@ def test_console_feedback_keeps_only_the_sender_project(slack):
     )
 
     assert without_area.status_code == 201
+    run_jobs(post_to_slack)
     rows = Feedback.objects.order_by("created_at")
     assert [row.project_id for row in rows] == [own.pk, None, None]
     assert rows[2].area == "other"

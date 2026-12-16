@@ -132,12 +132,8 @@ def test_product_analytics_endpoints_only_read_the_database(accounts, path):
             assert method(url).status_code == 405
 
 
-def test_overwatch_has_no_product_models_or_periodic_writers(settings):
+def test_overwatch_has_no_product_models():
     assert not any(model.__name__.startswith("Overwatch") for model in apps.get_models())
-    assert not any(
-        schedule["task"].startswith("overbae.tasks.overwatch.")
-        for schedule in settings.CELERY_BEAT_SCHEDULE.values()
-    )
 
 
 def test_dashboard_credential_cannot_create_a_core_product_project():

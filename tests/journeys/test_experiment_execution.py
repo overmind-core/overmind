@@ -4,8 +4,9 @@ import pytest
 from test_experiment_engine import checkpoint_schema as checkpoint_schema
 from test_experiment_engine import flow
 
-from overbae.celery import app
+from overbae.jobs import enqueue
 from overbae.models import APIToken, DataPartitionPlan, ResearchAction
+from overbae.tasks.research import advance_flow
 
 from .stack import drain, settle
 
@@ -39,7 +40,7 @@ def test_saved_flow_advances_once_on_worker_and_keeps_its_revision(
     replay = rest.request("POST", path + "run/", json=request)
     assert replay["record"]["runs"][0]["id"] == run
     for _ in range(2):
-        app.send_task("overbae.tasks.research.advance_flow", args=[run])
+        enqueue(advance_flow, run)
 
     def terminal():
         current = rest.request("GET", path)["record"]["runs"][0]

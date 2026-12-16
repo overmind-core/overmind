@@ -16,7 +16,6 @@ from overbae.models import APIToken, DeployedModel, FinetuningJob, Project
 from overbae.services import deployment, inference_requests
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
-from overbae.tasks.inference_controller import reconcile_deployments
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
@@ -339,18 +338,6 @@ def test_provider_must_confirm_failure_before_new_attempt(fake_modal, remote_fai
             deployment.poll_operation("fc-x")
 
 
-def test_controller_recovers_training_and_baseline_on_same_tick(deployed):
-    baseline = DeployedModel.objects.create(
-        project=deployed.project, model_id="base--qwen", status="warming"
-    )
-    with patch("overbae.tasks.model_deployment.advance_model_deployment.delay") as enqueue:
-        assert reconcile_deployments() == 2
-    assert {call.kwargs["deployment_id"] for call in enqueue.call_args_list} == {
-        str(deployed.pk),
-        str(baseline.pk),
-    }
-
-
 def test_retry_resets_generation_only_on_explicit_request(deployed):
     old_generation = deployed.deployment_generation
     DeployedModel.objects.filter(pk=deployed.pk).update(status="failed", deployment_attempts=3)
@@ -384,7 +371,7 @@ def test_notification_is_retried_after_worker_failure(deployed):
     DeployedModel.objects.filter(pk=deployed.pk).update(status="ready", deployment_notify=True)
     with patch(
         "overbae.services.finetuning_eval.tick_job_evals",
-        side_effect=[RuntimeError("broker down"), []],
+        side_effect=[RuntimeError("database away"), []],
     ) as tick:
         advance(deployed)
         assert deployed.deployment_notify

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import read_table
 from django.utils import timezone
+from job_queue import land_sources
 
 from collector import seed_trace_rows
 from overbae.models import Capability, Dataset, Project, Span
@@ -224,6 +225,7 @@ def test_landing_settles_idle_without_a_workshop_turn(monkeypatch):
         capability=capability,
         infer_capability=False,
     )
+    land_sources()
     dataset.refresh_from_db()
     assert dataset.state == Dataset.State.IDLE, dataset.error
     assert dataset.active_cell.fits("eval")[0]
@@ -253,6 +255,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
         capability=capability,
         infer_capability=False,
     )
+    land_sources()
     dataset.refresh_from_db()
     used = use.use(dataset, "eval")
     pinned = (used.fingerprint, used.rows)
@@ -260,6 +263,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
     _call_span(project, capability, uuid.uuid4().hex[:16])
     seed_trace_rows(project)
     dispatch.attach_source(dataset, None, source)
+    land_sources()
 
     used.refresh_from_db()
     assert (used.fingerprint, used.rows) == pinned
@@ -286,6 +290,7 @@ def test_error_spans_leave_the_dataset_in_error():
         capability=capability,
         infer_capability=False,
     )
+    land_sources()
     dataset.refresh_from_db()
     assert dataset.state == Dataset.State.ERROR
     assert "No LLM calls" in dataset.error
@@ -316,6 +321,7 @@ def test_hash_split_lands_train_and_eval():
         capability=capability,
         infer_capability=False,
     )
+    land_sources()
     train.refresh_from_db()
     evaluation.refresh_from_db()
     assert train.state == Dataset.State.IDLE, train.error

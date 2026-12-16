@@ -2,10 +2,10 @@ import io
 import json
 import zipfile
 from copy import deepcopy
-from unittest.mock import patch
 
 import pytest
 from factories import make_project, make_user
+from job_queue import queued, run_jobs
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 from test_experiment_engine import flow
@@ -19,14 +19,12 @@ from overbae.models import (
     DatasetPipelineRun,
     ResearchAction,
     ResearchAssignment,
-    ResearchWake,
 )
 from overbae.services import (
     experiment_checkpoints,
     experiment_engine,
     experiment_source,
     research_experiments,
-    research_wakes,
 )
 from overbae.services.datasets import (
     partition_plans,
@@ -35,6 +33,7 @@ from overbae.services.datasets import (
     workbench,
 )
 from overbae.services.mcp.context import MCPContext, PlatformCredential
+from overbae.tasks.research import advance_flow
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("sandbox")]
 
@@ -43,8 +42,7 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("sandb
 def capture_pipeline_queue():
     with experiment_checkpoints.store() as store:
         store.setup()
-    with patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        yield
+    yield
 
 
 def package_flow(*, runtime=None):
@@ -267,10 +265,7 @@ def test_native_worker_enforces_admitted_definition_before_executing(fault):
     experiment_engine.advance(run.pk)
     native = DatasetPipelineRun.objects.get()
     admitted = deepcopy(native.result["definition"])
-    generation = (
-        ResearchWake.objects.filter(assignment=run).values_list("generation", flat=True).first()
-        or 0
-    )
+    wakes = len(queued(advance_flow))
     if fault == "foreign_package":
         DatasetPipelinePackage.objects.filter(pk=recipe.package_id).update(project=make_project())
     else:
@@ -296,16 +291,10 @@ def test_native_worker_enforces_admitted_definition_before_executing(fault):
     assert native.state == "failed"
     assert native.output_id is None
     assert native.result["definition"] == admitted
-    wake = ResearchWake.objects.get(assignment=run)
-    assert wake.generation > generation
-    generation = wake.generation
+    assert len(queued(advance_flow)) == wakes + 1
     workbench.fail(native.pk, "Duplicate failure delivery")
-    wake.refresh_from_db()
-    assert wake.generation == generation
-    with patch("overbae.tasks.research.advance_flow.delay") as dispatched:
-        research_wakes.deliver()
-    dispatched.assert_any_call(str(run.pk))
-    experiment_engine.advance(run.pk)
+    assert len(queued(advance_flow)) == wakes + 1
+    run_jobs(advance_flow)
     run.refresh_from_db()
     assert run.state == "unmet"
 

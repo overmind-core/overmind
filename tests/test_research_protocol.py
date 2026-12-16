@@ -5,7 +5,6 @@ from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
 from threading import Event, Lock
-from unittest.mock import patch
 from uuid import uuid4
 
 import modal
@@ -325,8 +324,7 @@ def test_late_model_failure_cannot_replace_current_research_state(fake_llm, fail
                     lease_expires_at=timezone.now() - timedelta(seconds=1)
                 )
             else:
-                with patch("overbae.tasks.research.settle_stop.delay"):
-                    research.stop(work)
+                research.stop(work)
                 if boundary == "cancelled":
                     research_agent.reconcile(work)
             lead.refresh_from_db()
@@ -540,8 +538,7 @@ def test_successful_research_response_retains_usage_without_reviving_a_lost_turn
                     lease_expires_at=timezone.now() - timedelta(seconds=1)
                 )
             elif boundary == "stop_resume":
-                with patch("overbae.tasks.research.settle_stop.delay"):
-                    research.stop(work)
+                research.stop(work)
                 research_agent.reconcile(work)
                 work.refresh_from_db()
                 assert work.state == "cancelled"
@@ -713,8 +710,7 @@ def test_helper_resume_waits_for_the_original_workspace_exit(fake_modal):
 
 def change_research_parent(parent, child, boundary):
     if boundary == "stop":
-        with patch("overbae.tasks.research.settle_stop.delay"):
-            research.stop(parent)
+        research.stop(parent)
     elif boundary == "deadline":
         parent.deadline = timezone.now() - timedelta(seconds=1)
         parent.save(update_fields=["deadline"])
@@ -860,8 +856,7 @@ def test_parent_lifecycle_and_late_child_response_release_each_other(fake_llm, b
     launch = research.claim(
         controller_lead, "launch-research", "experiment", {"operation": "run", "revision": 3}
     )
-    with patch("overbae.tasks.research.advance_flow.delay"):
-        research.complete(launch, research_tools.invoke(launch), cost=0)
+    research.complete(launch, research_tools.invoke(launch), cost=0)
     run = experiment_dispatch.owned(controller).get()
     experiment_engine.advance(run.pk)
     original = run.execution.nodes.get(node="investigation")
@@ -912,13 +907,12 @@ def test_parent_lifecycle_and_late_child_response_release_each_other(fake_llm, b
         model = pool.submit(worker, "model", model_started, decide)
         try:
             assert model_started.wait(5) and entered.wait(15)
-            with patch("overbae.tasks.research.settle_stop.delay"):
-                research_agent.reconcile(research.stop(child))
-                if boundary == "settlement":
-                    research_agent.reconcile(research.stop(run))
-                    research.stop(controller)
-                else:
-                    experiment_engine.advance(run.pk)
+            research_agent.reconcile(research.stop(child))
+            if boundary == "settlement":
+                research_agent.reconcile(research.stop(run))
+                research.stop(controller)
+            else:
+                experiment_engine.advance(run.pk)
             child.refresh_from_db()
             run.refresh_from_db()
             assert child.state == "cancelled"

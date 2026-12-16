@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 from asgiref.sync import async_to_sync
-from factories import make_project, make_span, make_user
+from factories import make_project
 
-from overbae.innermind import comparison, deterministic, evidence, trajectory
+from overbae.innermind import comparison, deterministic, evidence
 from overbae.models import EvalRun, EvalScore, Span
 
 pytestmark = pytest.mark.covers("metrics-math")
@@ -48,47 +48,6 @@ def test_cyclic_ancestry_terminates_without_inventing_intent():
     a = Span(span_id="a", parent_span_id="b", attributes={})
     b = Span(span_id="b", parent_span_id="a", attributes={})
     assert evidence.read_intent(a, {"a": a, "b": b}) == ""
-
-
-@pytest.mark.covers("tenancy")
-@pytest.mark.django_db(transaction=True)
-def test_trajectory_scores_only_the_admitted_project():
-    a, b = make_project(member=make_user()), make_project(member=make_user())
-    root = make_span(a, trace_id="shared", eval_attributes={"score": 0.8})
-    other = make_span(b, trace_id="shared", eval_attributes={"score": 0.1})
-    assert async_to_sync(trajectory.score_traces)(a.pk, ["shared"]) == 1
-    root.refresh_from_db()
-    other.refresh_from_db()
-    assert root.eval_attributes["trajectory"]["score"] == pytest.approx(0.8)
-    assert "trajectory" not in other.eval_attributes
-
-
-@pytest.mark.parametrize(
-    ("usage", "reported"),
-    [({"genai.total_tokens": 12, "genai.cost": 0.5}, "12 tokens, $0.5"), ({}, None)],
-    ids=["reported", "unreported"],
-)
-def test_efficiency_reports_only_the_usage_spans_carry(usage, reported):
-    spans = [
-        Span(span_id="root", trace_id="t", name="run", start_time_ns=1, end_time_ns=5),
-        Span(
-            span_id="call",
-            trace_id="t",
-            parent_span_id="root",
-            name="chat",
-            span_type="llm_call",
-            start_time_ns=2,
-            end_time_ns=4,
-            usage=usage or None,
-        ),
-    ]
-
-    reason = async_to_sync(trajectory.EfficiencyEvaluator().score)(spans).reason
-
-    if reported is None:
-        assert "tokens" not in reason and "$" not in reason
-    else:
-        assert reported in reason
 
 
 def test_one_span_declares_at_most_the_envelope_cap_of_expectations():

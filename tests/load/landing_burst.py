@@ -6,19 +6,18 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-import redis
 import requests
 from factories import make_project, make_user
+from job_queue import queued
 
 from overbae.models import APIToken, Dataset, DatasetLandingWork
-from tests.load.processes import landing_workers
+from overbae.tasks.datasets import land
+from tests.load.processes import ProcessWorker
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("capacity")]
 
 
-def test_thousand_queued_imports_do_not_flood_the_broker_or_delay_another_project(
-    process_api, settings, tmp_path
-):
+def test_a_thousand_waiting_imports_do_not_delay_another_project(process_api, settings, tmp_path):
     user = make_user()
     noisy = make_project(member=user)
     quiet = make_project(member=user)
@@ -68,8 +67,7 @@ def test_thousand_queued_imports_do_not_flood_the_broker_or_delay_another_projec
     latencies = sorted(x["seconds"] for x in reads)
     assert DatasetLandingWork.objects.filter(project=noisy).count() == 1000
     target = submit(quiet, 0)
-    broker = redis.from_url(settings.CELERY_BROKER_URL)
-    queued = broker.llen("landing")
+    admitted = len(queued(land))
     latency_summary = {
         "samples": len(reads),
         "p95_seconds": latencies[int(len(latencies) * 0.95)],
@@ -80,7 +78,7 @@ def test_thousand_queued_imports_do_not_flood_the_broker_or_delay_another_projec
         "requests": 1001,
         "concurrent_submitters": 32,
         "api_processes": process_api.workers,
-        "queued_landing_messages": queued,
+        "admitted_landings": admitted,
         "submissions": submissions,
         "quiet_page_reads_during_intake": reads,
         "quiet_page_latency": latency_summary,
@@ -89,8 +87,8 @@ def test_thousand_queued_imports_do_not_flood_the_broker_or_delay_another_projec
     # Bounds leave headroom for shared CI runners; starvation shows up as multi-second reads.
     assert latencies[int(len(latencies) * 0.95)] < 1, latency_summary
     assert latencies[-1] < 2, latency_summary
-    assert queued <= 2, report
-    with landing_workers(settings, tmp_path):
+    assert admitted <= 2, report
+    with ProcessWorker(settings, tmp_path):
         started = time.monotonic()
         while Dataset.objects.get(pk=target["id"]).state == "landing":
             assert time.monotonic() - started < 10

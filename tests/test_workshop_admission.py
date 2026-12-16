@@ -1,16 +1,16 @@
 import os
-import socket
 import tempfile
 import time
-import uuid
+from datetime import timedelta
 
 import pytest
-import redis
-from celery.exceptions import Retry
+from django.utils import timezone
 from factories import make_project
+from job_queue import run_jobs
 
+from overbae.jobs import enqueue
 from overbae.models import Cell, Dataset, DatasetPipelineRun
-from overbae.services.datasets import pipeline_runner
+from overbae.services.datasets import pipeline_runner, workbench
 from overbae.tasks.datasets import execute_pipeline
 
 pytestmark = pytest.mark.covers("capacity")
@@ -37,44 +37,40 @@ def test_scratch_reclaims_dead_workers_but_preserves_active_runs(tmp_path, monke
     assert not failed.exists()
 
 
-@pytest.mark.django_db
-def test_admission_connection_loss_retries_without_claiming_a_script(settings):
-    dataset = Dataset.objects.create(project=make_project(), name="admission outage")
+def waiting_run(project, key):
+    dataset = Dataset.objects.create(project=project, name=key)
     cell = Cell.objects.create(dataset=dataset, position=0)
-    run = DatasetPipelineRun.objects.create(dataset=dataset, source=cell, request_key="outage")
-    with socket.socket() as unavailable:
-        unavailable.bind(("127.0.0.1", 0))
-        settings.CELERY_BROKER_URL = f"redis://127.0.0.1:{unavailable.getsockname()[1]}/15"
-        execute_pipeline.push_request(id=uuid.uuid4().hex, called_directly=False, is_eager=True)
-        try:
-            with pytest.raises(Retry):
-                execute_pipeline.run(str(run.pk))
-        finally:
-            execute_pipeline.pop_request()
-    run.refresh_from_db()
-    assert run.state == "queued" and not run.output_id
-    assert dataset.cells.count() == 1
+    return DatasetPipelineRun.objects.create(dataset=dataset, source=cell, request_key=key)
 
 
-def test_project_limits_are_shared_without_serializing_other_projects(settings):
-    settings.CELERY_BROKER_URL = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+@pytest.mark.django_db
+def test_a_project_runs_its_limit_and_never_holds_up_another_project(settings):
     settings.WORKSHOP_PROJECT_CONCURRENCY = 2
-    client = pipeline_runner._client(settings.CELERY_BROKER_URL)
-    try:
-        client.ping()
-    except redis.ConnectionError:
-        pytest.skip("Requires the test Redis service")
-    first, second = uuid.uuid4().hex, uuid.uuid4().hex
-    try:
-        assert pipeline_runner.take_slot(first, "one")
-        assert pipeline_runner.take_slot(first, "two")
-        assert not pipeline_runner.take_slot(first, "three")
-        assert pipeline_runner.take_slot(second, "other-project")
-        pipeline_runner.release_slot(first, "unrelated-delivery")
-        assert not pipeline_runner.take_slot(first, "three")
-        pipeline_runner.release_slot(first, "one")
-        assert pipeline_runner.take_slot(first, "three")
-        client.zadd(f"workshop:project:{first}:slots", {"two": 0})
-        assert pipeline_runner.take_slot(first, "after-expired-worker")
-    finally:
-        client.delete(f"workshop:project:{first}:slots", f"workshop:project:{second}:slots")
+    project = make_project()
+    running = [waiting_run(project, key) for key in ("one", "two")]
+    for run in running:
+        DatasetPipelineRun.objects.filter(pk=run.pk).update(
+            state="running", lease_until=timezone.now() + timedelta(minutes=1)
+        )
+    third, other = waiting_run(project, "three"), waiting_run(make_project(), "other")
+    for run in (third, other):
+        workbench.execute(run.pk)
+        run.refresh_from_db()
+    # The other project's run was taken, and failed because it has no recipe.
+    assert third.state == "queued" and other.state != "queued"
+    # A run whose worker was lost gives its place back when its lease lapses.
+    DatasetPipelineRun.objects.filter(pk=running[0].pk).update(
+        lease_until=timezone.now() - timedelta(seconds=1)
+    )
+    workbench.execute(third.pk)
+    third.refresh_from_db()
+    assert third.state != "queued"
+
+
+@pytest.mark.django_db
+def test_a_run_that_ends_starts_the_next_waiting_run_of_its_project():
+    project = make_project()
+    runs = [waiting_run(project, key) for key in ("one", "two", "three")]
+    enqueue(execute_pipeline, runs[0].pk)
+    run_jobs(execute_pipeline)
+    assert not DatasetPipelineRun.objects.filter(dataset__project=project, state="queued").exists()

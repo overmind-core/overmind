@@ -4,7 +4,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
-from unittest.mock import patch
 
 import pytest
 from django.db import close_old_connections
@@ -152,16 +151,14 @@ def admit_inference(work, model):
         "serving",
         arguments.model_dump(mode="json"),
     )
-    with patch("overbae.tasks.inference_requests.inspect_inference_request.apply_async"):
-        result = research_tools.invoke(action)
+    result = research_tools.invoke(action)
     research.complete(action, result, cost=0)
     return action, InferenceRequest.objects.get(pk=result["id"])
 
 
 def invalidate(work, fault):
     if fault == "stop":
-        with patch("overbae.tasks.research.settle_stop.delay"):
-            research.stop(work)
+        research.stop(work)
     elif fault == "membership":
         ProjectMembership.objects.filter(project=work.project, user=work.created_by).delete()
     elif fault == "inactive_user":
@@ -323,7 +320,6 @@ def test_preparing_inference_does_not_retain_stale_dispatch_authority(fake_modal
 
     fake_modal.volume_read_handler = during_read
     with (
-        patch("overbae.tasks.inference_requests.inspect_inference_request.apply_async"),
         ThreadPoolExecutor(max_workers=1) as pool,
     ):
         future = pool.submit(advance)

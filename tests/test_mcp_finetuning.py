@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import json
 import uuid
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from asgiref.sync import async_to_sync
 from conftest import TRAIN_ROWS, frozen_dataset
-from django.db import transaction
+from job_queue import queued
 from mcp_fixtures import call_tool, training_setup
 
 from modal_shared.preparation import preparation_failure
@@ -23,12 +22,12 @@ from overbae.models import (
     TrainingPreparation,
     User,
 )
-from overbae.services.finetuning_mcp import launch_finetune
 from overbae.services.mcp import tools_finetuning
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
 from overbae.services.training_cancellation import cancel as cancel_training
+from overbae.tasks.finetuning import follow_training
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("mcp-surface")]
 
@@ -114,11 +113,10 @@ def test_catalog_has_finetuning_tools_and_read_only_keys_hide_writes():
     }
 
 
-def test_exact_preparation_has_pollable_project_scoped_receipt(settings, monkeypatch):
+def test_exact_preparation_has_pollable_project_scoped_receipt(settings):
     settings.FINETUNING_BACKEND = "modal"
     context = _context(permission=["read", "write", "train"])
     dataset = frozen_dataset(context.project, TRAIN_ROWS, contract="train")
-    monkeypatch.setattr(tools_finetuning.inspect_preparation, "delay", lambda *a: None)
     result = _call(
         "prepare_training_data",
         {"dataset": str(dataset.id), "base_model": "Qwen/Qwen3.5-9B", "context_length": 4096},
@@ -158,11 +156,10 @@ def test_exact_preparation_has_pollable_project_scoped_receipt(settings, monkeyp
     assert denied.isError
 
 
-def test_preparation_after_a_cancel_returns_the_new_training_job(settings, monkeypatch):
+def test_preparation_after_a_cancel_returns_the_new_training_job(settings):
     settings.FINETUNING_BACKEND = "modal"
     context = _context(permission=["read", "write", "train"])
     dataset = frozen_dataset(context.project, TRAIN_ROWS, contract="train")
-    monkeypatch.setattr(tools_finetuning.inspect_preparation, "delay", lambda *a: None)
     arguments = {
         "dataset": str(dataset.id),
         "base_model": "Qwen/Qwen3.5-9B",
@@ -307,7 +304,7 @@ def test_retry_rejects_deployment_without_usable_finetune_job():
     assert result.structuredContent["error"]["code"] == "finetune_not_ready"
 
 
-def test_set_active_model_validates_ready_same_project_and_clear(monkeypatch):
+def test_set_active_model_validates_ready_same_project_and_clear():
     context = _context(permission=["read", "write"])
     capability, train, _, _ = training_setup(context)
     deployment = DeployedModel.objects.create(
@@ -541,8 +538,6 @@ def test_native_readiness_uses_explicit_full_cell_and_external_validation_withou
 def test_repeated_launch_key_returns_one_job_and_rejects_changed_recipe(monkeypatch):
     context = _context(permission=["read", "write"])
     _, train, _, _ = training_setup(context)
-    dispatch = Mock(return_value=SimpleNamespace(id="one-dispatch"))
-    monkeypatch.setattr("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch)
     monkeypatch.setattr("overbae.api.credit_gate.require_credits", lambda _: None)
     arguments = {
         "dataset": str(train.id),
@@ -560,56 +555,17 @@ def test_repeated_launch_key_returns_one_job_and_rejects_changed_recipe(monkeypa
         second.structuredContent,
     )
     assert first.structuredContent["job"]["id"] == second.structuredContent["job"]["id"]
-    assert dispatch.call_count == 1
+    assert len(queued(follow_training)) == 1
     assert FinetuningJob.objects.filter(project=context.project).count() == 1
     changed = _call("start_finetune", {**arguments, "hyperparameters": {"seed": 18}}, context)
     assert changed.isError
-    assert dispatch.call_count == 1
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.covers("work-once")
-def test_mcp_training_launch_dispatches_after_commit(monkeypatch):
-    context = _context(permission=["read", "write"])
-    _, train, _, _ = training_setup(context)
-    dispatch = Mock(return_value=SimpleNamespace(id="committed-mcp-task"))
-    monkeypatch.setattr("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch)
-
-    with transaction.atomic():
-        job = launch_finetune(
-            user=context.user,
-            admit_new_training=lambda: None,
-            project=context.project,
-            dataset=train,
-            capability=None,
-            eval_dataset=None,
-            eval_set=None,
-            base_model="Qwen/Qwen3.5-9B",
-            hyperparameters={"training_type": {"type": "Lora"}},
-            name="Committed MCP launch",
-            use_case="",
-            validation_enabled=False,
-            validation_split_ratio=0.2,
-            validation_dataset=None,
-            split_method="random",
-            group_id=str(uuid.uuid4()),
-            request_key="committed-mcp-launch",
-            eval_model_before=False,
-            eval_model_after=False,
-        )
-        dispatch.assert_not_called()
-
-    job.refresh_from_db()
-    dispatch.assert_called_once_with(kwargs={"job_id": str(job.pk)})
-    assert job.celery_task_id == "committed-mcp-task"
+    assert len(queued(follow_training)) == 1
 
 
 def test_unsupported_gradient_accumulation_is_rejected_before_dispatch(settings, monkeypatch):
     settings.FINETUNING_BACKEND = "modal"
     context = _context(permission=["read", "write"])
     _, train, _, _ = training_setup(context)
-    dispatch = Mock(return_value=SimpleNamespace(id="not-permitted-dispatch"))
-    monkeypatch.setattr("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch)
     monkeypatch.setattr("overbae.api.credit_gate.require_credits", lambda _: None)
     result = _call(
         "start_finetune",
@@ -626,7 +582,7 @@ def test_unsupported_gradient_accumulation_is_rejected_before_dispatch(settings,
     assert result.isError, result.structuredContent
     assert "batch_size" in json.dumps(result.structuredContent)
     assert not FinetuningJob.objects.filter(project=context.project).exists()
-    dispatch.assert_not_called()
+    assert not queued(follow_training)
     estimate = _call(
         "estimate_finetune",
         {
