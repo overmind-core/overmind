@@ -21,7 +21,7 @@ RUN apt-get update \
         libcurl4-openssl-dev libexpat1-dev libssl-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
+RUN curl -fsSL "https://cdn.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
         | tar -xJ \
     && cd "git-${GIT_VERSION}" \
     && make prefix=/opt/git NO_PERL=YesPlease NO_TCLTK=YesPlease NO_GETTEXT=YesPlease -j"$(nproc)" all \
