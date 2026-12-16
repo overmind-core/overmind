@@ -5,7 +5,12 @@ import copy
 import pytest
 
 from scripts import deploy_ecs
-from scripts.deploy_ecs import migration_request, render_task_definition, service_ready
+from scripts.deploy_ecs import (
+    detach_options,
+    migration_request,
+    render_task_definition,
+    service_ready,
+)
 
 pytestmark = pytest.mark.covers("topology")
 
@@ -242,6 +247,16 @@ def test_collector_release_moves_a_sidecar_still_on_the_task(definition):
     images = {item["name"]: item["image"] for item in rendered["containerDefinitions"]}
     assert images == {"collector": "repo:new", "caddy": "repo:new"}
     assert rendered["containerDefinitions"][1]["command"][0] == "caddy"
+
+
+def test_collector_release_detaches_the_balancer_once_the_sidecar_is_gone(definition):
+    service = {"loadBalancers": [{"containerName": "caddy", "containerPort": 8080}]}
+    sidecar = [{"name": "collector"}, {"name": "caddy"}]
+    assert detach_options(service, {"containerDefinitions": sidecar}) == []
+    assert detach_options(service, {"containerDefinitions": sidecar[:1]}) == [
+        "--load-balancers",
+        "[]",
+    ]
 
 
 def test_edge_release_moves_the_image_and_keeps_the_caddy_command(definition):

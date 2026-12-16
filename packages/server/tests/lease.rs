@@ -6,6 +6,7 @@ use std::{
 };
 
 use server::lease::WriterLease;
+use sqlx::{Connection, postgres::PgConnection};
 
 /// A second process must not open a project database while the first holds the
 /// lease, and it serves once the first has closed that database and released it.
@@ -71,6 +72,34 @@ async fn second_process_does_not_open_a_project_database_until_the_lease_is_rele
         body.contains("200") && body.contains("ok"),
         "waiter did not serve after the lease was released: {body}"
     );
+}
+
+/// Postgres frees the lock when the session ends, so the holder has to notice.
+#[tokio::test]
+async fn holder_learns_that_its_session_ended() {
+    let key = lease_key();
+    let mut lease = WriterLease::acquire_key(&database_url(), key)
+        .await
+        .unwrap();
+    let ping = Duration::from_millis(50);
+    tokio::time::timeout(Duration::from_millis(500), lease.lost(ping))
+        .await
+        .expect_err("a live session was reported as lost");
+
+    let mut admin = PgConnection::connect(&database_url()).await.unwrap();
+    let ended = sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' \
+         AND ((classid::bigint << 32) | objid::bigint) = $1",
+    )
+    .bind(key)
+    .execute(&mut admin)
+    .await
+    .unwrap();
+    assert_eq!(ended.rows_affected(), 1);
+
+    tokio::time::timeout(Duration::from_secs(10), lease.lost(ping))
+        .await
+        .expect("the holder did not notice that its session ended");
 }
 
 async fn run_waiter() {

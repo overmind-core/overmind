@@ -10,6 +10,10 @@ use server::{
     migrate::{self, CliAction},
 };
 
+const LEASE_PING: Duration = Duration::from_secs(30);
+/// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
+const WORKER_STOP: Duration = Duration::from_secs(20);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
@@ -66,7 +70,7 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     tracing::info!("waiting for the collector writer lease");
-    let lease = WriterLease::acquire(&database_url).await?;
+    let mut lease = WriterLease::acquire(&database_url).await?;
     tracing::info!("collector writer lease acquired");
 
     if let Some(migrate_cfg) = migrate::MigrateConfig::from_env_if_enabled()? {
@@ -98,11 +102,13 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = Arc::new(ProjectStorePool::new(pool_config));
 
-    let worker_handle = spawn_unified_worker(
+    let (stop_worker, worker_stopped) = tokio::sync::oneshot::channel();
+    let mut worker_handle = spawn_unified_worker(
         Arc::clone(&pool),
         controlplane.clone(),
         Duration::from_secs(signals_interval_secs),
         Duration::from_secs(graph_interval_secs),
+        worker_stopped,
     );
 
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
@@ -160,16 +166,34 @@ async fn main() -> anyhow::Result<()> {
         "unified multi-project otel + signals + graph server listening"
     );
 
+    let (stopped, stop_reason) = tokio::sync::oneshot::channel();
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            let lost = tokio::select! {
+                _ = shutdown_signal() => None,
+                err = lease.lost(LEASE_PING) => Some(err),
+            };
+            let _ = stopped.send((lease, lost));
+        })
         .await?;
+    let (lease, lost) = stop_reason.await.context("server stopped on its own")?;
 
-    tracing::info!("shutdown signal received; stopping background workers and draining projects");
-    worker_handle.abort();
+    tracing::info!("stopping background workers and draining projects");
+    // A tick that already started holds project files on a blocking thread, which
+    // abort() cannot stop.
+    let _ = stop_worker.send(());
+    if tokio::time::timeout(WORKER_STOP, &mut worker_handle)
+        .await
+        .is_err()
+    {
+        worker_handle.abort();
+    }
     pool.shutdown_all().await;
+    if let Some(err) = lost {
+        return Err(err.context("writer lease lost"));
+    }
     // Unlock only after the project files are closed so the waiter cannot open them early.
-    lease.release().await?;
-    Ok(())
+    lease.release().await
 }
 
 /// Spawns ONE unified async background scheduler that periodically ticks signals,
@@ -180,6 +204,7 @@ fn spawn_unified_worker(
     controlplane: PgControlPlaneStore,
     signals_interval: Duration,
     graph_interval: Duration,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     let eval_state =
         EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_backend(&cfg) {
@@ -222,6 +247,7 @@ fn spawn_unified_worker(
 
         loop {
             tokio::select! {
+                _ = &mut stop => break,
                 _ = signals_tick.tick() => {
                     for ctx in pool.open_projects() {
                         if ctx.trace_store.is_invalidated() {

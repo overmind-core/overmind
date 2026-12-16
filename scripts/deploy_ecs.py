@@ -65,6 +65,15 @@ def render_task_definition(document, *, service, image):
     return result
 
 
+def detach_options(service, definition):
+    """A service cannot run a revision that lacks a container its load balancer targets,
+    and the Terraform module ignores load balancer changes on a live service."""
+    containers = {item["name"] for item in definition["containerDefinitions"]}
+    attached = service.get("loadBalancers", [])
+    kept = [item for item in attached if item["containerName"] in containers]
+    return [] if kept == attached else ["--load-balancers", json.dumps(kept)]
+
+
 def preflight(cluster):
     for name in (
         "sandbox",
@@ -243,12 +252,13 @@ def deploy(cluster, service_name, image, timeout=4200, desired_count=None):
     current = describe_service(cluster, service_name)
     if not current.get("desiredCount") and desired_count is None:
         raise ValueError(f"{service_name} is scaled to zero; pass --desired-count to restore it.")
-    _, definition = register(cluster, service_name, image)
+    service, definition = register(cluster, service_name, image)
     arn = definition["taskDefinitionArn"]
     if service_name == "celery-io-worker":
         drain_io(cluster, image, timeout)
     count = desired_count
     options = ["--desired-count", str(count)] if count is not None else []
+    options += detach_options(service, definition)
     aws(
         "ecs",
         "update-service",
