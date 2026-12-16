@@ -657,9 +657,8 @@ class ModalRunner(BaseFinetuningRunner):
 
     # ≤72B LoRA stays on 1×H100 with QLoRA: 2–3×H100
     # device_map="balanced" splits OOMed on the last stage during Unsloth
-    # gradient-checkpoint recompute.
-    # Context above 32k upgrades 1×H100 → 1×H200 (141 GB vs 80 GB activation headroom).
-    _LONG_CONTEXT_H200 = 32768
+    # gradient-checkpoint recompute. Context picks a card only through
+    # training_type.<lora|full>.context_gpus for that training type.
     _GPU_TABLE = [
         (7, "H100", 1),
         (14, "H100", 1),
@@ -705,17 +704,31 @@ class ModalRunner(BaseFinetuningRunner):
             params_b = 0
             cfg = {}
 
+        finetuning = cfg.get("finetuning") or {}
+        kind = "full" if self._job_training_type(job) == "Full" else "lora"
+        kind_cfg = (finetuning.get("training_type") or {}).get(kind) or {}
+        bands = kind_cfg.get("context_gpus") if isinstance(kind_cfg, dict) else None
+        if isinstance(bands, list) and bands:
+            chosen = bands[-1]
+            for band in bands:
+                if context_length <= int(band["max_context_length"]):
+                    chosen = band
+                    break
+            return clamp_training_gpus(
+                job.base_model,
+                str(chosen["gpu_type"]),
+                int(chosen.get("gpu_count") or 1),
+            )
+
         # Measured card for trainers the params table mis-sizes (bf16 train.sft, not QLoRA).
-        pinned = (cfg.get("finetuning") or {}).get("gpu_type")
+        pinned = finetuning.get("gpu_type")
         if isinstance(pinned, str) and pinned:
-            count = int((cfg.get("finetuning") or {}).get("gpu_count") or 1)
+            count = int(finetuning.get("gpu_count") or 1)
             return clamp_training_gpus(job.base_model, pinned, count)
 
         table = self._GPU_TABLE if self._job_training_type(job) == "Lora" else self._GPU_TABLE_FULL
         for max_b, gpu, count in table:
             if params_b <= max_b:
-                if context_length > self._LONG_CONTEXT_H200 and count == 1 and gpu == "H100":
-                    gpu = "H200"
                 return clamp_training_gpus(job.base_model, gpu, count)
         return clamp_training_gpus(job.base_model, "H200", 4)
 
