@@ -4,13 +4,12 @@ from contextvars import copy_context
 from copy import deepcopy
 from datetime import timedelta
 from threading import Event
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
-from factories import make_project, make_user
+from factories import make_project, make_user, settle_stop
 from fakes.modal import FakeCall
 from rest_framework.test import APIClient
 from test_research_experiments import case, continuation
@@ -1485,11 +1484,9 @@ def agent_flow(experiment, user, *, seed=12):
 def test_agent_dispatch_resumes_the_same_flow_and_its_lead_completes_on_the_records(fake_llm):
     experiment, user = flow()
     parent, action = agent_flow(experiment, user)
-    with patch("overbae.tasks.research.advance_flow.delay") as dispatch:
-        result = research_tools.invoke(action)
-        repeat = research_tools.invoke(action)
+    result = research_tools.invoke(action)
+    repeat = research_tools.invoke(action)
     assert result["run"] == repeat["run"]
-    assert dispatch.call_count == 1
     child = experiment_dispatch.owned(parent).get()
     assert child.execution.parameters == {"seed": 12}
     assert research_tools.pending_work(parent)
@@ -1589,8 +1586,7 @@ def test_agent_flow_admission_does_not_allocate_a_money_ceiling():
 def test_failure_before_native_submission_releases_the_unused_flow_reservation():
     experiment, user = flow()
     parent, action = agent_flow(experiment, user)
-    with patch("overbae.tasks.research.advance_flow.delay"):
-        research_tools.invoke(action)
+    research_tools.invoke(action)
     child = experiment_dispatch.owned(parent).get()
     rows.frame_path(Dataset.objects.get().active_cell).write_bytes(b"corrupted retained input")
     experiment_engine.advance(child.pk)
@@ -1602,8 +1598,7 @@ def test_failure_before_native_submission_releases_the_unused_flow_reservation()
 def test_stopping_the_lead_stops_its_flow_and_native_work():
     experiment, user = flow()
     parent, action = agent_flow(experiment, user)
-    with patch("overbae.tasks.research.advance_flow.delay"):
-        research_tools.invoke(action)
+    research_tools.invoke(action)
     child = experiment_dispatch.owned(parent).get()
     experiment_engine.advance(child.pk)
     research.stop(parent)
@@ -2080,7 +2075,7 @@ def test_parent_stop_fences_queued_followup_and_late_selected_child_notification
         assert notification.result(timeout=20)
     assert experiment_dispatch.owned(parent).count() == 1
     research.complete(followup, denied, cost=0)
-    assert research_agent.settle_stop(str(parent.pk))
+    assert settle_stop(str(parent.pk))
     parent.refresh_from_db()
     child.refresh_from_db()
     assert parent.state == "cancelled"
@@ -2123,13 +2118,10 @@ def test_saved_run_replays_across_rest_and_mcp_with_the_same_effective_limits(fi
             context,
         ).experiment["id"]
 
-    with patch("overbae.tasks.research.advance_flow.delay"):
-        first = start_at(first_surface)
-        second = start_at("mcp" if first_surface == "rest" else "rest")
-        assert str(first) == str(second)
-        changed = client.post(
-            path + "run/", {**payload, "budget": {"max_seconds": 600}}, format="json"
-        )
+    first = start_at(first_surface)
+    second = start_at("mcp" if first_surface == "rest" else "rest")
+    assert str(first) == str(second)
+    changed = client.post(path + "run/", {**payload, "budget": {"max_seconds": 600}}, format="json")
     assert changed.status_code == 400, changed.data
     assert experiment.revisions.get(number=2).runs.filter(execution__isnull=False).count() == 1
 
@@ -2163,15 +2155,13 @@ def controlled_partition_check():
     controller = research_experiments.start(
         experiment, user, revision=3, request_key="controller", budget={}
     )
-    with patch("overbae.tasks.research.advance_flow.delay"):
-        action = invoke(
-            controller.agents.get(parent__isnull=True),
-            "experiment",
-            {"operation": "run", "revision": 3, "max_seconds": 600},
-        )
+    action = invoke(
+        controller.agents.get(parent__isnull=True),
+        "experiment",
+        {"operation": "run", "revision": 3, "max_seconds": 600},
+    )
     run = ResearchAssignment.objects.get(pk=action.result["run"])
-    with patch("overbae.tasks.data_partitions.build_plan.delay"):
-        experiment_engine.advance(run.pk)
+    experiment_engine.advance(run.pk)
     partition = run.execution.nodes.select_related("action").get(node="partition")
     assert partition.state == "waiting"
     assert run.execution.nodes.get(node="check").action_id is None
@@ -2356,8 +2346,7 @@ def test_terminal_flow_receipt_settles_after_controller_authority_ends(dispositi
         parent.refresh_from_db()
         assert parent.state == "exhausted"
     elif disposition == "stopped":
-        with patch("overbae.tasks.research.settle_stop.delay"):
-            research.stop(parent)
+        research.stop(parent)
     elif disposition == "revoked":
         ProjectMembership.objects.filter(project=parent.project, user=user).delete()
     else:
@@ -2386,13 +2375,12 @@ def test_child_resume_does_not_compete_with_its_running_controller(kind):
     experiment, user = flow()
     if kind == "controlled_flow":
         parent, action = agent_flow(experiment, user)
-        with patch("overbae.tasks.research.advance_flow.delay"):
-            research_tools.invoke(action)
+        research_tools.invoke(action)
         child = experiment_dispatch.owned(parent).get()
     else:
         parent, _, child = investigating(experiment, user)
     research.stop(child)
-    assert research_agent.settle_stop(child.pk)
+    assert settle_stop(child.pk)
     child.refresh_from_db()
     assert child.state == "cancelled"
 

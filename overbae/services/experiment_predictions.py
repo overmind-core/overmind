@@ -6,6 +6,7 @@ from django.utils import timezone
 from overbae.core.errors import InputValidationError
 from overbae.core.llms import effective_max_tokens
 from overbae.innermind import generation, replay
+from overbae.jobs import enqueue
 from overbae.models import (
     BillingService,
     PredictionAttempt,
@@ -170,14 +171,6 @@ def dispatch(identifier):
         )
         attempt.save(update_fields=["state", "error", "completed_at"])
         PredictionRow.objects.filter(pk=attempt.row_id).update(state="unknown", error=attempt.error)
-    for identifier in predictions.rows.filter(
-        state="queued",
-        attempts__state="queued",
-        attempts__started_at__lt=now - timedelta(seconds=60),
-    ).values_list("attempts__pk", flat=True):
-        transaction.on_commit(
-            lambda identifier=str(identifier): predict_row.delay(identifier), robust=True
-        )
     active = predictions.rows.filter(state__in=["queued", "running"]).count()
     project_active = PredictionRow.objects.filter(
         prediction_set__project_id=project_id, state__in=["queued", "running"]
@@ -190,9 +183,7 @@ def dispatch(identifier):
         )
         row.state = "queued"
         row.save(update_fields=["state"])
-        transaction.on_commit(
-            lambda identifier=str(attempt.pk): predict_row.delay(identifier), robust=True
-        )
+        enqueue(predict_row, attempt.pk)
     states = set(predictions.rows.values_list("state", flat=True))
     predictions.state = (
         "running"

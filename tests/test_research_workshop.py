@@ -1,5 +1,4 @@
 import uuid
-from unittest.mock import patch
 
 import pytest
 from fakes.responses_api import ResponsesAPI
@@ -26,8 +25,7 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
 @pytest.fixture(autouse=True)
 def wakes():
-    with patch("overbae.tasks.research.dispatch_wakes.delay"):
-        yield
+    yield
 
 
 def test_home_delegation_pins_source_and_retains_downstream_context():

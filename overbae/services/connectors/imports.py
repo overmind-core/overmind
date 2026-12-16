@@ -1,6 +1,7 @@
 from django.db import transaction
 from django.utils import timezone
 
+from overbae import jobs
 from overbae.core.errors import InputValidationError
 from overbae.models import ConnectorCredential, ConnectorSyncRun, ResearchAction
 from overbae.services.connectors import get_adapter, registered_sources
@@ -142,11 +143,9 @@ def request(project, *, connector_id, request_key, max_pages, source_fingerprint
 
 def enqueue(run):
     # The task delegates requested imports to this service.
-    from overbae.tasks.connector_sync import sync_connector_chunk
+    from overbae.tasks.connector_sync import import_connector_run
 
-    transaction.on_commit(
-        lambda: sync_connector_chunk.delay(str(run.credential_id), str(run.pk)), robust=True
-    )
+    jobs.enqueue(import_connector_run, run.credential_id, run.pk)
 
 
 @transaction.atomic

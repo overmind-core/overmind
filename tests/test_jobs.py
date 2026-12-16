@@ -1,0 +1,231 @@
+"""Jobs commit with their work, and the worker keeps every promise a job declares."""
+
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from django.conf import settings
+from django.db import OperationalError, connections, transaction
+from fakes import jobs_probe
+from procrastinate.contrib.django.models import ProcrastinateJob
+from procrastinate.job_context import AbortReason
+
+from overbae.jobs import JobAborted, NextLookError, cancel, enqueue, execute, run_lost_again
+from overbae.models import Activity
+from overbae.worker import Interrupts
+
+ROOT = Path(__file__).resolve().parents[1]
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("topology")]
+
+
+def waiting(name):
+    return ProcrastinateJob.objects.filter(args={"name": name}, status="todo")
+
+
+def seen(key, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if found := Activity.objects.filter(key=f"probe:{key}").first():
+            return found
+        time.sleep(0.05)
+    raise AssertionError(f"No job recorded {key}")
+
+
+def settled(name, status, seconds=20):
+    deadline = time.monotonic() + seconds
+    rows = ProcrastinateJob.objects.filter(args={"name": name})
+    while time.monotonic() < deadline:
+        if set(rows.values_list("status", flat=True)) == {status}:
+            return
+        time.sleep(0.05)
+    raise AssertionError(list(rows.values("task_name", "status", "attempts")))
+
+
+@pytest.fixture(scope="module")
+def _worker(django_db_setup, tmp_path_factory):
+    env = {
+        **os.environ,
+        "DJANGO_SETTINGS_MODULE": "tests.settings",
+        "PYTHONPATH": f"{ROOT}{os.pathsep}{ROOT / 'tests'}",
+        "POSTGRES_DB": settings.DATABASES["default"]["NAME"],
+        "TMPDIR": str(tmp_path_factory.mktemp("worker")),
+        "WORKER_COMPUTE": "interactive,batch",
+        "WORKER_COMPUTE_MEMORY_MB": "1500",
+    }
+    process = subprocess.Popen([sys.executable, "-m", "fakes.jobs_worker"], cwd=ROOT, env=env)
+    yield process
+    process.send_signal(signal.SIGTERM)
+    try:
+        process.wait(timeout=30)
+    finally:
+        process.kill()
+
+
+@pytest.fixture
+def worker(transactional_db, _worker):
+    return _worker
+
+
+def test_a_job_exists_only_if_its_transaction_commits():
+    with pytest.raises(RuntimeError), transaction.atomic():
+        enqueue(jobs_probe.record, "undone")
+        raise RuntimeError
+    assert not waiting("undone").exists()
+    enqueue(jobs_probe.record, "done")
+    assert waiting("done").count() == 1
+
+
+def test_one_waiting_look_per_item_and_the_sooner_one_wins():
+    with transaction.atomic():
+        enqueue(jobs_probe.count_to_three, "item", delay=600)
+        enqueue(jobs_probe.count_to_three, "item", delay=5)
+        enqueue(jobs_probe.count_to_three, "item", delay=600)
+        # The refused duplicate left the caller's transaction usable.
+        assert Activity.objects.count() == 0
+    (job,) = waiting("item")
+    first = job.scheduled_at
+    enqueue(jobs_probe.count_to_three, "item")
+    (job,) = waiting("item")
+    assert job.scheduled_at is None and first is not None
+    enqueue(jobs_probe.count_to_three, "another item")
+    assert waiting("another item").count() == 1
+
+
+def test_cancel_drops_waiting_jobs():
+    enqueue(jobs_probe.record, "never")
+    cancel(jobs_probe.record, name="never")
+    assert not waiting("never").exists()
+
+
+def test_the_worker_runs_jobs_and_keeps_their_transactions(worker):
+    enqueue(jobs_probe.defer_then_roll_back, "nested")
+    seen("nested:kept")
+    time.sleep(0.5)
+    assert not Activity.objects.filter(key="probe:nested:lost").exists()
+
+
+def test_a_followed_item_is_looked_at_until_it_settles(worker):
+    enqueue(jobs_probe.count_to_three, "followed")
+    seen("followed:3")
+    settled("followed", "succeeded")
+    enqueue(jobs_probe.fail_first, "unlucky")
+    seen("unlucky")
+
+
+@pytest.mark.parametrize("job", [jobs_probe.wait_past_deadline, jobs_probe.compute_past_deadline])
+def test_a_job_is_interrupted_at_its_deadline(worker, job):
+    enqueue(job, "slow")
+    assert seen("slow").action == "interrupted"
+    settled("slow", "succeeded")
+
+
+def test_cancel_interrupts_a_running_job(worker):
+    enqueue(jobs_probe.compute_past_deadline, "running")
+    deadline = time.monotonic() + 20
+    while not ProcrastinateJob.objects.filter(args={"name": "running"}, status="doing").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    cancel(jobs_probe.compute_past_deadline, name="running")
+    settled("running", "aborted")
+
+
+@pytest.mark.parametrize(
+    ("job", "sign"), [(jobs_probe.die_once, "died"), (jobs_probe.outgrow_memory, "grew")]
+)
+def test_a_job_whose_process_was_killed_runs_again(worker, job, sign):
+    enqueue(job, "victim")
+    seen(f"victim:{sign}")
+    with connections["default"].cursor() as cursor:
+        # Live processes renew this within 10 s; the dead one never does.
+        cursor.execute("UPDATE procrastinate_workers SET last_heartbeat = now() - interval '1 h'")
+    deadline = time.monotonic() + 40
+    while not Activity.objects.filter(key="probe:victim").exists():
+        assert time.monotonic() < deadline
+        run_lost_again()
+        time.sleep(1)
+    assert Activity.objects.get(key="probe:victim").action == "ran again"
+
+
+def test_a_failing_job_retries_then_stays_failed(worker):
+    enqueue(jobs_probe.retried, "flaky")
+    deadline = time.monotonic() + 30
+    while not ProcrastinateJob.objects.filter(args={"name": "flaky"}, status="failed").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    assert Activity.objects.filter(key__startswith="probe:flaky:").count() == 4
+
+
+def test_concurrent_wakes_of_different_items_do_not_block_each_other():
+    ready, release = threading.Event(), threading.Event()
+
+    def hold():
+        with transaction.atomic():
+            enqueue(jobs_probe.count_to_three, "held")
+            ready.set()
+            release.wait(10)
+        connections.close_all()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    ready.wait(10)
+    started = time.monotonic()
+    enqueue(jobs_probe.count_to_three, "free")
+    assert time.monotonic() - started < 1
+    release.set()
+    thread.join()
+
+
+@pytest.mark.parametrize(
+    ("reason", "raised"), [(AbortReason.USER_REQUEST, [JobAborted]), (AbortReason.SHUTDOWN, [])]
+)
+def test_only_a_cancel_interrupts_a_job_and_never_a_worker_that_stops(reason, raised):
+    """A job that a stopping worker interrupts would record a failure instead of running again."""
+    thrown = []
+    interrupts = Interrupts(lambda thread, exception: thrown.append(exception))
+    with interrupts.guard(SimpleNamespace(abort_reason=lambda: reason), None):
+        time.sleep(2.5)
+    assert thrown == raised
+
+
+def doing(job, *args):
+    """A queued job as its worker left it when it was killed."""
+    enqueue(job, *args)
+    with connections["default"].cursor() as cursor:
+        cursor.execute("UPDATE procrastinate_jobs SET status = 'doing' WHERE status = 'todo'")
+    return ProcrastinateJob.objects.get(status="doing")
+
+
+def test_a_follower_killed_before_it_saved_its_next_look_is_looked_at_again():
+    lost = doing(jobs_probe.count_to_three, "item")
+    run_lost_again()
+    assert ProcrastinateJob.objects.get(pk=lost.pk).status == "todo"
+
+
+def test_a_lost_follower_leaves_the_item_to_its_next_look():
+    lost = doing(jobs_probe.count_to_three, "item")
+    enqueue(jobs_probe.count_to_three, "item", delay=60)
+    run_lost_again()
+    assert ProcrastinateJob.objects.get(pk=lost.pk).status == "failed"
+    assert waiting("item").count() == 1
+
+
+def test_a_follower_that_cannot_save_its_next_look_is_tried_again():
+    enqueue(jobs_probe.count_to_three, "item")
+    row = waiting("item").get().procrastinate_job
+
+    def refuse(execute, sql, params, many, context):
+        if "procrastinate_defer" in sql:
+            raise OperationalError("the proxy is away")
+        return execute(sql, params, many, context)
+
+    with connections["default"].execute_wrapper(refuse), pytest.raises(NextLookError) as lost:
+        execute(
+            jobs_probe.count_to_three, row, lambda: pytest.fail("It looked without a next look")
+        )
+    assert jobs_probe.count_to_three.get_retry_exception(lost.value, row)

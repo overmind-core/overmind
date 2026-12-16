@@ -1,4 +1,4 @@
-"""Opt-in capacity experiment: real HTTP, database, broker and sandbox execution."""
+"""Opt-in capacity experiment: real HTTP, database, jobs and sandbox execution."""
 
 import json
 import math
@@ -10,20 +10,16 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 import requests
-from celery.contrib.testing.worker import start_worker
-from celery.signals import before_task_publish, task_postrun
 from django.db import close_old_connections, connection
 from factories import make_capability, make_project, make_user
 from journeys.otlp import Trace
-from journeys.stack import TaskLedger
+from journeys.stack import drain
 from journeys.surfaces import McpSurface
 
-from overbae.celery import app
 from overbae.models import (
     APIToken,
     Dataset,
@@ -35,10 +31,6 @@ from overbae.models import (
 )
 from overbae.services import otel_collector
 from overbae.services.datasets import pipeline_runner
-from overbae.tasks.finetuning_reconciler import reconcile_finetuning_jobs
-from overbae.tasks.inference_requests import reconcile_inference_requests
-from overbae.tasks.training_preparation import reconcile as reconcile_preparation
-from tests.load.processes import ProcessWorker, drain_process_results
 from tests.workshop_script_fixtures import identity_script, retained_package
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("capacity")]
@@ -55,7 +47,9 @@ def percentiles(values):
     }
 
 
-def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft, scoring_collector):
+def test_mixed_large_payload_soak(
+    live_api, settings, fake_llm, fake_modal, sft, scoring_collector, worker
+):
     fake_llm.extra_models.append("fake/candidate")
     fake_llm.on(lambda request: request.model == "fake/candidate", "Answer")
 
@@ -64,28 +58,14 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft,
         return "yes"
 
     fake_llm.decide = decision
-    seconds = int(os.environ.get("OVERMIND_SOAK_SECONDS", "30"))
+    seconds = int(os.environ.get("OVERMIND_SOAK_SECONDS", "60"))
     clients = int(os.environ.get("OVERMIND_SOAK_CLIENTS", "8"))
     rows = int(os.environ.get("OVERMIND_SOAK_ROWS", "8192"))
-    landing_slots = int(os.environ.get("OVERMIND_SOAK_LANDING_SLOTS", "1"))
     report = {
         "seconds": seconds,
         "clients": clients,
         "rows_per_large_upload": rows,
         "host": {"platform": platform.platform(), "cpus": os.cpu_count()},
-        "worker_pool": {
-            "interactive": "separate prefork",
-            "landing": "separate prefork",
-            "other_profiles": "threads",
-        },
-        "worker_slots": {
-            "control": 2,
-            "io": 4,
-            "io_traces": 4,
-            "batch": 2,
-            "landing": landing_slots,
-            "interactive": 4,
-        },
         "per_project_pipeline_limit": settings.WORKSHOP_PROJECT_CONCURRENCY,
     }
     fake_modal.deploy(
@@ -367,7 +347,6 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft,
                     "failed",
                 ):
                     assert time.monotonic() < deadline, "inference collection stalled"
-                    reconcile_inference_requests.delay()
                     time.sleep(1)
                 assert InferenceRequest.objects.get(pk=job["id"]).state == "succeeded"
                 inference_times.append(time.monotonic() - started)
@@ -422,7 +401,6 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft,
                 ):
                     assert time.monotonic() < deadline, "training preparation stalled"
                     fake_modal.release("prepare_")
-                    reconcile_preparation.delay()
                     time.sleep(1)
                 saved = TrainingPreparation.objects.get(pk=prep["id"])
                 assert saved.state == "ready", saved.error
@@ -441,7 +419,6 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft,
                     },
                 )["finetune"]["id"]
                 active = provider_finished = None
-                next_tick = 0
                 deadline = time.monotonic() + 120
                 while FinetuningJob.objects.get(pk=job).status not in (
                     "succeeded",
@@ -456,10 +433,6 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft,
                         if time.monotonic() - active >= 10:
                             fake_modal.release("sft_")
                             provider_finished = time.monotonic()
-                    if time.monotonic() >= next_tick:
-                        reconcile_preparation.delay()
-                        reconcile_finetuning_jobs.delay()
-                        next_tick = time.monotonic() + 15
                     time.sleep(0.2)
                 result = FinetuningJob.objects.get(pk=job)
                 assert result.status in ("deploying", "succeeded"), result.error_message
@@ -471,146 +444,111 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft,
         finally:
             close_old_connections()
 
-    ledger = TaskLedger()
-    with ExitStack() as stack:
-        before_task_publish.connect(ledger.on_publish)
-        task_postrun.connect(ledger.on_finish)
-        stack.callback(before_task_publish.disconnect, ledger.on_publish)
-        stack.callback(task_postrun.disconnect, ledger.on_finish)
-        interactive = stack.enter_context(ProcessWorker(settings, settings.MEDIA_ROOT.parent))
-        stack.enter_context(
-            ProcessWorker(
-                settings, settings.MEDIA_ROOT.parent, queue="landing", concurrency=landing_slots
-            )
-        )
-        for queue, concurrency in (
-            ("control", 2),
-            ("io", 4),
-            ("io_traces", 4),
-            ("batch", 2),
-        ):
-            stack.enter_context(
-                start_worker(
-                    app,
-                    pool="threads",
-                    concurrency=concurrency,
-                    queues=[queue],
-                    hostname=f"mixed-{queue}-{uuid.uuid4().hex}",
-                    perform_ping_check=False,
-                    use_eventloop=False,
-                    shutdown_timeout=120,
-                )
-            )
-        # No GPU/provider model calls are needed for retained identity pipelines.
-        pipeline_runner.heartbeat()
-        recipes = {}
-        for index in (0, 1):
-            project, user, key = identities[index]
-            recipes[index] = McpSurface(live_api.url, key).call(
-                "save_dataset_pipeline",
-                {
-                    "name": "Capacity identity",
-                    "request_key": "capacity",
-                    "package": retained_package(project, user, [identity_script()]),
-                },
-            )["pipeline"]
-        quiet_dataset, _ = upload(0, 4, 16)
-        report["baseline_reads"] = percentiles([read(0) for _ in range(40)])
-        report["baseline_pipeline_seconds"] = pipeline(0, quiet_dataset, recipes[0])
-        samples, quiet_jobs = [], []
-        resource_samples = []
-        started = time.monotonic()
-        try:
-            with ThreadPoolExecutor(max_workers=clients + 4) as executor:
-                futures = [executor.submit(reader, i) for i in range(clients)]
-                futures.append(executor.submit(writer))
-                futures.append(executor.submit(agent_work))
-                futures.append(executor.submit(inference_work))
-                futures.append(executor.submit(preparation_work))
-                try:
-                    while time.monotonic() - started < seconds:
-                        if errors:
-                            break
-                        began = time.monotonic()
-                        samples.append(read(0))
-                        overlap["quiet_reads"].append((began, time.monotonic()))
-                        if len(samples) % 100 == 0:
-                            with connection.cursor() as cursor:
-                                cursor.execute(
-                                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
-                                )
-                                connections = cursor.fetchone()[0]
-                            resource_samples.append(
-                                {
-                                    "elapsed_seconds": time.monotonic() - started,
-                                    "database_connections": connections,
-                                    "interactive_worker": interactive.stats(),
-                                    "max_rss_bytes": resource.getrusage(
-                                        resource.RUSAGE_SELF
-                                    ).ru_maxrss
-                                    * (1 if sys.platform == "darwin" else 1024),
-                                }
+    # No GPU/provider model calls are needed for retained identity pipelines.
+    pipeline_runner.heartbeat()
+    recipes = {}
+    for index in (0, 1):
+        project, user, key = identities[index]
+        recipes[index] = McpSurface(live_api.url, key).call(
+            "save_dataset_pipeline",
+            {
+                "name": "Capacity identity",
+                "request_key": "capacity",
+                "package": retained_package(project, user, [identity_script()]),
+            },
+        )["pipeline"]
+    quiet_dataset, _ = upload(0, 4, 16)
+    report["baseline_reads"] = percentiles([read(0) for _ in range(40)])
+    report["baseline_pipeline_seconds"] = pipeline(0, quiet_dataset, recipes[0])
+    samples, quiet_jobs = [], []
+    resource_samples = []
+    started = time.monotonic()
+    try:
+        with ThreadPoolExecutor(max_workers=clients + 4) as executor:
+            futures = [executor.submit(reader, i) for i in range(clients)]
+            futures.append(executor.submit(writer))
+            futures.append(executor.submit(agent_work))
+            futures.append(executor.submit(inference_work))
+            futures.append(executor.submit(preparation_work))
+            try:
+                while time.monotonic() - started < seconds:
+                    if errors:
+                        break
+                    began = time.monotonic()
+                    samples.append(read(0))
+                    overlap["quiet_reads"].append((began, time.monotonic()))
+                    if len(samples) % 100 == 0:
+                        with connection.cursor() as cursor:
+                            cursor.execute(
+                                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
                             )
-                        if len(samples) % 20 == 0:
-                            quiet_jobs.append(pipeline(0, quiet_dataset, recipes[0]))
-                        time.sleep(0.02)
-                finally:
-                    stop.set()
-                for future in futures:
-                    future.result(timeout=180)
-            report.update(
-                elapsed_seconds=time.monotonic() - started,
-                quiet_reads=percentiles(samples),
-                competing_requests=sum(counts),
-                quiet_pipeline_seconds=quiet_jobs,
-                pipeline_receipts=pipeline_receipts,
-                large_pipeline_seconds=pipeline_times,
-                uploaded_bytes=sum(large_bytes),
-                completed_large_uploads=len(large_bytes),
-                errors=errors,
-                evaluation_seconds=eval_times,
-                trace_batch_seconds=trace_times,
-                inference_seconds=inference_times,
-                resource_samples=resource_samples,
-                training_preparation_seconds=preparation_times,
-                training_lifecycle_seconds=training_times,
-                concurrent_windows={
-                    name: [[a - started, b - started] for a, b in windows]
-                    for name, windows in overlap.items()
-                },
-                external_training="simulated Modal GPU; real platform preparation, dispatch, monitoring and provider completion; subsequent serving startup excluded",
-                oversized_query_rejection_seconds=oversized_queries,
+                            connections = cursor.fetchone()[0]
+                        resource_samples.append(
+                            {
+                                "elapsed_seconds": time.monotonic() - started,
+                                "database_connections": connections,
+                                "max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+                                * (1 if sys.platform == "darwin" else 1024),
+                            }
+                        )
+                    if len(samples) % 20 == 0:
+                        quiet_jobs.append(pipeline(0, quiet_dataset, recipes[0]))
+                    time.sleep(0.02)
+            finally:
+                stop.set()
+            for future in futures:
+                future.result(timeout=180)
+        report.update(
+            elapsed_seconds=time.monotonic() - started,
+            quiet_reads=percentiles(samples),
+            competing_requests=sum(counts),
+            quiet_pipeline_seconds=quiet_jobs,
+            pipeline_receipts=pipeline_receipts,
+            large_pipeline_seconds=pipeline_times,
+            uploaded_bytes=sum(large_bytes),
+            completed_large_uploads=len(large_bytes),
+            errors=errors,
+            evaluation_seconds=eval_times,
+            trace_batch_seconds=trace_times,
+            inference_seconds=inference_times,
+            resource_samples=resource_samples,
+            training_preparation_seconds=preparation_times,
+            training_lifecycle_seconds=training_times,
+            concurrent_windows={
+                name: [[a - started, b - started] for a, b in windows]
+                for name, windows in overlap.items()
+            },
+            external_training="simulated Modal GPU; real platform preparation, dispatch, monitoring and provider completion; subsequent serving startup excluded",
+            oversized_query_rejection_seconds=oversized_queries,
+        )
+        assert not errors, errors
+        assert (
+            large_bytes
+            and pipeline_times
+            and quiet_jobs
+            and eval_times
+            and trace_times
+            and inference_times
+            and preparation_times
+            and training_times
+        ), report
+        simultaneous = []
+        neighbours = ("imports", "pipelines", "traces", "inference", "quiet_reads")
+        for a, b in overlap["training"]:
+            candidates = {a} | {c for name in neighbours for c, _ in overlap[name] if a <= c < b}
+            simultaneous.extend(
+                point - started
+                for point in sorted(candidates)
+                if all(any(c <= point < d for c, d in overlap[name]) for name in neighbours)
             )
-            assert not errors, errors
-            assert (
-                large_bytes
-                and pipeline_times
-                and quiet_jobs
-                and eval_times
-                and trace_times
-                and inference_times
-                and preparation_times
-                and training_times
-            ), report
-            simultaneous = []
-            neighbours = ("imports", "pipelines", "traces", "inference", "quiet_reads")
-            for a, b in overlap["training"]:
-                candidates = {a} | {
-                    c for name in neighbours for c, _ in overlap[name] if a <= c < b
-                }
-                simultaneous.extend(
-                    point - started
-                    for point in sorted(candidates)
-                    if all(any(c <= point < d for c, d in overlap[name]) for name in neighbours)
-                )
-            report["all_workloads_overlap_at_seconds"] = simultaneous
-            assert simultaneous, "No shared window with training and every competing workload"
-            assert report["quiet_reads"]["p95"] <= max(1, 2 * report["baseline_reads"]["p95"])
-            assert report["quiet_reads"]["p99"] < 2
-            assert max(quiet_jobs) < 10, report
-        finally:
-            path = Path(os.environ.get("OVERMIND_SOAK_REPORT", "/tmp/overmind-mixed-soak.json"))
-            path.write_text(json.dumps(report, indent=2))
-            print(f"MIXED_SOAK_REPORT={path}")
-            drain_process_results(ledger, timeout=120)
-            assert not ledger.failed(), ledger.failed()
+        report["all_workloads_overlap_at_seconds"] = simultaneous
+        assert simultaneous, "No shared window with training and every competing workload"
+        assert report["quiet_reads"]["p95"] <= max(1, 2 * report["baseline_reads"]["p95"])
+        assert report["quiet_reads"]["p99"] < 2
+        assert max(quiet_jobs) < 10, report
+    finally:
+        path = Path(os.environ.get("OVERMIND_SOAK_REPORT", "/tmp/overmind-mixed-soak.json"))
+        path.write_text(json.dumps(report, indent=2))
+        print(f"MIXED_SOAK_REPORT={path}")
+        drain(worker)
+        assert not worker.failed(), worker.failed()

@@ -1,11 +1,11 @@
 import shutil
 from itertools import product
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 from conftest import TRAIN_ROWS, frozen_dataset
-from factories import make_matrix_row, prepare_training
+from factories import make_matrix_row, prepare_training, start_training
+from job_queue import queued
 
 from modal_shared.context_budget import DEFAULT_OUTPUT_TOKENS
 from modal_shared.preparation import preparation_failure
@@ -31,15 +31,16 @@ from overbae.services.finetuning_eval import (
     sync_eval_scores,
     tick_job_evals,
 )
-from overbae.tasks.finetuning import run_finetuning
-from overbae.tasks.inference_controller import reconcile_deployments
+from overbae.tasks.finetuning import export_training
+from overbae.tasks.model_deployment import follow_training_evaluations
+from overbae.tasks.training_preparation import inspect_preparation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("plans")]
 FIELDS = ("eval_incumbent_before", "eval_incumbent_after", "eval_model_before", "eval_model_after")
 
 
 @pytest.fixture
-def job(monkeypatch, sft):
+def job(sft):
     project = Project.objects.create(name="Schedule", slug="schedule")
     user = User.objects.create_user(
         email="schedule@example.test", password="test", clerk_user_id="schedule"
@@ -59,10 +60,6 @@ def job(monkeypatch, sft):
     )
     eval_set = EvalSet.objects.create(project=project, name="Quality")
     eval_set.rows.add(make_matrix_row(eval_set.project))
-    monkeypatch.setattr(
-        "overbae.tasks.innermind.run_eval_run.delay",
-        Mock(return_value=SimpleNamespace(id="eval-task")),
-    )
     return FinetuningJob.objects.create(
         project=project,
         capability=capability,
@@ -82,13 +79,10 @@ def job(monkeypatch, sft):
     )
 
 
-def trained(job, fake_modal) -> dict:
-    result = run_finetuning(job_id=str(job.id))
-    job.refresh_from_db()
-    return {
-        "status": result["status"],
-        "gpu": [n for n in fake_modal.spawns() if n.startswith("sft_")],
-    }
+def trained(job, fake_modal) -> list[str]:
+    """Start the fine-tune and return the GPU calls that made."""
+    start_training(job)
+    return [name for name in fake_modal.spawns() if name.startswith("sft_")]
 
 
 def _serve_trained_model(job) -> DeployedModel:
@@ -241,9 +235,8 @@ def test_baseline_selection_starts_without_waiting_for_completion(job):
 
 def test_submission_starts_training_while_baseline_eval_is_running(job, fake_modal):
     prepare_training(job, fake_modal)
-    submitted = trained(job, fake_modal)
-    assert submitted["status"] == job.status == "running"
-    assert len(submitted["gpu"]) == 1
+    assert len(trained(job, fake_modal)) == 1
+    assert job.status == "running"
     assert job.remote_job_id
     assert job.job_evals.get(kind="baseline").status != FinetuningJobEval.Status.COMPLETED
 
@@ -252,41 +245,18 @@ def test_failed_baseline_eval_does_not_block_training(job, fake_modal):
     tick_job_evals(job)
     job.job_evals.update(status=FinetuningJobEval.Status.FAILED)
     prepare_training(job, fake_modal)
-    submitted = trained(job, fake_modal)
-    assert submitted["status"] == job.status == "running"
-    assert len(submitted["gpu"]) == 1
+    assert len(trained(job, fake_modal)) == 1
+    assert job.status == "running"
 
 
-def test_an_unavailable_eval_queue_does_not_block_training(job, fake_modal, monkeypatch):
-    from kombu.exceptions import OperationalError
-
-    monkeypatch.setattr(
-        "overbae.tasks.innermind.run_eval_run.delay",
-        Mock(side_effect=OperationalError("broker down")),
-    )
+def test_a_launched_job_prepares_its_data_before_the_gpu_starts(job, fake_modal):
+    assert trained(job, fake_modal) == []
+    assert job.status == "preparing" and not queued(export_training)
+    assert queued(inspect_preparation) == [
+        {"preparation_id": str(training_preparation.for_job(job).pk)}
+    ]
     prepare_training(job, fake_modal)
-    submitted = trained(job, fake_modal)
-    assert submitted["status"] == job.status == "running"
-    assert len(submitted["gpu"]) == 1
-
-
-@pytest.mark.parametrize("state", ["queued", "running"])
-def test_launched_modal_job_prepares_data_before_gpu_submission(
-    job, fake_modal, monkeypatch, state
-):
-    if state == "running":
-        training_preparation.advance(training_preparation.for_job(job).id)
-    inspect = Mock()
-    monkeypatch.setattr("overbae.tasks.finetuning.inspect_preparation.delay", inspect)
-    resume = Mock(return_value=SimpleNamespace(id="resume-task"))
-    monkeypatch.setattr(run_finetuning, "apply_async", resume)
-
-    submitted = trained(job, fake_modal)
-
-    assert submitted["status"] == job.status == "preparing"
-    assert submitted["gpu"] == []
-    assert inspect.call_count == (1 if state == "queued" else 0)
-    resume.assert_called_once_with(kwargs={"job_id": str(job.id)}, countdown=15)
+    assert len(trained(job, fake_modal)) == 1 and job.status == "running"
 
 
 def test_preprocessing_worker_failure_preserves_actionable_error_and_never_submits_gpu(
@@ -307,19 +277,17 @@ def test_preprocessing_worker_failure_preserves_actionable_error_and_never_submi
     job.max_retries = 0
     job.save(update_fields=["max_retries"])
 
-    submitted = trained(job, fake_modal)
-
-    assert submitted["status"] == job.status == "failed"
+    assert trained(job, fake_modal) == []
+    assert job.status == "failed"
     assert job.error_message == failure["error"]
     assert FinetuningJobSerializer(job).data["error_message"] == failure["error"]
     assert not job.remote_job_id and not job.job_evals.exists()
-    assert submitted["gpu"] == []
 
 
 @pytest.mark.parametrize("existing_waiter", [False, True])
 @pytest.mark.parametrize("cancel_pending", [False, True])
 def test_unresolved_baseline_does_not_change_running_training(
-    job, monkeypatch, fake_modal, existing_waiter, cancel_pending, fake_llm
+    job, fake_modal, existing_waiter, cancel_pending, fake_llm
 ):
     fake_llm.catalog_models = []
     job.eval_incumbent_before = False
@@ -340,10 +308,10 @@ def test_unresolved_baseline_does_not_change_running_training(
         fake_modal.calls.pop("fc-stuck")
     if existing_waiter:
         baseline.deployment_waiters.add(job)
-    monkeypatch.setattr("overbae.tasks.model_deployment.deploy_base_model_for_eval.delay", Mock())
     prepare_training(job, fake_modal)
 
-    assert trained(job, fake_modal)["status"] == "running"
+    trained(job, fake_modal)
+    assert job.status == "running"
     deployment.ensure_baseline_deployment(str(job.pk))
     baseline.refresh_from_db()
     assert baseline.status == "failed"
@@ -355,7 +323,9 @@ def test_unresolved_baseline_does_not_change_running_training(
     assert job.job_evals.get(kind="model_before").status == "failed"
     assert job.status == "running"
     assert not job.error_message
-    assert [n for n in fake_modal.spawns() if not n.startswith(("sft_", "prepare_"))] == []
+    assert [
+        n for n in fake_modal.spawns() if not n.startswith(("sft_", "prepare_", "fetch_"))
+    ] == []
     assert fake_modal.cancelled == []
 
 
@@ -371,7 +341,7 @@ def test_eval_score_sync_does_not_overwrite_newer_deployment_progress(job):
     assert job.progress == {**saved, "judge_evals": []}
 
 
-def test_deployment_controller_does_not_provision_an_unavailable_baseline(job, fake_llm):
+def test_following_evaluations_does_not_provision_an_unavailable_baseline(job, fake_llm):
     fake_llm.catalog_models = []
     job.status = FinetuningJob.Status.RUNNING
     job.eval_incumbent_before = False
@@ -379,15 +349,13 @@ def test_deployment_controller_does_not_provision_an_unavailable_baseline(job, f
     job.progress = {"before_evals_started_at": 1}
     job.save(update_fields=["status", "progress", "eval_incumbent_before", "eval_model_before"])
 
-    reconcile_deployments()
+    follow_training_evaluations(str(job.pk))
 
     assert not DeployedModel.objects.filter(deployment_waiters=job).exists()
 
 
 @pytest.mark.parametrize("incumbent", [False, True])
-def test_starting_model_uses_openrouter_without_provisioning_inference(
-    job, monkeypatch, fake_llm, incumbent, django_capture_on_commit_callbacks
-):
+def test_starting_model_uses_openrouter_without_provisioning_inference(job, fake_llm, incumbent):
     from django.core.cache import cache
 
     fake_llm.catalog_models = ["qwen/qwen3.5-9b"]
@@ -397,10 +365,7 @@ def test_starting_model_uses_openrouter_without_provisioning_inference(
     job.baseline_model = ""
     job.capability = None
     job.save()
-    deploy = Mock()
-    monkeypatch.setattr("overbae.tasks.model_deployment.deploy_base_model_for_eval.delay", deploy)
-    with django_capture_on_commit_callbacks(execute=True):
-        start_before_evals(job)
+    start_before_evals(job)
     row = job.job_evals.get(kind="baseline" if incumbent else "model_before")
     ref = row.eval_run.model_ref
     assert row.model_id == ref.model_id == "qwen/qwen3.5-9b"
@@ -410,7 +375,6 @@ def test_starting_model_uses_openrouter_without_provisioning_inference(
     assert not baseline_needs_base_deploy(job)
     assert deployment.ensure_baseline_deployment(str(job.pk)) is None
     assert not DeployedModel.objects.exists()
-    deploy.assert_not_called()
 
     fake_llm.catalog_models = []
     cache.clear()
@@ -418,22 +382,16 @@ def test_starting_model_uses_openrouter_without_provisioning_inference(
     start_before_evals(job)
     assert job.job_evals.count() == 1
     assert not DeployedModel.objects.exists()
-    deploy.assert_not_called()
 
 
-def test_missing_openrouter_model_records_unavailability_without_provisioning(
-    job, monkeypatch, fake_llm
-):
+def test_missing_openrouter_model_records_unavailability_without_provisioning(job, fake_llm):
     from django.core.cache import cache
 
     fake_llm.catalog_models = []
     job.eval_model_before = True
     job.eval_incumbent_before = False
     job.save()
-    deploy = Mock()
-    monkeypatch.setattr("overbae.tasks.model_deployment.deploy_base_model_for_eval.delay", deploy)
     start_before_evals(job)
-    deploy.assert_not_called()
     assert deployment.ensure_baseline_deployment(str(job.pk)) is None
     assert not DeployedModel.objects.exists()
     row = job.job_evals.get(kind="model_before")
@@ -779,7 +737,8 @@ def test_overlap_is_recorded_without_blocking_submission(job, fake_modal):
     job.save(update_fields=["eval_dataset", "eval_cell"])
     prepare_training(job, fake_modal)
 
-    assert trained(job, fake_modal)["status"] == "running"
+    trained(job, fake_modal)
+    assert job.status == "running"
     assert job.events.filter(data__overlap_count=len(TRAIN_ROWS)).exists()
 
 

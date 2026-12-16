@@ -3,7 +3,6 @@ from __future__ import annotations
 import gzip
 import json
 import uuid
-from unittest.mock import patch
 
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
@@ -15,6 +14,7 @@ from factories import (
     make_project,
     make_user,
     prepare_training,
+    start_training,
 )
 from rest_framework.test import APIClient
 
@@ -44,8 +44,6 @@ from overbae.services.recommendation.hyperparams import (
 )
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
-
-CELERY_PATH = "overbae.tasks.finetuning.run_finetuning.apply_async"
 
 
 def _dataset_with_messages(
@@ -102,11 +100,6 @@ def _setup() -> tuple[User, Project, Capability]:
     ProjectMembership.objects.create(user=u, project=p)
     a = make_capability(p)
     return u, p, a
-
-
-class _FakeAsyncResult:
-    def __init__(self, task_id: str = "task-id"):
-        self.id = task_id
 
 
 class TestToolCallingValidation:
@@ -317,8 +310,7 @@ class TestNewModelFields:
             model_tier=FinetuningJob.Tier.MID,
         )
 
-        with patch(CELERY_PATH):
-            r = auth_client(u).get(reverse("finetuningjob-list"))
+        r = auth_client(u).get(reverse("finetuningjob-list"))
 
         assert r.status_code == 200
         row = r.data["results"][0]
@@ -881,17 +873,16 @@ class TestFinetuningValidationSerializer:
         train_ds = _dataset_with_messages(a, n=5)
         eval_ds = frozen_dataset(p, EVAL_ROWS, capability=a)
 
-        with patch(CELERY_PATH):
-            r = auth_client(u).post(
-                reverse("finetuningjob-list"),
-                _ft_job_payload(
-                    p,
-                    train_ds,
-                    validation_enabled=True,
-                    validation_dataset=str(eval_ds.id),
-                ),
-                format="json",
-            )
+        r = auth_client(u).post(
+            reverse("finetuningjob-list"),
+            _ft_job_payload(
+                p,
+                train_ds,
+                validation_enabled=True,
+                validation_dataset=str(eval_ds.id),
+            ),
+            format="json",
+        )
 
         assert r.status_code == 400
         assert "train" in str(r.json()["validation_dataset"]).lower()
@@ -900,12 +891,11 @@ class TestFinetuningValidationSerializer:
         u, p, a = _setup()
         ds = _dataset_with_messages(a, n=5)
 
-        with patch(CELERY_PATH):
-            r = auth_client(u).post(
-                reverse("finetuningjob-list"),
-                _ft_job_payload(p, ds, validation_split_ratio=0.9),
-                format="json",
-            )
+        r = auth_client(u).post(
+            reverse("finetuningjob-list"),
+            _ft_job_payload(p, ds, validation_split_ratio=0.9),
+            format="json",
+        )
 
         assert r.status_code == 400
         assert "validation_split_ratio" in r.json()
@@ -914,17 +904,16 @@ class TestFinetuningValidationSerializer:
         u, p, a = _setup()
         ds = _dataset_with_messages(a, n=5)
 
-        with patch(CELERY_PATH):
-            r = auth_client(u).post(
-                reverse("finetuningjob-list"),
-                _ft_job_payload(
-                    p,
-                    ds,
-                    validation_enabled=True,
-                    validation_dataset=str(ds.id),
-                ),
-                format="json",
-            )
+        r = auth_client(u).post(
+            reverse("finetuningjob-list"),
+            _ft_job_payload(
+                p,
+                ds,
+                validation_enabled=True,
+                validation_dataset=str(ds.id),
+            ),
+            format="json",
+        )
 
         assert r.status_code == 400
         assert "differ" in str(r.json()["validation_dataset"]).lower()
@@ -933,18 +922,17 @@ class TestFinetuningValidationSerializer:
         u, p, a = _setup()
         ds = _dataset_with_pairs(a, n=10)
 
-        with patch(CELERY_PATH):
-            r = auth_client(u).post(
-                reverse("finetuningjob-list"),
-                _ft_job_payload(
-                    p,
-                    ds,
-                    validation_enabled=True,
-                    validation_split_ratio=0.2,
-                    split_method="stratified",
-                ),
-                format="json",
-            )
+        r = auth_client(u).post(
+            reverse("finetuningjob-list"),
+            _ft_job_payload(
+                p,
+                ds,
+                validation_enabled=True,
+                validation_split_ratio=0.2,
+                split_method="stratified",
+            ),
+            format="json",
+        )
 
         assert r.status_code == 400
         assert "split_method" in r.json()
@@ -953,18 +941,17 @@ class TestFinetuningValidationSerializer:
         u, p, a = _setup()
         ds = _dataset_with_messages(a, n=10)
 
-        with patch(CELERY_PATH, return_value=_FakeAsyncResult()):
-            r = auth_client(u).post(
-                reverse("finetuningjob-list"),
-                _ft_job_payload(
-                    p,
-                    ds,
-                    validation_enabled=True,
-                    validation_split_ratio=0.2,
-                    split_method="random",
-                ),
-                format="json",
-            )
+        r = auth_client(u).post(
+            reverse("finetuningjob-list"),
+            _ft_job_payload(
+                p,
+                ds,
+                validation_enabled=True,
+                validation_split_ratio=0.2,
+                split_method="random",
+            ),
+            format="json",
+        )
 
         assert r.status_code == 201, r.data
         job = FinetuningJob.objects.get(pk=r.data["id"])
@@ -984,8 +971,7 @@ class TestFinetuningValidationSerializer:
             split_method=FinetuningJob.SplitMethod.ORDERED,
         )
 
-        with patch(CELERY_PATH):
-            r = auth_client(u).get(reverse("finetuningjob-list"))
+        r = auth_client(u).get(reverse("finetuningjob-list"))
 
         assert r.status_code == 200
         row = r.data["results"][0]
@@ -1013,10 +999,9 @@ def _ft_job(project: Project, dataset: Dataset, **overrides) -> FinetuningJob:
 
 class TestFinetuningMaterialisation:
     def _submit(self, job, fake_modal) -> tuple[list[str], list[str] | None, dict]:
-        from overbae.tasks.finetuning import run_finetuning
-
         prepare_training(job, fake_modal)
-        assert run_finetuning(job_id=str(job.id))["status"] == "running"
+        start_training(job)
+        assert job.status == "running"
         [(_, _, args, kwargs)] = [e for e in fake_modal.log if e[1] == "upload_dataset"]
         call = dict(zip(("run_id",), args, strict=False)) | kwargs
         content = [
@@ -1256,7 +1241,6 @@ class TestTrainingPlan:
 
     def test_a_modal_run_stages_the_hub_base_weights_before_the_gpu_starts(self, sft, fake_modal):
         from overbae.services.deployment import get_hf_base
-        from overbae.tasks.finetuning import run_finetuning
 
         _, p, a = _setup()
         job = _ft_job(
@@ -1266,7 +1250,7 @@ class TestTrainingPlan:
             validation_enabled=False,
         )
         prepare_training(job, fake_modal)
-        run_finetuning(job_id=str(job.id))
+        start_training(job)
 
         names = [name for _, name, _, _ in fake_modal.log]
         gpu = next(n for n in names if n.startswith("sft_"))

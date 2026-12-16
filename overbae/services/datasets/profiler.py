@@ -6,6 +6,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from overbae.jobs import enqueue
 from overbae.models import DatasetContext
 from overbae.services import otel_collector
 from overbae.services.benchmarks.classify import classify_task_type
@@ -239,12 +240,9 @@ def dataset_has_closed_form_reference(dataset, *, sample_size: int = _SAMPLE_SIZ
 
 def enqueue_refresh(dataset_id) -> None:
     # Lazy: overbae.tasks imports this module through the recommendation services.
-    from overbae.tasks import refresh_dataset_context  # noqa: PLC0415
+    from overbae.tasks.dataset_context import refresh_dataset_context  # noqa: PLC0415
 
-    try:
-        refresh_dataset_context.delay(str(dataset_id))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not enqueue context refresh for dataset %s: %s", dataset_id, exc)
+    enqueue(refresh_dataset_context, dataset_id)
 
 
 def extract_and_save(dataset):

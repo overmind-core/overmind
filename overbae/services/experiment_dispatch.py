@@ -1,6 +1,7 @@
 from django.db import transaction
 
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import DatasetPipelineRun, ExperimentExecution, ResearchAction
 from overbae.services import (
     context_graph,
@@ -145,7 +146,7 @@ def launch(action, request, revision):
     allocation.result = {"run": str(run.pk)}
     allocation.state = "running"
     allocation.save(update_fields=["result", "state"])
-    transaction.on_commit(lambda: advance_flow.delay(str(run.pk)))
+    enqueue(advance_flow, run.pk)
     return {
         "run": str(run.pk),
         "state": run.state,

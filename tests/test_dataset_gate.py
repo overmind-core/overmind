@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 from conftest import EVAL_ROWS, TRAIN_ROWS, frozen_dataset
-from django.utils import timezone
 from factories import make_matrix_row
-from rest_framework.test import APIClient
 
 from overbae.api.serializers import FinetuningJobSerializer
 from overbae.core.errors import DatasetError
@@ -25,8 +22,6 @@ from overbae.models import (
     User,
 )
 from overbae.services.datasets import use
-from overbae.tasks import datasets as dataset_tasks
-from tests.workshop_script_fixtures import retained_package, select_script
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
 
@@ -109,48 +104,3 @@ def test_a_training_job_pins_and_freezes_the_versions_it_was_checked_on():
     later.refresh_from_db()
     assert _used(train) == [True] and job.eval_cell.used_at is not None
     assert later.used_at is None
-
-
-def test_a_live_transformation_on_an_old_dataset_is_not_reaped():
-    project, _capability, user, train, _evaluation = _setup()
-    Dataset.objects.filter(pk=train.pk).update(updated_at=timezone.now() - timedelta(days=2))
-    client = APIClient()
-    client.force_authenticate(user)
-    recipe = client.post(
-        f"/api/datasets/{train.pk}/pipelines/",
-        {
-            "name": "Projection",
-            "request_key": "recipe",
-            "package": retained_package(project, user, [select_script(["messages"])]),
-        },
-        format="json",
-    )
-    assert recipe.status_code == 201, recipe.data
-    source = train.active_cell
-    started = client.post(
-        f"/api/datasets/{train.pk}/pipeline-runs/",
-        {
-            "pipeline": recipe.data["id"],
-            "request_key": "run",
-            "source_cell": str(source.pk),
-            "source_fingerprint": source.fingerprint,
-        },
-        format="json",
-    )
-    assert started.status_code == 202, started.data
-    assert dataset_tasks.reap_stuck_runs()["reaped"] == 0
-    train.refresh_from_db()
-    assert train.state == Dataset.State.RUNNING
-
-
-def test_the_reaper_fails_a_state_only_after_that_state_own_limit():
-    project, _capability, _user, train, evaluation = _setup()
-    age = timedelta(seconds=dataset_tasks.LAND_HARD_LIMIT + dataset_tasks.REAP_GRACE + 60)
-    Dataset.objects.filter(pk=train.pk).update(state="running", updated_at=timezone.now() - age)
-    Dataset.objects.filter(pk=evaluation.pk).update(
-        state="landing", updated_at=timezone.now() - age
-    )
-    assert dataset_tasks.reap_stuck_runs()["reaped"] == 1
-    train.refresh_from_db()
-    evaluation.refresh_from_db()
-    assert (train.state, evaluation.state) == ("running", "error")

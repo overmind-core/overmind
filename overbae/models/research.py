@@ -250,14 +250,6 @@ class ResearchEvent(models.Model):
         ]
 
 
-class ResearchWake(models.Model):
-    assignment = models.OneToOneField(
-        ResearchAssignment, on_delete=models.CASCADE, primary_key=True
-    )
-    generation = models.PositiveBigIntegerField(default=0)
-    delivered_generation = models.PositiveBigIntegerField(default=0)
-
-
 class ResearchExperimentMessage(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     experiment = models.ForeignKey(

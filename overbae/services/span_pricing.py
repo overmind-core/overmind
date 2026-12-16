@@ -116,7 +116,10 @@ def price_llm_call(
 
 def stamp_span_cost(attributes: dict[str, Any], *, start_time_ns: int | None) -> None:
     """Sets ``genai.cost`` when the span carries tokens and a priced model but no
-    reported cost. A reported cost is never replaced."""
+    reported cost. A reported cost is never replaced. A model we serve has none: its
+    container time is billed, and a list price would show a second number."""
+    if attributes.get(oc_attrs.LLM_PROVIDER) == "overmind":
+        return
     if attributes.get(oc_attrs.LLM_COST) not in (None, ""):
         return
     cost = price_llm_call(

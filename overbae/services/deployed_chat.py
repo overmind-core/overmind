@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -141,14 +142,17 @@ def _record_served_span(
     finish_reason: str,
     started_at: datetime | None,
 ) -> None:
-    """One gateway completion becomes one llm span, then the same scoring queue as OTLP.
+    """One gateway completion becomes one llm span in the collector, which scores it.
 
     No ``genai.cost``: container billing already charged this call, and a catalog
     price would show a second, different number. A body over the transcript cap
     is left off; the tokens stay.
     """
-    from overbae.api.otlp import enqueue_scoring, process_span
-    from overbae.models import Span
+    # Cyclic: the collector client imports the API's span projection.
+    from overbae.services.otel_collector import enabled, ingest_spans
+
+    if not enabled():
+        return
 
     parent = _trace_parent(traceparent)
     trace_id = parent[0] if parent else call.id.hex
@@ -195,27 +199,22 @@ def _record_served_span(
         rendered = _bounded_json(tools)
         if rendered:
             attributes["available_tools"] = rendered
-    span = Span(
-        span_id=call.id.hex[:16],
-        trace_id=trace_id,
-        parent_span_id=parent[1] if parent else None,
-        span_type=Span.SpanType.LLM_CALL,
-        operation="chat.completion",
-        project_id=deployed.project_id,
-        name="chat.completion",
-        kind=2,
-        start_time_ns=start_ns,
-        end_time_ns=start_ns + duration_ns,
-        duration_ns=duration_ns,
-        status_code=1 if call.outcome == "succeeded" else 2,
-        status_message=call.error_code,
-        service_name="overmind.inference",
-        scope_name="overmind.gateway",
-        attributes=attributes,
-    )
-    span.save()
-    process_span(span.span_id, str(deployed.project_id))
-    enqueue_scoring([span])
+    span = {
+        "span_id": call.id.hex[:16],
+        "trace_id": trace_id,
+        "parent_span_id": parent[1] if parent else None,
+        "span_type": "llm_call",
+        "name": "chat.completion",
+        "kind": 2,
+        "start_time_ns": start_ns,
+        "end_time_ns": start_ns + duration_ns,
+        "status_code": 1 if call.outcome == "succeeded" else 2,
+        "status_message": call.error_code,
+        "service_name": "overmind.inference",
+        "scope_name": "overmind.gateway",
+        "attributes": attributes,
+    }
+    transaction.on_commit(lambda: ingest_spans(deployed.project_id, [span]), robust=True)
 
 
 def record_inference_call(

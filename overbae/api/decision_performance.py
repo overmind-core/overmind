@@ -12,7 +12,6 @@ from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.models import DecisionPerformanceRun, NativeEvaluationPlan
 from overbae.services import decision_performance
-from overbae.tasks.decision_performance import measure
 
 logger = logging.getLogger(__name__)
 
@@ -90,20 +89,15 @@ class DecisionPerformanceViewSet(
             raise ValidationError(
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe"
             ) from None
-        if run.state == "queued":
-            measure.delay(str(run.pk))
         return Response(DecisionPerformanceSerializer(run).data, status=202)
 
     @extend_schema(request=None, responses={202: DecisionPerformanceSerializer})
     @action(detail=True, methods=["post"])
     def resume(self, request, pk=None):
         run = self.get_object()
-        if run.state != "failed":
-            raise ValidationError("Only stopped measurements can be resumed")
         require_credits(run.project_id)
-        DecisionPerformanceRun.objects.filter(pk=run.pk, state="failed").update(
-            state="queued", error=""
-        )
-        measure.delay(str(run.pk))
-        run.refresh_from_db()
+        try:
+            run = decision_performance.resume(run)
+        except InputValidationError as exc:
+            raise ValidationError(exc.detail) from None
         return Response(DecisionPerformanceSerializer(run).data, status=202)

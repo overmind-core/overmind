@@ -11,7 +11,6 @@ from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.models import Cell, DataExploration, Project
 from overbae.services.datasets import exploration
-from overbae.tasks.data_exploration import run
 
 logger = logging.getLogger(__name__)
 
@@ -100,8 +99,6 @@ class DataExplorationViewSet(
             raise ValidationError(
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe"
             ) from None
-        if op.state == "queued":
-            run.delay(str(op.pk))
         return Response(ExplorationSerializer(op).data, status=202)
 
     @extend_schema(parameters=[StrataQuerySerializer], responses=StrataPageSerializer)

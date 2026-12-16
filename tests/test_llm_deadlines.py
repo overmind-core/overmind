@@ -1,12 +1,14 @@
 """Real sockets reproduce heartbeats that defeat HTTP read timeouts."""
 
 import json
+import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from overbae.core.errors import DeadlineExceededError
 from overbae.core.llms import ModelSpec, call_llm
 
 pytestmark = pytest.mark.covers("llm-gateway")
@@ -124,20 +126,16 @@ def test_retry_after_cannot_extend_completion_deadline(heartbeat_provider):
     assert len(requests) == 1
 
 
-def test_worker_soft_limit_preserves_exception_and_closes_transport(heartbeat_provider):
-    import signal
-
-    from celery.exceptions import SoftTimeLimitExceeded
-
+def test_a_job_deadline_preserves_its_exception_and_closes_transport(heartbeat_provider):
     url, disconnected, _ = heartbeat_provider
 
     def interrupt(_number, _frame):
-        raise SoftTimeLimitExceeded()
+        raise DeadlineExceededError
 
     previous = signal.signal(signal.SIGALRM, interrupt)
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.15)
-        with pytest.raises(SoftTimeLimitExceeded):
+        with pytest.raises(DeadlineExceededError):
             call_llm(
                 "hello",
                 model_spec=ModelSpec(

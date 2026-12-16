@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import timedelta
 from threading import Event
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -50,7 +49,6 @@ from overbae.services.datasets import dispatch, imports, land, partition_plans
 from overbae.services.workshop_agent import agent as workshop_agent
 from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.contracts import StartTask
-from overbae.tasks.connector_sync import sync_connector_chunk
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -217,13 +215,13 @@ def test_provider_import_to_native_dataset_survives_duplicate_delivery(fake_llm,
     if outcome == "cancelled":
         research_tools.stop_work(run)
     for _ in range(8):
-        sync_connector_chunk(str(credential.pk), str(sync.pk))
+        connector_imports.advance(str(credential.pk), str(sync.pk))
         sync.refresh_from_db()
         if sync.status != "queued":
             break
     assert sync.status == ("failed" if outcome == "page_limit" else outcome), sync.error
     calls = len(vendor.requests)
-    sync_connector_chunk(str(credential.pk), str(sync.pk))
+    connector_imports.advance(str(credential.pk), str(sync.pk))
     assert len(vendor.requests) == calls
     if outcome != "completed":
         experiment_engine.advance(run.pk)
@@ -424,7 +422,7 @@ def imported_investigation(fake_llm):
     experiment_engine.advance(run.pk)
     sync = ConnectorSyncRun.objects.get(credential=credential)
     for _ in range(8):
-        sync_connector_chunk(str(credential.pk), str(sync.pk))
+        connector_imports.advance(str(credential.pk), str(sync.pk))
         sync.refresh_from_db()
         if sync.status != "queued":
             break
@@ -536,7 +534,7 @@ def test_import_pin_is_rechecked_before_native_requests_and_deferred_fetch(
     else:
         credential.configs.create(version=2, lookback_days=10, effective_from=timezone.now())
     if sync:
-        sync_connector_chunk(str(credential.pk), str(sync.pk))
+        connector_imports.advance(str(credential.pk), str(sync.pk))
         sync.refresh_from_db()
         assert sync.status == "failed"
         assert not sync.result["trace_ids"]
@@ -618,12 +616,11 @@ def test_queued_connector_import_rechecks_its_owner_before_fetch(fake_llm, fault
     if fault == "membership":
         ProjectMembership.objects.filter(project=experiment.project, user=user).delete()
     elif fault == "owner_stopped":
-        with patch("overbae.tasks.research.settle_stop.delay"):
-            research.stop(run)
+        research.stop(run)
     else:
         type(run).objects.filter(pk=run.pk).update(deadline=timezone.now() - timedelta(seconds=1))
     for _ in range(2):
-        sync_connector_chunk(str(credential.pk), str(sync.pk))
+        connector_imports.advance(str(credential.pk), str(sync.pk))
     sync.refresh_from_db()
     assert sync.status == "failed"
     assert not vendor.requests
@@ -705,9 +702,7 @@ def revoke_native_owner(owner, parent, reason):
         owner.save(update_fields=["deadline"])
     else:
         assert parent is not None
-        with patch("overbae.tasks.research.settle_stop.delay") as propagation:
-            research.stop(parent)
-        assert propagation.called
+        research.stop(parent)
         owner.refresh_from_db()
         assert owner.state == "running"
 
@@ -718,15 +713,13 @@ def queued_trace_landing(fake_llm, *, controlled=False):
     experiment_engine.advance(owner.pk)
     sync = ConnectorSyncRun.objects.get(credential=credential)
     for _ in range(8):
-        sync_connector_chunk(str(credential.pk), str(sync.pk))
+        connector_imports.advance(str(credential.pk), str(sync.pk))
         sync.refresh_from_db()
         if sync.status != "queued":
             break
     assert sync.status == "completed", sync.error
-    with patch("overbae.tasks.datasets.land.apply_async") as publication:
-        for _ in range(3):
-            experiment_engine.advance(owner.pk)
-    assert publication.called
+    for _ in range(3):
+        experiment_engine.advance(owner.pk)
     landing = DatasetImport.objects.get(
         inputs__research_action=str(owner.execution.nodes.get(node="trace_dataset").action_id)
     )
@@ -748,8 +741,7 @@ def queued_research_partition():
         {"train": {"node": "split", "port": "train"}},
     )
     owner, parent = native_owner(experiment, user, controlled=True)
-    with patch("overbae.tasks.data_partitions.build_plan.delay"):
-        experiment_engine.advance(owner.pk)
+    experiment_engine.advance(owner.pk)
     action = owner.execution.nodes.get(node="split").action
     plan = DataPartitionPlan.objects.get(request_key=f"research:{action.pk}")
     return owner, parent, plan

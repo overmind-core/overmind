@@ -3,9 +3,15 @@ import logging
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.celery import app as celery_app
+from overbae.jobs import cancel as cancel_jobs
+from overbae.jobs import enqueue
 from overbae.models import FinetuningJob, FinetuningJobEvent
-from overbae.services import deployment, training_monitoring, training_preparation
+from overbae.services import (
+    deployment,
+    operational_progress,
+    training_monitoring,
+    training_preparation,
+)
 from overbae.services.activity import asset, record, update_task
 from overbae.services.finetuning_eval import cancel_related_evals
 from overbae.services.finetuning_runner import get_runner
@@ -14,6 +20,12 @@ logger = logging.getLogger(__name__)
 
 
 def cancel(job):
+    # The tasks import the shared training lifecycle.
+    from overbae.tasks.finetuning import (
+        collect_training_evidence,
+        export_training,
+    )
+
     with transaction.atomic():
         current = FinetuningJob.objects.select_for_update().get(pk=job.pk)
         if current.is_terminal:
@@ -46,27 +58,19 @@ def cancel(job):
         except Exception as exc:
             remote_error = str(exc)
             logger.warning("Training cancellation not acknowledged for %s: %s", job.pk, exc)
-    if current.celery_task_id:
-        try:
-            celery_app.control.revoke(current.celery_task_id, terminate=True)
-        except Exception:
-            logger.exception("Training task revoke failed for %s", job.pk)
+    # A running submission is left to finish: it saves the call it made and then stops it.
+    cancel_jobs(export_training, job_id=job.pk)
     if remote_error:
         FinetuningJob.objects.filter(pk=job.pk).update(
             error_message=f"Cancelled (remote cancel warning: {remote_error})"
         )
     job.refresh_from_db()
+    operational_progress.training(job)
     training_preparation.cancel_for_job(job)
     deployment.stop_for_cancelled_job(job.pk)
     training_monitoring.interrupt(job, reason="cancelled")
     if job.remote_job_id:
-        # Import after service initialization: the task imports the shared training lifecycle.
-        from overbae.tasks.finetuning import collect_training_evidence
-
-        try:
-            collect_training_evidence.apply_async(kwargs={"job_id": str(job.pk)}, countdown=30)
-        except Exception:
-            logger.exception("Failed to enqueue retained evidence collection for %s", job.pk)
+        enqueue(collect_training_evidence, job.pk, delay=30)
     try:
         cancel_related_evals(job)
     except Exception:

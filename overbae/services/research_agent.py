@@ -57,6 +57,7 @@ from overbae.services import (
     research_tools,
     research_workshop,
     research_workspace,
+    slack,
     training_campaigns,
 )
 from overbae.services.research_catalogue import definitions
@@ -1409,21 +1410,10 @@ def _reconcile_current(assignment):
             assignment.completed_at = timezone.now()
             assignment.save(update_fields=["state", "completed_at"])
             experiment_engine.settle_stop(assignment)
+            slack.run_ended(assignment)
         return stopped and not research_effects.pending(
             ResearchAssignment.objects.filter(pk=assignment.pk)
         )
-
-
-def settle_stop(identifier):
-    """Settle a run that was asked to stop, and the campaigns it started, without waiting for
-    the periodic pass. Runs it started are asked to stop here and settle themselves. True
-    once the run is no longer stopping."""
-    run = ResearchAssignment.objects.filter(pk=identifier).first()
-    if run is None or run.state != "stopping":
-        return True
-    reconcile(run)
-    run.refresh_from_db()
-    return run.state != "stopping"
 
 
 def exhaust(agent):

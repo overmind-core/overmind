@@ -334,7 +334,7 @@ def test_failed_warmup_releases_the_remote_floor_before_becoming_terminal(fake_m
     row.refresh_from_db()
     assert row.status == "shutting_down"
     assert row.stopped_at is None
-    assert dedicated.due().filter(pk=row.pk).exists() is False  # Next observation is scheduled.
+    assert dedicated.next_look(row.pk) > 0
     fake_modal.worker_stats = {"num_total_runners": 1}
     dedicated.advance(str(row.pk))
     row.refresh_from_db()

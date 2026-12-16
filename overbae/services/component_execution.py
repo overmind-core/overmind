@@ -1,10 +1,10 @@
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import ComponentExecution
 from overbae.services import (
     execution_mandates,
@@ -61,6 +61,8 @@ def describe(execution, *, assignment=None):
 
 @transaction.atomic
 def create(action, request):
+    from overbae.tasks.research import execute_component  # The task invokes this service.
+
     agent = research_team.current_turn(action.agent)
     assignment = agent.assignment
     existing = ComponentExecution.objects.filter(action=action).first()
@@ -80,21 +82,8 @@ def create(action, request):
         request=request.model_dump(mode="json", by_alias=True),
         expires_at=min(assignment.deadline, timezone.now() + timedelta(minutes=30)),
     )
-    dispatch(execution)
+    enqueue(execute_component, execution.pk)
     return execution
-
-
-def dispatch(execution):
-    from overbae.tasks.research import execute_component  # The task invokes this service.
-
-    now = timezone.now()
-    claimed = (
-        ComponentExecution.objects.filter(pk=execution.pk, state="queued")
-        .filter(Q(dispatched_at__isnull=True) | Q(dispatched_at__lt=now - timedelta(seconds=60)))
-        .update(dispatched_at=now)
-    )
-    if claimed:
-        transaction.on_commit(lambda: execute_component.delay(str(execution.pk)), robust=True)
 
 
 def wake(execution):
@@ -177,8 +166,6 @@ def reconcile(assignment):
             state = "unknown" if execution.state == "running" else "failed"
             error = "Execution deadline expired; uncertain work is not replayed"
         else:
-            if execution.state == "queued":
-                dispatch(execution)
             continue
         if ComponentExecution.objects.filter(
             pk=execution.pk, state=execution.state, expires_at=execution.expires_at

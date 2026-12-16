@@ -44,7 +44,7 @@ from overbae.services.datasets import use as dataset_use
 from overbae.services.datasets.contract import public_intent
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
-from overbae.services.finetuning_mcp import FineTuneDispatchError, launch_finetune
+from overbae.services.finetuning_mcp import launch_finetune
 from overbae.services.finetuning_prereqs import (
     default_eval_dataset,
     default_eval_set,
@@ -118,7 +118,6 @@ from overbae.services.training_cancellation import cancel as cancel_training
 from overbae.services.training_contract import contract, selection_record
 from overbae.services.training_policies import profile_options
 from overbae.services.training_preparation import begin_preparation, retry_preparation
-from overbae.tasks.training_preparation import inspect_preparation
 
 _SENSITIVE_KEYS = frozenset(
     {
@@ -734,10 +733,6 @@ def _start_sync(
         )
     except DRFValidationError as error:
         raise _serializer_error(error) from error
-    except FineTuneDispatchError as error:
-        raise MCPError(
-            "finetune_dispatch_failed", "The fine-tuning job could not be queued.", retryable=True
-        ) from error
     job_link = resource_link("jobs", f"finetune/{job.id}", job.name or "Fine-tuning job")
     finetune_link = resource_link("finetunes", str(job.id), job.name or "Fine-tuning job")
     job_ref = FineTuneJobReference(
@@ -1054,8 +1049,6 @@ def _prepare_training_sync(payload, context):
             prep = retry_preparation(prep)
     except (InputValidationError, DatasetError) as exc:
         raise MCPError("preparation_invalid", exc.detail) from exc
-    if prep.state == "queued":
-        inspect_preparation.delay(str(prep.id))
     training_job = prep.current_training_job()
     identity = getattr(training_job, "decision_job", None)
     return PrepareTrainingOutput(

@@ -1,9 +1,7 @@
-from celery import shared_task
-
+from overbae.jobs import task
 from overbae.services import slack
 
 
-@shared_task
-def deliver_notifications():
-    slack.queue_notifications()
-    slack.deliver_pending()
+@task("background", once=True)
+def deliver_notification(delivery_id):
+    slack.deliver(delivery_id)

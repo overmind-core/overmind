@@ -1,10 +1,10 @@
 import json
 import time
-from unittest.mock import patch
 
 import pytest
 from django.urls import reverse
 from factories import make_user
+from job_queue import queued
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 
@@ -21,6 +21,7 @@ from overbae.models import (
     TrainingReview,
 )
 from overbae.services import container_meter, training_agent, training_monitoring
+from overbae.tasks.training_agent import review_check
 
 pytestmark = pytest.mark.covers("training-changes")
 
@@ -51,15 +52,14 @@ def job():
 
 
 def change(job, operation, arguments=None, *, key="one", author=TrainingControl.Author.PERSON):
-    with patch("overbae.tasks.training_agent.send_controls.delay"):
-        return training_agent.request(
-            job,
-            operation=operation,
-            arguments=arguments or {},
-            reason="Development loss rose",
-            request_key=key,
-            author=author,
-        )
+    return training_agent.request(
+        job,
+        operation=operation,
+        arguments=arguments or {},
+        reason="Development loss rose",
+        request_key=key,
+        author=author,
+    )
 
 
 def check(step, loss, state="completed"):
@@ -115,18 +115,15 @@ def test_the_agent_makes_at_most_its_allowed_changes(job):
     change(job, "set_clip_norm", {"value": 0.9}, key="d")
 
 
-@pytest.mark.django_db
-def test_a_run_whose_trainer_takes_no_changes_refuses_them_but_can_stop(
-    job, fake_modal, django_capture_on_commit_callbacks
-):
+@pytest.mark.django_db(transaction=True)
+def test_a_run_whose_trainer_takes_no_changes_refuses_them_but_can_stop(job, fake_modal):
     job.requested_configuration = {"runtime": {"environment": ENVIRONMENT}}
     job.save(update_fields=["requested_configuration"])
     assert training_agent.unavailable(job) == "This run's trainer takes no live changes"
     with pytest.raises(InputValidationError, match="takes no live changes"):
         change(job, "finish")
 
-    with django_capture_on_commit_callbacks(execute=True):
-        control = change(job, "stop", key="stop")
+    control = change(job, "stop", key="stop")
     control.refresh_from_db()
     job.refresh_from_db()
     assert control.state == TrainingControl.State.APPLIED
@@ -146,16 +143,15 @@ def test_changes_reach_the_trainer_and_come_back_with_their_step(job, fake_modal
     assert [item["id"] for item in sent] == [str(lower.pk), str(back.pk)]
     assert {item.state for item in job.training_controls.all()} == {"sent"}
 
-    with patch("overbae.tasks.training_agent.review_check.delay"):
-        training_monitoring.ingest(
-            job,
-            {
-                "controls": [
-                    {"id": str(lower.pk), "state": "applied", "step": 31, "previous": 2e-4},
-                    {"id": str(back.pk), "state": "rejected", "step": 31, "error": "Corrupt"},
-                ]
-            },
-        )
+    training_monitoring.ingest(
+        job,
+        {
+            "controls": [
+                {"id": str(lower.pk), "state": "applied", "step": 31, "previous": 2e-4},
+                {"id": str(back.pk), "state": "rejected", "step": 31, "error": "Corrupt"},
+            ]
+        },
+    )
     lower.refresh_from_db()
     back.refresh_from_db()
     assert (lower.state, lower.step, lower.result) == ("applied", 31, {"previous": 2e-4})
@@ -176,15 +172,11 @@ def test_a_change_the_trainer_never_took_is_not_applied_once_the_run_ends(job, f
 
 
 @pytest.mark.django_db
-def test_a_completed_development_check_is_reviewed_once(job, django_capture_on_commit_callbacks):
-    with (
-        patch("overbae.tasks.training_agent.review_check.delay") as review,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        training_monitoring.ingest(job, {"checks": [check(10, 1.2, "running")]})
-        training_monitoring.ingest(job, {"checks": [check(10, 1.2)]})
-        training_monitoring.ingest(job, {"checks": [check(10, 1.2)]})
-    assert review.call_count == 1
+def test_a_completed_development_check_is_reviewed_once(job):
+    training_monitoring.ingest(job, {"checks": [check(10, 1.2, "running")]})
+    training_monitoring.ingest(job, {"checks": [check(10, 1.2)]})
+    training_monitoring.ingest(job, {"checks": [check(10, 1.2)]})
+    assert len(queued(review_check)) == 1
 
 
 def review_reply(**answer):
@@ -203,8 +195,7 @@ def review_reply(**answer):
 
 @pytest.mark.django_db
 def test_disabled_supervision_blocks_reviews_and_stale_agent_interventions(job):
-    with patch("overbae.tasks.training_agent.review_check.delay"):
-        training_monitoring.ingest(job, {"checks": [check(20, 1.6)]})
+    training_monitoring.ingest(job, {"checks": [check(20, 1.6)]})
     stale_job = FinetuningJob.objects.get(pk=job.pk)
     detail = training_agent.set_supervision(job, enabled=False)
     assert detail["supervision_enabled"] is False
@@ -243,8 +234,7 @@ def test_terminal_job_cannot_enable_supervision(job):
 
 @pytest.mark.django_db
 def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
-    with patch("overbae.tasks.training_agent.review_check.delay"):
-        training_monitoring.ingest(job, {"checks": [check(10, 1.4), check(20, 1.6)]})
+    training_monitoring.ingest(job, {"checks": [check(10, 1.4), check(20, 1.6)]})
     fake_llm.on(
         "training agent",
         review_reply(
@@ -253,8 +243,7 @@ def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
             reason="Development loss rose from 1.40 to 1.60 while training continued.",
         ),
     )
-    with patch("overbae.tasks.training_agent.send_controls.delay"):
-        review = training_agent.review_check(job.validation_runs.get(step=20).pk)
+    review = training_agent.review_check(job.validation_runs.get(step=20).pk)
 
     review.refresh_from_db()
     assert review.decision == "set_learning_rate"
@@ -279,8 +268,7 @@ def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
 
 @pytest.mark.django_db
 def test_only_the_newest_of_checks_that_arrive_together_is_reviewed(job, fake_llm):
-    with patch("overbae.tasks.training_agent.review_check.delay"):
-        training_monitoring.ingest(job, {"checks": [check(10, 1.4), check(20, 1.2)]})
+    training_monitoring.ingest(job, {"checks": [check(10, 1.4), check(20, 1.2)]})
     fake_llm.on("training agent", review_reply())
     assert training_agent.review_check(job.validation_runs.get(step=10).pk) is None
     assert training_agent.review_check(job.validation_runs.get(step=20).pk) is not None
@@ -289,8 +277,7 @@ def test_only_the_newest_of_checks_that_arrive_together_is_reviewed(job, fake_ll
 
 @pytest.mark.django_db
 def test_a_proposal_outside_the_limits_is_recorded_and_not_applied(job, fake_llm):
-    with patch("overbae.tasks.training_agent.review_check.delay"):
-        training_monitoring.ingest(job, {"checks": [check(10, 1.4)]})
+    training_monitoring.ingest(job, {"checks": [check(10, 1.4)]})
     fake_llm.on("training agent", review_reply(action="set_learning_rate", value=0.5))
     review = training_agent.review_check(job.validation_runs.get().pk)
     review.refresh_from_db()
@@ -299,10 +286,8 @@ def test_a_proposal_outside_the_limits_is_recorded_and_not_applied(job, fake_llm
     assert not job.training_controls.exists()
 
 
-@pytest.mark.django_db
-def test_recorded_spend_at_the_allowance_stops_the_run(
-    job, fake_modal, django_capture_on_commit_callbacks
-):
+@pytest.mark.django_db(transaction=True)
+def test_recorded_spend_at_the_allowance_stops_the_run(job, fake_modal):
     job.project.owner = make_user()
     job.project.save(update_fields=["owner"])
     job.hyperparameters = {
@@ -327,8 +312,7 @@ def test_recorded_spend_at_the_allowance_stops_the_run(
         "refs": {f"finetune_job:{job.pk}": 3600},
         "stopped": False,
     }
-    with django_capture_on_commit_callbacks(execute=True):
-        container_meter.collect()
+    container_meter.collect()
     job.refresh_from_db()
     stop = job.training_controls.get()
     assert job.status == FinetuningJob.Status.CANCELLED

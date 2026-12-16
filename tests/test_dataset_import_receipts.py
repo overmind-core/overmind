@@ -18,6 +18,7 @@ import pandas as pd
 import pytest
 from django.db import close_old_connections, connection
 from django.utils import timezone
+from job_queue import land_sources, queued
 
 from overbae.core.errors import DatasetError
 from overbae.models import (
@@ -28,29 +29,25 @@ from overbae.models import (
     DatasetPipelineRun,
     Project,
 )
-from overbae.services.datasets import dispatch, files, imports, workbench
-from overbae.tasks import datasets as dataset_tasks
+from overbae.services.datasets import admission, dispatch, files, imports, workbench
 from overbae.tasks.cleanup_tmp import cleanup_uploads
+from overbae.tasks.datasets import follow_landing, land
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("work-once")]
 
 
 @pytest.fixture
-def imported_source(tmp_path, settings, monkeypatch):
+def imported_source(tmp_path, settings):
     settings.MEDIA_ROOT = tmp_path
     project = Project.objects.create(name="Queued imports", slug=f"imports-{uuid.uuid4().hex[:10]}")
     upload_id, filename = files.begin_upload("passengers.csv")
     files.append_chunk(upload_id, 0, b"passenger_id,survived\n1,0\n2,1\n")
     files.inspect_upload(upload_id, size=files.upload_received(upload_id))
-    deliveries = []
-    monkeypatch.setattr(
-        dataset_tasks.land, "apply_async", lambda **kwargs: deliveries.append(kwargs)
-    )
-    return project, upload_id, filename, deliveries
+    return project, upload_id, filename
 
 
 def create_import(imported_source):
-    project, upload_id, _filename, _deliveries = imported_source
+    project, upload_id, _filename = imported_source
     dataset = dispatch.create_dataset(
         project=project,
         user=None,
@@ -62,49 +59,16 @@ def create_import(imported_source):
     return dataset, run
 
 
-def test_source_and_task_receipt_exist_before_broker_publication(imported_source, monkeypatch):
-    project, upload_id, _filename, deliveries = imported_source
-
-    def publish(**delivery):
-        dataset = Dataset.objects.get(pk=delivery["kwargs"]["dataset_id"])
-        run = DatasetImport.objects.get(pk=delivery["task_id"], dataset=dataset)
-        assert run.state == "queued"
-        assert run.inputs["source"] == {"uploads": [upload_id]}
-        assert run.dataset_id == dataset.pk and run.queued_at is not None
-        deliveries.append(delivery)
-
-    monkeypatch.setattr(dataset_tasks.land, "apply_async", publish)
+def test_a_created_dataset_commits_with_its_source_receipt_and_its_landing_job(imported_source):
+    project, upload_id, _filename = imported_source
     dataset = dispatch.create_dataset(
         project=project, user=None, name="Passengers", source={"uploads": [upload_id]}
     )
-    assert dataset.state == "landing" and len(deliveries) == 1
-
-
-def test_broker_failure_keeps_recoverable_source_and_same_task_identity(
-    imported_source, monkeypatch
-):
-    from overbae.services.datasets import imports
-
-    def unavailable(**kwargs):
-        raise ConnectionError("offline test broker")
-
-    monkeypatch.setattr(dataset_tasks.land, "apply_async", unavailable)
-    dataset, run = create_import(imported_source)
-    assert dataset.state == "landing"
-    assert run.state == "queued" and run.failure_code == "dispatch_failed"
-    assert files.upload_data_path(imported_source[1]).exists()
-
-    deliveries = []
-    monkeypatch.setattr(
-        dataset_tasks.land, "apply_async", lambda **kwargs: deliveries.append(kwargs)
-    )
-    DatasetImport.objects.filter(pk=run.pk).update(
-        next_publish_at=timezone.now() - timedelta(seconds=1)
-    )
-    imports.publish(run.pk)
-    run.refresh_from_db()
-    assert deliveries[0]["task_id"] == str(run.pk)
-    assert deliveries[0]["kwargs"] == run.inputs
+    run = DatasetImport.objects.get(dataset=dataset)
+    assert (dataset.state, run.state) == ("landing", "queued")
+    assert run.inputs["source"] == {"uploads": [upload_id]} and run.queued_at is not None
+    assert DatasetLandingWork.objects.get(pk=run.pk).inputs["source"] == run.inputs["source"]
+    assert queued(follow_landing) == [{"task_id": str(run.pk)}]
 
 
 def test_queue_age_does_not_count_as_execution_age(imported_source, settings):
@@ -117,15 +81,29 @@ def test_queue_age_does_not_count_as_execution_age(imported_source, settings):
         updated_at=old,
         queued_at=old,
     )
-    dataset_tasks.reap_stuck_runs()
+    admission.reconcile()
     dataset.refresh_from_db()
     run.refresh_from_db()
     assert dataset.state == "landing" and dataset.error == ""
     assert run.state == "queued"
 
 
+def started(run):
+    """The claim of a worker that took the admitted landing."""
+    admission.dispatch()
+    assert admission.claim(run.pk, queued(land)[-1]["owner"])
+    return imports.claim(run.pk)
+
+
+def lapse(run):
+    """The worker dies, its leases run out, and admission looks again."""
+    lapsed = timezone.now() - timedelta(seconds=1)
+    for receipt in (DatasetImport, DatasetLandingWork):
+        receipt.objects.filter(pk=run.pk).update(lease_until=lapsed)
+    admission.reconcile()
+
+
 def test_duplicate_delivery_cannot_claim_an_owned_import(imported_source):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
     claim = imports.claim(run.pk)
@@ -138,33 +116,26 @@ def test_duplicate_delivery_cannot_claim_an_owned_import(imported_source):
 
 
 def test_claim_starts_a_new_execution_clock_after_long_queue_wait(imported_source):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
     old = timezone.now() - timedelta(minutes=66)
     Dataset.objects.filter(pk=dataset.pk).update(updated_at=old)
     assert imports.claim(run.pk) is not None
-    dataset_tasks.reap_stuck_runs()
+    admission.reconcile()
     dataset.refresh_from_db()
     assert dataset.state == "landing"
     assert dataset.updated_at > old
 
 
 def test_an_import_whose_worker_died_is_requeued_and_its_old_owner_fenced(imported_source):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
-    deliveries = imported_source[3]
-    dead = imports.claim(run.pk)
-    assert dead is not None
-    lapsed = timezone.now() - timedelta(seconds=1)
-    DatasetImport.objects.filter(pk=run.pk).update(lease_until=lapsed)
-    published = len(deliveries)
-    imports.reconcile()
+    dead = started(run)
+    lapse(run)
     run.refresh_from_db()
     dataset.refresh_from_db()
     assert (run.state, dataset.state) == ("queued", "landing")
-    assert len(deliveries) == published + 1
+    assert len(queued(land)) == 2
     with pytest.raises(DatasetError) as caught, imports.publication(dead):
         pass
     assert caught.value.code == "ownership_lost"
@@ -174,24 +145,19 @@ def test_an_import_whose_worker_died_is_requeued_and_its_old_owner_fenced(import
 def test_an_import_that_keeps_losing_its_worker_is_blocked_with_its_source(
     imported_source, monkeypatch
 ):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
     for _ in range(imports.MAX_ATTEMPTS):
-        assert imports.claim(run.pk) is not None
-        DatasetImport.objects.filter(pk=run.pk).update(
-            lease_until=timezone.now() - timedelta(seconds=1)
-        )
-        imports.reconcile()
+        assert started(run) is not None
+        lapse(run)
     run.refresh_from_db()
     dataset.refresh_from_db()
-    assert run.state == "blocked" and run.failure_code == "worker_timeout"
+    assert run.state == "blocked" and run.failure_code == "attempts_exhausted"
     assert dataset.state == "error"
     assert files.upload_data_path(imported_source[1]).exists()
 
 
 def test_stale_import_cannot_write_or_publish_landing_progress(imported_source, monkeypatch):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
     assert imports.claim(run.pk) is not None
@@ -213,7 +179,6 @@ def test_stale_import_cannot_write_or_publish_landing_progress(imported_source, 
 
 
 def test_a_live_import_renews_its_lease_only_up_to_the_execution_limit(imported_source):
-    from overbae.services.datasets import imports
 
     _dataset, run = create_import(imported_source)
     live = imports.claim(run.pk)
@@ -230,7 +195,6 @@ def test_a_live_import_renews_its_lease_only_up_to_the_execution_limit(imported_
 
 
 def test_old_owner_cannot_publish_after_import_is_resumed(imported_source):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
     old_claim = imports.claim(run.pk)
@@ -248,7 +212,6 @@ def test_old_owner_cannot_publish_after_import_is_resumed(imported_source):
 
 
 def test_failed_import_source_survives_upload_cleanup(imported_source):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
     claim = imports.claim(run.pk)
@@ -265,7 +228,6 @@ def test_failed_import_source_survives_upload_cleanup(imported_source):
 
 
 def test_queue_budget_blocks_visibly_and_resume_keeps_exact_source(imported_source, settings):
-    from overbae.services.datasets import imports
 
     settings.DATASET_IMPORT_MAX_QUEUE_SECONDS = 60
     dataset, run = create_import(imported_source)
@@ -275,7 +237,8 @@ def test_queue_budget_blocks_visibly_and_resume_keeps_exact_source(imported_sour
         updated_at=old,
         queued_at=old,
     )
-    imports.reconcile()
+    DatasetLandingWork.objects.filter(pk=run.pk).update(queued_at=old)
+    admission.reconcile()
     run.refresh_from_db()
     dataset.refresh_from_db()
     assert run.state == "blocked" and run.failure_code == "queue_timeout"
@@ -290,7 +253,7 @@ def test_queue_budget_blocks_visibly_and_resume_keeps_exact_source(imported_sour
 
 
 def test_pasted_rows_are_spooled_instead_of_stored_in_database_json(imported_source):
-    project, _upload_id, _filename, _deliveries = imported_source
+    project, _upload_id, _filename = imported_source
     rows = [{"question": "one", "answer": "a"}, {"question": "two", "answer": "b"}]
     dataset = dispatch.create_dataset(
         project=project, user=None, name="Pasted", source={"rows": rows}
@@ -304,7 +267,7 @@ def test_pasted_rows_are_spooled_instead_of_stored_in_database_json(imported_sou
 
 
 def test_split_outputs_share_one_durable_import(imported_source):
-    project, upload_id, _filename, deliveries = imported_source
+    project, upload_id, _filename = imported_source
     train, evaluation = dispatch.create_split(
         project=project,
         user=None,
@@ -318,7 +281,7 @@ def test_split_outputs_share_one_durable_import(imported_source):
     evaluation.refresh_from_db()
     assert run.evaluation_id == evaluation.pk
     assert run.inputs["split"]["eval_dataset_id"] == str(evaluation.pk)
-    assert len(deliveries) == 1
+    assert queued(follow_landing) == [{"task_id": str(run.pk)}]
 
 
 def test_real_csv_lands_once_and_retains_original_without_automatic_preparation(
@@ -347,7 +310,6 @@ def test_real_csv_lands_once_and_retains_original_without_automatic_preparation(
 
 
 def test_existing_run_action_resumes_blocked_source_import(imported_source, monkeypatch):
-    from overbae.services.datasets import imports
 
     dataset, run = create_import(imported_source)
     claim = imports.claim(run.pk)
@@ -364,9 +326,7 @@ def test_existing_run_action_resumes_blocked_source_import(imported_source, monk
 def test_resume_recovers_a_dead_worker_only_after_its_lease_lapses(imported_source, expired):
     dataset, run = create_import(imported_source)
     old_claim = imports.claim(run.pk)
-    DatasetLandingWork.objects.create(
-        id=run.pk, project=dataset.project, dataset=dataset, inputs=run.inputs, state="failed"
-    )
+    DatasetLandingWork.objects.filter(pk=run.pk).update(state="failed")
     if not expired:
         assert imports.status(dataset)["can_resume"] is False
         with pytest.raises(DatasetError, match="No stopped source import"):
@@ -401,33 +361,9 @@ def test_a_worker_stopped_mid_import_records_worker_timeout(imported_source, mon
     assert imports.status(dataset)["can_resume"] is True
 
 
-def test_adopting_an_existing_message_does_not_publish_again(imported_source):
-    from overbae.services.datasets import imports
-
-    project, upload_id, _filename, deliveries = imported_source
-    dataset = Dataset.objects.create(
-        project=project,
-        name="Legacy",
-        state="error",
-        error="The worker stopped before this finished.",
-    )
-    inputs = {
-        "dataset_id": str(dataset.pk),
-        "source": {"uploads": [upload_id]},
-        "user_id": None,
-        "infer_capability": True,
-    }
-    run = imports.queue_landing_receipt(dataset, uuid.uuid4(), inputs, published=True)
-    imports.reconcile()
-    dataset.refresh_from_db()
-    assert dataset.state == "landing" and run.published_at is not None
-    assert run.inputs == inputs and not deliveries
-
-
 def test_legacy_error_delivery_preserves_source_without_restarting(imported_source):
-    from overbae.services.datasets import imports
 
-    project, upload_id, _filename, deliveries = imported_source
+    project, upload_id, _filename = imported_source
     dataset = Dataset.objects.create(
         project=project,
         name="Legacy",
@@ -446,100 +382,17 @@ def test_legacy_error_delivery_preserves_source_without_restarting(imported_sour
     run = DatasetImport.objects.get(pk=task_id)
     assert dataset.state == "error" and dataset.source is None
     assert run.failure_code == "legacy_interrupted"
-    assert files.upload_data_path(upload_id).exists() and not deliveries
-
-
-def test_receipt_adoption_cannot_be_overwritten_by_a_stale_reaper(imported_source):
-    import queue
-    import time
-    from concurrent.futures import ThreadPoolExecutor
-
-    from django.db import connection, transaction
-
-    from overbae.services.datasets import imports
-
-    project, upload_id, _filename, _deliveries = imported_source
-    dataset = Dataset.objects.create(project=project, name="Legacy queued")
-    Dataset.objects.filter(pk=dataset.pk).update(updated_at=timezone.now() - timedelta(minutes=66))
-    backend_ids = queue.Queue()
-
-    def reap_on_another_connection():
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_backend_pid()")
-                backend_ids.put(cursor.fetchone()[0])
-            return dataset_tasks.reap_stuck_runs()
-        finally:
-            connection.close()
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        with transaction.atomic():
-            Dataset.objects.select_for_update().get(pk=dataset.pk)
-            future = executor.submit(reap_on_another_connection)
-            backend_id = backend_ids.get(timeout=5)
-            deadline = time.monotonic() + 5
-            while not future.done():
-                with connection.cursor() as cursor:
-                    cursor.execute("SELECT pg_blocking_pids(%s)", [backend_id])
-                    if cursor.fetchone()[0]:
-                        break
-                assert time.monotonic() < deadline, (
-                    "The watchdog neither finished nor reached the held row"
-                )
-                time.sleep(0.01)
-            inputs = {
-                "dataset_id": str(dataset.pk),
-                "source": {"uploads": [upload_id]},
-                "user_id": None,
-                "infer_capability": True,
-            }
-            imports.queue_landing_receipt(dataset, uuid.uuid4(), inputs, published=True)
-        future.result(timeout=5)
-    dataset.refresh_from_db()
-    assert dataset.state == "landing" and dataset.error == ""
-
-
-def test_late_broker_ack_cannot_acknowledge_a_resumed_import(imported_source, monkeypatch):
-    from overbae.services.datasets import imports
-
-    project, upload_id, _filename, deliveries = imported_source
-
-    def publish(**kwargs):
-        deliveries.append(kwargs)
-        if len(deliveries) == 2:
-            raise ConnectionError("resumed import was not acknowledged")
-        run = DatasetImport.objects.get(pk=kwargs["task_id"])
-        claim = imports.claim(run.pk)
-        imports.fail(claim, "The delivered worker stopped.")
-        imports.resume(run.pk)
-        # The first message's acknowledgment arrives after the resumed publish failed.
-
-    monkeypatch.setattr(dataset_tasks.land, "apply_async", publish)
-    dataset = dispatch.create_dataset(
-        project=project, user=None, name="Delayed ack", source={"uploads": [upload_id]}
-    )
-    run = DatasetImport.objects.get(dataset=dataset)
-    assert len(deliveries) == 2
-    assert run.state == "queued" and run.published_at is None
-    assert run.failure_code == "dispatch_failed"
+    assert files.upload_data_path(upload_id).exists() and not queued(land)
 
 
 def test_fair_queue_wait_is_not_a_worker_failure_without_an_explicit_wait_budget(imported_source):
-    from overbae.models import DatasetLandingWork
-    from overbae.services.datasets import admission, imports
 
     dataset, run = create_import(imported_source)
-    work = admission.enqueue(run.inputs, run.pk)
+    work = DatasetLandingWork.objects.get(pk=run.pk)
     old = timezone.now() - timedelta(hours=4)
     DatasetImport.objects.filter(pk=run.pk).update(queued_at=old)
     DatasetLandingWork.objects.filter(pk=work.pk).update(queued_at=old)
-    assert imports.reconcile() == {"processed": 0}
-    messages = []
-    admission.reconcile(lambda **message: messages.append(message))
-    result = dataset_tasks.land.apply(
-        kwargs=messages[0]["kwargs"], task_id=messages[0]["task_id"], headers=messages[0]["headers"]
-    ).get()
-    assert result == {"status": "ok", "rows": 2}
+    land_sources()
     dataset.refresh_from_db()
     work.refresh_from_db()
     assert dataset.state == "idle" and dataset.source.rows == 2
@@ -548,19 +401,13 @@ def test_fair_queue_wait_is_not_a_worker_failure_without_an_explicit_wait_budget
 
 
 def test_failed_fair_import_retains_source_and_never_reports_finished(imported_source):
-    from overbae.services.datasets import admission
 
     dataset, run = create_import(imported_source)
-    work = admission.enqueue(run.inputs, run.pk)
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
+    work = DatasetLandingWork.objects.get(pk=run.pk)
     files.upload_data_path(imported_source[1]).write_bytes(b"source changed")
-    result = dataset_tasks.land.apply(
-        kwargs=messages[0]["kwargs"], task_id=messages[0]["task_id"], headers=messages[0]["headers"]
-    ).get()
+    land_sources()
     work.refresh_from_db()
     dataset.refresh_from_db()
-    assert result["status"] == "failed"
     assert work.state == "failed" and work.error
     assert dataset.operation["state"] == "failed"
     assert dataset.state == "error" and not dataset.cells.exists()
@@ -571,8 +418,8 @@ def test_cancelled_fair_import_is_cancelled_in_its_execution_receipt(imported_so
     from overbae.services.datasets import admission, operations
 
     dataset, run = create_import(imported_source)
-    work = admission.enqueue(run.inputs, run.pk)
-    admission.dispatch(lambda **message: None)
+    work = DatasetLandingWork.objects.get(pk=run.pk)
+    admission.dispatch()
     work.refresh_from_db()
     assert admission.claim(work.pk, work.owner)
     operations.cancel(dataset.pk)
@@ -587,20 +434,16 @@ def test_cancelled_fair_import_is_cancelled_in_its_execution_receipt(imported_so
 
 
 def test_recovery_repairs_a_missing_execution_finish_after_actual_publication(imported_source):
-    from overbae.models import DatasetLandingWork
-    from overbae.services.datasets import admission
 
     dataset, run = create_import(imported_source)
-    work = admission.enqueue(run.inputs, run.pk)
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
-    dataset_tasks.land.apply(
-        kwargs=messages[0]["kwargs"], task_id=messages[0]["task_id"], headers=messages[0]["headers"]
-    ).get()
+    work = DatasetLandingWork.objects.get(pk=run.pk)
+    land_sources()
     DatasetLandingWork.objects.filter(pk=work.pk).update(
         state="running", lease_until=timezone.now() - timedelta(seconds=1), finished_at=None
     )
-    admission.reconcile(lambda **message: pytest.fail("Replayed a published source"))
+    replays = len(queued(land))
+    admission.reconcile()
+    assert len(queued(land)) == replays
     work.refresh_from_db()
     dataset.refresh_from_db()
     assert work.state == "finished" and not work.error
@@ -678,3 +521,17 @@ def test_cancelling_a_landing_dataset_cancels_its_pipeline_runs(imported_source)
     run.refresh_from_db()
     pipeline_run.refresh_from_db()
     assert (run.state, pipeline_run.state) == ("cancelled", "cancelled")
+
+
+def test_an_import_that_admission_gave_up_on_releases_its_dataset(imported_source):
+    dataset, run = create_import(imported_source)
+    DatasetImport.objects.filter(pk=run.pk).update(
+        state="running", lease_until=timezone.now() - timedelta(minutes=1)
+    )
+    DatasetLandingWork.objects.update_or_create(
+        pk=run.pk, defaults={"project": dataset.project, "dataset": dataset, "state": "failed"}
+    )
+    assert follow_landing(str(run.pk)) is None
+    run.refresh_from_db()
+    dataset.refresh_from_db()
+    assert (run.state, dataset.state) == ("blocked", "error")

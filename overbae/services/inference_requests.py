@@ -19,6 +19,7 @@ from modal_shared.context_budget import (
 from modal_shared.modelfam import serve_image_key
 from modal_shared.operational_events import STORE
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue, until
 from overbae.modal.model_registry import get_hf_base
 from overbae.models import DeployedModel, InferenceCall, InferenceRequest, Project
 from overbae.services import dedicated, operational_progress, serving_lease
@@ -77,6 +78,8 @@ def request_inputs(deployment, payload):
 
 
 def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=None):
+    from overbae.tasks.inference_requests import inspect_inference_request  # The task runs this.
+
     existing = recover_existing(deployment, request_key, payload)
     if existing:
         return existing
@@ -152,7 +155,7 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
             next_poll_at=now,
         )
         observe(request)
-        transaction.on_commit(lambda: _follow(request))
+        enqueue(inspect_inference_request, request.pk)
         return request
 
 
@@ -221,17 +224,12 @@ def observe(request):
     )
 
 
-def _follow(request):
-    # Beat stays the safety net. Waiting for it leaves a warm call unfinished for ~45s.
-    delay = 0 if request.state == "queued" else 1 if request.state == "running" else None
-    if delay is None:
-        return
-    try:
-        from overbae.tasks.inference_requests import inspect_inference_request
-
-        inspect_inference_request.apply_async(args=[str(request.pk)], countdown=delay)
-    except Exception:
-        logger.warning("Inference follow-up not queued for %s", request.pk, exc_info=False)
+def next_look(request_id) -> float | None:
+    request = InferenceRequest.objects.filter(pk=request_id, state__in=ACTIVE).first()
+    if request is None:
+        return None
+    # A warm call answers within seconds, and its caller waits.
+    return 1 if request.state == "running" else until(request.next_poll_at, request.claim_until)
 
 
 def advance(request_id):
@@ -371,7 +369,6 @@ def advance(request_id):
         )
         if persisted:
             request.refresh_from_db()
-            _follow(request)
             operation = observe(request)
             if request.remote_id:
                 collect(

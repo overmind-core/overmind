@@ -22,7 +22,7 @@ def test_missing_query_admission_backend_is_retryable_and_does_not_change_the_so
     dataset.refresh_from_db()
     _, token = APIToken.create_for_user(user, project=project)
     context = MCPContext(user=user, token=token, project=project)
-    settings.CELERY_BROKER_URL = "redis://127.0.0.1:1/12"
+    settings.REDIS_URL = "redis://127.0.0.1:1/12"
     started = time.monotonic()
     response = async_to_sync(CATALOG.call)(
         "query_dataset",

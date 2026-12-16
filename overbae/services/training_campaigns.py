@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from overbae.core.errors import InputValidationError
 from overbae.core.llms import call_llm
 from overbae.core.model_registry import TaskType, model_chain, resolve_model
+from overbae.jobs import enqueue
 from overbae.models import (
     BillingService,
     FinetuningJob,
@@ -126,6 +127,10 @@ def start(project, user, *, arguments, max_trials, request_key):
         TrainingTrial.objects.get_or_create(
             campaign=campaign, index=1, defaults={"job": job, "reason": "First run"}
         )
+    if campaign.state == State.RUNNING:
+        from overbae.tasks.training_campaigns import follow_campaign  # The task runs this.
+
+        enqueue(follow_campaign, campaign.pk)
     return campaign
 
 

@@ -13,6 +13,7 @@ from modal_shared.decision_checkpoint_policy import validate_policy
 from modal_shared.decisions import DECISION_OBJECTIVES
 from overbae.api.serializers import FinetuningJobSerializer
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     Cell,
     Dataset,
@@ -32,9 +33,11 @@ from overbae.services.training_policies import (
     require_authorized_forecast,
 )
 from overbae.services.training_record import run_record
-from overbae.tasks.finetuning import run_finetuning
+from overbae.tasks.finetuning import follow_training
 
 logger = logging.getLogger(__name__)
+
+OPEN = ("launched", "training", "evaluating", "incomplete")
 
 
 def candidate_payload(project, variant, *, group_id=None, index=0):
@@ -174,14 +177,11 @@ def create(
     )
 
 
-def dispatch(job):
-    if job.status == "queued" and not job.celery_task_id:
-        result = run_finetuning.apply_async(kwargs={"job_id": str(job.pk)})
-        FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
-
-
 @transaction.atomic
 def launch(experiment, *, user, quote_id=None):
+    # Training tasks import this service through serializers.
+    from overbae.tasks.training_experiments import follow_experiment
+
     # The join locks the project's row too: no-key mode, as in Project.objects.lock.
     experiment = (
         TrainingExperiment.objects.select_for_update(no_key=True)
@@ -279,7 +279,8 @@ def launch(experiment, *, user, quote_id=None):
     experiment.state = "launched"
     experiment.save()
     for job in jobs:
-        transaction.on_commit(lambda job=job: dispatch(job), robust=True)
+        enqueue(follow_training, job.pk)
+    enqueue(follow_experiment, experiment.pk)
     return experiment
 
 
@@ -330,7 +331,7 @@ def request_preparation(experiment):
     if experiment.state in {"draft", "preparation_failed"}:
         experiment.state = "preparing"
         experiment.save()
-        transaction.on_commit(lambda: prepare_experiment.delay(str(experiment.pk)), robust=True)
+        enqueue(prepare_experiment, experiment.pk)
     return experiment
 
 
@@ -452,7 +453,7 @@ def verified_output(job):
 
 
 def reconcile(experiment):
-    if experiment.state not in {"launched", "training", "evaluating", "incomplete"}:
+    if experiment.state not in OPEN:
         return
     statuses = list(
         FinetuningJob.objects.filter(

@@ -324,12 +324,6 @@ export interface FinetuningJob {
      * @type {string}
      * @memberof FinetuningJob
      */
-    readonly celeryTaskId: string;
-    /**
-     *
-     * @type {string}
-     * @memberof FinetuningJob
-     */
     readonly costUsd: string | null;
     /**
      *
@@ -428,7 +422,6 @@ export function instanceOfFinetuningJob(value: object): value is FinetuningJob {
     if (!('errorMessage' in value) || value['errorMessage'] === undefined) return false;
     if (!('retryCount' in value) || value['retryCount'] === undefined) return false;
     if (!('maxRetries' in value) || value['maxRetries'] === undefined) return false;
-    if (!('celeryTaskId' in value) || value['celeryTaskId'] === undefined) return false;
     if (!('costUsd' in value) || value['costUsd'] === undefined) return false;
     if (!('billedMinutes' in value) || value['billedMinutes'] === undefined) return false;
     if (!('costSyncedAt' in value) || value['costSyncedAt'] === undefined) return false;
@@ -494,7 +487,6 @@ export function FinetuningJobFromJSONTyped(json: any, ignoreDiscriminator: boole
         'errorMessage': json['error_message'],
         'retryCount': json['retry_count'],
         'maxRetries': json['max_retries'],
-        'celeryTaskId': json['celery_task_id'],
         'costUsd': json['cost_usd'],
         'billedMinutes': json['billed_minutes'],
         'costSyncedAt': (json['cost_synced_at'] == null ? null : new Date(json['cost_synced_at'])),
@@ -510,7 +502,7 @@ export function FinetuningJobToJSON(json: any): FinetuningJob {
     return FinetuningJobToJSONTyped(json, false);
 }
 
-export function FinetuningJobToJSONTyped(value?: Omit<FinetuningJob, 'requested_configuration'|'record'|'native_evaluation'|'id'|'cell_info'|'triggered_by'|'status'|'provider'|'model_weights_location'|'output_model_name'|'deployed_model_id'|'decision_job_id'|'progress'|'result'|'error_message'|'retry_count'|'max_retries'|'celery_task_id'|'cost_usd'|'billed_minutes'|'cost_synced_at'|'created_at'|'updated_at'|'started_at'|'completed_at'|'events'> | null, ignoreDiscriminator: boolean = false): any {
+export function FinetuningJobToJSONTyped(value?: Omit<FinetuningJob, 'requested_configuration'|'record'|'native_evaluation'|'id'|'cell_info'|'triggered_by'|'status'|'provider'|'model_weights_location'|'output_model_name'|'deployed_model_id'|'decision_job_id'|'progress'|'result'|'error_message'|'retry_count'|'max_retries'|'cost_usd'|'billed_minutes'|'cost_synced_at'|'created_at'|'updated_at'|'started_at'|'completed_at'|'events'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

@@ -5,8 +5,8 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
-from django.test import TestCase
 from django.utils import timezone
+from job_queue import queued, run_jobs
 from mcp_fixtures import asgi_db
 from rest_framework.test import APIClient
 from starlette.testclient import TestClient
@@ -28,7 +28,7 @@ from overbae.services.datasets import exploration, land, rows, store
 from overbae.services.datasets.exploration import advance
 from overbae.services.decision_providers import external_step
 from overbae.services.mcp.server import create_mcp_application
-from overbae.tasks.native_evaluation import advance_plan
+from overbae.tasks.native_evaluation import compute_stage, follow_evaluation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("measured-facts")]
 
@@ -147,7 +147,6 @@ def test_fresh_mcp_client_derives_and_profiles_exact_parent_without_changing_it(
     fingerprint = original.fingerprint
     with (
         TestClient(create_mcp_application()) as client,
-        patch("overbae.tasks.data_exploration.run.delay"),
     ):
         result = call(
             client,
@@ -261,10 +260,7 @@ def test_mcp_comparison_draft_requires_explicit_launch_and_resumes_after_reconne
     key, _ = APIToken.create_for_user(
         project.memberships.first().user, project=project, permission=["read", "write"]
     )
-    with (
-        TestClient(create_mcp_application()) as client,
-        patch("overbae.tasks.native_evaluation.advance_plan.delay") as dispatch,
-    ):
+    with TestClient(create_mcp_application()) as client:
         result = call(
             client,
             key,
@@ -286,17 +282,14 @@ def test_mcp_comparison_draft_requires_explicit_launch_and_resumes_after_reconne
         )
         identifier = result["workflow"]["id"]
         assert result["workflow"]["state"] == "draft"
-        dispatch.assert_not_called()
-    with (
-        TestClient(create_mcp_application()) as client,
-        patch("overbae.tasks.native_evaluation.advance_plan.delay") as dispatch,
-    ):
+        assert not queued(follow_evaluation)
+    with TestClient(create_mcp_application()) as client:
         result = call(client, key, "launch_native_evaluation", {"evaluation": identifier})
         repeated = call(client, key, "launch_native_evaluation", {"evaluation": identifier})
         assert repeated["workflow"]["id"] == identifier
         assert NativeEvaluationPlan.objects.filter(pk=identifier).count() == 1
         assert result["workflow"]["state"] == "queued"
-        assert dispatch.call_count == 1
+        assert queued(follow_evaluation) == [{"plan_id": identifier}]
 
 
 def test_saved_prediction_reuse_is_explicit_and_refuses_changed_conditions():
@@ -320,8 +313,7 @@ def test_saved_prediction_reuse_is_explicit_and_refuses_changed_conditions():
         target, source=source, participant="external", source_participant="external"
     )
     target.refresh_from_db()
-    with patch("overbae.tasks.native_evaluation.advance_plan.delay"):
-        target = native_evaluation.launch(target)
+    target = native_evaluation.launch(target)
     with patch(
         "overbae.core.decisions.request_once",
         side_effect=AssertionError("never repeat cached work"),
@@ -356,11 +348,10 @@ def test_saved_prediction_reuse_is_explicit_and_refuses_changed_conditions():
         )
 
 
-def test_expired_stage_lease_is_reconciled_after_worker_loss():
+def test_a_stage_whose_worker_was_lost_is_started_again():
 
     plan, _, _ = fixture()
-    with patch("overbae.tasks.native_evaluation.advance_plan.delay"):
-        native_evaluation.launch(plan)
+    native_evaluation.launch(plan)
     plan.refresh_from_db()
     plan.calls = {
         "verify_inputs": {
@@ -370,13 +361,7 @@ def test_expired_stage_lease_is_reconciled_after_worker_loss():
         }
     }
     plan.save()
-    with (
-        patch.object(advance_plan, "apply_async") as queued,
-        TestCase.captureOnCommitCallbacks(execute=True),
-    ):
-        advance_plan(str(plan.pk))
-    assert queued.call_count >= 1
-    native_evaluation.advance(plan.pk, stage="verify_inputs")
+    run_jobs(follow_evaluation, compute_stage)
     plan.refresh_from_db()
     assert plan.calls["verify_inputs"]["state"] == "completed"
 

@@ -1,8 +1,8 @@
 import json
 from copy import deepcopy
-from unittest.mock import patch
 
 import pytest
+from job_queue import run_jobs
 from rest_framework.test import APIClient
 from test_experiment_engine import checkpoint_schema as checkpoint_schema
 from test_experiment_engine import flow
@@ -25,6 +25,7 @@ from overbae.services.datasets import partition_plans, rows
 from overbae.services.mcp import tools_experiments
 from overbae.services.mcp.context import MCPContext, PlatformCredential
 from overbae.services.mcp.contracts.experiments import InspectExperiment, StartExperimentRun
+from overbae.tasks.research import advance_flow
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -246,10 +247,8 @@ def test_operator_under_remediate_retries_the_failed_stage_and_the_run_completes
     experiment_engine.advance(run.pk)
     run.refresh_from_db()
     assert run.state == "unmet"
-    with patch("overbae.tasks.research.advance_flow.delay") as dispatched:
-        invoke(agent, "supervise", {"operation": "retry", "run": str(run.pk)})
-    assert [call.args for call in dispatched.call_args_list] == [(str(run.pk),)]
-    experiment_engine.advance(run.pk)
+    invoke(agent, "supervise", {"operation": "retry", "run": str(run.pk)})
+    run_jobs(advance_flow)
     partition_plans.build(plan_of(run, "partition").pk)
     experiment_engine.advance(run.pk)
     run.refresh_from_db()
@@ -296,69 +295,66 @@ def test_a_run_gets_the_experiment_operator_from_every_surface_that_asks_for_one
     client.force_authenticate(user)
     path = f"/api/research-experiments/{experiment.pk}/"
     revision = 2
-    with patch("overbae.tasks.research.advance_flow.delay"):
+    if surface == "chat":
+        chat = experiment_conversation.send(
+            experiment, user, text="Update the partition note", request_key="chat"
+        )
+        lead = chat.agents.get(parent__isnull=True)
+        draft = invoke(
+            lead,
+            "experiment",
+            {
+                "operation": "define",
+                "flow": [{"id": "partition", "notes": "Use the saved seed"}],
+                "run": True,
+            },
+        ).result
+        revision = draft["revision"]
+        assert revision == 3 and draft["ready"] and draft["started"] is False
+        assert (
+            invoke(lead, "experiment", {"operation": "run", "revision": revision}).result["started"]
+            is False
+        )
+        invoke(
+            lead,
+            "finish",
+            {"delivery": "definition", "outcome": "completed", "summary": "Saved the note."},
+        )
+        chat.refresh_from_db()
+        assert chat.state == "completed"
+        experiment.refresh_from_db()
+        assert any(
+            "Would you like to run this flow?" in message["text"]
+            for message in experiment_conversation.conversation(experiment)
+        )
+        assert not experiment.revisions.filter(runs__execution__isnull=False).exists()
+        assert not experiment_operator.operators(experiment).exists()
+    plan = client.post(path + "plan/", {"revision": revision, "parameters": {}}, format="json")
+    payload = {
+        "revision": revision,
+        "plan_fingerprint": plan.data["fingerprint"],
+        "request_key": "surface",
+    }
+    if surface in {"rest", "chat"}:
+        response = client.post(path + "run/", payload, format="json")
+        assert response.status_code == 200, response.data
         if surface == "chat":
-            chat = experiment_conversation.send(
-                experiment, user, text="Update the partition note", request_key="chat"
-            )
-            lead = chat.agents.get(parent__isnull=True)
-            draft = invoke(
-                lead,
-                "experiment",
-                {
-                    "operation": "define",
-                    "flow": [{"id": "partition", "notes": "Use the saved seed"}],
-                    "run": True,
-                },
-            ).result
-            revision = draft["revision"]
-            assert revision == 3 and draft["ready"] and draft["started"] is False
-            assert (
-                invoke(lead, "experiment", {"operation": "run", "revision": revision}).result[
-                    "started"
-                ]
-                is False
-            )
-            invoke(
-                lead,
-                "finish",
-                {"delivery": "definition", "outcome": "completed", "summary": "Saved the note."},
-            )
-            chat.refresh_from_db()
-            assert chat.state == "completed"
-            experiment.refresh_from_db()
-            assert any(
+            assert not any(
                 "Would you like to run this flow?" in message["text"]
-                for message in experiment_conversation.conversation(experiment)
+                for message in response.data["messages"]
             )
-            assert not experiment.revisions.filter(runs__execution__isnull=False).exists()
-            assert not experiment_operator.operators(experiment).exists()
-        plan = client.post(path + "plan/", {"revision": revision, "parameters": {}}, format="json")
-        payload = {
-            "revision": revision,
-            "plan_fingerprint": plan.data["fingerprint"],
-            "request_key": "surface",
-        }
-        if surface in {"rest", "chat"}:
-            response = client.post(path + "run/", payload, format="json")
-            assert response.status_code == 200, response.data
-            if surface == "chat":
-                assert not any(
-                    "Would you like to run this flow?" in message["text"]
-                    for message in response.data["messages"]
-                )
-        else:
-            if surface == "mcp":
-                payload["operator"] = "remediate"
-            tools_experiments.invoke(
-                "start_experiment_run",
-                StartExperimentRun.model_validate({"experiment": str(experiment.pk), **payload}),
-                MCPContext(
-                    user=user,
-                    token=PlatformCredential(experiment.project_id),
-                    project=experiment.project,
-                ),
-            )
+    else:
+        if surface == "mcp":
+            payload["operator"] = "remediate"
+        tools_experiments.invoke(
+            "start_experiment_run",
+            StartExperimentRun.model_validate({"experiment": str(experiment.pk), **payload}),
+            MCPContext(
+                user=user,
+                token=PlatformCredential(experiment.project_id),
+                project=experiment.project,
+            ),
+        )
     operators = list(experiment_operator.operators(experiment))
     if surface == "mcp-unsupervised":
         assert operators == []

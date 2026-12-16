@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 def client():
-    url = getattr(settings, "CELERY_BROKER_URL", "redis://localhost:6379/0")
+    url = settings.REDIS_URL
     if not url.startswith(("redis://", "rediss://", "unix://")):
         return None
     return _client(os.getpid(), url)
@@ -55,7 +55,7 @@ def _signal_client(pid, url):
 
 
 def signal(name: str) -> None:
-    url = getattr(settings, "CELERY_BROKER_URL", "redis://localhost:6379/0")
+    url = settings.REDIS_URL
     if not url.startswith(("redis://", "rediss://", "unix://")):
         return
     try:

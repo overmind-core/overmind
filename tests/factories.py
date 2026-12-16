@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from django.utils import timezone
+from job_queue import run_jobs
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -20,6 +21,7 @@ from overbae.models import (
     EvalSet,
     Project,
     ProjectMembership,
+    ResearchAssignment,
     Span,
     TrainingCampaign,
     User,
@@ -102,6 +104,14 @@ def make_connector(
     return credential
 
 
+def settle_stop(run_id) -> bool:
+    """One look at a research run that was asked to stop. True once it has stopped."""
+    from overbae.tasks.research import follow_run
+
+    follow_run(str(run_id))
+    return not ResearchAssignment.objects.filter(pk=run_id, state="stopping").exists()
+
+
 def sync_until_live(credential: ConnectorCredential, *, chunks: int = 50) -> ConnectorCredential:
     from overbae.tasks.connector_sync import sync_connector_chunk
 
@@ -132,31 +142,22 @@ def prepare_training(job, fake_modal):
     return preparation
 
 
-def reconcile_training(active_tasks: list[dict] | None = None) -> list[tuple[str, dict]]:
-    from unittest.mock import MagicMock, patch
+def start_training(job) -> None:
+    """Take a fine-tune whose data is prepared from its first check to its remote run."""
+    from overbae.tasks.finetuning import export_training, follow_training, submit_training
 
-    from overbae.celery import get_celery_app
-    from overbae.tasks.finetuning_reconciler import reconcile_finetuning_jobs
+    # The first look asks for the base model's weights, and a later one finds them.
+    for _ in range(2):
+        follow_training(str(job.pk))
+    run_jobs(export_training, submit_training)
+    job.refresh_from_db()
 
-    sent: list[tuple[str, dict]] = []
-    broker = MagicMock()
-    broker.active.return_value = {"w1": active_tasks or []}
-    broker.reserved.return_value = {}
-    broker.scheduled.return_value = {}
 
-    def _send(name, kwargs=None, **options):
-        sent.append((name, kwargs or {}))
-        return MagicMock(id=str(uuid.uuid4()))
+def look_at_training(job) -> None:
+    """One look of the job that follows a fine-tune. The steps it hands on stay queued."""
+    from overbae.tasks.finetuning import follow_training
 
-    app = get_celery_app()
-    # Celery's dispatch and broker inspection, not our code: capture sends, fake the workers.
-    with (
-        patch.object(app, "send_task", side_effect=_send),
-        patch.object(app.control, "inspect", return_value=broker),
-        patch("overbae.tasks.model_deployment.register_finetuned_model.delay"),
-    ):
-        reconcile_finetuning_jobs()
-    return sent
+    follow_training(str(job.pk))
 
 
 def ingest_spans(project: Project, spans: list[dict[str, Any]], resource: dict | None = None):

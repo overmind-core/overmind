@@ -8,42 +8,13 @@ import pytest
 from conftest import EVAL_ROWS, frozen_dataset
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
+from job_queue import queued
 
 from overbae.innermind import generation, runs
-from overbae.models import EvalGenerationScheduler, EvalRun, EvalRunRow, Project
+from overbae.models import EvalRun, EvalRunRow, Project
+from overbae.tasks.innermind import dispatch_generation, generate_row
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("capacity")]
-
-
-@pytest.mark.django_db(transaction=True)
-def test_overlapping_dispatch_does_not_block_control_capacity():
-    EvalGenerationScheduler.objects.get_or_create(pk=1)
-    held, release = threading.Event(), threading.Event()
-
-    def owner():
-        close_old_connections()
-        try:
-            with transaction.atomic():
-                EvalGenerationScheduler.objects.select_for_update().get(pk=1)
-                held.set()
-                assert release.wait(5)
-        finally:
-            close_old_connections()
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        pending = executor.submit(owner)
-        try:
-            assert held.wait(5)
-            with transaction.atomic():
-                with connection.cursor() as cursor:
-                    cursor.execute("SET LOCAL lock_timeout = '500ms'")
-                started = time.monotonic()
-                result = Published().tick()
-                assert time.monotonic() - started < 0.5
-                assert result == {"admitted": 0, "scoring": 0, "expired": 0, "busy": True}
-        finally:
-            release.set()
-        pending.result(timeout=5)
 
 
 def make_run(count=8, project=None):
@@ -262,3 +233,11 @@ def test_dispatch_waits_for_all_source_rows_to_be_seeded(mode):
     else:
         assert len(published.scoring) == 1
         assert not published.rows
+
+
+def test_a_cancelled_run_drops_its_generations(limits):
+    run = make_run()
+    dispatch_generation()
+    assert len(queued(generate_row)) == 2
+    runs.cancel(run)
+    assert not queued(generate_row)

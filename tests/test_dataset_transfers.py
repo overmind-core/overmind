@@ -5,12 +5,14 @@ import uuid
 from pathlib import Path
 
 import pytest
+from job_queue import land_sources
 from rest_framework.test import APIClient
 
 from overbae.models import (
     APIToken,
     Dataset,
     DatasetImport,
+    DatasetLandingWork,
     DatasetTransfer,
     Project,
     ProjectMembership,
@@ -54,7 +56,9 @@ def chunk(client, receipt, data, offset=0):
 
 
 def complete(client, receipt):
-    return client.post(f"/api/dataset-transfers/{receipt['id']}/complete/", {}, format="json")
+    response = client.post(f"/api/dataset-transfers/{receipt['id']}/complete/", {}, format="json")
+    land_sources()
+    return response
 
 
 def test_interrupted_upload_and_lost_publication_ack_recover_exact_source(transfer_client):
@@ -381,31 +385,16 @@ def test_document_limit_explains_rejection_without_reserving_bytes(transfer_clie
     assert not project.datasettransfer_set.exists()
 
 
-def test_lost_broker_acknowledgement_recovers_without_recreating_dataset(
-    transfer_client, monkeypatch
-):
-    from overbae.tasks.datasets import land
-
+def test_a_repeated_completion_returns_the_same_dataset_and_one_landing(transfer_client):
     client, project = transfer_client
     receipt, data = reserve(client, project)
     assert chunk(client, receipt, data).status_code == 200
-    original = land.apply_async
-
-    def unavailable(**kwargs):
-        raise ConnectionError("broker offline")
-
-    monkeypatch.setattr(land, "apply_async", unavailable)
-    first = complete(client, receipt)
-    assert first.status_code == 200
-    assert first.data["dispatch"] == "pending"
+    first, again = complete(client, receipt), complete(client, receipt)
+    assert first.data["dispatch"] == again.data["dispatch"] == "acknowledged"
+    assert first.data["result"] == again.data["result"]
     saved_import = DatasetImport.objects.get(pk=receipt["id"])
-    assert saved_import.state == "queued" and saved_import.source_manifest
-    assert saved_import.dataset_id == Dataset.objects.get().pk
-    monkeypatch.setattr(land, "apply_async", original)
-    recovered = complete(client, receipt)
-    assert recovered.data["dispatch"] == "acknowledged"
-    assert recovered.data["result"] == first.data["result"]
-    assert Dataset.objects.count() == 1
+    assert saved_import.state == "complete" and saved_import.source_manifest
+    assert DatasetLandingWork.objects.count() == 1
     assert Dataset.objects.get().state == "idle"
 
 
@@ -426,6 +415,7 @@ def test_managed_transfer_cannot_be_modified_or_published_through_unscoped_stagi
         },
         format="json",
     )
+    land_sources()
     assert response.status_code == 400
     assert not Dataset.objects.exists()
 

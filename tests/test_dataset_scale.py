@@ -8,7 +8,6 @@ import json
 import time
 import uuid
 import zipfile
-from unittest import mock
 
 import pytest
 
@@ -124,15 +123,14 @@ def test_three_hundred_thousand_orders_land_and_publish_a_batched_script_within_
     pipeline = workbench.save_pipeline(
         project, None, name="Decide", request_key="decide", package=package.pk, dataset=dataset
     )
-    with mock.patch("overbae.tasks.datasets.execute_pipeline.delay"):
-        run = workbench.submit(
-            dataset,
-            None,
-            source_cell=original.pk,
-            source_fingerprint=original.fingerprint,
-            request_key="decide",
-            pipeline=pipeline.pk,
-        )
+    run = workbench.submit(
+        dataset,
+        None,
+        source_cell=original.pk,
+        source_fingerprint=original.fingerprint,
+        request_key="decide",
+        pipeline=pipeline.pk,
+    )
     _timed(180, lambda: workbench.execute(run.pk, script_executor=pipeline_runner.execute_script))
     run.refresh_from_db()
     dataset.refresh_from_db()

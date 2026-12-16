@@ -4,11 +4,12 @@ import uuid
 
 import pytest
 from django.utils import timezone
+from job_queue import land_sources, queued
 from mcp_fixtures import call_tool, mcp_context
 
 from overbae.models import Dataset, DatasetImport, DatasetLandingWork
 from overbae.services.datasets import files, imports
-from overbae.tasks import datasets as dataset_tasks
+from overbae.tasks.datasets import follow_landing
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("recovery")]
 
@@ -48,6 +49,7 @@ def test_retained_first_upload_into_an_existing_draft_recovers_through_mcp():
     assert action["tool"] == "resume_dataset_import"
     recovered = call_tool(action["tool"], action["arguments"], context)
     assert not recovered.isError, recovered.structuredContent
+    land_sources()
     dataset.refresh_from_db()
     assert dataset.state == "idle" and dataset.source.rows == 2
     assert dataset.cells.count() == 1 and dataset.brief == "Retain my original task brief"
@@ -82,12 +84,10 @@ def test_inspection_leads_to_source_recovery_through_existing_tool(monkeypatch, 
             "eval_percent": 20,
             "position": "tail",
         }
-    receipt = imports.queue_landing_receipt(dataset, uuid.uuid4(), inputs, published=True)
+    receipt = imports.queue_landing_receipt(dataset, uuid.uuid4(), inputs)
     claim = imports.claim(receipt.pk)
     assert claim is not None
     imports.fail(claim, "The import worker stopped.")
-    queued = []
-    monkeypatch.setattr(dataset_tasks.land, "apply_async", lambda **kwargs: queued.append(kwargs))
 
     target.refresh_from_db()
     assert target.state == Dataset.State.ERROR
@@ -104,9 +104,8 @@ def test_inspection_leads_to_source_recovery_through_existing_tool(monkeypatch, 
     assert recovered.structuredContent["dataset"]["state"] == "landing"
     assert recovered.structuredContent["job"]["kind"] == "dataset_run"
     assert recovered.structuredContent["job"]["id"] == str(target.pk)
-    assert len(queued) == 1
-    assert queued[0]["task_id"] == str(receipt.pk)
-    assert queued[0]["kwargs"] == inputs
+    assert queued(follow_landing) == [{"task_id": str(receipt.pk)}]
+    assert DatasetLandingWork.objects.get(pk=receipt.pk).inputs["source"] == inputs["source"]
     receipt.refresh_from_db()
     assert receipt.state == DatasetImport.State.QUEUED
     dataset.refresh_from_db()

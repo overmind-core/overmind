@@ -1,21 +1,28 @@
 from __future__ import annotations
 
+import queue
 import socket
 import threading
 import time
-from contextlib import contextmanager
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import uvicorn
-from celery.contrib.testing.worker import start_worker
-from celery.signals import before_task_publish, task_postrun
-from celery.worker.state import revoked
 from django.conf import settings
+from django.db import connection
+from django.db.models import Q
+from django.utils import timezone
+from procrastinate.contrib.django import app
+from procrastinate.contrib.django.models import ProcrastinateJob
+
+from overbae import jobs
+from overbae.worker import wait_process
 
 RUNS = Path(__file__).parent / ".runs" / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+QUEUES = [*jobs.WAIT, *jobs.COMPUTE]
 
 
 class CollectorEdge:
@@ -92,97 +99,74 @@ class LiveAPI:
         self._thread.join(timeout=10)
 
 
-def worker_queues() -> list[str]:
-    routed = {route["queue"] for route in settings.CELERY_TASK_ROUTES.values()}
-    return sorted(routed | {settings.CELERY_TASK_DEFAULT_QUEUE})
+class Worker:
+    """The worker's threads, inside the test process: the fakes a journey installs answer its
+    jobs. Compute jobs run on threads too, so that they reach the same fakes."""
 
+    def __init__(self):
+        self._stop = queue.SimpleQueue()
+        self._thread = threading.Thread(
+            target=wait_process,
+            args=([(QUEUES, 8)], self._stop.put),
+            daemon=True,
+        )
 
-@dataclass
-class TaskLedger:
-    published: dict[str, str] = field(default_factory=dict)
-    finished: dict[str, str] = field(default_factory=dict)
-    scheduled: dict[str, str] = field(default_factory=dict)
-    _lock: threading.Lock = field(default_factory=threading.Lock)
+    def start(self) -> Worker:
+        jobs.POLL_SECONDS.update(dict.fromkeys(QUEUES, 0.2))
+        # A journey moves the clock itself: no job starts because time passed.
+        app.periodic_registry.periodic_tasks.clear()
+        self._thread.start()
+        return self
 
-    def on_publish(self, headers=None, **_) -> None:
-        if not headers:
-            return
-        task_id = headers["id"]
-        with self._lock:
-            self.finished.pop(task_id, None)
-            if headers.get("eta"):
-                self.published.pop(task_id, None)
-                self.scheduled[task_id] = headers["task"]
-            else:
-                self.published[task_id] = headers["task"]
+    def stop(self) -> None:
+        self._stop.get()()
+        self._thread.join(timeout=30)
 
-    def on_finish(self, task_id=None, state=None, **_) -> None:
-        if state == "RETRY":
-            return
-        with self._lock:
-            self.finished[task_id] = state
-
-    def pending(self) -> dict[str, str]:
-        with self._lock:
-            return {k: v for k, v in self.published.items() if k not in self.finished}
-
-    def unfinished(self, name_suffix: str) -> bool:
-        with self._lock:
-            known = {**self.scheduled, **self.published}
-            return any(
-                task_id not in self.finished and name.endswith(name_suffix)
-                for task_id, name in known.items()
+    def make_due(self) -> None:
+        # Postgres keeps its own clock, so a moved test clock does not reach a job's schedule.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE procrastinate_jobs SET scheduled_at = NULL"
+                " WHERE status = 'todo' AND scheduled_at <= %s",
+                [timezone.now()],
             )
 
-    def failed(self) -> dict[str, str]:
-        with self._lock:
-            known = {**self.scheduled, **self.published}
-            return {
-                task_id: known.get(task_id, "")
-                for task_id, state in self.finished.items()
-                if state not in ("SUCCESS", "IGNORED")
-            }
+    def pending(self) -> list[str]:
+        """The jobs that run, or are due."""
+        self.make_due()
+        waiting = Q(status="doing") | Q(status="todo", scheduled_at=None)
+        return list(ProcrastinateJob.objects.filter(waiting).values_list("task_name", flat=True))
 
-    def revoke_scheduled(self) -> None:
-        # A countdown task outlives its test and would run against the next test's rows.
-        with self._lock:
-            waiting = [task_id for task_id in self.scheduled if task_id not in self.finished]
-            for task_id in waiting:
-                del self.scheduled[task_id]
-        revoked.update(waiting)
+    def scheduled(self) -> list[str]:
+        waiting = ProcrastinateJob.objects.filter(status="todo", scheduled_at__isnull=False)
+        return list(waiting.values_list("task_name", flat=True))
 
+    def failed(self) -> list[str]:
+        failed = ProcrastinateJob.objects.filter(status__in=["failed", "aborted"])
+        return list(failed.values_list("task_name", flat=True))
 
-@contextmanager
-def celery_worker():
-    from overbae.celery import app
-
-    ledger = TaskLedger()
-    before_task_publish.connect(ledger.on_publish, weak=False)
-    task_postrun.connect(ledger.on_finish, weak=False)
-    try:
-        with start_worker(
-            app,
-            pool="threads",
-            concurrency=4,
-            queues=worker_queues(),
-            perform_ping_check=False,
-            shutdown_timeout=30,
-        ):
-            yield ledger
-    finally:
-        before_task_publish.disconnect(ledger.on_publish)
-        task_postrun.disconnect(ledger.on_finish)
+    def clear(self) -> None:
+        """Drop what still waits: it would run against the next test's rows."""
+        deadline = time.monotonic() + 30
+        while True:
+            with connection.cursor() as cursor:
+                cursor.execute("DELETE FROM procrastinate_jobs WHERE status = 'todo'")
+            if not (running := self.pending()):
+                return
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Jobs still running: {running}")
+            time.sleep(0.05)
 
 
-def drain(ledger: TaskLedger, timeout: float = 120) -> None:
+def drain(worker: Worker, timeout: float = 120) -> None:
     deadline = time.monotonic() + timeout
-    while ledger.pending():
+    while pending := worker.pending():
         if time.monotonic() > deadline:
-            raise TimeoutError(f"Tasks still running after {timeout}s: {ledger.pending()}")
+            raise TimeoutError(f"Jobs still running after {timeout}s: {pending}")
         time.sleep(0.05)
 
 
-def drain_scoring(ledger: TaskLedger, timeout: float = 120) -> None:
+def drain_scoring(worker: Worker, timeout: float = 120) -> None:
     from overbae.models import Project
     from overbae.services import otel_collector
 
@@ -198,15 +182,15 @@ def drain_scoring(ledger: TaskLedger, timeout: float = 120) -> None:
                         return False
         return True
 
-    settle(ledger, scored, timeout=timeout)
+    settle(worker, scored, timeout=timeout)
 
 
-def settle(ledger: TaskLedger, condition, timeout: float = 60):
+def settle(worker: Worker, condition, timeout: float = 60):
     """Drain until ``condition()`` holds. A browser action returns before its request
     commits, so the work it publishes may not exist yet when a single drain runs."""
     deadline = time.monotonic() + timeout
     while True:
-        drain(ledger, timeout=max(1.0, deadline - time.monotonic()))
+        drain(worker, timeout=max(1.0, deadline - time.monotonic()))
         if result := condition():
             return result
         if time.monotonic() > deadline:

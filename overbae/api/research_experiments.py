@@ -21,6 +21,7 @@ from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import PipelineRunSerializer
 from overbae.api.workshop_agent import WorkshopMessageControlSerializer, WorkshopMessageSerializer
 from overbae.core.errors import DatasetError, InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     Capability,
     Project,
@@ -886,7 +887,7 @@ class ResearchExperimentViewSet(
         def launch():
             with transaction.atomic():
                 run = experiment_engine.start(experiment, request.user, **body.validated_data)
-                transaction.on_commit(lambda: advance_flow.delay(str(run.pk)), robust=True)
+                enqueue(advance_flow, run.pk)
             return self.get_queryset().get(pk=experiment.pk)
 
         return self.changed(launch)
@@ -921,7 +922,7 @@ class ResearchExperimentViewSet(
         def launch():
             with transaction.atomic():
                 experiment_engine.retry(run, request_key=body.validated_data["request_key"])
-                transaction.on_commit(lambda: advance_flow.delay(str(run.pk)), robust=True)
+                enqueue(advance_flow, run.pk)
             return self.get_queryset().get(pk=experiment.pk)
 
         return self.changed(launch)

@@ -9,6 +9,7 @@ from django.db.models import Count, F, Max, Prefetch, Q, TextField
 from django.db.models.functions import MD5, Cast, JSONObject, Left
 
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     Cell,
     ExperimentNodeExecution,
@@ -131,9 +132,7 @@ def wake(run):
     from overbae.tasks.research import advance  # lazy: the tasks import the agents' services
 
     for owner in run.agents.filter(state__in=["ready", "waiting"]):
-        transaction.on_commit(
-            lambda identifier=str(owner.pk): advance.delay(identifier), robust=True
-        )
+        enqueue(advance, owner.pk)
 
 
 def admit_canvas_sources(run, experiment):

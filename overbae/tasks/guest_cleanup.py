@@ -1,7 +1,6 @@
 import logging
 from datetime import timedelta
 
-from celery import shared_task
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
 
@@ -12,7 +11,6 @@ logger = logging.getLogger(__name__)
 GUEST_TTL = timedelta(days=7)
 
 
-@shared_task(name="overbae.tasks.guest_cleanup.sweep_guest_workspaces")
 def sweep_guest_workspaces() -> dict[str, int]:
     """Delete unclaimed guests older than ``GUEST_TTL`` and every claimed (inactive) one.
 

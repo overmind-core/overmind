@@ -9,9 +9,6 @@ from .stack import drain
 
 pytestmark = pytest.mark.covers("train")
 
-PREPARE = "overbae.tasks.training_preparation.reconcile"
-TRAIN = "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs"
-DEPLOY = "overbae.tasks.inference_controller.reconcile_deployments"
 BAD_REPLY = "Your refund is on its way. The order was delivered."
 
 
@@ -132,12 +129,12 @@ def test_train(
     def finetune():
         return workshop.read(f"overmind://finetunes/{job}")
 
-    until(beat, lambda: fake_modal.pending("prepare_"), PREPARE, TRAIN)
-    beat(PREPARE, TRAIN)
+    until(beat, lambda: fake_modal.pending("prepare_"))
+    beat()
     assert not fake_modal.called("sft_")
 
     fake_modal.release("prepare_")
-    until(beat, lambda: fake_modal.called("sft_"), PREPARE, TRAIN)
+    until(beat, lambda: fake_modal.called("sft_"))
     order = [name for _, name, _, _ in fake_modal.log]
     assert order.index("upload_dataset") < order.index(
         next(n for n in order if n.startswith("sft_"))
@@ -154,7 +151,7 @@ def test_train(
             evals.get(kind, {}).get("status") == "completed" for kind in ("model_before", "final")
         )
 
-    until(beat, benchmarked, PREPARE, TRAIN, DEPLOY)
+    until(beat, benchmarked)
     state = finetune()
     inventory = workshop.call(
         "list_objects", {"kinds": ["trained_model"], "request_key": "train-support-model"}
@@ -183,7 +180,6 @@ def test_train(
     until(
         beat,
         lambda: (workshop.capability("answer")["active_model"] or {}).get("id") == deployment,
-        DEPLOY,
     )
     model_id = workshop.read(f"overmind://deployments/{deployment}")["model_id"]
     assert serving.warmed.count(model_id) >= 2

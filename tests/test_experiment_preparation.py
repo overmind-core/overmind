@@ -7,7 +7,6 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import modal
 import pytest
@@ -52,11 +51,7 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("linea
 
 @pytest.fixture(autouse=True)
 def capture_queues():
-    with (
-        patch("overbae.tasks.datasets.execute_pipeline.delay"),
-        patch("overbae.tasks.data_partitions.build_plan.delay") as partitions,
-    ):
-        yield partitions
+    yield
 
 
 def experiment_on(dataset, user, key="draft"):

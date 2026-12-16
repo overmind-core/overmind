@@ -7,6 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import read_table
+from job_queue import land_sources
 from openpyxl import Workbook
 from rest_framework.test import APIClient
 
@@ -154,6 +155,7 @@ def test_multiple_files_land_in_order_and_split_across_the_combined_rows(client_
     response = client.post(
         "/api/datasets/split/" if split else "/api/datasets/", body, format="json"
     )
+    land_sources()
     assert response.status_code == 201, response.data
     datasets = (
         [Dataset.objects.get(pk=response.data[role]["id"]) for role in ("train", "eval")]
@@ -207,6 +209,7 @@ def test_invalid_multi_file_sources_are_rejected_before_creation(client_project)
         response = client.post(
             "/api/datasets/", {"project": str(project.id), "source": source}, format="json"
         )
+        land_sources()
         assert response.status_code == 400, response.data
     assert not Dataset.objects.filter(project=project).exists()
 
@@ -234,6 +237,7 @@ def test_reading_options_set_how_a_delimited_file_previews_and_lands(client_proj
     assert refused.status_code == 400
     body = {"project": str(project.id), "name": "Menu", "source": {"uploads": [upload_id]}}
     created = client.post("/api/datasets/", body, format="json")
+    land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.state == Dataset.State.IDLE, dataset.error
@@ -264,6 +268,7 @@ def test_a_chosen_sheet_is_the_only_one_that_lands(client_project, tmp_path):
     assert (chosen["rows"], chosen["preview"]) == (1, [{"note": "first"}])
     body = {"project": str(project.id), "name": "Notes", "source": {"uploads": [upload_id]}}
     created = client.post("/api/datasets/", body, format="json")
+    land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.state == Dataset.State.IDLE, dataset.error

@@ -1,7 +1,6 @@
 """Refuse new test seams on our own code.
 
-A test may capture a Celery dispatch (``.delay`` / ``.apply_async``) and fake
-outside services through ``tests/fakes``. It may not patch other ``overbae.*``
+A test may fake outside services through ``tests/fakes``. It may not patch ``overbae.*``
 or ``overmind.*`` targets or import their private names, and a journey may not wait on wall
 time, animations or fonts. A Console test may mock third-party modules and the
 network edge (``@/client``, ``@/openapi``), not our other modules. Existing seams are counted, not listed: a change fails
@@ -20,7 +19,6 @@ from itertools import chain
 from pathlib import Path
 
 PATCH_TARGET = re.compile(r"""(?:patch|setattr)\(\s*["']((?:overbae|overmind)\.[\w.]+)["']""")
-CELERY_CAPTURES = (".delay", ".apply_async")
 JOURNEY_WAIT = re.compile(r"time\.sleep\(|getAnimations|document\.fonts|fontFamily")
 VITEST_MOCK = re.compile(r"""vi\.mock\(\s*["']((?:@/|\.{1,2}/)[^"']+)["']""")
 NETWORK_EDGE = ("@/client", "@/openapi")
@@ -70,7 +68,7 @@ def _working() -> dict[str, str]:
 
 
 def _patches(source: str) -> list[str]:
-    return [t for t in PATCH_TARGET.findall(source) if not t.endswith(CELERY_CAPTURES)]
+    return PATCH_TARGET.findall(source)
 
 
 def _private_imports(source: str) -> list[str]:

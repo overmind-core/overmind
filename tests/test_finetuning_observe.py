@@ -1,7 +1,7 @@
-"""Celery observes Modal train; it never babysits the GPU lease.
+"""A look observes a Modal run; it never babysits the GPU lease.
 
-A live FunctionCall past 4h must stay ``running``. The 4h poll loop used to mark
-those jobs ``failed`` while train.py kept going.
+A live FunctionCall past 4h must stay ``running``. A poll loop with a limit marks
+it ``failed`` while train.py keeps going.
 """
 
 from __future__ import annotations
@@ -12,10 +12,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
+from factories import look_at_training
 
-from overbae.models.finetuning import FinetuningJob
+from overbae.models import DeployedModel, FinetuningJob
 from overbae.services.finetuning_runner import PollSnapshot
-from overbae.tasks.finetuning_reconciler import _RUN_TASK, _reconcile
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("recovery")]
 
@@ -67,55 +67,27 @@ def _runner(*, state: str = "running", error: str = "") -> MagicMock:
     return runner
 
 
-def _run_reconcile(*, runner, active_tasks: list[dict] | None = None):
-    sent: list[tuple[str, dict]] = []
-    app = MagicMock()
-    app.control.inspect.return_value.active.return_value = {"w1": active_tasks or []}
-    app.control.inspect.return_value.reserved.return_value = {}
-    app.control.inspect.return_value.scheduled.return_value = {}
-
-    def _send(name, kwargs=None):
-        sent.append((name, kwargs or {}))
-        return MagicMock(id=str(uuid.uuid4()))
-
-    app.send_task.side_effect = _send
-    with (
-        patch("overbae.celery.get_celery_app", return_value=app),
-        patch("overbae.services.finetuning_runner.get_runner", return_value=runner),
-        patch("overbae.tasks.model_deployment.register_finetuned_model.delay"),
-    ):
-        result = _reconcile()
-    return result, sent, runner
+def _look(job, runner) -> None:
+    with patch("overbae.services.finetuning_runner.get_runner", return_value=runner):
+        look_at_training(job)
+    job.refresh_from_db()
 
 
 def test_running_job_past_four_hours_stays_running_while_remote_alive():
     job = _job()
     runner = _runner(state="running")
-    _, sent, runner = _run_reconcile(runner=runner)
-
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.RUNNING
     assert job.error_message == ""
-    assert runner.poll.call_count == 1
-    assert all(n != _RUN_TASK for n, _ in sent)
-
-
-def test_running_job_is_observed_not_requeued():
-    job = _job(started_at=timezone.now())
-    runner = _runner(state="running")
-    _, sent, _ = _run_reconcile(runner=runner)
-    assert all(k.get("job_id") != str(job.id) for _, k in sent)
     runner.poll.assert_called_once_with(job.remote_job_id)
 
 
 def test_succeeded_poll_finalizes_once():
     job = _job(started_at=timezone.now())
     runner = _runner(state="succeeded")
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.DEPLOYING
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.DEPLOYING
     assert job.events.filter(message="Fine-tuning completed — deploying model").count() == 1
 
@@ -135,12 +107,12 @@ def test_completion_preserves_monitoring_manifest_and_final_observation(native):
     )
     plan = freeze_plan(policy, [{"key": "train"}], [{"key": "development"}])
     training_monitoring.save_plan(job, plan)
+    DeployedModel.objects.create(project=job.project, finetuning_job=job, model_id="ft-observed")
     runner = _runner(state="succeeded")
     runner.poll.return_value.raw = {
         "monitoring": {"optimizer_seconds": 12, "monitoring_seconds": 3}
     }
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     snapshot = training_monitoring.snapshot(job)
     assert job.status == FinetuningJob.Status.DEPLOYING
     assert snapshot["current"]["monitoring_seconds"] == 3
@@ -149,58 +121,20 @@ def test_completion_preserves_monitoring_manifest_and_final_observation(native):
     assert training_monitoring.probe_rows(job, "development")["items"][0]["index"] == 0
 
 
-def test_queued_without_remote_still_enqueues_submit():
-    job = _job(status=FinetuningJob.Status.QUEUED, remote_job_id="", started_at=None)
-    runner = _runner()
-    _, sent, _ = _run_reconcile(runner=runner)
-    mine = [(n, k) for n, k in sent if k.get("job_id") == str(job.id)]
-    assert mine == [(_RUN_TASK, {"job_id": str(job.id)})]
-    runner.poll.assert_not_called()
-
-
 def test_preparing_with_remote_id_is_observed():
     job = _job(status=FinetuningJob.Status.PREPARING, started_at=None)
     runner = _runner(state="running")
-    _, sent, runner = _run_reconcile(runner=runner)
-    assert all(n != _RUN_TASK for n, _ in sent)
+    _look(job, runner)
     runner.poll.assert_called_once()
-    job.refresh_from_db()
-    assert job.status == FinetuningJob.Status.RUNNING
-
-
-def test_run_finetuning_does_not_poll_after_submit():
-    from overbae.tasks.finetuning import run_finetuning
-
-    job = _job()
-    runner = _runner(state="running")
-    runner.poll.side_effect = AssertionError("submit task must not poll")
-    with patch("overbae.services.finetuning_runner.get_runner", return_value=runner):
-        result = run_finetuning(job_id=str(job.id))
-    assert result["status"] == "running"
-    job.refresh_from_db()
     assert job.status == FinetuningJob.Status.RUNNING
 
 
 def test_queued_with_remote_is_observed_not_resubmitted():
     job = _job(status=FinetuningJob.Status.QUEUED)
     runner = _runner(state="running")
-    _, sent, runner = _run_reconcile(runner=runner)
-    assert all(n != _RUN_TASK for n, _ in sent)
+    _look(job, runner)
     runner.poll.assert_called_once_with(job.remote_job_id)
     runner.submit.assert_not_called()
-
-
-def test_preparing_without_remote_is_not_double_submitted():
-    job = _job(
-        status=FinetuningJob.Status.PREPARING,
-        remote_job_id="",
-        celery_task_id="submit-in-flight",
-        started_at=None,
-    )
-    runner = _runner()
-    _, sent, runner = _run_reconcile(runner=runner, active_tasks=[])
-    assert all(k.get("job_id") != str(job.id) for _, k in sent)
-    runner.poll.assert_not_called()
 
 
 def test_failed_poll_with_weights_deploys():
@@ -212,8 +146,7 @@ def test_failed_poll_with_weights_deploys():
         weights_url="/data/runs/ft-abc/final",
         error="OutputExpired",
     )
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.DEPLOYING
     assert job.output_model_name == "modal/ft-abc/final"
     runner.cancel.assert_not_called()
@@ -222,8 +155,7 @@ def test_failed_poll_with_weights_deploys():
 def test_failed_poll_without_weights_cancels_remote():
     job = _job()
     runner = _runner(state="failed", error="train.py exited 1")
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.FAILED
     runner.cancel.assert_called_once_with(job.remote_job_id)
 
@@ -245,8 +177,7 @@ def test_stalled_progress_fails_and_cancels():
     runner.poll.return_value = PollSnapshot(
         state="running", step=100, trained_steps=100, train_loss=1.2
     )
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.FAILED
     runner.cancel.assert_called_once_with(job.remote_job_id)
 
@@ -262,8 +193,7 @@ def test_training_stage_stalls_before_the_first_step():
     )
     runner = _runner(state="running")
     runner.poll.return_value = PollSnapshot(state="running", stage="training")
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.FAILED
     runner.cancel.assert_called_once_with(job.remote_job_id)
 
@@ -279,8 +209,7 @@ def test_weight_load_without_a_step_is_not_a_stall():
     )
     runner = _runner(state="running")
     runner.poll.return_value = PollSnapshot(state="running", stage="loading_model")
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.RUNNING
     runner.cancel.assert_not_called()
 
@@ -291,8 +220,7 @@ def test_poll_errors_fail_after_budget():
     job.save(update_fields=["progress"])
     runner = _runner()
     runner.poll.side_effect = RuntimeError("revoked key")
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.FAILED
     runner.cancel.assert_called_once_with(job.remote_job_id)
 
@@ -336,8 +264,7 @@ def test_native_stage_progress_prevents_false_stall(previous, current):
         stage=current["stage"],
         diagnostics={**current, "heartbeat_at": timezone.now().timestamp()},
     )
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.RUNNING
     assert job.progress["diagnostics"]["completed"] == current["completed"]
     runner.cancel.assert_not_called()
@@ -370,7 +297,6 @@ def test_worker_heartbeat_does_not_hide_stalled_validation():
         stage="final_validation",
         diagnostics={**diagnostics, "heartbeat_at": timezone.now().timestamp()},
     )
-    _run_reconcile(runner=runner)
-    job.refresh_from_db()
+    _look(job, runner)
     assert job.status == FinetuningJob.Status.FAILED
     runner.cancel.assert_called_once_with(job.remote_job_id)

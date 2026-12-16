@@ -83,9 +83,6 @@ from .innermind import (
     EvalRunRow,
     EvalScore,
     EvalSet,
-    LiveScoringProject,
-    LiveScoringScheduler,
-    LiveScoringWork,
     ModelRef,
     SignalEvent,
     SignalSubscription,
@@ -111,7 +108,6 @@ from .research import (
     ResearchTriggerMutation,
     ResearchTriggerScan,
     ResearchTriggerScanPage,
-    ResearchWake,
 )
 from .traces import Conversation, Span
 from .training_monitoring import (
@@ -161,9 +157,6 @@ __all__ = [
     "DatasetHistory",
     "DatasetImport",
     "DatasetLandingWork",
-    "LiveScoringProject",
-    "LiveScoringScheduler",
-    "LiveScoringWork",
     "EvalGenerationScheduler",
     "MCPOAuthClient",
     "MCPOAuthGrant",
@@ -252,7 +245,6 @@ __all__ = [
     "ResearchTriggerMutation",
     "ResearchTriggerScan",
     "ResearchTriggerScanPage",
-    "ResearchWake",
     "WorkshopAction",
     "WorkshopChatEvent",
     "WorkshopTask",

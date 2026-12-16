@@ -1,6 +1,6 @@
 # Overmind Platform
 
-Monorepo for the Overmind Console (`frontend/`, React), API (`overbae/`, Django + DRF + Celery) and SDK/CLI (`overmind/`). Agent improvement platform: observability → data workshop → evals → training and inference. The platform is AGPL-3.0; `overmind/` is MIT. The TypeScript SDK is `overmind-js/`. The collector workspace is the root `Cargo.toml` and `packages/`. The Python SDK still posts to `/api/v1/traces`, and `overmind chassis` scans TypeScript as well as Python.
+Monorepo for the Overmind Console (`frontend/`, React), API (`overbae/`, Django + DRF + Procrastinate) and SDK/CLI (`overmind/`). Agent improvement platform: observability → data workshop → evals → training and inference. The platform is AGPL-3.0; `overmind/` is MIT. The TypeScript SDK is `overmind-js/`. The collector workspace is the root `Cargo.toml` and `packages/`. The Python SDK still posts to `/api/v1/traces`, and `overmind chassis` scans TypeScript as well as Python.
 
 This file is the playbook every task needs; Claude Code, Codex and Cursor read it natively. Procedures and subsystem maps live in `.agents/skills/`, which each tool loads when a task matches. This file holds traps and rules only, so keep it under 16 KiB: change or delete a line rather than append a feature description.
 
@@ -13,10 +13,10 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 ## Commands
 
 - Frontend (Bun, from `frontend/`): `bun run typecheck`, `bun run lint` (Biome; no ESLint or Prettier), `bun run test` (vitest), `bun run check:all` (design, contrast and controls scripts). There is no `node` on this machine; run scripts with `bun`.
-- Backend (uv): `make test` (parallel pytest on the compose Postgres), `make test-journeys` (end-to-end journeys on the live ASGI app, a real Celery worker and compose Redis), `make test-serial`, `make lint-backend` (ruff), `make check-migrations` (after a model change, rebased on `origin/main`), `uv run <cmd>`.
+- Backend (uv): `make test` (parallel pytest on the compose Postgres), `make test-journeys` (end-to-end journeys on the live ASGI app, the real worker loop and compose Redis), `make test-serial`, `make lint-backend` (ruff), `make check-migrations` (after a model change, rebased on `origin/main`), `uv run <cmd>`.
 - SDK (uv): `make -C overmind test`, `make -C overmind lint-check`.
 - CI (`.github/workflows/ci.yml`) runs lint, frontend, test and journeys on `main` and ready PRs, plus migrations on ready PRs; draft PRs skip it. SDK CI runs on `overmind/` changes.
-- A local deployment already runs through `docker compose` with hot reload. Do not start dev servers to verify a change. Celery workers restart through watchmedo; `docker compose restart <worker>` if in doubt.
+- A local deployment already runs through `docker compose` with hot reload. Do not start dev servers to verify a change. The worker restarts through watchmedo; `docker compose restart worker` if in doubt.
 - After changing the backend API surface: `make generate_api_client` (api-endpoints skill).
 - Run `pre-commit run --files <changed files>` at the end of a multi-file task, before committing.
 
@@ -30,7 +30,7 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 - Tenancy is project-scoped with no org layer. A view that accepts guest writes opts in with `guest_allowed = True`, never with a permission class or middleware.
 - OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone. Console observability, MCP traces, signals and health read the collector.
 - Operator alerts come from New Relic: every `overbae.*` ERROR log becomes a New Relic error grouped by its unformatted message, so pass IDs as log args, never in an f-string. A caught failure with no log calls `telemetry.report_failure` (`overbae/core/telemetry.py`).
-- Celery routing must agree across `CELERY_TASK_ROUTES`, `make worker`, docker-compose and `docker/worker-topology.json`. Only prefork pools enforce `time_limit`. `tests/test_celery_topology.py` checks compose and `make worker` against the routes.
+- A background job is a Postgres row that commits with the work that asks for it: call `enqueue` (`overbae/jobs.py`) inside that transaction, never in `on_commit`. Each unfinished item has a job that follows it; nothing scans for lost work, so a new kind of item also goes in `seed_jobs`.
 - Agents do interpretation, code and semantic work: a customer's coding agent over MCP, and the platform's research and Workshop agents. Native agents run as Temporal workflows, execute code in isolated sandboxes and call domain services directly, never through MCP dispatch; deterministic, lineage-bound operations stay in the platform. An experiment's chat talks to its lead run, and a dataset's chat to its Workshop tasks (backend-architecture `references/experiments.md`).
 - Work-starting operations take a project-scoped request key: an identical retry returns the same record, and a changed payload conflicts. An unknown provider acknowledgement is reconciled from its saved call ID, never resubmitted.
 - Measured facts only. Missing usage, progress, scores and telemetry stay unknown; never fill them with a percentage, a zero, an ETA or elapsed time.
@@ -39,7 +39,7 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 - Overwatch (`/api/internal/overwatch/*`, app in `sales-dashboard/`) only reads product records and runs no user authentication. Its tokens, caches and Slack boundary are in backend-architecture `references/auth-and-billing.md`.
 - `DESIGN.md` carries a fixed YAML frontmatter schema that tooling reads. Extend the values; don't restructure the document.
 
-Subsystem detail lives in the skills: backend-architecture (Celery, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, assistant, experiments), data-workshop, mcp, frontend-design.
+Subsystem detail lives in the skills: backend-architecture (jobs, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, assistant, experiments), data-workshop, mcp, frontend-design.
 
 ## Style
 
@@ -76,11 +76,11 @@ Name by behavior. Plan-phase labels (P0/P1, "Phase N") stay out of code, comment
 
 - Every test covers one entry of `tests/coverage_map.py` through `pytest.mark.covers`, or a `// covers: <entry>` line in a Console test file; collection refuses a test that covers nothing. A promise is a product vertical with exactly one journey; an edge case is an invariant, contract or logic entry, never a new journey. Severity (S1–S4) sets the gate (run-tests skill).
 - Test at the lowest tier that reproduces the behaviour, with one owning test per behaviour. A fix ships with a test that fails before it and passes after it. No assertions that mirror the implementation, pin incidental text or restate declarations. Each journey run leaves a run record in `tests/journeys/.runs/`.
-- Tests fake only what we do not own, and only at the network (`tests/fakes`: FakeLLM, FakeModal, vendor, Stripe and Clerk APIs, `scripted` HTTP). Patch `overbae.*` only to capture a Celery `.delay`/`.apply_async`, and never `overmind.*`; call public entry points. Each contract has one owning test. The `test-seams` check (pre-commit and CI) refuses a rise in seams across all test files; moving a test passes. Detail: run-tests skill.
+- Tests fake only what we do not own, and only at the network (`tests/fakes`: FakeLLM, FakeModal, vendor, Stripe and Clerk APIs, `scripted` HTTP). Never patch `overbae.*` or `overmind.*`; read queued jobs through `tests/job_queue.py`; call public entry points. Each contract has one owning test. The `test-seams` check (pre-commit and CI) refuses a rise in seams across all test files; moving a test passes. Detail: run-tests skill.
 - Stay in the asked scope: fix the stated thing plus genuine prerequisites, and list adjacent findings as "found but did not change". If the task is much bigger than framed, say so before editing.
 - Simple, self-evident fixes need typecheck and lint only; say plainly that tests did not run. When a suite run is warranted, run it once, tee to a log and grep the log.
 - Which tests to run (compose Postgres and Redis up): while editing, the feature's test file and its journey (`make test-journeys test_args="-k <name>"`); before a push, `make test`; when a change crosses ingest, sync, the worker, the gateway, MCP or the Console, `make test-journeys`; after a change to admission, landing or streaming, `make test-load`. CI runs the rest.
-- A change is finished when every surface that reflects it is updated: MCP, Celery routing, `seed_demo`, the generated client, this file and the skills, and the docs repo at `../docs` (pr-etiquette skill lists them). CI cannot catch these.
+- A change is finished when every surface that reflects it is updated: MCP, `seed_jobs`, `seed_demo`, the generated client, this file and the skills, and the docs repo at `../docs` (pr-etiquette skill lists them). CI cannot catch these.
 - When a change makes this file, a skill, a hook message or another agent doc untrue, update or delete that line in the same PR; the pr-etiquette skill lists the places to search. There is one copy of every rule.
 - Commit messages: short subject plus at most one body line, no co-author trailers. Commit and push only when asked; on a sweep branch, one commit per observation.
 
@@ -117,4 +117,4 @@ One source serves all three tools:
 - Vite on WSL serves stale module transforms after bulk file changes made outside the editor; a hard reload won't fix it, so restart Vite. Tell: runtime "X is not defined" for code tsc accepts.
 - Two table implementations exist (`components/ui/data-table.tsx` and `components/datasets/notebook/rows-grid.tsx`); check a table fix in both.
 - `--border` has almost no contrast headroom; the ramp is bare, `/70`, `/60`. Run `bun run check:contrast -- --all` before you lower a border opacity.
-- `manage.py seed_demo` must keep every job and run terminal and every span scored, or beat and the reconcilers re-drive them against real providers (seed-demo-data skill).
+- `manage.py seed_demo` must keep every job and run terminal and every span scored, or their jobs drive them against real providers (seed-demo-data skill).

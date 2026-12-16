@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 from factories import decision_campaign, decision_row, make_matrix_row, make_project, make_user
+from job_queue import queued, run_jobs
 from test_experiment_preparation import research_source_sandbox as research_source_sandbox
 from test_experiment_preparation import retain_source_tool_history, seal_preparation_source
 from test_research_team import assignment, invoke, specialist
@@ -41,6 +42,8 @@ from overbae.services import experiment_assets as assets
 from overbae.services import experiment_predictions as predictions
 from overbae.services.datasets import land
 from overbae.services.research_contract import Artifact, Explore
+from overbae.tasks.innermind import follow_eval_run, score_eval_run
+from overbae.tasks.research import predict_row
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -482,37 +485,22 @@ def test_scoring_owner_is_independent_of_reused_prediction_owner(fake_llm):
     assert research_tools.pending_work(consumer)
     observed = research_agent.evidence(consumer.agents.get(parent__isnull=True))
     assert observed["data_work"]["scores"][0]["id"] == str(evaluation.run_id)
-    experiment_scoring.reconcile(consumer)
-    evaluation.run.refresh_from_db()
-    token = evaluation.run.scoring_task_id
-    assert token and evaluation.run.status == "running"
-    assert runs.score(evaluation.run_id, token)
+    run_jobs(follow_eval_run, score_eval_run)
     assert not research_tools.pending_work(consumer)
 
 
-def test_capacity_and_lost_delivery_recover_only_owned_prediction_sets(fake_llm, monkeypatch):
-    from overbae.tasks.research import predict_row
-
+def test_prediction_sets_share_their_capacity_and_the_last_waits_for_its_turn(fake_llm):
     fake_llm.on(lambda _: True, "answer")
     work, cell, candidate = inputs(
         [{"input": str(i), "expected_output": "answer"} for i in range(4)]
     )
-    deliveries = []
-    monkeypatch.setattr(predict_row, "delay", lambda identifier: deliveries.append(identifier))
     sets = [predictions.create(work, candidate.pk, cell.pk, f"set-{i}") for i in range(3)]
     assert sets[2].rows.filter(state="pending").count() == 4
-    lost = deliveries.pop()
-    for identifier in list(deliveries):
-        predictions.execute(identifier)
-    PredictionAttempt.objects.filter(pk=lost).update(
-        started_at=timezone.now() - timedelta(minutes=2)
-    )
-    deliveries.clear()
+    admitted = len(queued(predict_row))
+    run_jobs(predict_row)
     predictions.reconcile(work)
-    assert lost in deliveries
-    assert sets[2].rows.filter(state="queued").count() == 4
-    for identifier in deliveries:
-        predictions.execute(identifier)
+    assert len(queued(predict_row)) == 4 < admitted
+    run_jobs(predict_row)
     assert all(predictions.get(work.project, item.pk).state == "completed" for item in sets)
     assert len(fake_llm.requests) == 12
 
@@ -751,9 +739,7 @@ def test_model_call_exhaustion_preserves_only_the_admitted_prediction_scoring(fa
     research.complete(last, {}, cost=0)
     research_agent.think(research_agent.lease(lead.pk), 1)
     experiment_scoring.reconcile(work)
-    evaluation.run.refresh_from_db()
-    assert evaluation.run.status == "running" and evaluation.run.scoring_task_id
-    assert runs.score(evaluation.run_id, evaluation.run.scoring_task_id)
+    run_jobs(follow_eval_run, score_eval_run)
     evaluation.run.refresh_from_db()
     assert experiment_scoring.describe(evaluation)["accepted"]
     with pytest.raises(InputValidationError):

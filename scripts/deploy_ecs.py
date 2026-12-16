@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deploy reviewed immutable images and source-controlled worker commands.
 
-AWS calls require an explicit ``preflight``, ``migrate`` or ``deploy`` subcommand. The rendering
+AWS calls require an explicit subcommand. The rendering
 helpers are pure so task definitions can be reviewed and tested without AWS.
 """
 
@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # A large index build outlasts the AWS CLI waiter's 10 minutes; this stays inside the
 # deploy role's one-hour credentials.
-MIGRATION_SECONDS = 45 * 60
+COMMAND_SECONDS = 45 * 60
 READ_ONLY_FIELDS = (
     "taskDefinitionArn",
     "revision",
@@ -75,15 +75,7 @@ def detach_options(service, definition):
 
 
 def preflight(cluster):
-    for name in (
-        "sandbox",
-        "celery-landing-worker",
-        "celery-interactive-worker",
-        "celery-traces-worker",
-        "celery-assistant-worker",
-        "research-agent",
-        "workshop-agent",
-    ):
+    for name in ("sandbox", "worker", "research-agent", "workshop-agent"):
         service = describe_service(cluster, name)
         if service.get("desiredCount", 0) < 1:
             raise ValueError(f"Required consumer {name!r} has no configured capacity")
@@ -96,10 +88,10 @@ def preflight(cluster):
     print("Required consumer infrastructure is configured; no services or schema were changed.")
 
 
-def migration_request(definition, service, *, task_definition, cluster):
+def command_request(definition, service, *, task_definition, cluster, command):
     matches = [c for c in definition["containerDefinitions"] if c["name"] == "api"]
     if len(matches) != 1:
-        raise ValueError("Expected exactly one migration container named 'api'")
+        raise ValueError("Expected exactly one container named 'api'")
     app = matches[0]
     request = {
         "cluster": cluster,
@@ -110,7 +102,7 @@ def migration_request(definition, service, *, task_definition, cluster):
             "containerOverrides": [
                 {
                     "name": app["name"],
-                    "command": ["python", "manage.py", "migrate", "--noinput"],
+                    "command": ["python", "manage.py", *command],
                     "environment": [{"name": "RUN_DB_BOOTSTRAP", "value": "0"}],
                 }
             ]
@@ -179,60 +171,36 @@ def register(cluster, service_name, image):
     return service, registered
 
 
-def migrate(cluster, image):
-    preflight(cluster)
+def manage(cluster, image, *command):
+    """Run a management command of this release once, in the API's task definition."""
     service, definition = register(cluster, "api", image)
     response = aws(
         "ecs",
         "run-task",
-        payload=migration_request(
+        payload=command_request(
             definition,
             service,
             task_definition=definition["taskDefinitionArn"],
             cluster=cluster,
+            command=command,
         ),
     )
     if response.get("failures") or len(response.get("tasks", [])) != 1:
-        raise RuntimeError(f"Migration task was not accepted: {response.get('failures')}")
+        raise RuntimeError(f"{command[0]} task was not accepted: {response.get('failures')}")
     arn = response["tasks"][0]["taskArn"]
-    task = _stopped(cluster, arn, MIGRATION_SECONDS)
+    task = _stopped(cluster, arn, COMMAND_SECONDS)
     if task is None:
         raise TimeoutError(
-            f"Migration {arn} still runs after {MIGRATION_SECONDS // 60} minutes; "
+            f"{command[0]} {arn} still runs after {COMMAND_SECONDS // 60} minutes; "
             "re-run the release once it stops."
         )
-    # Only the API app container runs migrations; ignore a successfully stopped sidecar.
+    # Only the API app container runs the command; ignore a successfully stopped sidecar.
     app = next(c for c in task["containers"] if c["name"] == "api")
     if app.get("exitCode") != 0:
         raise RuntimeError(
-            f"Migration failed in {arn}: {app.get('reason', task.get('stoppedReason'))}"
+            f"{command[0]} failed in {arn}: {app.get('reason', task.get('stoppedReason'))}"
         )
-    print(f"Migration completed: {arn}")
-
-
-def drain_io(cluster, image, timeout=4200):
-    service, definition = register(cluster, "api", image)
-    request = migration_request(
-        definition, service, task_definition=definition["taskDefinitionArn"], cluster=cluster
-    )
-    request["overrides"]["containerOverrides"][0]["command"] = [
-        "python",
-        "-m",
-        "overbae.worker_drain",
-        "--timeout",
-        str(timeout),
-    ]
-    result = aws("ecs", "run-task", payload=request)
-    if result.get("failures") or len(result.get("tasks", [])) != 1:
-        raise RuntimeError("IO drain task was not accepted; worker deployment stopped")
-    arn = result["tasks"][0]["taskArn"]
-    task = _stopped(cluster, arn, timeout + 180)
-    if task is None:
-        raise TimeoutError(f"IO drain did not complete: {arn}; worker deployment stopped")
-    app = next(c for c in task["containers"] if c["name"] == "api")
-    if app.get("exitCode") != 0:
-        raise RuntimeError(f"IO drain failed in {arn}; worker deployment stopped")
-    print(f"Mixed IO consumers drained: {arn}", flush=True)
+    print(f"{command[0]} completed: {arn}")
 
 
 def _stopped(cluster, arn, timeout):
@@ -254,11 +222,8 @@ def deploy(cluster, service_name, image, timeout=4200, desired_count=None):
         raise ValueError(f"{service_name} is scaled to zero; pass --desired-count to restore it.")
     service, definition = register(cluster, service_name, image)
     arn = definition["taskDefinitionArn"]
-    count = desired_count
-    options = ["--desired-count", str(count)] if count is not None else []
+    options = ["--desired-count", str(desired_count)] if desired_count is not None else []
     options += detach_options(service, definition)
-    if service_name == "celery-io-worker":
-        drain_io(cluster, image, timeout)
     aws(
         "ecs",
         "update-service",
@@ -317,7 +282,7 @@ def deploy(cluster, service_name, image, timeout=4200, desired_count=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["migrate", "deploy", "preflight"])
+    parser.add_argument("action", choices=["preflight", "migrate", "seed-jobs", "deploy"])
     parser.add_argument(
         "--cluster",
         default=os.environ.get("ECS_CLUSTER"),
@@ -336,7 +301,10 @@ def main():
     if not args.image:
         parser.error("--image or IMAGE_URI is required for deployment")
     if args.action == "migrate":
-        migrate(args.cluster, args.image)
+        preflight(args.cluster)
+        manage(args.cluster, args.image, "migrate", "--noinput")
+    elif args.action == "seed-jobs":
+        manage(args.cluster, args.image, "seed_jobs")
     else:
         deploy(args.cluster, args.service, args.image, desired_count=args.desired_count)
 

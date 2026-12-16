@@ -1,9 +1,8 @@
-"""EvalRun enqueue is patched at Celery apply_async so these tests never spend tokens."""
+"""Evaluation runs stay queued here, so these tests never spend tokens."""
 
 from __future__ import annotations
 
 import uuid
-from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
@@ -11,6 +10,7 @@ from django.conf import settings
 from django.test import override_settings
 from django.urls import reverse
 from factories import auth_client, make_matrix_row
+from job_queue import queued
 
 from overbae.innermind import classes, runs
 from overbae.models import (
@@ -26,12 +26,14 @@ from overbae.models import (
     User,
 )
 from overbae.services import training_release
+from overbae.services.deployment import ensure_baseline_deployment
 from overbae.services.finetuning_eval import (
     job_wants_evals,
     serialize_job_evals,
     sync_eval_scores,
     tick_job_evals,
 )
+from overbae.tasks.innermind import follow_eval_run
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("metrics-math")]
 
@@ -254,7 +256,7 @@ def test_loss_curves_includes_judge_evals():
     assert r.data["judge_evals"][0]["aggregate_score"] == 0.42
 
 
-def test_cancel_revokes_related_eval_runs(sft, fake_modal):
+def test_cancel_stops_related_eval_runs(sft, fake_modal):
     u, _, job, _, _ = _setup()
     run = EvalRun.objects.create(
         project=job.project,
@@ -262,7 +264,6 @@ def test_cancel_revokes_related_eval_runs(sft, fake_modal):
         dataset=job.eval_dataset,
         eval_set=job.eval_set,
         status=EvalRun.Status.RUNNING,
-        celery_task_id="eval-celery-1",
     )
     FinetuningJobEval.objects.create(
         job=job,
@@ -277,10 +278,8 @@ def test_cancel_revokes_related_eval_runs(sft, fake_modal):
         requested_configuration={"runtime": training_release.current()},
     )
     fake_modal.adopt("fc-x", "sft_train")
-    with patch("celery.current_app.control.revoke") as revoke:
-        r = auth_client(u).post(reverse("finetuningjob-cancel", kwargs={"id": job.id}))
+    r = auth_client(u).post(reverse("finetuningjob-cancel", kwargs={"id": job.id}))
     assert r.status_code == 200
-    assert revoke.call_args.args[0] == ["eval-celery-1"]
     assert [call for call, _ in fake_modal.cancelled] == ["fc-x"]
     run.refresh_from_db()
     assert run.status == EvalRun.Status.CANCELLED
@@ -289,7 +288,7 @@ def test_cancel_revokes_related_eval_runs(sft, fake_modal):
 
 
 @override_settings(INFERENCE_API_URL="https://gateway.example.modal.run")
-def test_group_jobs_share_one_baseline_eval_run(django_capture_on_commit_callbacks):
+def test_group_jobs_share_one_baseline_eval_run():
     _, p, job_a, eval_ds, eset = _setup()
     _qwen3_job(job_a)
     gid = uuid.uuid4()
@@ -328,16 +327,11 @@ def test_group_jobs_share_one_baseline_eval_run(django_capture_on_commit_callbac
         triggered_by=job_a.triggered_by,
     )
 
-    with (
-        patch("overbae.tasks.innermind.run_eval_run.delay") as apply,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        apply.return_value = MagicMock(id="celery-shared-base")
-        tick_job_evals(job_a)
-        tick_job_evals(job_b)
-        tick_job_evals(job_c)
+    tick_job_evals(job_a)
+    tick_job_evals(job_b)
+    tick_job_evals(job_c)
 
-    assert apply.call_count == 1  # one EvalRun, not three
+    assert len(queued(follow_eval_run)) == 1  # one EvalRun, not three
     rows = list(
         FinetuningJobEval.objects.filter(
             job__in=[job_a, job_b, job_c], kind=FinetuningJobEval.Kind.BASELINE
@@ -375,7 +369,6 @@ def test_cancel_leaves_shared_group_baseline_running():
         cell=eval_ds.active_cell,
         eval_set=eset,
         status=EvalRun.Status.RUNNING,
-        celery_task_id="eval-shared-1",
     )
     FinetuningJobEval.objects.create(
         job=job_a,
@@ -438,23 +431,15 @@ def _ready_base_deployment(project, base="Qwen/Qwen3-8B"):
 
 
 @override_settings(INFERENCE_API_URL="https://gateway.example.modal.run")
-def test_baseline_uses_an_existing_ready_base_deployment(
-    django_capture_on_commit_callbacks, fake_llm
-):
+def test_baseline_uses_an_existing_ready_base_deployment(fake_llm):
     fake_llm.catalog_models = []
     _, _, job, _, _ = _setup()
     _qwen3_job(job)
 
     dep = _ready_base_deployment(job.project)
-    # The enqueue is deferred to transaction.on_commit — execute the callbacks.
-    with (
-        patch("overbae.tasks.innermind.run_eval_run.delay") as apply2,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        apply2.return_value = MagicMock(id="celery-eval-b1")
-        tick_job_evals(job)
+    tick_job_evals(job)
 
-    assert apply2.call_count == 1
+    assert len(queued(follow_eval_run)) == 1
     row = FinetuningJobEval.objects.get(job=job, kind=FinetuningJobEval.Kind.BASELINE)
     assert row.model_id == dep.model_id
     assert row.status == FinetuningJobEval.Status.RUNNING
@@ -466,9 +451,8 @@ def test_baseline_uses_an_existing_ready_base_deployment(
     assert ref.api_key_ref == "INFERENCE_API_KEY"
 
     # Idempotent — a second tick doesn't duplicate the baseline.
-    with patch("overbae.tasks.innermind.run_eval_run.delay") as apply3:
-        tick_job_evals(job)
-    assert apply3.call_count == 0
+    tick_job_evals(job)
+    assert len(queued(follow_eval_run)) == 1
     assert FinetuningJobEval.objects.filter(job=job).count() == 1
 
 
@@ -554,36 +538,25 @@ def _fake_modal(monkeypatch, calls):
 
 
 @override_settings(INFERENCE_API_URL="https://gateway.example.modal.run")
-def test_deploy_base_model_for_eval_does_not_provision_an_unavailable_route(
-    monkeypatch, django_capture_on_commit_callbacks, fake_llm
-):
+def test_a_baseline_deployment_does_not_provision_an_unavailable_route(monkeypatch, fake_llm):
     fake_llm.catalog_models = []
     from overbae.models import DeployedModel
-    from overbae.tasks.model_deployment import deploy_base_model_for_eval
 
     _, _, job, _, _ = _setup()
     _qwen3_job(job)
 
     calls: list = []
     _fake_modal(monkeypatch, calls)
-    with (
-        patch("overbae.tasks.innermind.run_eval_run.delay") as apply,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        apply.return_value = MagicMock(id="celery-eval-b2")
-        deploy_base_model_for_eval(job_id=str(job.id))
+    ensure_baseline_deployment(str(job.id))
 
     assert calls == []
     assert not DeployedModel.objects.exists()
-    assert apply.call_count == 0
+    assert len(queued(follow_eval_run)) == 0
 
 
 @override_settings(INFERENCE_API_URL="https://gateway.example.modal.run")
-def test_deploy_base_model_dedupes_ready_deployment(
-    monkeypatch, django_capture_on_commit_callbacks, fake_llm
-):
+def test_deploy_base_model_dedupes_ready_deployment(monkeypatch, fake_llm):
     fake_llm.catalog_models = []
-    from overbae.tasks.model_deployment import deploy_base_model_for_eval
 
     _, _, job, _, _ = _setup()
     _qwen3_job(job)
@@ -591,15 +564,10 @@ def test_deploy_base_model_dedupes_ready_deployment(
 
     calls: list = []
     _fake_modal(monkeypatch, calls)
-    with (
-        patch("overbae.tasks.innermind.run_eval_run.delay") as apply,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        apply.return_value = MagicMock(id="celery-eval-b3")
-        deploy_base_model_for_eval(job_id=str(job.id))
+    ensure_baseline_deployment(str(job.id))
 
     assert calls == []  # no deploy work
-    assert apply.call_count == 1  # the existing ready route can start immediately
+    assert len(queued(follow_eval_run)) == 1  # the existing ready route can start immediately
     from overbae.models import DeployedModel
 
     assert not DeployedModel.objects.get(model_id=_base_slug(job.base_model)).deployment_notify
@@ -607,7 +575,6 @@ def test_deploy_base_model_dedupes_ready_deployment(
 
 def test_deploy_base_model_skips_cancelled_job(monkeypatch):
     from overbae.models import DeployedModel
-    from overbae.tasks.model_deployment import deploy_base_model_for_eval
 
     _, _, job, _, _ = _setup()
     _qwen3_job(job)
@@ -616,16 +583,15 @@ def test_deploy_base_model_skips_cancelled_job(monkeypatch):
 
     calls: list = []
     _fake_modal(monkeypatch, calls)
-    with patch("overbae.tasks.innermind.run_eval_run.delay") as apply:
-        deploy_base_model_for_eval(job_id=str(job.id))
+    ensure_baseline_deployment(str(job.id))
 
     assert calls == []
-    assert apply.call_count == 0
+    assert len(queued(follow_eval_run)) == 0
     assert DeployedModel.objects.count() == 0
 
 
 @override_settings(INFERENCE_API_URL="https://gateway.example.modal.run")
-def test_final_eval_fires_after_ready_deployment(django_capture_on_commit_callbacks, fake_llm):
+def test_final_eval_fires_after_ready_deployment(fake_llm):
     fake_llm.catalog_models = []
     from overbae.models import DeployedModel
 
@@ -644,14 +610,9 @@ def test_final_eval_fires_after_ready_deployment(django_capture_on_commit_callba
         inference_url="https://example--vllm.modal.run/v1",
     )
 
-    with (
-        patch("overbae.tasks.innermind.run_eval_run.delay") as apply,
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        apply.return_value = MagicMock(id="celery-eval-t1")
-        tick_job_evals(job)
+    tick_job_evals(job)
 
-    assert apply.call_count == 1
+    assert len(queued(follow_eval_run)) == 1
     final = FinetuningJobEval.objects.get(job=job, kind=FinetuningJobEval.Kind.FINAL)
     # Eval targets the served vLLM model id, not the job's output model name.
     assert final.model_id == "ft-abc-qwen3-8b"

@@ -1,16 +1,16 @@
 import logging
 
 import httpx
-from celery import shared_task
 from django.conf import settings
 
+from overbae.jobs import task
 from overbae.models import Feedback
 from overbae.services import feedback as feedback_service
 
 logger = logging.getLogger(__name__)
 
 
-@shared_task(name="overbae.tasks.feedback.post_to_slack")
+@task("background")
 def post_to_slack(feedback_id: str) -> None:
     feedback = Feedback.objects.filter(pk=feedback_id).first()
     if feedback is None or not settings.SLACK_FEEDBACK_WEBHOOK_URL:

@@ -10,8 +10,8 @@ deletes the project (and the retired Undermind demo, if present) before it seeds
 project belongs to --owner (default frey@overmindlab.ai); the account is created
 with password ``password`` when it does not exist.
 
-Beat-safety — workers and beat stay up while this runs:
-- every job, run and experiment is TERMINAL, or the reconcilers re-drive it;
+The worker stays up while this runs, and the seed's own writes enqueue jobs:
+- every job, run and experiment is TERMINAL, so a job that reads it ends without work;
 - every span carries a final ``eval_attributes`` (a ``score`` key) and every root a
   ``trajectory``, or the scoring sweeps re-drive them against the judge;
 - signal subscriptions are deterministic signals only (no ``plan_drift``);
@@ -3169,7 +3169,6 @@ class Command(BaseCommand):
                     is_baseline=is_baseline,
                     status=EvalRun.Status.COMPLETED,
                     triggered_by=owner,
-                    celery_task_id=str(uuid.uuid4()),
                 )
                 created.append(run)
                 if failed:
@@ -3592,7 +3591,6 @@ class Command(BaseCommand):
                 progress=progress,
                 result=result,
                 error_message=error,
-                celery_task_id=str(uuid.uuid4()),
                 cost_usd=Decimal(str(cost)) if cost is not None else None,
                 billed_minutes=minutes,
                 cost_synced_at=done if cost is not None else None,

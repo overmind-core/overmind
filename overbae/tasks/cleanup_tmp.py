@@ -6,7 +6,6 @@ import shutil
 import time
 from pathlib import Path
 
-from celery import shared_task
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
@@ -15,7 +14,6 @@ _MAX_AGE_SECONDS = 6 * 3600
 _UPLOAD_MAX_AGE_SECONDS = 24 * 3600
 
 
-@shared_task(name="overbae.tasks.cleanup_tmp.cleanup_data_tmp")
 def cleanup_data_tmp() -> dict[str, int]:
     tmpdir = getattr(settings, "TMPDIR", "/data/tmp")
     if not os.path.isdir(tmpdir):
@@ -54,7 +52,6 @@ def cleanup_data_tmp() -> dict[str, int]:
     return {"removed_files": removed_files, "removed_dirs": removed_dirs, "errors": errors}
 
 
-@shared_task(name="overbae.tasks.cleanup_tmp.cleanup_uploads")
 def cleanup_uploads() -> dict[str, int]:
     """A landing discards its upload; one that never became a dataset stays
     until this removes it."""

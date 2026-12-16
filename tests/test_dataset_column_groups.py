@@ -4,6 +4,7 @@ import io
 import json
 
 import pytest
+from job_queue import land_sources
 from openpyxl import Workbook
 from rest_framework.test import APIClient
 
@@ -59,6 +60,7 @@ def test_each_set_of_columns_and_each_sheet_lands_as_its_own_dataset(client_proj
         {"project": str(project.id), "name": "Dropped", "source": {"uploads": ids}},
         format="json",
     )
+    land_sources()
     assert response.status_code == 201, response.data
     primary = Dataset.objects.get(pk=response.data["id"])
     listed = primary.source_spec["column_groups"]
@@ -101,6 +103,7 @@ def test_a_split_of_files_with_different_columns_is_refused(client_project):
         },
         format="json",
     )
+    land_sources()
     assert response.status_code == 201, response.data
     train = Dataset.objects.get(pk=response.data["train"]["id"])
     assert train.state == Dataset.State.ERROR

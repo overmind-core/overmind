@@ -12,6 +12,7 @@ from modal_shared.decision_inference import input_digest
 from modal_shared.decision_metrics import probability_distribution
 from overbae.core import decisions
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     BillingService,
     DecisionPerformanceRequest,
@@ -28,6 +29,8 @@ from overbae.services.decision_providers import interpret_response, question
 
 @transaction.atomic
 def create(evaluation, *, name, request_key, workload):
+    from overbae.tasks.decision_performance import measure  # The task runs this service.
+
     workload = (
         {"amortization_decisions": 1000000, **workload} if isinstance(workload, dict) else workload
     )
@@ -99,7 +102,7 @@ def create(evaluation, *, name, request_key, workload):
                 "This key already identifies a different performance workload"
             )
         return prior
-    return DecisionPerformanceRun.objects.create(
+    run = DecisionPerformanceRun.objects.create(
         project_id=evaluation.project_id,
         evaluation=evaluation,
         name=name,
@@ -110,6 +113,21 @@ def create(evaluation, *, name, request_key, workload):
             "source": evaluation.config["suites"]["final"],
         },
     )
+    enqueue(measure, run.pk)
+    return run
+
+
+@transaction.atomic
+def resume(run):
+    from overbae.tasks.decision_performance import measure  # The task runs this service.
+
+    if not DecisionPerformanceRun.objects.filter(pk=run.pk, state="failed").update(
+        state="queued", error=""
+    ):
+        raise InputValidationError("Only stopped measurements can be resumed")
+    enqueue(measure, run.pk)
+    run.refresh_from_db()
+    return run
 
 
 def prepare_workload(run):

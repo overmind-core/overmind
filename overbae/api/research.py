@@ -10,6 +10,7 @@ from rest_framework.response import Response
 
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import Project, ResearchAssignment
 from overbae.services import research, research_experiments, research_qualification
 from overbae.services.research_contract import ResearchRequest
@@ -96,7 +97,7 @@ class ResearchViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
             with transaction.atomic():
                 assignment = research.create(project, user=request.user, **values)
                 owner = assignment.agents.get(parent__isnull=True)
-                transaction.on_commit(lambda: advance.delay(str(owner.pk)), robust=True)
+                enqueue(advance, owner.pk)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from exc
         return Response(ResearchSerializer(assignment).data, status=201)
@@ -115,7 +116,7 @@ class ResearchViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
             with transaction.atomic():
                 assignment = research.resume(self.get_object(), **body.validated_data)
                 owner = assignment.agents.get(parent__isnull=True)
-                transaction.on_commit(lambda: advance.delay(str(owner.pk)), robust=True)
+                enqueue(advance, owner.pk)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from exc
         return Response(ResearchSerializer(assignment).data)
@@ -129,7 +130,7 @@ class ResearchViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         try:
             with transaction.atomic():
                 receipt = research_qualification.request(assignment, **body.validated_data)
-                transaction.on_commit(lambda: qualify.delay(str(receipt.pk)), robust=True)
+                enqueue(qualify, receipt.pk)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from exc
         return Response(ResearchSerializer(assignment).data)

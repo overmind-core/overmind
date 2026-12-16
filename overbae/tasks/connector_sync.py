@@ -1,4 +1,4 @@
-"""Celery tasks that pull traces via connector adapters and store them as Spans."""
+"""Jobs that pull traces via connector adapters and store them as Spans."""
 
 from __future__ import annotations
 
@@ -7,11 +7,10 @@ from datetime import timedelta
 from math import ceil
 from typing import Any
 
-from celery import shared_task
-from celery.exceptions import SoftTimeLimitExceeded
 from django.db.models import F, Q
 from django.utils import timezone
 
+from overbae.jobs import DeadlineExceededError, task, until
 from overbae.services.connectors.progress import checkpoint_progress
 from overbae.services.connectors.sync import connector_imported_spans
 from overbae.services.datasets import heartbeat
@@ -24,8 +23,7 @@ _BACKOFF_BASE_SECONDS = 30
 _DRAFT_TTL = timedelta(hours=24)
 _BACKOFF_CAP_SECONDS = 3600
 _MAX_SYNC_RETRIES = 12
-_CHUNK_HARD_TIME_LIMIT = 60 * 20
-_CHUNK_SOFT_TIME_LIMIT = 60 * 18
+_CHUNK_DEADLINE = 60 * 18
 
 
 def upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, job=None) -> int:
@@ -87,8 +85,6 @@ def _apply_backoff(credential, exc: Exception) -> dict:
             sync_error=str(exc)[:1000],
             next_poll_at=timezone.now() + timedelta(seconds=delay),
         )
-        if not credential.auto_sync_enabled:
-            _schedule_next_chunk(credential, delay=delay)
         return {"status": "error", "retry_after": delay, "error": str(exc)}
 
     if auth_failure or retry >= _MAX_SYNC_RETRIES:
@@ -129,19 +125,7 @@ def _apply_backoff(credential, exc: Exception) -> dict:
         delay,
         exc,
     )
-    if not credential.auto_sync_enabled:
-        _schedule_next_chunk(credential, delay=delay)
     return {"status": "error", "retry_after": delay, "error": str(exc)}
-
-
-def _schedule_next_chunk(credential, *, delay: int = 2) -> None:
-    from overbae.models import ConnectorCredential
-
-    # The chunk that is already running passed the active check at entry.
-    # Deactivation has to stop the continuation it is about to publish.
-    if not ConnectorCredential.objects.filter(pk=credential.pk, is_active=True).exists():
-        return
-    sync_connector_chunk.apply_async(args=[str(credential.id)], countdown=delay)
 
 
 def _add_imported(credential, spans: int, traces: int) -> None:
@@ -222,7 +206,7 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
 
     _add_imported(credential, imported, gained)
     if page.mode == "backfill" and page.done:
-        # A chunk killed by the hard time limit leaves its spans uncounted; settle once.
+        # A chunk killed with its worker leaves its spans uncounted; settle once.
         persisted = connector_imported_spans(credential)
         type(credential).objects.filter(pk=credential.pk).update(
             total_spans_imported=len(persisted),
@@ -272,7 +256,6 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
         last_synced_at=timezone.now(),
         next_poll_at=None,
     )
-    _schedule_next_chunk(credential)
     return {
         "status": "live_continuing" if page.mode == "live" else "backfilling",
         "imported": imported if page.mode == "live" else new_traces,
@@ -280,21 +263,38 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
     }
 
 
-@shared_task(
-    name="overbae.tasks.connector_sync.sync_connector_chunk",
-    time_limit=_CHUNK_HARD_TIME_LIMIT,
-    soft_time_limit=_CHUNK_SOFT_TIME_LIMIT,
-)
-def sync_connector_chunk(credential_id: str, run_id: str | None = None) -> dict:
+@task("background", deadline=_CHUNK_DEADLINE, alone=True)
+def import_connector_run(credential_id, run_id):
+    """One chunk of an import that a request asked for."""
+    from overbae.services.connectors import imports
+
+    imports.advance(credential_id, run_id)
+
+
+@task("background", deadline=_CHUNK_DEADLINE, recheck=_CHUNK_DEADLINE + 60)
+def follow_connector(credential_id):
+    """Pull a connector's next slice when it is due: a backfill chains its slices, and
+    auto-sync polls."""
+    from overbae.models import ConnectorCredential
+
+    result = sync_connector_chunk(credential_id)
+    if result["status"] in ("backfilling", "live_continuing", "deadline_resumed"):
+        return 2
+    credential = ConnectorCredential.objects.filter(pk=credential_id, is_active=True).first()
+    if credential is None or result.get("reason") == "unsupported_connector_type":
+        return None
+    # A chunk that lost its worker holds the lease until it lapses, also for a manual sync.
+    if credential.auto_sync_enabled or result.get("reason") == "leased":
+        return max(until(credential.next_poll_at), 2)
+    return result.get("retry_after")
+
+
+def sync_connector_chunk(credential_id: str) -> dict:
     """Pull one resumable slice of traces for a connector (backfill or live)."""
     from overbae.models import ConnectorCredential
     from overbae.services.connectors import registered_sources
     from overbae.services.connectors.sync import prepare_connector_sync
 
-    if run_id:
-        from overbae.services.connectors import imports
-
-        return imports.advance(credential_id, run_id)
     credential = ConnectorCredential.objects.filter(id=credential_id, is_active=True).first()
     if not credential:
         return {"status": "skipped", "reason": "credential_missing_or_inactive"}
@@ -331,17 +331,15 @@ def sync_connector_chunk(credential_id: str, run_id: str | None = None) -> dict:
 
         try:
             return _run_adapter_chunk(credential, cursor)
-        except SoftTimeLimitExceeded:
+        except DeadlineExceededError:
             ConnectorCredential.objects.filter(pk=credential.pk).update(next_poll_at=None)
-            _schedule_next_chunk(credential)
-            return {"status": "soft_timeout_resumed"}
+            return {"status": "deadline_resumed"}
         except Exception as exc:
             return _apply_backoff(credential, exc)
     finally:
         beat.set()
 
 
-@shared_task(name="overbae.tasks.connector_sync.sweep_abandoned_drafts")
 def sweep_abandoned_drafts() -> dict:
     """Delete wizard drafts whose setup was never finished.
 
@@ -359,27 +357,3 @@ def sweep_abandoned_drafts() -> dict:
         credential.delete()
         deleted += 1
     return {"status": "ok", "deleted": deleted}
-
-
-@shared_task(name="overbae.tasks.connector_sync.poll_connectors")
-def poll_connectors() -> dict:
-    """Beat entry point: enqueue a chunk for every due auto-sync or backfilling credential."""
-    from overbae.models import ConnectorCredential
-    from overbae.services.connectors import registered_sources
-
-    now = timezone.now()
-    # A backfill chains its own chunks; once its worker dies, only this poll resumes it.
-    # The chunk claims its lease by compare-and-set, so a second message is skipped.
-    due = ConnectorCredential.objects.filter(
-        Q(auto_sync_enabled=True) | Q(sync_status=ConnectorCredential.SyncStatus.BACKFILLING),
-        is_active=True,
-    ).filter(Q(next_poll_at__isnull=True) | Q(next_poll_at__lte=now))
-    sources = registered_sources()
-    enqueued = 0
-    for credential in due:
-        if credential.connector_type not in sources:
-            continue
-        sync_connector_chunk.apply_async(args=[str(credential.id)])
-        enqueued += 1
-
-    return {"status": "ok", "enqueued": enqueued}

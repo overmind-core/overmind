@@ -6,8 +6,8 @@ import pytest
 
 from scripts import deploy_ecs
 from scripts.deploy_ecs import (
+    command_request,
     detach_options,
-    migration_request,
     render_task_definition,
     service_ready,
 )
@@ -18,9 +18,9 @@ pytestmark = pytest.mark.covers("topology")
 @pytest.fixture
 def definition():
     return {
-        "family": "celery-batch-worker",
+        "family": "worker",
         "revision": 6,
-        "taskDefinitionArn": "arn:aws:ecs:eu-west-1:123:task-definition/celery-batch-worker:6",
+        "taskDefinitionArn": "arn:aws:ecs:eu-west-1:123:task-definition/worker:6",
         "status": "ACTIVE",
         "requiresAttributes": [],
         "compatibilities": ["FARGATE"],
@@ -33,9 +33,9 @@ def definition():
         "volumes": [{"name": "data", "efsVolumeConfiguration": {"fileSystemId": "fs-123"}}],
         "containerDefinitions": [
             {
-                "name": "celery-batch-worker",
+                "name": "worker",
                 "image": "123.dkr.ecr.eu-west-1.amazonaws.com/overmind-prod-app:v0.1.0",
-                "command": ["celery", "-A", "overbae", "worker", "-Q", "batch"],
+                "command": ["python", "old_worker.py"],
                 "secrets": [
                     {
                         "name": "DATABASE_URL",
@@ -46,7 +46,10 @@ def definition():
                 "mountPoints": [{"sourceVolume": "data", "containerPath": "/data"}],
                 "logConfiguration": {
                     "logDriver": "awslogs",
-                    "options": {"awslogs-group": "/ecs/prod/batch", "awslogs-stream-prefix": "ecs"},
+                    "options": {
+                        "awslogs-group": "/ecs/prod/worker",
+                        "awslogs-stream-prefix": "ecs",
+                    },
                 },
                 "essential": True,
                 "stopTimeout": 120,
@@ -59,7 +62,7 @@ def definition():
 @pytest.fixture
 def service():
     return {
-        "serviceName": "celery-batch-worker",
+        "serviceName": "worker",
         "desiredCount": 1,
         "runningCount": 1,
         "pendingCount": 0,
@@ -80,21 +83,16 @@ def service():
     }
 
 
-@pytest.mark.parametrize("queue", ["landing", "interactive", "io", "io_traces", "assistant"])
-def test_every_release_overrides_stale_worker_command(definition, queue):
-    service = "celery-traces-worker" if queue == "io_traces" else f"celery-{queue}-worker"
-    definition["family"] = service
-    definition["containerDefinitions"][0]["name"] = service
-    rendered = render_task_definition(definition, service=service, image="repo:new")
-    container = rendered["containerDefinitions"][0]
+def test_a_release_overrides_a_stale_worker_command(definition):
+    rendered = render_task_definition(definition, service="worker", image="repo:new")
+    container, sidecar = rendered["containerDefinitions"]
     assert container["image"] == "repo:new"
-    assert container["command"][-2:] == ["-Q", queue]
-    assert f"--hostname={queue}@%h" in container["command"]
+    assert container["command"] == ["python", "-m", "overbae.worker"]
     assert container["entryPoint"] == ["/usr/local/bin/worker-entrypoint.sh"]
-    assert rendered["containerDefinitions"][1]["image"] == "otel:stable"
+    assert sidecar["image"] == "otel:stable"
 
 
-@pytest.mark.parametrize("service", ["api", "sandbox", "celery-landing-worker"])
+@pytest.mark.parametrize("service", ["api", "sandbox", "worker"])
 def test_a_release_keeps_every_field_terraform_owns(definition, service):
     app = definition["containerDefinitions"][0]
     app["name"] = service
@@ -113,10 +111,14 @@ def test_a_release_keeps_every_field_terraform_owns(definition, service):
         assert container[key] == app[key]
 
 
-def test_migration_cannot_start_http_server(definition, service):
+def test_a_command_task_cannot_start_the_http_server(definition, service):
     definition["containerDefinitions"][0]["name"] = "api"
-    request = migration_request(
-        definition, service, task_definition="new:7", cluster="test-cluster"
+    request = command_request(
+        definition,
+        service,
+        task_definition="new:7",
+        cluster="test-cluster",
+        command=("migrate", "--noinput"),
     )
     override = request["overrides"]["containerOverrides"][0]
     assert override["command"] == ["python", "manage.py", "migrate", "--noinput"]
@@ -148,21 +150,27 @@ def test_running_container_without_health_or_current_revision_is_not_ready():
     assert not service_ready({**service, "desiredCount": 0}, [], task_definition="new:7")
 
 
-def test_migration_selects_api_even_when_an_essential_sidecar_is_first(definition, service):
+def test_a_command_selects_api_even_when_an_essential_sidecar_is_first(definition, service):
     app = definition["containerDefinitions"][0]
     app["name"] = "api"
     sidecar = {"name": "essential-sidecar", "image": "sidecar:stable", "essential": True}
     definition["containerDefinitions"] = [sidecar, app]
-    request = migration_request(
-        definition, service, task_definition="api:7", cluster="test-cluster"
+    request = command_request(
+        definition,
+        service,
+        task_definition="api:7",
+        cluster="test-cluster",
+        command=("migrate", "--noinput"),
     )
     assert [item["name"] for item in request["overrides"]["containerOverrides"]] == ["api"]
     assert definition["containerDefinitions"][0] == sidecar
 
 
-def test_migration_refuses_a_task_definition_without_the_api_container(definition, service):
+def test_a_command_refuses_a_task_definition_without_the_api_container(definition, service):
     with pytest.raises(ValueError, match="api"):
-        migration_request(definition, service, task_definition="wrong:7", cluster="test-cluster")
+        command_request(
+            definition, service, task_definition="wrong:7", cluster="test", command=("migrate",)
+        )
 
 
 def test_a_release_builds_on_the_latest_revision_of_the_family(monkeypatch, definition):
@@ -174,7 +182,7 @@ def test_a_release_builds_on_the_latest_revision_of_the_family(monkeypatch, defi
         "taskRoleArn": "arn:aws:iam::123:role/latest",
     }
     latest["containerDefinitions"][0]["environment"] = [{"name": "FROM", "value": "terraform"}]
-    revisions = {definition["taskDefinitionArn"]: definition, "celery-batch-worker": latest}
+    revisions = {definition["taskDefinitionArn"]: definition, "worker": latest}
     registered = []
 
     def fake_aws(*args, payload=None):
@@ -183,10 +191,10 @@ def test_a_release_builds_on_the_latest_revision_of_the_family(monkeypatch, defi
         if args[:2] == ("ecs", "describe-task-definition"):
             return {"taskDefinition": revisions[args[-1]]}
         registered.append(payload)
-        return {"taskDefinition": {**payload, "taskDefinitionArn": "celery-batch-worker:10"}}
+        return {"taskDefinition": {**payload, "taskDefinitionArn": "worker:10"}}
 
     monkeypatch.setattr(deploy_ecs, "aws", fake_aws)
-    deploy_ecs.register("test-cluster", "celery-batch-worker", "repo:new")
+    deploy_ecs.register("test-cluster", "worker", "repo:new")
     [release] = registered
     assert release["taskRoleArn"] == "arn:aws:iam::123:role/latest"
     assert release["containerDefinitions"][0]["environment"] == [
@@ -299,11 +307,10 @@ def test_migrate_waits_past_ten_minutes_for_a_running_migration(monkeypatch, def
         status = next(polls)
         return {"tasks": [{"lastStatus": status, "containers": [{"name": "api", "exitCode": 0}]}]}
 
-    monkeypatch.setattr(deploy_ecs, "preflight", lambda cluster: None)
     monkeypatch.setattr(deploy_ecs, "register", lambda *_: (service, definition))
     monkeypatch.setattr(deploy_ecs, "aws", fake_aws)
     monkeypatch.setattr(deploy_ecs.time, "sleep", lambda seconds: None)
-    deploy_ecs.migrate("test", "repo:new")
+    deploy_ecs.manage("test", "repo:new", "migrate", "--noinput")
     assert next(polls, "done") == "done"
 
 

@@ -1,13 +1,6 @@
 {
-  "celery-control-worker": ["celery", "-A", "overbae", "worker", "-l", "info", "--pool=threads", "--concurrency=8", "--prefetch-multiplier=1", "--disable-prefetch", "-Q", "control"],
-  "celery-io-worker": ["celery", "-A", "overbae", "worker", "-l", "info", "--pool=threads", "--concurrency=24", "--prefetch-multiplier=1", "--disable-prefetch", "--hostname=io@%h", "-Q", "io"],
-  "celery-assistant-worker": ["celery", "-A", "overbae", "worker", "-l", "info", "--pool=threads", "--concurrency=24", "--prefetch-multiplier=1", "--disable-prefetch", "--hostname=assistant@%h", "-Q", "assistant"],
-  "celery-traces-worker": ["celery", "-A", "overbae", "worker", "-l", "info", "--pool=prefork", "--concurrency=4", "--prefetch-multiplier=1", "--disable-prefetch", "--hostname=io_traces@%h", "-Q", "io_traces"],
-  "celery-batch-worker": ["celery", "-A", "overbae", "worker", "-l", "info", "--pool=prefork", "--concurrency=6", "--prefetch-multiplier=1", "--disable-prefetch", "-Q", "batch"],
-  "celery-landing-worker": ["celery", "-A", "overbae", "worker", "-l", "info", "--pool=prefork", "--concurrency=1", "--prefetch-multiplier=1", "--disable-prefetch", "--hostname=landing@%h", "-Q", "landing"],
-  "celery-interactive-worker": ["celery", "-A", "overbae", "worker", "-l", "info", "--pool=prefork", "--concurrency=4", "--prefetch-multiplier=1", "--disable-prefetch", "--hostname=interactive@%h", "-Q", "interactive"],
+  "worker": ["python", "-m", "overbae.worker"],
   "research-agent": ["python", "manage.py", "research_agent_worker"],
   "workshop-agent": ["python", "manage.py", "workshop_agent_worker"],
-  "sandbox": ["python", "-m", "sandbox"],
-  "celery-beat": ["celery", "-A", "overbae", "beat", "-l", "info", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler"]
+  "sandbox": ["python", "-m", "sandbox"]
 }

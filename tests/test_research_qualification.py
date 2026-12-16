@@ -9,11 +9,17 @@ import modal
 import pytest
 from django.db import connection
 from django.utils import timezone
-from factories import make_project, make_user
+from factories import make_project, make_user, settle_stop
 from test_execution_settlement import in_worker
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Dataset, ProjectMembership, ResearchArtifact, ResearchAssignment
+from overbae.models import (
+    Dataset,
+    ProjectMembership,
+    ResearchAction,
+    ResearchArtifact,
+    ResearchAssignment,
+)
 from overbae.services import (
     research,
     research_agent,
@@ -23,6 +29,7 @@ from overbae.services import (
 )
 from overbae.services.datasets import land
 from overbae.services.research_contract import Artifact
+from overbae.tasks.research import qualify
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("spend-stops")]
 
@@ -78,8 +85,6 @@ def qualification_provider(fake_modal, monkeypatch):
     monkeypatch.setattr(modal.Sandbox, "from_name", from_name)
     monkeypatch.setattr(modal.Sandbox, "terminate", terminate)
     fake_modal.sandbox_exec_handler = execute
-    for name in ("dispatch_wakes", "settle_stop", "qualify"):
-        monkeypatch.setattr(f"overbae.tasks.research.{name}.delay", lambda *args, **kwargs: None)
     return provider
 
 
@@ -153,7 +158,7 @@ def test_terminal_research_keeps_its_admitted_independent_qualification(
 def test_stop_before_qualification_submission_cancels_the_queued_receipt(qualification_provider):
     work, action, _ = qualification_case()
     research.stop(work)
-    assert research_agent.settle_stop(work.pk)
+    assert settle_stop(work.pk)
     research_qualification.execute(action.pk)
     action.refresh_from_db()
     work.refresh_from_db()
@@ -204,7 +209,7 @@ def test_stop_during_qualification_preparation_prevents_provider_creation(qualif
         try:
             assert preparing.wait(20), "The qualification did not begin preparation"
             research.stop(work)
-            assert research_agent.settle_stop(work.pk)
+            assert settle_stop(work.pk)
         finally:
             release.set()
         future.result(timeout=20)
@@ -225,7 +230,7 @@ def test_stop_waits_for_the_original_qualification_sandbox_exit(qualification_pr
         try:
             assert (provider.creating if stage == "creation" else provider.active).wait(20)
             research.stop(work)
-            assert not research_agent.settle_stop(work.pk)
+            assert not settle_stop(work.pk)
             assert_unsettled(work, action)
         finally:
             provider.release_create.set()
@@ -239,7 +244,7 @@ def test_stop_waits_for_the_original_qualification_sandbox_exit(qualification_pr
     sandbox = next(iter(provider.cloud.sandboxes.values()))
     sandbox.exit_code = 137
     research_qualification.reconcile(action)
-    assert research_agent.settle_stop(work.pk)
+    assert settle_stop(work.pk)
     research_qualification.execute(action.pk)
     work.refresh_from_db()
     assert work.state == "cancelled"
@@ -265,7 +270,7 @@ def test_lost_qualification_create_ack_keeps_original_identity_until_exit(
         )
     monkeypatch.setenv("MODAL_ENVIRONMENT", "qualification-replacement")
     research.stop(work)
-    assert not research_agent.settle_stop(work.pk)
+    assert not settle_stop(work.pk)
     assert_unsettled(work, action)
     research_qualification.execute(action.pk)
     provider.cloud.sandbox_lookup_error = None
@@ -278,7 +283,20 @@ def test_lost_qualification_create_ack_keeps_original_identity_until_exit(
     sandbox = next(iter(provider.cloud.sandboxes.values()))
     sandbox.exit_code = 137
     research_qualification.reconcile(action)
-    assert research_agent.settle_stop(work.pk)
+    assert settle_stop(work.pk)
     assert len(provider.cloud.sandboxes) == 1
     assert not provider.active.is_set()
     assert not work.artifacts.filter(kind="evaluation").exists()
+
+
+def test_a_qualification_that_lost_its_worker_is_settled_at_its_next_look(qualification_provider):
+    work, action, _ = qualification_case()
+    started = timezone.now() - timedelta(minutes=10)
+    result = {"creation_started": False, "sandbox_name": "q", "environment": "test"}
+    ResearchAction.objects.filter(pk=action.pk).update(
+        state="running", started_at=started, result=result
+    )
+    assert qualify(str(action.pk)) is None
+    action.refresh_from_db()
+    assert action.state not in {"pending", "running"}
+    assert not qualification_provider.cloud.sandboxes

@@ -15,7 +15,7 @@ from tests.workshop_script_fixtures import identity_script, retained_package, sc
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("capacity")]
 
 
-def test_slow_project_cannot_occupy_all_interactive_workers(live_api, profile_workers):
+def test_a_slow_project_cannot_take_every_interactive_place(live_api, worker):
     pipeline_runner.heartbeat()
     identities = []
     for index in range(2):
@@ -96,7 +96,7 @@ def test_slow_project_cannot_occupy_all_interactive_workers(live_api, profile_wo
     while not DatasetPipelineRun.objects.filter(pk__in=noisy, state="running").exists():
         assert time.monotonic() < deadline
         time.sleep(0.05)
-    # Allow the broker to deliver the rest of the noisy project's burst.
+    # Time for the rest of the noisy project's burst to start.
     time.sleep(0.5)
     occupied = DatasetPipelineRun.objects.filter(pk__in=noisy, state="running").count()
     started = time.monotonic()
@@ -109,7 +109,6 @@ def test_slow_project_cannot_occupy_all_interactive_workers(live_api, profile_wo
     result = {
         "noisy_running": occupied,
         "quiet_pipeline_seconds": elapsed,
-        "interactive_workers": 4,
         "noisy_burst": len(noisy),
     }
     Path("/tmp/overmind-interactive-isolation.json").write_text(json.dumps(result, indent=2))

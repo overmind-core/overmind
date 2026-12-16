@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError
+from overbae.jobs import enqueue
 from overbae.models import AssistantThread, Capability, Cell, Dataset
 from overbae.services.datasets import measure, paths
 
@@ -158,4 +159,4 @@ def delete_dataset(dataset: Dataset) -> None:
     from overbae.tasks.assistant import forget_workspace_data
 
     # The assistant's workspace holds copies of the dataset's versions.
-    transaction.on_commit(lambda: forget_workspace_data.delay(project, copies, conversations))
+    enqueue(forget_workspace_data, project, copies, conversations)

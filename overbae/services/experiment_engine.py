@@ -333,6 +333,7 @@ def retry(assignment, *, request_key):
     assignment.state, assignment.result, assignment.completed_at = "running", scientific, None
     assignment.save(update_fields=["state", "result", "completed_at"])
     assignment.agents.filter(parent__isnull=True).update(state="idle")
+    research.follow(assignment)
     return assignment
 
 

@@ -1,30 +1,34 @@
 import json
 import logging
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import timedelta
 
-from celery import current_app, current_task
 from django.conf import settings
-from django.core.cache import cache
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection, transaction
 from django.db.models import Exists, F, OuterRef, Subquery
 from django.utils import timezone
 
+from overbae import jobs
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetImport, DatasetLandingWork, Project
 from overbae.services.datasets.imports import MAX_ATTEMPTS, validate_sources
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("admitted", "running")
-HEADER = "overmind_landing_owner"
-WAKE_KEY = "dataset-landing-dispatch"
-PUBLISH_SECONDS = 30
+# How long an admitted landing may wait for a compute process before it is admitted again.
+ADMITTED_SECONDS = 30 * 60
 LEASE_SECONDS = 5 * 60
 EXECUTION_SECONDS = 60 * 60
+# The landing this thread runs, as (task_id, owner).
+_CURRENT: ContextVar[tuple[str, str] | None] = ContextVar("landing", default=None)
 
 
 def enqueue(inputs, task_id):
+    from overbae.tasks.datasets import follow_landing  # The task runs this service.
+
     inputs = json.loads(
         json.dumps(
             {
@@ -53,9 +57,7 @@ def enqueue(inputs, task_id):
             and work.state in ("finished", "failed", "cancelled")
             and dataset.state == "landing"
         ):
-            explicit_retry = DatasetImport.objects.filter(
-                pk=work.pk, state="queued", published_at__isnull=True
-            ).exists()
+            explicit_retry = DatasetImport.objects.filter(pk=work.pk, state="queued").exists()
             if explicit_retry:
                 recovered = bool(
                     DatasetLandingWork.objects.filter(
@@ -67,7 +69,6 @@ def enqueue(inputs, task_id):
                         started_at=None,
                         finished_at=None,
                         lease_until=None,
-                        published_at=None,
                         error="",
                         failure_code="",
                         updated_at=timezone.now(),
@@ -91,43 +92,38 @@ def enqueue(inputs, task_id):
                         "queued_at": work.queued_at.isoformat(),
                     }
                 )
-        transaction.on_commit(wake)
+        jobs.enqueue(follow_landing, work.pk)
     return work
 
 
 def wake():
-    from overbae.tasks.datasets import dispatch_landings
+    from overbae.tasks.datasets import dispatch_landings  # The task runs this service.
 
-    try:
-        if cache.add(WAKE_KEY, True, timeout=2):
-            with current_app.connection_for_write(
-                connect_timeout=2,
-                transport_options={"socket_connect_timeout": 2, "socket_timeout": 2},
-            ) as broker:
-                dispatch_landings.apply_async(connection=broker, retry=False, expires=10)
-    except Exception:  # noqa: BLE001 — the control tick recovers durable waiting work
-        logger.exception("Landing dispatcher wakeup unavailable")
+    jobs.enqueue(dispatch_landings)
 
 
-def capacity():
-    try:
-        workers = cache.get("queue-capacity:landing:workers")
-    except Exception:  # noqa: BLE001 — missing telemetry retains the approved warm floor
-        workers = None
-    return min(
-        settings.DATASET_LANDING_MAX_IN_FLIGHT, 2 if workers is None else max(0, int(workers))
+def waiting(task_id) -> bool:
+    return (
+        DatasetLandingWork.objects.filter(pk=task_id, state__in=("waiting", *ACTIVE)).exists()
+        or DatasetImport.objects.filter(pk=task_id, state__in=("queued", "running")).exists()
     )
 
 
-def dispatch(publish):
+def capacity():
+    """One landing for each compute process that people's jobs may use."""
+    processes = sum("compute-interactive" in queues for queues in settings.WORKER_COMPUTE)
+    processes *= jobs.workers()
+    return min(settings.DATASET_LANDING_MAX_IN_FLIGHT, processes)
+
+
+def dispatch():
+    from overbae.tasks.datasets import land  # The task runs this service.
+
     now = timezone.now()
-    reserved = []
+    admitted = 0
     with transaction.atomic():
-        # Advisory admission locks never wait behind another dispatcher or a long import.
         with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_try_advisory_xact_lock(%s)", [0x4F4D4C414E44])
-            if not cursor.fetchone()[0]:
-                return {"admitted": 0, "busy": True}
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [0x4F4D4C414E44])
         available = max(
             0,
             capacity() - DatasetLandingWork.objects.filter(state__in=ACTIVE).count(),
@@ -165,20 +161,12 @@ def dispatch(publish):
                 state="admitted",
                 owner=owner,
                 admitted_at=now,
-                lease_until=now + timedelta(seconds=PUBLISH_SECONDS),
+                lease_until=now + timedelta(seconds=ADMITTED_SECONDS),
                 updated_at=now,
             )
-            reserved.append((str(work.pk), owner, work.inputs))
-    for task_id, owner, inputs in reserved:
-        try:
-            publish(kwargs=inputs, task_id=task_id, headers={HEADER: str(owner)})
-        except Exception:  # noqa: BLE001 — late messages are fenced before admission is retried
-            logger.exception("Landing publication unacknowledged: %s", task_id)
-        else:
-            DatasetLandingWork.objects.filter(pk=task_id, owner=owner).update(
-                published_at=timezone.now()
-            )
-    return {"admitted": len(reserved)}
+            jobs.enqueue(land, work.pk, owner)
+            admitted += 1
+    return {"admitted": admitted}
 
 
 def claim(task_id, owner):
@@ -229,13 +217,22 @@ def renew(task_id, owner):
         )
 
 
+@contextmanager
+def owned(task_id, owner):
+    token = _CURRENT.set((task_id, owner))
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
+
+
 def check_current():
-    request = getattr(current_task, "request", None)
-    owner = (getattr(request, "headers", None) or {}).get(HEADER)
-    if not owner:
+    current = _CURRENT.get()
+    if current is None:
         return
+    task_id, owner = current
     work = DatasetLandingWork.objects.filter(
-        pk=request.id, owner=owner, state="running", lease_until__gt=timezone.now()
+        pk=task_id, owner=owner, state="running", lease_until__gt=timezone.now()
     )
     # Publication holds the dataset lock, which also fences recovery. Locking this
     # row would block the heartbeat throughout file publication and expire its lease.
@@ -290,7 +287,7 @@ def finish(task_id, owner, outcome=None):
     wake()
 
 
-def reconcile(publish):
+def reconcile():
     now = timezone.now()
     DatasetLandingWork.objects.filter(state="admitted", lease_until__lt=now).update(
         state="waiting",
@@ -393,7 +390,7 @@ def reconcile(publish):
     DatasetLandingWork.objects.filter(state="waiting").exclude(dataset__state="landing").update(
         state="cancelled", finished_at=now, updated_at=now
     )
-    return dispatch(publish)
+    return dispatch()
 
 
 def _retry(work, source, targets, now):
@@ -414,21 +411,16 @@ def _retry(work, source, targets, now):
         queued_at=now,
         started_at=None,
         lease_until=None,
-        published_at=None,
         error="",
         failure_code="",
         updated_at=now,
     )
-    # Admission publishes it; the receipt's own publisher stays idle.
     DatasetImport.objects.filter(pk=source.pk).update(
         state="queued",
         owner=None,
         lease_until=None,
         started_at=None,
         queued_at=now,
-        published_at=now,
-        next_publish_at=None,
-        publish_owner=None,
         updated_at=now,
     )
     for target in targets:

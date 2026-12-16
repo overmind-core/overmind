@@ -10,7 +10,6 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from overbae.models import Dataset, DatasetImport, DatasetLandingWork, Project
-from overbae.services.datasets import imports
 from overbae.services.queue_capacity import read_workloads
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("capacity")]
@@ -57,7 +56,6 @@ def receipt_history():
             state=state,
             queued_at=now,
             inputs={},
-            published_at=now if state == "queued" else None,
             lease_until=now + timedelta(minutes=60) if state == "running" else None,
             failure_code="worker_timeout" if state == "blocked" else "",
         )
@@ -79,14 +77,10 @@ def examined_import_rows(node, relation="overbae_datasetimport"):
     return examined + sum(examined_import_rows(child, relation) for child in node.get("Plans", []))
 
 
-@pytest.mark.parametrize("operation", ["reconcile", "metrics"])
-def test_control_queries_do_not_walk_completed_import_history(receipt_history, operation, tmp_path):
+def test_control_queries_do_not_walk_completed_import_history(receipt_history, tmp_path):
     with CaptureQueriesContext(connection) as captured:
-        if operation == "reconcile":
-            assert imports.reconcile() == {"processed": 0}
-        else:
-            workload = read_workloads()["landing"]
-            assert (workload["waiting"], workload["running"], workload["blocked"]) == (1, 1, 1)
+        workload = read_workloads()["landing"]
+        assert (workload["waiting"], workload["running"], workload["blocked"]) == (1, 1, 1)
     queries = [
         item["sql"]
         for item in captured
@@ -97,18 +91,15 @@ def test_control_queries_do_not_walk_completed_import_history(receipt_history, o
         cursor.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + queries[0])
         explained = cursor.fetchone()[0]
     artifact = {
-        "operation": operation,
         "terminal_receipts": 4000,
         "live_receipts": 3,
         "sql": queries[0],
         "plan": explained,
     }
-    (tmp_path / f"{operation}-capacity-plan.json").write_text(
-        json.dumps(artifact, indent=2, default=str)
-    )
+    (tmp_path / "capacity-plan.json").write_text(json.dumps(artifact, indent=2, default=str))
     examined = examined_import_rows(explained[0]["Plan"])
     assert examined < 100, (
-        f"{operation} examined {examined} import rows for only3 live receipts; plan: {explained}"
+        f"Read {examined} import rows for only 3 live receipts; plan: {explained}"
     )
 
 

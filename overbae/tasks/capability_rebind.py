@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import logging
 
-from celery import shared_task
-
 from overbae.api import overmind_attrs as oc_attrs
+from overbae.jobs import task
 from overbae.services.capabilities import identity
 
 logger = logging.getLogger(__name__)
@@ -36,14 +35,8 @@ def _probes(span) -> list[str]:
     return [str(v) for v in raw if v and str(v) not in _GENERIC_NAMES]
 
 
-# Idempotent, so a run lost with its worker is delivered again once the broker's
-# visibility timeout passes.
-@shared_task(
-    name="overbae.tasks.capability_rebind.rebind_unbound_spans",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
-def rebind_unbound_spans(*, project_id: str) -> dict:
+@task("background", once=True)
+def rebind_unbound_spans(project_id: str) -> dict:
     from overbae.models import Span  # noqa: PLC0415
 
     cache: dict[str, object] = {}

@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import uuid
 
-from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
+from overbae.jobs import enqueue
 from overbae.models import Capability, IdentityAlias
 
 _AGENT_KINDS = (IdentityAlias.Kind.ID, IdentityAlias.Kind.NAME, IdentityAlias.Kind.SLUG)
@@ -87,11 +87,7 @@ def unique_slug(project_id, base: str) -> str:
 
 def enqueue_rebind(project_id) -> None:
     """After a commit that makes new identities resolvable, re-bind the backlog
-    of unbound spans. On-commit so tests and rollbacks never enqueue."""
+    of unbound spans."""
+    from overbae.tasks.capability_rebind import rebind_unbound_spans  # noqa: PLC0415
 
-    def _send():
-        from overbae.tasks.capability_rebind import rebind_unbound_spans  # noqa: PLC0415
-
-        rebind_unbound_spans.delay(project_id=str(project_id))
-
-    transaction.on_commit(_send)
+    enqueue(rebind_unbound_spans, project_id)

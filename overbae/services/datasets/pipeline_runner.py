@@ -1,5 +1,4 @@
 import fcntl
-import functools
 import json
 import shutil
 import tempfile
@@ -10,7 +9,6 @@ from pathlib import Path
 import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
-import redis
 from django.conf import settings
 from django.utils import timezone
 
@@ -21,17 +19,6 @@ from sandbox.protocol import FramingError, HeaderReader, header_bytes
 
 QUEUE_SECONDS = 15 * 60
 TASK_SECONDS = 1560
-# A slot renewed by the run's heartbeat; a dead worker's slot frees within this.
-SLOT_SECONDS = 5 * 60
-_TAKE_SLOT = """
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
-if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[4]) then
-  redis.call('ZADD', KEYS[1], ARGV[2], ARGV[3])
-  redis.call('EXPIRE', KEYS[1], ARGV[5])
-  return 1
-end
-return 0
-"""
 
 
 class RuntimeUnavailableError(ValueError):
@@ -60,41 +47,6 @@ def scratch():
     ):
         fcntl.flock(lease, fcntl.LOCK_EX)
         yield Path(directory)
-
-
-@functools.cache
-def _client(url):
-    return redis.from_url(url, decode_responses=True, socket_connect_timeout=5, socket_timeout=5)
-
-
-def take_slot(project_id, owner):
-    if settings.CELERY_BROKER_URL == "memory://":
-        return True
-    now = time.time()
-    return bool(
-        _client(settings.CELERY_BROKER_URL).eval(
-            _TAKE_SLOT,
-            1,
-            f"workshop:project:{project_id}:slots",
-            now,
-            now + SLOT_SECONDS,
-            owner,
-            settings.WORKSHOP_PROJECT_CONCURRENCY,
-            TASK_SECONDS + 120,
-        )
-    )
-
-
-def renew_slot(project_id, owner):
-    if settings.CELERY_BROKER_URL != "memory://":
-        _client(settings.CELERY_BROKER_URL).zadd(
-            f"workshop:project:{project_id}:slots", {owner: time.time() + SLOT_SECONDS}, xx=True
-        )
-
-
-def release_slot(project_id, owner):
-    if settings.CELERY_BROKER_URL != "memory://":
-        _client(settings.CELERY_BROKER_URL).zrem(f"workshop:project:{project_id}:slots", owner)
 
 
 def heartbeat():

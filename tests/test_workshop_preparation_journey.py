@@ -1,4 +1,8 @@
+from datetime import timedelta
+
 import pytest
+from django.utils import timezone
+from job_queue import run_jobs
 from mcp_fixtures import call_tool
 
 from overbae.models import DatasetPipelineRun
@@ -6,12 +10,14 @@ from overbae.services import operational_progress
 from overbae.services.datasets import (
     attachments,
     exploration,
+    heartbeat,
     land,
     partition_plans,
     pipeline_runner,
     workbench,
 )
 from overbae.services.mcp.catalog import CATALOG
+from overbae.tasks.datasets import execute_pipeline
 from tests.test_reusable_workshop_journey import call, execute, source, workspace
 from tests.workshop_script_fixtures import (
     execute_fixture,
@@ -96,7 +102,7 @@ def test_partition_canvas_replaces_corrected_process_and_preserves_pinned_inputs
     assert final["details"]["output_cell"] == str(selected.pk)
 
 
-def test_worker_redelivery_never_replays_claimed_work_and_expiry_preserves_source():
+def test_a_run_that_loses_its_worker_three_times_fails_and_preserves_its_source():
     project, client, context = workspace()
     dataset = source(client, project, "Interrupted source", [{"value": 1}])
     original = dataset.active_cell
@@ -117,19 +123,11 @@ def test_worker_redelivery_never_replays_claimed_work_and_expiry_preserves_sourc
         request_key="interrupted-run",
     )
     run = DatasetPipelineRun.objects.get(pk=receipt["run"]["id"])
-    from datetime import timedelta
-
-    from django.utils import timezone
-
-    from overbae.tasks.datasets import execute_pipeline
-
-    # A claimed run is never run by a redelivered message, and a run lost three times fails.
     for handoffs in (1, 2, 2):
         DatasetPipelineRun.objects.filter(pk=run.pk).update(
             state="running", lease_until=timezone.now() - timedelta(seconds=1)
         )
-        execute_pipeline(str(run.pk))
-        workbench.expire_runs()
+        workbench.settle_lost(run.pk)
         run.refresh_from_db()
         assert run.handoffs == handoffs
     assert run.state == "failed"
@@ -190,9 +188,7 @@ def test_runner_heartbeat_survives_long_measurement_without_claiming_progress(mo
     pipeline_runner.heartbeat()
     monkeypatch.setattr(pipeline_runner, "execute_script", execute_fixture)
     monkeypatch.setattr(workbench.measure, "describe_frame", slow_measurement)
-    from overbae.tasks.datasets import execute_pipeline
-
-    execute_pipeline(str(run_id))
+    run_jobs(execute_pipeline)
     run = DatasetPipelineRun.objects.get(pk=run_id)
     assert run.state == "completed", run.error
     assert len(observed) == 1
@@ -417,12 +413,6 @@ def test_workshop_surfaces_omit_retired_checks_but_keep_execution_receipts():
 
 @pytest.mark.covers("recovery")
 def test_a_running_script_holds_a_lease_a_lost_worker_lets_lapse_within_minutes():
-    from datetime import timedelta
-
-    from django.utils import timezone
-
-    from overbae.services.datasets import heartbeat
-
     project, client, context = workspace()
     dataset = source(client, project, "Leased source", [{"value": 1}])
     recipe = call(

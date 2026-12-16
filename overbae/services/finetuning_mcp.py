@@ -9,11 +9,8 @@ from typing import Any
 from django.db import transaction
 
 from overbae.api.serializers import FinetuningJobSerializer
+from overbae.jobs import enqueue
 from overbae.models import Capability, Dataset, EvalSet, FinetuningJob
-
-
-class FineTuneDispatchError(RuntimeError):
-    """Raised when the job row exists but its worker could not be queued."""
 
 
 def launch_finetune(
@@ -91,23 +88,12 @@ def launch_finetune(
         },
     )
     serializer.is_valid(raise_exception=True)
-    job = serializer.save(triggered_by=user)
-    if getattr(job, "launch_reused", False):
-        return job
+    from overbae.tasks.finetuning import follow_training
 
-    from overbae.tasks.finetuning import run_finetuning
-
-    def dispatch():
-        try:
-            result = run_finetuning.apply_async(kwargs={"job_id": str(job.id)})
-        except Exception as exc:  # noqa: BLE001 — preserve the REST failure state safely
-            FinetuningJob.objects.filter(pk=job.pk).update(
-                status=FinetuningJob.Status.FAILED,
-                error_message="Could not queue the job.",
-            )
-            raise FineTuneDispatchError from exc
-        FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
-
-    transaction.on_commit(dispatch)
+    with transaction.atomic():
+        job = serializer.save(triggered_by=user)
+        if getattr(job, "launch_reused", False):
+            return job
+        enqueue(follow_training, job.pk)
     job.refresh_from_db()
     return job

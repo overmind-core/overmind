@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import uuid
 
+from django.db import transaction
+
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.services import otel_collector
 from overbae.services.connectors.schema import CONNECTOR_CREDENTIAL_ID_ATTR
 
@@ -92,6 +95,15 @@ def restart_connector_import(credential, *, source_changed: bool) -> None:
             else {}
         ),
     )
+    follow(credential)
+
+
+def follow(credential) -> None:
+    """Poll a connector from now on, when it syncs by itself."""
+    from overbae.tasks.connector_sync import follow_connector  # The task runs this service.
+
+    if credential.is_active and credential.auto_sync_enabled:
+        enqueue(follow_connector, credential.pk)
 
 
 def prepare_connector_sync(credential) -> bool:
@@ -119,7 +131,7 @@ def prepare_connector_sync(credential) -> bool:
 def enqueue_connector_sync(credential) -> None:
     """Reset the manual-sync lease and enqueue one connector chunk."""
     from overbae.models import ConnectorCredential
-    from overbae.tasks.connector_sync import sync_connector_chunk
+    from overbae.tasks.connector_sync import follow_connector
 
     # The chunk skips either connector, so a queued one would show "backfilling" for good.
     if not credential.is_active or credential.active_config() is None:
@@ -138,5 +150,6 @@ def enqueue_connector_sync(credential) -> None:
     elif not credential.total_traces_imported:
         updates["sync_status"] = ConnectorCredential.SyncStatus.BACKFILLING
         updates["sync_cursor"] = {}
-    ConnectorCredential.objects.filter(pk=credential.pk).update(**updates)
-    sync_connector_chunk.apply_async(args=[str(credential.id)])
+    with transaction.atomic():
+        ConnectorCredential.objects.filter(pk=credential.pk).update(**updates)
+        enqueue(follow_connector, credential.pk)

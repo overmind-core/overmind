@@ -16,6 +16,7 @@ from django.utils import timezone
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_monitoring import capabilities as provider_capabilities
 from modal_shared.training_monitoring import fingerprint, resolve_policy
+from overbae.jobs import enqueue
 from overbae.models import FinetuningJob, TrainingCheckpoint, TrainingValidationRun
 from overbae.services import operational_progress, training_experience, training_quality
 from overbae.services.training_release import for_job as job_release
@@ -282,7 +283,7 @@ def ingest(job, payload):
 
     training_agent.receive(job, payload.get("controls", []))
     for check_id in reviewable:
-        transaction.on_commit(lambda check_id=check_id: review_check.delay(check_id), robust=True)
+        enqueue(review_check, check_id)
 
 
 @transaction.atomic

@@ -7,6 +7,7 @@ from conftest import frozen_dataset
 from django.utils import timezone
 from factories import auth_client, make_capability, make_project, make_user
 from fakes.llm import tool_call
+from job_queue import queued, working
 
 from overbae.core.llms import stream_llm_tools
 from overbae.models import (
@@ -22,17 +23,14 @@ from overbae.services import workspaces
 from overbae.services.assistant import log, threads, tools, turn
 from overbae.services.datasets import land, lifecycle, list_activity
 from overbae.services.workspaces.modal_sandbox import ModalProvider
-from overbae.tasks import assistant as assistant_tasks
+from overbae.tasks.assistant import forget_workspace_data, run_turn
+from overbae.tasks.datasets import execute_pipeline
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("assistant-turn")]
 
 
-@pytest.fixture(autouse=True)
-def woken(monkeypatch):
-    """Turns run where the test says: a woken thread is only recorded."""
-    started = []
-    monkeypatch.setattr(assistant_tasks.run_turn, "delay", started.append)
-    return started
+def woken():
+    return [job["thread_id"] for job in queued(run_turn)]
 
 
 @pytest.fixture
@@ -44,6 +42,12 @@ def user():
 def thread(user):
     project = make_project(member=user)
     return threads.open_thread(frozen_dataset(project, user=user))
+
+
+@pytest.fixture
+def worker():
+    with working(execute_pipeline):
+        yield
 
 
 def say(thread, user, text, key=None, **extra):
@@ -147,9 +151,7 @@ def test_a_question_ends_the_turn_and_the_answer_continues_it(fake_llm, user, th
     assert kinds(thread)[3:] == ["user", "assistant"]
 
 
-def test_a_message_waits_for_its_source_and_landing_starts_the_turn(
-    user, woken, django_capture_on_commit_callbacks
-):
+def test_a_message_waits_for_its_source_and_landing_starts_the_turn(user):
     project = make_project(member=user)
     dataset = Dataset.objects.create(project=project, name="new", state=Dataset.State.LANDING)
     thread = threads.open_thread(dataset)
@@ -159,12 +161,11 @@ def test_a_message_waits_for_its_source_and_landing_starts_the_turn(
     assert thread.state == AssistantThread.State.IDLE and not thread.events.exists()
 
     Dataset.objects.filter(pk=dataset.pk).update(state=Dataset.State.IDLE)
-    with django_capture_on_commit_callbacks(execute=True):
-        turn.wake_dataset(dataset.pk)
-    assert woken == [str(thread.pk)]
+    turn.wake_dataset(dataset.pk)
+    assert woken() == [str(thread.pk)]
 
 
-def test_stop_ends_the_turn_at_its_next_step_and_drops_the_queue(fake_llm, user, thread, woken):
+def test_stop_ends_the_turn_at_its_next_step_and_drops_the_queue(fake_llm, user, thread):
     def reply(_request):
         # The user stops while the model writes a call, and the reply streams on past the
         # next draft, where the turn sees the stop.
@@ -185,9 +186,7 @@ def test_stop_ends_the_turn_at_its_next_step_and_drops_the_queue(fake_llm, user,
     assert not thread.inputs.filter(state="queued").exists()
 
 
-def test_a_turn_that_stopped_moving_is_interrupted_and_writes_nothing_more(
-    user, thread, woken, django_capture_on_commit_callbacks
-):
+def test_a_turn_that_stopped_moving_is_interrupted_and_writes_nothing_more(user, thread):
     threads.send(thread, user, request_key="k", text="Prepare it.")
     stale = timezone.now() - turn.STALE - timedelta(minutes=1)
     AssistantThread.objects.filter(pk=thread.pk).update(state="running", turn=4)
@@ -197,12 +196,11 @@ def test_a_turn_that_stopped_moving_is_interrupted_and_writes_nothing_more(
     # The dataset list does not show a lost turn as current work.
     assert str(thread.dataset_id) not in list_activity.current_work([thread.dataset])
 
-    with django_capture_on_commit_callbacks(execute=True):
-        settled = turn.settle(thread)
+    settled = turn.settle(thread)
     assert settled.state == AssistantThread.State.IDLE and settled.turn == 5
     assert settled.events.last().payload["state"] == "interrupted"
     # The queued message starts a new turn; the lost one is fenced out.
-    assert woken == [str(thread.pk)]
+    assert woken() == [str(thread.pk)]
     with pytest.raises(log.LostTurnError):
         log.append(thread, "assistant", {"text": "late", "calls": [], "usage": {}}, turn=4)
 
@@ -233,15 +231,12 @@ def lost_midway(thread, user, *, calls):
     )
 
 
-def test_a_turn_whose_worker_was_lost_is_taken_over_and_continues_its_reply(
-    fake_llm, user, thread, woken
-):
+def test_a_turn_whose_worker_was_lost_is_taken_over_and_continues_its_reply(fake_llm, user, thread):
     query = {"summary": "Counting", "dataset": "x", "sql": "select 1"}
     lost_midway(
         thread, user, calls=[{"id": "c1", "name": "query_dataset", "raw": json.dumps(query)}]
     )
 
-    assert turn.resume_lost() == 1 and woken == [str(thread.pk)]
     fake_llm.stream_rounds([([], "It has 2 rows.")])
     turn.run(thread.pk)
     thread.refresh_from_db()
@@ -302,8 +297,9 @@ def test_a_sender_who_left_the_project_runs_nothing(fake_llm, user, thread):
     assert fake_llm.streamed() == []
 
 
+@pytest.mark.django_db(transaction=True)
 def test_one_call_retains_a_pipeline_and_runs_it_and_a_correction_is_its_next_revision(
-    fake_llm, user, thread, eager
+    fake_llm, user, thread, worker
 ):
     manifest = {"version": 1, "steps": [{"name": "Keep", "entrypoint": "keep.py"}]}
     files = {"manifest.json": json.dumps(manifest), "keep.py": KEEP}
@@ -328,8 +324,9 @@ def test_one_call_retains_a_pipeline_and_runs_it_and_a_correction_is_its_next_re
     assert not failed["ok"] and failed["content"]["error"]
 
 
+@pytest.mark.django_db(transaction=True)
 def test_a_publish_runs_a_sample_first_and_a_failing_sample_publishes_nothing(
-    fake_llm, user, eager
+    fake_llm, user, worker
 ):
     project = make_project(member=user)
     rows = [{"input": f"q{i}", "expected_output": "a"} for i in range(tools.SAMPLE_ROWS + 1)]
@@ -398,9 +395,7 @@ def test_a_dataset_made_with_an_intent_queues_one_first_pass_and_a_split_one_for
     assert not AssistantThread.objects.filter(dataset_id=pair["eval"]["id"]).exists()
 
 
-def test_a_first_pass_waits_through_a_failed_import_for_a_landed_source(
-    user, woken, django_capture_on_commit_callbacks
-):
+def test_a_first_pass_waits_through_a_failed_import_for_a_landed_source(user):
     project = make_project(member=user)
     dataset = Dataset.objects.create(
         project=project, name="t", intent="train", state=Dataset.State.ERROR
@@ -412,9 +407,8 @@ def test_a_first_pass_waits_through_a_failed_import_for_a_landed_source(
     assert message.state == AssistantInput.State.QUEUED and not thread.events.exists()
 
     land.land_rows(dataset, [{"text": "a"}])
-    with django_capture_on_commit_callbacks(execute=True):
-        turn.wake_dataset(dataset.pk)
-    assert woken == [str(thread.pk)]
+    turn.wake_dataset(dataset.pk)
+    assert woken() == [str(thread.pk)]
 
 
 def test_a_kernel_that_restarted_is_told_to_the_model(fake_llm, user, thread):
@@ -493,14 +487,13 @@ def test_the_log_stores_what_a_kernel_prints_that_jsonb_refuses(thread):
     assert event.payload == {"content": {"output": "a�b", "n": None}}
 
 
-def test_deleting_a_dataset_deletes_its_copies_in_the_workspace(
-    user, thread, monkeypatch, django_capture_on_commit_callbacks
-):
-    forgotten = []
-    monkeypatch.setattr(
-        assistant_tasks.forget_workspace_data, "delay", lambda *a: forgotten.append(a)
-    )
+def test_deleting_a_dataset_deletes_its_copies_in_the_workspace(user, thread):
     source = thread.dataset.source
-    with django_capture_on_commit_callbacks(execute=True):
-        lifecycle.delete_dataset(thread.dataset)
-    assert forgotten == [(str(thread.project_id), [f"{source.pk}.parquet"], [thread.pk.hex])]
+    lifecycle.delete_dataset(thread.dataset)
+    assert queued(forget_workspace_data) == [
+        {
+            "project_id": str(thread.project_id),
+            "data": [f"{source.pk}.parquet"],
+            "conversations": [thread.pk.hex],
+        }
+    ]

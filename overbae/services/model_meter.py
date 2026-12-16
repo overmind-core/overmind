@@ -16,8 +16,10 @@ from typing import Any
 
 import httpx
 from django.conf import settings
+from django.db import connections
 
 from overbae.core.model_registry import OPENROUTER_BASE_URL
+from overbae.jobs import enqueue
 from overbae.services.billing_ledger import Cause, charge
 
 logger = logging.getLogger(__name__)
@@ -83,36 +85,36 @@ def settle(
         logger.error("OpenRouter generation without a billing cause: %s", generation)
         return
     usage = {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens}
-    priced = _cost(cost)
     try:
-        asyncio.get_running_loop()
-        on_loop = True
+        loop = asyncio.get_running_loop()
     except RuntimeError:
-        on_loop = False
-    try:
-        if priced is None or on_loop:
-            # An unpriced generation waits for the provider; an event loop cannot write.
-            # Lazy: tasks import services.
-            from overbae.tasks.billing import price_generation
+        _charge(found, generation, _cost(cost), model, usage)
+    else:
+        # An event loop may not wait for the database.
+        loop.run_in_executor(None, _charge_on_thread, found, generation, _cost(cost), model, usage)
 
-            price_generation.delay(
-                found.as_dict(), generation, model, None if priced is None else str(priced), usage
-            )
+
+def _charge_on_thread(*charge) -> None:
+    try:
+        _charge(*charge)
+    finally:
+        connections.close_all()
+
+
+def _charge(found: Cause, generation: str, priced: Decimal | None, model: str, usage) -> None:
+    """Never raises: a failed charge must not lose the answer it pays for."""
+    try:
+        if priced is not None:
+            charge_generation(found, generation, priced, model, usage)
             return
-        charge_generation(found, generation, priced, model, usage)
     except Exception:
         logger.exception("Charging OpenRouter generation %s failed; it is retried", generation)
-        _retry(found, generation, model, priced, usage)
-
-
-def _retry(found: Cause, generation: str, model: str, priced: Decimal | None, usage) -> None:
     # Lazy: tasks import services.
     from overbae.tasks.billing import price_generation
 
+    cost = None if priced is None else str(priced)
     try:
-        price_generation.delay(
-            found.as_dict(), generation, model, None if priced is None else str(priced), usage
-        )
+        enqueue(price_generation, found.as_dict(), generation, model, cost, usage)
     except Exception:
         logger.exception("OpenRouter generation charge is lost: %s", generation)
 

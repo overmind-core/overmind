@@ -1,6 +1,7 @@
 import pytest
 from conftest import frozen_dataset
 from factories import auth_client, make_member, make_project, make_user
+from job_queue import queued, run_jobs
 
 from overbae.models import AssistantThread
 from overbae.services import workspaces
@@ -10,20 +11,11 @@ from overbae.tasks.assistant import run_turn, stop_kernel
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("assistant-api")]
 
 
-@pytest.fixture
-def woken(monkeypatch):
-    started = []
-    monkeypatch.setattr(run_turn, "delay", started.append)
-    return started
-
-
 def opened(user, dataset):
     return auth_client(user).post("/api/assistant-threads/", {"dataset": dataset.pk}, format="json")
 
 
-def test_a_member_opens_the_datasets_conversation_sends_and_reads_after_a_cursor(
-    woken, django_capture_on_commit_callbacks
-):
+def test_a_member_opens_the_datasets_conversation_sends_and_reads_after_a_cursor():
     user = make_user()
     project = make_project(member=user)
     dataset = frozen_dataset(project, user=user)
@@ -34,9 +26,8 @@ def test_a_member_opens_the_datasets_conversation_sends_and_reads_after_a_cursor
     assert [t["id"] for t in listed] == [thread_id]
 
     body = {"request_key": "first", "text": "Prepare this."}
-    with django_capture_on_commit_callbacks(execute=True):
-        sent = client.post(f"/api/assistant-threads/{thread_id}/messages/", body, format="json")
-    assert sent.status_code == 202 and woken == [thread_id]
+    sent = client.post(f"/api/assistant-threads/{thread_id}/messages/", body, format="json")
+    assert sent.status_code == 202 and queued(run_turn) == [{"thread_id": thread_id}]
 
     thread = AssistantThread.objects.get(pk=thread_id)
     for text in ("one", "two", "three"):
@@ -60,7 +51,7 @@ def test_a_tool_result_shows_only_its_output_and_error():
     assert event["payload"]["content"] == {"output": "2\n", "error": "late"}
 
 
-def test_each_member_of_a_shared_conversation_is_told_which_messages_are_theirs(woken):
+def test_each_member_of_a_shared_conversation_is_told_which_messages_are_theirs():
     first, second = make_user(), make_user()
     project = make_project(member=first)
     make_member(second, project)
@@ -86,33 +77,29 @@ def test_each_member_of_a_shared_conversation_is_told_which_messages_are_theirs(
     assert auth_client(second).post(f"{url}/queue/", moved, format="json").status_code == 200
 
 
-def test_stop_during_a_turn_ends_the_kernel_at_once(
-    monkeypatch, django_capture_on_commit_callbacks
-):
-    ended = []
-    monkeypatch.setattr(stop_kernel, "delay", lambda *a: ended.append(a))
+def test_stop_during_a_turn_ends_the_kernel_at_once():
     user = make_user()
     project = make_project(member=user)
     thread = AssistantThread.objects.create(
         project=project, dataset=frozen_dataset(project, user=user), state="running"
     )
-    with django_capture_on_commit_callbacks(execute=True):
-        stopped = auth_client(user).post(f"/api/assistant-threads/{thread.pk}/stop/")
+    stopped = auth_client(user).post(f"/api/assistant-threads/{thread.pk}/stop/")
     assert stopped.status_code == 202 and stopped.data["stop_requested"]
-    assert ended == [(str(project.pk), str(thread.pk), thread.turn)]
+    stop = {"project_id": str(project.pk), "thread_id": str(thread.pk), "turn": thread.turn}
+    assert queued(stop_kernel) == [stop]
 
     # A stop that arrives after a later turn began leaves that turn's kernel alone.
     provider, conversation = workspaces.provider(), thread.pk.hex
     try:
         assert provider.run(str(project.pk), conversation, "x = 1", 60).ok
         AssistantThread.objects.filter(pk=thread.pk).update(turn=thread.turn + 1)
-        stop_kernel(*ended[0])
+        run_jobs(stop_kernel)
         assert provider.run(str(project.pk), conversation, "x", 60).ok
     finally:
         provider.remove(str(project.pk))
 
 
-def test_another_project_and_a_guest_cannot_use_a_conversation(woken):
+def test_another_project_and_a_guest_cannot_use_a_conversation():
     owner = make_user()
     project = make_project(member=owner)
     dataset = frozen_dataset(project, user=owner)
@@ -131,4 +118,4 @@ def test_another_project_and_a_guest_cannot_use_a_conversation(woken):
     guest = make_user(is_guest=True)
     make_member(guest, project)
     assert auth_client(guest).post(f"{url}/messages/", body, format="json").status_code == 403
-    assert woken == [] and not thread.inputs.exists()
+    assert queued(run_turn) == [] and not thread.inputs.exists()

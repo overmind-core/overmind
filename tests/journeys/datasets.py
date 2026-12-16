@@ -61,9 +61,9 @@ def training_rows(tmp_path, n=12):
     return path
 
 
-def until(beat, condition, *tasks, limit=30):
+def until(beat, condition, limit=30):
     for _ in range(limit):
-        beat(*tasks)
+        beat()
         if condition():
             return
     raise AssertionError(f"{condition.__name__} not met after {limit} ticks")

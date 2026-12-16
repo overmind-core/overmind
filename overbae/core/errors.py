@@ -1,3 +1,6 @@
+from procrastinate.exceptions import JobAborted
+
+
 class InputValidationError(ValueError):
     """An authored client diagnostic, never a wrapped exception or provider response."""
 
@@ -13,3 +16,11 @@ class DatasetError(ValueError):
         super().__init__(detail)
         self.detail = detail
         self.code = code
+
+
+class DeadlineExceededError(Exception):
+    """Raised inside a job that has run for its ``deadline``."""
+
+
+# What stops a running job from outside: code that turns errors into results lets these pass.
+INTERRUPTIONS = (DeadlineExceededError, JobAborted)

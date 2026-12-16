@@ -8,6 +8,7 @@ import pytest
 from asgiref.sync import async_to_sync
 from django.utils import timezone
 from fakes.vendors import LangfuseAPI, Step
+from job_queue import queued
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 
@@ -29,6 +30,7 @@ from overbae.services.connectors.sync import (
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource, resource_templates
+from overbae.tasks.connector_sync import follow_connector
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
 
@@ -95,16 +97,6 @@ def _assert_available_types(payload: dict) -> None:
         assert "needs_secret" not in item
         assert "api_key" not in item
         assert "frontend_route" not in item
-
-
-@pytest.fixture
-def queued(monkeypatch) -> list[str]:
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "overbae.tasks.connector_sync.sync_connector_chunk.apply_async",
-        lambda args, **_: sent.append(args[0]),
-    )
-    return sent
 
 
 def _record(langfuse: LangfuseAPI, *names: str) -> None:
@@ -438,7 +430,7 @@ def test_create_rejects_project_outside_api_key_scope():
     assert "scoped to another project" in str(response.data)
 
 
-def test_sync_waits_for_mapping_approval(queued):
+def test_sync_waits_for_mapping_approval():
     context = mcp_context(permission=["read", "write"])
     connector = _connector(context, mapping_confirmed=False)
 
@@ -449,10 +441,10 @@ def test_sync_waits_for_mapping_approval(queued):
     assert result.structuredContent["human_action"]["code"] == (
         "connector_mapping_approval_required"
     )
-    assert queued == []
+    assert not queued(follow_connector)
 
 
-def test_empty_mapping_can_be_approved_then_synced(queued):
+def test_empty_mapping_can_be_approved_then_synced():
     context = mcp_context(permission=["read", "write"])
     connector = _connector(context, mapping_confirmed=False)
 
@@ -473,7 +465,7 @@ def test_empty_mapping_can_be_approved_then_synced(queued):
     assert confirm.structuredContent["mapping_pending"] is False
     assert connector.capability_mapping_confirmed is True
     assert sync.structuredContent["queued"] is True
-    assert queued == [str(connector.id)]
+    assert queued(follow_connector) == [{"credential_id": str(connector.id)}]
 
 
 def test_configure_drops_nested_names_from_the_staged_mapping(langfuse):
@@ -578,7 +570,7 @@ def test_configure_keeps_fallback_and_does_not_store_auto_create():
     assert "auto_create" not in pending
 
 
-def test_sync_reports_recarving_when_boundary_names_changed(queued):
+def test_sync_reports_recarving_when_boundary_names_changed():
     context = mcp_context(permission=["read", "write"])
     connector = _connector(context)
     connector.capability_mapping = {
@@ -599,7 +591,7 @@ def test_sync_reports_recarving_when_boundary_names_changed(queued):
     assert result.structuredContent["console_traces_url"].endswith(
         f"/observability?projectId={context.project.id}"
     )
-    assert queued == [str(connector.id)]
+    assert queued(follow_connector) == [{"credential_id": str(connector.id)}]
 
 
 def test_prepare_connector_sync_adopts_empty_key_and_wipes_on_name_change(trace_collector):
@@ -632,7 +624,7 @@ def test_prepare_connector_sync_adopts_empty_key_and_wipes_on_name_change(trace_
 
 
 @pytest.mark.covers("tenancy")
-def test_sync_and_configure_refuse_a_connector_importing_into_an_unreachable_project(queued):
+def test_sync_and_configure_refuse_a_connector_importing_into_an_unreachable_project():
     context = mcp_context(permission=["read", "write"])
     connector = _connector(context)
     elsewhere = Project.objects.create(name="Elsewhere", slug=f"else-{uuid.uuid4().hex[:6]}")
@@ -645,5 +637,5 @@ def test_sync_and_configure_refuse_a_connector_importing_into_an_unreachable_pro
 
     assert sync.structuredContent["error"]["code"] == "permission_denied"
     assert configure.structuredContent["error"]["code"] == "permission_denied"
-    assert queued == []
+    assert not queued(follow_connector)
     assert connector.configs.count() == 1

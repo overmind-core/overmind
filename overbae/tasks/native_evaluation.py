@@ -1,94 +1,76 @@
-from datetime import datetime
-
-from celery import shared_task
-from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.models import FinetuningJob, NativeEvaluationPlan, TrainingExperiment
-from overbae.services.native_evaluation import advance, ready_stages, stage_held
+from overbae.jobs import enqueue, pending, task
+from overbae.models import NativeEvaluationPlan
+from overbae.services import native_evaluation
 from overbae.services.native_evaluation_monitor import refresh_safely
 
-
-@shared_task(
-    name="overbae.tasks.native_evaluation.refresh_monitor", soft_time_limit=1200, time_limit=1260
+SETTLED = (
+    "draft",
+    "prepared",
+    "paused",
+    "completed",
+    "failed",
+    "submission_unknown",
+    "cancelled",
 )
+
+
+@task("compute-interactive", deadline=1200, once=True)
 def refresh_monitor(plan_id):
-    try:
-        plan = NativeEvaluationPlan.objects.filter(pk=plan_id, deleted_at=None).first()
-        if plan is not None:
-            refresh_safely(plan)
-    finally:
-        # The lease only coalesces an in-flight rebuild. Leaving it for the
-        # full minute hides a monitor removed after this task wrote it.
-        cache.delete(f"native-monitor:{plan_id}")
+    plan = NativeEvaluationPlan.objects.filter(pk=plan_id, deleted_at=None).first()
+    if plan is not None:
+        refresh_safely(plan)
 
 
-@shared_task(name="overbae.tasks.native_evaluation.reconcile")
-def reconcile():
-    # Experiment validation imports API serializers, which load this task module.
-    from overbae.services.training_experiments import dispatch
-    from overbae.services.training_experiments import reconcile as reconcile_experiment
-
-    queued = FinetuningJob.objects.filter(
-        group_id__in=TrainingExperiment.objects.filter(state__in=["launched", "training"]).values(
-            "id"
-        ),
-        status="queued",
-        celery_task_id="",
-    )
-    for job in queued.iterator():
-        dispatch(job)
-    for experiment in TrainingExperiment.objects.filter(
-        state__in=["launched", "training", "evaluating", "incomplete"]
-    ).select_related("project"):
-        reconcile_experiment(experiment)
-    ids = (
-        NativeEvaluationPlan.objects.filter(deleted_at=None)
-        .exclude(
-            state__in=[
-                "draft",
-                "prepared",
-                "paused",
-                "completed",
-                "failed",
-                "submission_unknown",
-                "cancelled",
-            ]
+@task("background", recheck=60)
+def follow_evaluation(plan_id):
+    """Start each stage of a plan as soon as the stages before it are done."""
+    native_evaluation.advance(plan_id, run=False)
+    with transaction.atomic():
+        plan = (
+            NativeEvaluationPlan.objects.select_for_update()
+            .filter(pk=plan_id, deleted_at=None)
+            .exclude(state__in=SETTLED)
+            .first()
         )
-        .values_list("id", flat=True)
-    )
-    for plan_id in ids.iterator():
-        advance_plan.delay(str(plan_id))
+        if plan is None:
+            return None
+        for stage in native_evaluation.ready_stages(plan):
+            call = plan.calls.get(stage, {})
+            job = _runner(stage)
+            if native_evaluation.stage_held(call) or pending(job, plan_id=plan_id, stage=stage):
+                continue
+            plan.calls = {
+                **plan.calls,
+                stage: {**call, "enqueued_at": timezone.now().isoformat()},
+            }
+            enqueue(job, plan_id, stage)
+        plan.save(update_fields=["calls"])
+    return 15
 
 
-@shared_task(
-    name="overbae.tasks.native_evaluation.advance_plan", soft_time_limit=1200, time_limit=1260
-)
-def advance_plan(plan_id, stage=None):
-    advance(plan_id, stage=stage)
+def _runner(stage):
+    return compute_stage if stage in native_evaluation.LOCAL_STAGES else call_stage
+
+
+def _run(plan_id, stage):
+    native_evaluation.advance(plan_id, stage=stage)
     plan = NativeEvaluationPlan.objects.get(pk=plan_id)
-    for ready in ready_stages(plan):
-        with transaction.atomic():
-            locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-            call = dict(locked.calls.get(ready, {}))
-            queued = call.get("enqueued_at")
-            if (call.get("lease") and stage_held(call)) or (
-                queued and (timezone.now() - datetime.fromisoformat(queued)).total_seconds() < 60
-            ):
-                continue
-            if ready not in ready_stages(locked):
-                continue
-            call["enqueued_at"] = timezone.now().isoformat()
-            locked.calls = {**locked.calls, ready: call}
-            locked.save()
-            external = ready not in {"verify_inputs", "fit_calibration", "score"} and any(
-                ready.endswith("_" + p["key"]) and p["kind"] == "external"
-                for p in locked.config["participants"]
-            )
-            transaction.on_commit(
-                lambda ready=ready, delay=2 if external else 15 if call.get("id") else 0: (
-                    advance_plan.apply_async(args=[str(plan.pk), ready], countdown=delay)
-                ),
-                robust=True,
-            )
+    if plan.calls.get(stage, {}).get("state") != "running":
+        enqueue(follow_evaluation, plan_id)
+    elif native_evaluation.external_stage(plan, stage):
+        enqueue(call_stage, plan_id, stage, delay=2)
+
+
+@task("compute-batch", deadline=1200, once=True)
+def compute_stage(plan_id, stage):
+    """Verify, calibrate or score on the plan's own files."""
+    _run(plan_id, stage)
+
+
+@task("background", deadline=1200, once=True)
+def call_stage(plan_id, stage):
+    """Submit a stage to its provider, or ask for its result."""
+    _run(plan_id, stage)

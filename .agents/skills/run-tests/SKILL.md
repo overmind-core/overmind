@@ -74,7 +74,7 @@ change to the map, and so is a new promise.
 ## Where a test belongs
 
 - **Journey** (`tests/journeys/test_<promise>.py`): the one end-to-end run of a product vertical across CLI, MCP, REST, SDK, worker and Console on the live stack. An edge case never gets its own journey; fold the assertion into the journey or test it at a lower tier.
-- **Stack owner** (`tests/journeys/test_<entry>.py`): an invariant that needs the live worker, beat or API to reproduce, such as tenancy over every route or a cancelled GPU call.
+- **Stack owner** (`tests/journeys/test_<entry>.py`): an invariant that needs the live worker or API to reproduce, such as tenancy over every route or a cancelled GPU call.
 - **Contract table** (`tests/test_*_contract.py`, `test_otlp_dialects.py`): one table over every vendor, dialect or provider, the real client talking to a network fake.
 - **Unit test**: pure logic with real edge cases, through a public entry point.
 - **Load check** (`pytest.mark.load`): capacity with wall-clock bounds. `make test` and `make test-journeys` skip them; `make test-load` runs them.

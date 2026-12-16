@@ -345,13 +345,9 @@ class DatasetImport(models.Model):
     source_manifest = models.JSONField(default=list)
     queued_at = models.DateTimeField()
     started_at = models.DateTimeField(null=True, blank=True)
-    published_at = models.DateTimeField(null=True, blank=True)
-    next_publish_at = models.DateTimeField(null=True, blank=True)
     lease_until = models.DateTimeField(null=True, blank=True)
     owner = models.UUIDField(null=True, blank=True)
     attempts = models.PositiveIntegerField(default=0)
-    publish_attempts = models.PositiveIntegerField(default=0)
-    publish_owner = models.UUIDField(null=True, blank=True)
     failure_code = models.CharField(max_length=64, blank=True, default="")
     error = models.TextField(blank=True, default="")
     result = models.JSONField(default=dict, blank=True)
@@ -360,7 +356,6 @@ class DatasetImport(models.Model):
 
     class Meta:
         indexes = [
-            models.Index(fields=["state", "next_publish_at"], name="dataset_import_publish"),
             models.Index(fields=["state", "queued_at"], name="dataset_import_queue"),
             models.Index(fields=["state", "lease_until"], name="dataset_import_lease"),
             GinIndex(fields=["source_manifest"], name="dataset_import_sources"),

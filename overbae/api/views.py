@@ -116,6 +116,7 @@ from overbae.api.training_monitoring import (
     TrainingMonitoringSerializer,
 )
 from overbae.core.errors import DatasetError, InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     APIToken,
     BillingTelemetry,
@@ -161,7 +162,6 @@ from overbae.services.training_preparation import (
     retry_for_job as retry_training_preparation,
 )
 from overbae.tasks.assistant import remove_workspace
-from overbae.tasks.training_preparation import inspect_preparation
 
 logger = logging.getLogger(__name__)
 
@@ -208,10 +208,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
         ProjectMembership.objects.create(user=self.request.user, project=project)
 
     def perform_destroy(self, instance):
-        project = str(instance.pk)
-        instance.delete()
-        # The assistant's workspace holds copies of the project's data.
-        transaction.on_commit(lambda: remove_workspace.delay(project))
+        with transaction.atomic():
+            # The assistant's workspace holds copies of the project's data.
+            enqueue(remove_workspace, instance.pk)
+            instance.delete()
 
 
 @extend_schema_view(
@@ -793,29 +793,16 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         from overbae.api.credit_gate import require_credits
-        from overbae.tasks.finetuning import run_finetuning
+        from overbae.tasks.finetuning import follow_training
 
         def admit_new_training():
             require_credits(serializer.validated_data["project"])
 
         serializer.context["admit_new_training"] = admit_new_training
-        job = serializer.save(triggered_by=self.request.user)
-        if getattr(job, "launch_reused", False):
-            return
-
-        def dispatch():
-            try:
-                result = run_finetuning.apply_async(kwargs={"job_id": str(job.id)})
-            except Exception:  # noqa: BLE001 — broker hiccup shouldn't 500 post-create
-                logger.exception("finetuning job %s dispatch failed", job.id)
-                FinetuningJob.objects.filter(pk=job.pk).update(
-                    status=FinetuningJob.Status.FAILED,
-                    error_message="Could not queue the job. Retry it.",
-                )
-                return
-            FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
-
-        transaction.on_commit(dispatch)
+        with transaction.atomic():
+            job = serializer.save(triggered_by=self.request.user)
+            if not getattr(job, "launch_reused", False):
+                enqueue(follow_training, job.pk)
 
     @transaction.atomic
     def perform_destroy(self, instance):
@@ -1051,7 +1038,7 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
     def retry(self, request, id=None):
         from overbae.api.credit_gate import require_credits
         from overbae.services.finetuning_eval import reset_before_evals_for_retry
-        from overbae.tasks.finetuning import run_finetuning
+        from overbae.tasks.finetuning import follow_training
 
         job = self.get_object()
         if job.status not in {
@@ -1070,8 +1057,6 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
                 status=FinetuningJob.Status.PREPROCESSING
             )
             sync_setup_jobs(prep)
-            if prep.state == "queued":
-                inspect_preparation.delay(str(prep.pk))
             job.refresh_from_db()
             return Response(FinetuningJobSerializer(job).data)
         require_credits(job.project_id)
@@ -1083,23 +1068,12 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
         except (ValueError, RuntimeError, OSError) as exc:
             logger.exception("Could not prepare training job %s for retry", job.pk)
             raise drf_serializers.ValidationError("Could not retry training. Try again.") from exc
-        FinetuningJob.objects.filter(pk=job.pk).update(
-            status=FinetuningJob.Status.QUEUED,
-            error_message="",
-        )
-        try:
-            result = run_finetuning.apply_async(kwargs={"job_id": str(job.id)})
-        except Exception:  # noqa: BLE001
-            logger.exception("finetuning job %s retry dispatch failed", job.id)
+        with transaction.atomic():
             FinetuningJob.objects.filter(pk=job.pk).update(
-                status=FinetuningJob.Status.FAILED,
-                error_message="Could not queue the retry. Try again.",
+                status=FinetuningJob.Status.QUEUED,
+                error_message="",
             )
-            return Response(
-                {"detail": "Could not queue the retry. Try again.", "code": "dispatch_failed"},
-                status=503,
-            )
-        FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
+            enqueue(follow_training, job.pk)
         job.refresh_from_db()
         return Response(FinetuningJobSerializer(job).data)
 
@@ -1723,6 +1697,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             from overbae.services.connectors.sync import enqueue_connector_sync
 
             enqueue_connector_sync(credential)
+        elif credential.active_config() is not None:
+            from overbae.services.connectors.sync import follow
+
+            follow(credential)
 
     def _importing_credential(self):
         """For actions that write or delete imported spans: those land in every project

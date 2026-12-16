@@ -1,4 +1,4 @@
-"""Durable source bindings, broker publication and fenced import attempts."""
+"""Durable source bindings and fenced import attempts."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 
-from celery import current_app
 from django.conf import settings
 from django.db import transaction
 from django.db.models import DateTimeField, Exists, ExpressionWrapper, F, Q, Value
@@ -38,9 +37,6 @@ EXECUTION_SECONDS = 60 * 60
 LEASE_GRACE_SECONDS = 5 * 60
 LEASE_SECONDS = 5 * 60
 MAX_ATTEMPTS = 3
-MAX_PUBLICATIONS = 8
-RECONCILE_BATCH = 40
-PUBLISH_LEASE_SECONDS = 30
 WORKER_STOPPED = "The import worker stopped before publication. Its source is retained."
 
 
@@ -103,7 +99,7 @@ def _source_inputs(inputs):
 
 
 @transaction.atomic
-def queue_landing_receipt(dataset, task_id, inputs, *, published=False, preserve_error=False):
+def queue_landing_receipt(dataset, task_id, inputs, *, preserve_error=False):
     """Bind a known message without publishing it; also used by bounded recovery."""
     task_id = uuid.UUID(str(task_id))
     existing = DatasetImport.objects.filter(dataset=dataset).first()
@@ -149,8 +145,6 @@ def queue_landing_receipt(dataset, task_id, inputs, *, published=False, preserve
         inputs=inputs,
         source_manifest=manifest,
         queued_at=now,
-        published_at=now if published else None,
-        next_publish_at=None if published else now,
     )
     if _uploads(inputs["source"]):
         record(
@@ -173,64 +167,19 @@ def queue_landing_receipt(dataset, task_id, inputs, *, published=False, preserve
     return run
 
 
+@transaction.atomic
 def enqueue(dataset, inputs):
     if dataset.ocr_languages:
         inputs = {**inputs, "source": {**inputs["source"], "ocr_languages": dataset.ocr_languages}}
     run = queue_landing_receipt(dataset, uuid.uuid4(), inputs)
-    transaction.on_commit(lambda: publish(run.pk))
+    _admit(run)
     return run
 
 
-def publish(run_id):
-    # The task imports this service, so task imports stay at dispatch boundaries.
-    from overbae.tasks.datasets import land
+def _admit(run):
+    from overbae.services.datasets import admission  # Admission checks imports.
 
-    with transaction.atomic():
-        run = DatasetImport.objects.select_for_update().get(pk=run_id)
-        now = timezone.now()
-        if run.state != DatasetImport.State.QUEUED or run.published_at is not None:
-            return
-        if run.next_publish_at and run.next_publish_at > now:
-            return
-        if run.publish_attempts >= MAX_PUBLICATIONS:
-            _block(run, "dispatch_failed", "The source could not be queued. Retry the import.")
-            return
-        run.publish_attempts += 1
-        owner = uuid.uuid4()
-        run.publish_owner = owner
-        run.next_publish_at = now + timedelta(
-            seconds=max(PUBLISH_LEASE_SECONDS, min(2**run.publish_attempts, 60))
-        )
-        run.save(
-            update_fields=["publish_attempts", "publish_owner", "next_publish_at", "updated_at"]
-        )
-        inputs = run.inputs
-    try:
-        with current_app.connection_for_write(
-            connect_timeout=5,
-            transport_options={"socket_connect_timeout": 5, "socket_timeout": 5},
-        ) as connection:
-            land.apply_async(kwargs=inputs, task_id=str(run_id), connection=connection, retry=False)
-    except Exception:  # noqa: BLE001 — the durable row remains publishable
-        logger.exception("could not publish dataset import %s", run_id)
-        DatasetImport.objects.filter(
-            pk=run_id, state=DatasetImport.State.QUEUED, publish_owner=owner
-        ).update(
-            failure_code="dispatch_failed",
-            error="The broker did not acknowledge the import.",
-            updated_at=timezone.now(),
-        )
-        return
-    DatasetImport.objects.filter(
-        pk=run_id, state=DatasetImport.State.QUEUED, publish_owner=owner
-    ).update(
-        published_at=timezone.now(),
-        publish_owner=None,
-        next_publish_at=None,
-        failure_code="",
-        error="",
-        updated_at=timezone.now(),
-    )
+    admission.enqueue(run.inputs, run.pk)
 
 
 def _block(run, code, error):
@@ -465,8 +414,16 @@ def resume_dataset(dataset):
     return dataset
 
 
+@transaction.atomic
+def settle_lost(run_id):
+    """Block an import whose worker stopped after admission had given it up."""
+    run = DatasetImport.objects.select_for_update(skip_locked=True).filter(pk=run_id).first()
+    if run and worker_stopped(run):
+        _block(run, "worker_timeout", WORKER_STOPPED)
+
+
 def worker_stopped(run):
-    """The reconciler blocks this run on its next pass; a resume need not wait for it."""
+    """Its landing blocks this run at its next look; a resume need not wait for it."""
     return (
         run.state == DatasetImport.State.RUNNING
         and run.lease_until is not None
@@ -507,16 +464,13 @@ def _requeue(run):
     now = timezone.now()
     run.state = DatasetImport.State.QUEUED
     run.queued_at = now
-    run.started_at = run.published_at = run.owner = run.lease_until = None
-    run.next_publish_at = now
-    run.publish_attempts = 0
-    run.publish_owner = None
+    run.started_at = run.owner = run.lease_until = None
     run.failure_code = run.error = ""
     run.save()
     Dataset.objects.filter(pk__in=_target_ids(run)).update(
         state=Dataset.State.LANDING, error="", updated_at=now
     )
-    transaction.on_commit(lambda: publish(run.pk))
+    _admit(run)
     return run
 
 
@@ -557,73 +511,6 @@ def _release_sources(run):
         )
         if not retained:
             files.discard_upload(source["upload_id"])
-
-
-def reconcile():
-    now = timezone.now()
-    queue_seconds = settings.DATASET_IMPORT_MAX_QUEUE_SECONDS or None
-    candidates = (
-        DatasetImport.objects.filter(
-            (
-                Q(
-                    state=DatasetImport.State.QUEUED,
-                    queued_at__lt=now - timedelta(seconds=queue_seconds),
-                )
-                if queue_seconds is not None
-                else Q(pk__in=[])
-            )
-            | Q(
-                state=DatasetImport.State.QUEUED,
-                published_at__isnull=True,
-                next_publish_at__lte=now,
-            )
-            | Q(state=DatasetImport.State.RUNNING, lease_until__lt=now)
-        )
-        .order_by("queued_at")
-        .values_list("pk", flat=True)[:RECONCILE_BATCH]
-    )
-    processed = 0
-    for run_id in list(candidates):
-        with transaction.atomic():
-            run = (
-                DatasetImport.objects.select_for_update(skip_locked=True).filter(pk=run_id).first()
-            )
-            if run is None:
-                continue
-            if (
-                run.state == DatasetImport.State.RUNNING
-                and run.lease_until
-                and run.lease_until < now
-            ):
-                if DatasetLandingWork.objects.filter(
-                    pk=run.pk, state__in=("waiting", "admitted", "running")
-                ).exists():
-                    # Admission owns lost landing work and retries it.
-                    pass
-                elif (
-                    run.attempts >= MAX_ATTEMPTS
-                    or DatasetLandingWork.objects.filter(pk=run.pk).exists()
-                ):
-                    _block(run, "worker_timeout", WORKER_STOPPED)
-                else:
-                    try:
-                        _requeue(run)
-                    except DatasetError as exc:
-                        _block(run, exc.code, exc.detail)
-            elif (
-                run.state == DatasetImport.State.QUEUED
-                and queue_seconds is not None
-                and run.queued_at < now - timedelta(seconds=queue_seconds)
-            ):
-                _block(
-                    run,
-                    "queue_timeout",
-                    "The source waited too long for an import worker. Retry the import.",
-                )
-            elif run.state == DatasetImport.State.QUEUED:
-                transaction.on_commit(lambda run_id=run_id: publish(run_id))
-        processed += 1
-    return {"processed": processed}
 
 
 def _landing_progress(run, targets):
@@ -794,9 +681,7 @@ def execute(task_id, inputs):
     if run is None:
         if dataset.source is not None:
             return {"status": "landed"}
-        run = queue_landing_receipt(
-            dataset, task_id or uuid.uuid4(), inputs, published=True, preserve_error=True
-        )
+        run = queue_landing_receipt(dataset, task_id or uuid.uuid4(), inputs, preserve_error=True)
     elif task_id and str(run.pk) != str(task_id):
         return {"status": "superseded"}
     if dataset.operation.get("state") == "cancelled":

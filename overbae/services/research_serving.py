@@ -366,9 +366,11 @@ def stop(model, *, actor=None):
             model.save(update_fields=["serving_runtime"])
     # A standard deployment keeps serving; stopping ends only this research's requests.
     if leased and model.status in deployment.ACTIVE_STATUSES:
-        DeployedModel.objects.filter(
+        leased_row = DeployedModel.objects.filter(
             pk=model.pk, deployment_generation=model.deployment_generation
-        ).update(deployment_deadline=now, deployment_next_poll_at=now)
+        )
+        leased_row.update(deployment_deadline=now)
+        deployment.look_now(leased_row)
     for request in requests(model).filter(state__in=inference_requests.ACTIVE):
         if (
             request.remote_id

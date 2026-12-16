@@ -12,7 +12,6 @@ from pathlib import Path
 
 import httpx
 import modal
-from celery.exceptions import SoftTimeLimitExceeded
 from django.db import transaction
 from django.utils import timezone
 
@@ -21,7 +20,8 @@ from modal_shared.decision_metrics import score_decision
 from modal_shared.decisions import DECISION_OBJECTIVES, decision_request
 from modal_shared.serving.artifacts import atomic_json, digest_file
 from modal_shared.training_release import evaluation_identity
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DeadlineExceededError, InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     Dataset,
     DecisionProviderRequest,
@@ -48,6 +48,9 @@ from overbae.services.training_release import current
 
 logger = logging.getLogger(__name__)
 
+# Stages that work on the plan's own files.
+LOCAL_STAGES = {"verify_inputs", "fit_calibration", "score"}
+
 PURPOSES = ("development", "final")
 TEMPERATURES = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
@@ -70,11 +73,14 @@ def request_cancel(plan, *, user):
         "cancellation": {"requested_at": timezone.now().isoformat(), "by": str(user.pk)},
     }
     plan.save()
-    # The task module imports this service; a top-level import would be circular.
-    from overbae.tasks.native_evaluation import advance_plan
-
-    transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)))
+    _follow(plan)
     return plan
+
+
+def _follow(plan) -> None:
+    from overbae.tasks.native_evaluation import follow_evaluation  # The task runs this service.
+
+    enqueue(follow_evaluation, plan.pk)
 
 
 def stop_calls(plan) -> None:
@@ -323,9 +329,6 @@ def schedule(job, *, calibration_cell, final_cell):
 
 @transaction.atomic
 def launch(plan, *, user=None):
-    # Tasks import this service; dispatch only after the draft transition commits.
-    from overbae.tasks.native_evaluation import advance_plan
-
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
     require_available(plan)
     if plan.state in {"draft", "prepared"}:
@@ -348,7 +351,7 @@ def launch(plan, *, user=None):
             "waiting_for_checkpoint" if any(p.get("job") for p in participants(plan)) else "queued"
         )
         plan.save()
-        transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)), robust=True)
+        _follow(plan)
     return plan
 
 
@@ -980,6 +983,7 @@ def resume(plan, *, stage=None, call_id=None, user=None):
     if plan.state == "paused" and stage is None:
         plan.state, plan.error = "running", ""
         plan.save()
+        _follow(plan)
         return plan
     if (
         plan.state == "paused"
@@ -1033,20 +1037,18 @@ def resume(plan, *, stage=None, call_id=None, user=None):
         plan.calls = {**plan.calls, pending: call}
     plan.state, plan.error = pending, ""
     plan.save()
+    _follow(plan)
     return plan
 
 
 @transaction.atomic
 def prepare(plan):
-    # The task imports this service and runs file checks outside request transactions.
-    from overbae.tasks.native_evaluation import advance_plan
-
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
     require_available(plan)
     if plan.state == "draft":
         plan.state = "preparing"
         plan.save()
-        transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)), robust=True)
+        _follow(plan)
     return plan
 
 
@@ -1263,7 +1265,7 @@ def record_failure(call, exc, *, can_retry):
             ConnectionError,
             TimeoutError,
             httpx.TransportError,
-            SoftTimeLimitExceeded,
+            DeadlineExceededError,
             modal.exception.ConnectionError,
             modal.exception.ServiceError,
             modal.exception.InternalError,
@@ -1300,7 +1302,9 @@ def record_failure(call, exc, *, can_retry):
     )
 
 
-def advance(plan_id, *, stage=None):
+def advance(plan_id, *, stage=None, run=True):
+    """Run one ready stage. Without ``run``, only settle what ended since the last look: a
+    cancellation, lost authority or a failed training run."""
     # Monitoring reads this service's frozen suite and calibration helpers.
     from overbae.services.native_evaluation_monitor import (
         collect_progress,
@@ -1363,9 +1367,9 @@ def advance(plan_id, *, stage=None):
                 plan.save()
         available = ready_stages(plan)
         stage = stage or next(iter(available), None)
-        if stage not in available:
+        if not run or stage not in available:
             return
-        local = stage in {"verify_inputs", "fit_calibration", "score"}
+        local = stage in LOCAL_STAGES
         reused = not local and provider_stage(plan, stage)[1]["key"] in plan.config.get("reuse", {})
         external = not local and provider_stage(plan, stage)[1]["kind"] == "external"
         preparation_unavailable = False
@@ -1524,6 +1528,10 @@ def advance(plan_id, *, stage=None):
     finally:
         beat.set()
     refresh_safely(locked)
+
+
+def external_stage(plan, stage):
+    return stage not in LOCAL_STAGES and provider_stage(plan, stage)[1]["kind"] == "external"
 
 
 def stage_held(call):

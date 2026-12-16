@@ -1,117 +1,103 @@
 import logging
 
-from billiard.exceptions import SoftTimeLimitExceeded
-from celery import shared_task
+from django.db.models import Q
+from procrastinate import RetryStrategy
 from temporalio.service import RPCError
 
-from overbae.models import ExperimentExecution, ResearchAgent, ResearchAssignment
-from overbae.tasks.utils.task_lock import with_task_lock
+from overbae.jobs import enqueue, task
+from overbae.models import ResearchAgent, ResearchAssignment, ResearchExperiment
 
 logger = logging.getLogger(__name__)
 
 
-@shared_task(acks_late=True, time_limit=1320, soft_time_limit=1300)
+@task("background", deadline=1300)
 def predict_row(attempt_id):
     from overbae.services import experiment_predictions
 
     experiment_predictions.execute(attempt_id)
 
 
-@shared_task(acks_late=True, time_limit=1320, soft_time_limit=1300)
+@task("background", deadline=1300)
 def execute_component(execution_id):
     from overbae.services import component_execution
 
     component_execution.execute(execution_id)
 
 
-@shared_task(acks_late=True, autoretry_for=(RPCError, OSError), retry_backoff=True, max_retries=5)
+@task(
+    "control",
+    retry=RetryStrategy(max_attempts=5, exponential_wait=2, retry_exceptions=[RPCError, OSError]),
+)
 def advance(agent_id, wake=True):
-    from overbae.services import research_orchestration
+    from overbae.services import research, research_orchestration
 
+    if not ResearchAgent.objects.filter(pk=agent_id).exclude(state__in=research.TERMINAL).exists():
+        return
     # A wake reaches the agent's workflow at once. Without one, a workflow that is already
     # running is left asleep and only a missing one is started.
     (research_orchestration.nudge if wake else research_orchestration.ensure)(agent_id)
 
 
-@shared_task(acks_late=True, time_limit=240, soft_time_limit=220)
+@task("interactive", deadline=220, alone=True)
 def advance_flow(execution_id):
     from overbae.services import experiment_engine
 
     experiment_engine.advance(execution_id)
 
 
-@shared_task
-def settle_stop(assignment_id, attempt=0):
-    from overbae.services import research_agent
+@task("control", deadline=220, recheck=60)
+def follow_run(assignment_id):
+    """Look at one research run until its cleanup is complete: its deadline, its stop, its
+    native work, and the agents and flow that an event did not wake."""
+    from overbae.services import research_agent, research_qualification
 
-    # A provider may take a moment to confirm a cancellation; the periodic pass takes over
-    # from a run that outlasts these attempts.
-    if not research_agent.settle_stop(assignment_id) and attempt < 40:
-        settle_stop.apply_async((assignment_id, attempt + 1), countdown=min(5, 0.5 + attempt / 4))
+    run = (
+        ResearchAssignment.objects.filter(
+            Q(cleanup_completed_at__isnull=True) | Q(state="running"), pk=assignment_id
+        )
+        .select_related("project", "created_by")
+        .first()
+    )
+    if run is None:
+        return None
+    if run.cleanup_completed_at is None:
+        try:
+            research_agent.reconcile(run)
+        except Exception:
+            # The run's agents and flow go on; the next look settles it again.
+            logger.exception("Research reconciliation failed for assignment %s", assignment_id)
+    for action in research_qualification.pending_actions([assignment_id]).select_related(
+        "agent__assignment"
+    ):
+        research_qualification.reconcile(action)
+    run.refresh_from_db()
+    if run.state != "running":
+        if run.cleanup_completed_at:
+            return None
+        return 2 if run.state == "stopping" else 15
+    if hasattr(run, "execution"):
+        enqueue(advance_flow, run.pk)
+        return 5
+    for agent in run.agents.filter(state__in=["ready", "waiting"]):
+        enqueue(advance, agent.pk, wake=research_agent.wake_needed(agent))
+    return 15
 
 
-@shared_task
-def fire_triggers():
+@task("background", recheck=120)
+def follow_triggers(experiment_id):
+    """Match an experiment's events and schedules to its triggers, and start what they fire."""
     from overbae.services import research_triggers
 
-    experiments = research_triggers.configured_experiments()
-    matched = research_triggers.match_events(experiments=experiments)
-    considered = research_triggers.reconcile(experiments=experiments)
-    if (
-        matched >= research_triggers.PAGE
-        or considered >= research_triggers.PAGE
-        or research_triggers.pending_due(experiments=experiments)
-    ):
-        fire_triggers.delay()
+    return research_triggers.look(ResearchExperiment.objects.filter(pk=experiment_id))
 
 
-@shared_task
-def dispatch_wakes():
-    from overbae.services import research_wakes
-
-    research_wakes.deliver()
-
-
-@shared_task(time_limit=240, soft_time_limit=220)
-@with_task_lock("research_reconcile", timeout=60, renew=True)
-def reconcile():
-    from overbae.services import (
-        research_agent,  # Training services import API serializers.
-        research_qualification,
-        research_wakes,
-    )
-
-    research_wakes.deliver()
-    for assignment in (
-        ResearchAssignment.objects.filter(cleanup_completed_at__isnull=True)
-        .select_related("project", "created_by")
-        .iterator(chunk_size=100)
-    ):
-        try:
-            research_agent.reconcile(assignment)
-        except SoftTimeLimitExceeded:
-            raise
-        except Exception:
-            logger.exception("Research reconciliation failed for assignment %s", assignment.pk)
-    for identifier in ExperimentExecution.objects.filter(assignment__state="running").values_list(
-        "pk", flat=True
-    ):
-        advance_flow.delay(str(identifier))
-    for agent in (
-        ResearchAgent.objects.filter(assignment__state="running", state__in=["ready", "waiting"])
-        .select_related("assignment__project", "assignment__created_by")
-        .iterator(chunk_size=100)
-    ):
-        advance.delay(str(agent.pk), wake=research_agent.wake_needed(agent))
-    for action in research_qualification.pending_actions().select_related("agent__assignment"):
-        research_qualification.reconcile(action)
-        action.refresh_from_db()
-        if action.state == "pending":
-            qualify.delay(str(action.pk))
-
-
-@shared_task(acks_late=True, time_limit=240, soft_time_limit=220)
+@task("compute-batch", deadline=220, recheck=300)
 def qualify(action_id):
+    """Run a qualification once, then look at it until its sandbox has ended."""
     from overbae.services import research_qualification  # Training services import API serializers.
 
     research_qualification.execute(action_id)
+    unsettled = research_qualification.pending_actions().filter(pk=action_id)
+    if action := unsettled.select_related("agent__assignment").first():
+        research_qualification.reconcile(action)
+    return 60 if unsettled.exists() else None

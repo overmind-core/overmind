@@ -65,10 +65,10 @@ def _client(url):
 
 @contextmanager
 def admitted(project_id):
-    if settings.CELERY_BROKER_URL == "memory://":
+    if settings.REDIS_URL == "memory://":
         yield lambda: None
         return
-    client = _client(settings.CELERY_BROKER_URL)
+    client = _client(settings.REDIS_URL)
     # Both reservations must use one Redis shard and one atomic admission decision.
     keys = ["dataset-query:{admission}:global", f"dataset-query:{{admission}}:project:{project_id}"]
     owner = uuid.uuid4().hex

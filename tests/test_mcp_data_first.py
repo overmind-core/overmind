@@ -1,5 +1,3 @@
-from unittest.mock import patch
-
 import pytest
 from mcp_fixtures import call_tool
 from test_data_first_workflow import workspace
@@ -24,8 +22,7 @@ def test_agent_creates_and_inspects_project_scoped_partition_without_repository(
         "source_cell": str(dataset.active_cell.pk),
         "recipe": {"seed": 12, "fractions": {"train": 0.8, "final": 0.2}, "group_by": ["group_id"]},
     }
-    with patch("overbae.tasks.data_partitions.build_plan.delay"):
-        result = call_tool("create_data_partition", arguments, context)
+    result = call_tool("create_data_partition", arguments, context)
     assert not result.isError, result
     plan = DataPartitionPlan.objects.get(project=project)
     result = call_tool("get_job", {"kind": "data_partition", "id": str(plan.pk)}, context)

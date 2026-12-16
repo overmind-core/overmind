@@ -12,7 +12,6 @@ from copy import deepcopy
 
 from django.conf import settings
 from django.db import models
-from django.db.models.functions import Now
 
 
 class ModelRef(models.Model):
@@ -273,7 +272,6 @@ class EvalRun(models.Model):
     request_fingerprint = models.CharField(max_length=64, blank=True, default="")
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
-    celery_task_id = models.CharField(max_length=255, blank=True, default="")
     error = models.TextField(blank=True, default="")
     summary = models.JSONField(default=dict, blank=True)
 
@@ -521,40 +519,3 @@ class SignalEvent(models.Model):
 
     def __str__(self) -> str:
         return f"{self.signal_type}: {self.message[:60]}"
-
-
-class LiveScoringScheduler(models.Model):
-    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
-    last_tick_at = models.DateTimeField(null=True)
-
-
-class LiveScoringProject(models.Model):
-    last_kind = models.CharField(max_length=16, blank=True, default="")
-    project = models.OneToOneField("overbae.Project", primary_key=True, on_delete=models.CASCADE)
-    last_admitted_at = models.DateTimeField(null=True)
-
-
-class LiveScoringWork(models.Model):
-    project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
-    kind = models.CharField(max_length=16)
-    key = models.CharField(max_length=64)
-    state = models.CharField(max_length=16, default="waiting")
-    task_id = models.CharField(max_length=36, blank=True, default="")
-    created_at = models.DateTimeField(auto_now_add=True)
-    # A finished row is recycled to waiting; its wait starts again then.
-    waiting_since = models.DateTimeField(db_default=Now())
-    queued_at = models.DateTimeField(null=True)
-    started_at = models.DateTimeField(null=True)
-    expires_at = models.DateTimeField(null=True)
-    finished_at = models.DateTimeField(null=True)
-    error = models.TextField(blank=True, default="")
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["project", "kind", "key"], name="live_scoring_identity")
-        ]
-        indexes = [
-            models.Index(fields=["state", "expires_at"], name="live_scoring_expiry"),
-            models.Index(fields=["finished_at"], name="live_scoring_finished"),
-            models.Index(fields=["project", "state", "kind", "id"], name="live_scoring_kind_wait"),
-        ]

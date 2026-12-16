@@ -5,9 +5,6 @@ from .stack import drain
 
 pytestmark = pytest.mark.covers("spend-stops")
 
-PREPARE = "overbae.tasks.training_preparation.reconcile"
-TRAIN = "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs"
-
 
 @pytest.fixture
 def training(workshop, cli, sample_agent, worker, sft, fake_modal, beat, tmp_path):
@@ -37,9 +34,9 @@ def training(workshop, cli, sample_agent, worker, sft, fake_modal, beat, tmp_pat
         },
     )["finetune"]["id"]
     drain(worker)
-    until(beat, lambda: fake_modal.pending("prepare_"), PREPARE, TRAIN)
+    until(beat, lambda: fake_modal.pending("prepare_"))
     fake_modal.release("prepare_")
-    until(beat, lambda: fake_modal.pending("sft_"), PREPARE, TRAIN)
+    until(beat, lambda: fake_modal.pending("sft_"))
     return job
 
 
@@ -49,7 +46,7 @@ def status(workshop, job) -> dict:
 
 def test_a_gpu_failure_fails_the_job_and_deploys_nothing(training, workshop, sft, fake_modal, beat):
     sft.crash("CUDA out of memory")
-    until(beat, lambda: status(workshop, training)["status"] == "failed", TRAIN)
+    until(beat, lambda: status(workshop, training)["status"] == "failed")
     state = status(workshop, training)
     assert state["error"]
     assert state["deployed_model"] is None
@@ -62,7 +59,7 @@ def test_a_cancelled_job_stops_the_gpu_call(
     rest_for(cli.project_key(sample_agent)).request(
         "POST", f"/api/finetuning-jobs/{training}/cancel/"
     )
-    until(beat, lambda: status(workshop, training)["status"] == "cancelled", TRAIN)
+    until(beat, lambda: status(workshop, training)["status"] == "cancelled")
     assert [c.state for c in fake_modal.calls.values() if c.name.startswith("sft_")] == [
         "cancelled"
     ]

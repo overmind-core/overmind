@@ -14,10 +14,9 @@ from starlette.testclient import TestClient
 
 from overbae.models import AssistantThread, BillingService, BillingTelemetry, WorkspaceSandbox
 from overbae.services.assistant import threads
-from overbae.services.workspaces import WorkspaceUnavailableError, conformance
+from overbae.services.workspaces import WorkspaceUnavailableError, conformance, idle
 from overbae.services.workspaces.modal_sandbox import ModalProvider
 from overbae.services.workspaces.native import NativeProvider
-from overbae.tasks import assistant as assistant_tasks
 from sandbox import server
 
 pytestmark = pytest.mark.covers("workspaces")
@@ -251,7 +250,7 @@ def test_a_workspace_its_project_has_not_used_for_a_week_is_removed(db, provider
         for project in held:
             provider.put_data(project, "a.parquet", io.BytesIO(b"rows"))
         assert set(held) <= set(provider.projects())
-        assistant_tasks.sweep_idle_workspaces()
+        idle.sweep()
         kept = set(provider.projects())
         assert str(recent.project_id) in kept
         assert str(old.project_id) not in kept and unused not in kept

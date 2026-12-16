@@ -60,8 +60,8 @@ class TrainingExperiment(Leased):
 
 
 class FinetuningJob(models.Model):
-    """API-side handle for one training run. A Celery worker dispatches the run
-    to the configured provider and reconciles the remote state back onto this row.
+    """API-side handle for one training run. The worker dispatches the run
+    to the configured provider and copies the remote state back onto this row.
     """
 
     class Status(models.TextChoices):
@@ -237,8 +237,6 @@ class FinetuningJob(models.Model):
     # 0 by default: a failure surfaces immediately for manual review instead of
     # re-running silently.
     max_retries = models.PositiveIntegerField(default=0)
-
-    celery_task_id = models.CharField(max_length=255, blank=True, default="")
 
     # Recorded training charge in USD.
     cost_usd = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)

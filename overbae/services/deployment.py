@@ -19,6 +19,7 @@ from modal_shared.decision_artifact import verify_report
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.serving.args import snap_lora_rank
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue, until
 from overbae.modal.gpu_selector import gpu_vram_gb, select_gpu
 from overbae.modal.model_registry import get_hf_base, get_model_config_any_backend
 from overbae.models import (
@@ -171,6 +172,23 @@ def _reset(deployed: DeployedModel) -> None:
     deployed.deployment_notify = False
     deployed.error_message = ""
     deployed.save()
+    _wake(deployed.pk)
+
+
+def _wake(deployment_id) -> None:
+    from overbae.tasks.model_deployment import advance_model_deployment  # The task runs this.
+
+    enqueue(advance_model_deployment, deployment_id)
+
+
+def look_now(deployments) -> None:
+    """Advance these deployments at once, in place of at their next look."""
+    with transaction.atomic():
+        for deployment_id in list(deployments.values_list("pk", flat=True)):
+            DeployedModel.objects.filter(pk=deployment_id).update(
+                deployment_next_poll_at=timezone.now()
+            )
+            _wake(deployment_id)
 
 
 def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | None:
@@ -186,10 +204,9 @@ def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | No
         deployed = DeployedModel.objects.filter(finetuning_job=job).first()
         if deployed:
             if job.status == "deploying" and deployed.status in ("ready", "failed"):
-                DeployedModel.objects.filter(pk=deployed.pk).update(
-                    deployment_notify=True,
-                    deployment_next_poll_at=timezone.now(),
-                )
+                rows = DeployedModel.objects.filter(pk=deployed.pk)
+                rows.update(deployment_notify=True)
+                look_now(rows)
             return deployed
         cfg = get_model_config_any_backend(job.base_model) or {}
         native = (job.hyperparameters or {}).get("objective") in DECISION_OBJECTIVES
@@ -289,6 +306,7 @@ def ensure_baseline_deployment(job_id: str) -> DeployedModel | None:
             deployed.deployment_notify = True
             deployed.deployment_next_poll_at = timezone.now()
             deployed.save(update_fields=["deployment_notify", "deployment_next_poll_at"])
+            _wake(deployed.pk)
     _publish_progress(deployed)
     return deployed
 
@@ -308,11 +326,8 @@ def retry_baseline_deployments(job: FinetuningJob) -> None:
 
 
 def stop_for_cancelled_job(job_id) -> None:
-    """The controller stops the deployment and its remote call on its next tick, not after a
-    backoff."""
-    DeployedModel.objects.filter(finetuning_job_id=job_id, status__in=ACTIVE_STATUSES).update(
-        deployment_next_poll_at=timezone.now()
-    )
+    """Stop the deployment and its remote call now, not after a backoff."""
+    look_now(DeployedModel.objects.filter(finetuning_job_id=job_id, status__in=ACTIVE_STATUSES))
 
 
 def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> DeployedModel:
@@ -820,6 +835,7 @@ def _notify(deployed: DeployedModel) -> None:
                 completed_at=timezone.now(),
                 error_message=deployed.error_message,
             )
+            operational_progress.training(FinetuningJob.objects.get(pk=deployed.finetuning_job_id))
         jobs = list(
             FinetuningJob.objects.select_related("capability__benchmark_model", "eval_cell")
             .filter(pk__in=job_ids)
@@ -1093,14 +1109,11 @@ def advance_deployment(deployment_id) -> None:
             _publish_progress(deployed)
 
 
-def due_deployments():
-    now = timezone.now()
-    return (
-        DeployedModel.objects.filter(
-            Q(status__in=ACTIVE_STATUSES)
-            | Q(deployment_cancel_pending=True)
-            | Q(deployment_notify=True),
-        )
-        .filter(Q(deployment_next_poll_at__isnull=True) | Q(deployment_next_poll_at__lte=now))
-        .filter(Q(deployment_claim_until__isnull=True) | Q(deployment_claim_until__lte=now))
-    )
+def next_look(deployment_id) -> float | None:
+    deployed = DeployedModel.objects.filter(
+        Q(status__in=ACTIVE_STATUSES)
+        | Q(deployment_cancel_pending=True)
+        | Q(deployment_notify=True),
+        pk=deployment_id,
+    ).first()
+    return deployed and until(deployed.deployment_next_poll_at, deployed.deployment_claim_until)

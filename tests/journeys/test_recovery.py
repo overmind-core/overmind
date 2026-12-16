@@ -1,84 +1,23 @@
 import json
-import multiprocessing
-import os
 import uuid
 from collections import Counter
 
 import pytest
-import redis
 
-from overbae.celery import app
-from overbae.tasks.research import reconcile
-from overbae.tasks.utils.task_lock import acquire_task_lock, with_task_lock
+from overbae.jobs import enqueue
+from overbae.tasks.finetuning import collect_training_evidence
 
 from .conftest import GOOD_REPLY
 from .otlp import Trace, score_history, trace_spans
-from .stack import drain, drain_scoring, settle
+from .stack import drain, drain_scoring
 
 pytestmark = pytest.mark.covers("recovery")
 
 
-def test_research_reconciliation_skips_an_overlapping_scheduler_tick(settings):
-    settings.CELERY_BROKER_URL = os.environ["TEST_REDIS_URL"]
-    with acquire_task_lock("research_reconcile", timeout=60, renew=True) as held:
-        assert held
-        assert reconcile() == {"status": "skipped", "reason": "previous_task_still_running"}
-
-
 def test_evidence_collection_for_a_missing_training_job_stops(worker, fake_modal):
-    app.send_task("overbae.tasks.finetuning.collect_training_evidence", args=[str(uuid.uuid4())])
+    enqueue(collect_training_evidence, uuid.uuid4())
     drain(worker)
     assert not fake_modal.log
-
-
-def test_a_task_lock_expires_on_its_timeout_and_releases_after_the_task(settings):
-    settings.CELERY_BROKER_URL = os.environ["TEST_REDIS_URL"]
-    client = redis.from_url(os.environ["TEST_REDIS_URL"])
-    key = "celery:lock:journey_expiring_lock"
-    client.delete(key)
-
-    @with_task_lock(lock_name="journey_expiring_lock", timeout=7)
-    def held_ttl():
-        return client.ttl(key)
-
-    assert 0 < held_ttl() <= 7
-    assert client.ttl(key) == -2
-
-
-def _hold_and_die(name: str) -> None:
-    with acquire_task_lock(name, timeout=2, renew=True):
-        os._exit(0)
-
-
-def _server_ms(client) -> int:
-    seconds, microseconds = client.time()
-    return seconds * 1000 + microseconds // 1000
-
-
-def test_a_renewed_lock_holds_while_its_holder_runs_and_frees_soon_after_it_dies(settings, worker):
-    settings.CELERY_BROKER_URL = os.environ["TEST_REDIS_URL"]
-    name = "journey_renewed_lock"
-    client = redis.from_url(os.environ["TEST_REDIS_URL"])
-    key = f"celery:lock:{name}"
-    client.delete(key)
-
-    with acquire_task_lock(name, timeout=2, renew=True) as held:
-        assert held
-        first_expiry = client.pexpiretime(key)
-        settle(worker, lambda: _server_ms(client) > first_expiry, timeout=10)
-        with acquire_task_lock(name, timeout=2) as rival:
-            assert not rival
-    with acquire_task_lock(name, timeout=2) as after_release:
-        assert after_release
-
-    killed = multiprocessing.get_context("fork").Process(target=_hold_and_die, args=(name,))
-    killed.start()
-    killed.join(10)
-    with acquire_task_lock(name, timeout=2) as while_dead_lease_runs:
-        assert not while_dead_lease_runs
-    settle(worker, lambda: not client.exists(key), timeout=5)
-    with acquire_task_lock(name, timeout=2) as after_lease:
-        assert after_lease
 
 
 @pytest.fixture

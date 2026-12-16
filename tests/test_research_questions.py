@@ -1,5 +1,4 @@
 from dataclasses import replace
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -113,8 +112,7 @@ def test_question_answers_share_the_mcp_service_and_project_boundary():
         },
     )
     context = replace(other, user=user, project=experiment.project, token=token)
-    with patch("overbae.tasks.research.advance.delay"):
-        call_tool("answer_research_question", values, context)
-        call_tool("answer_research_question", values, context)
+    call_tool("answer_research_question", values, context)
+    call_tool("answer_research_question", values, context)
     assert run.events.filter(kind="question_answered").count() == 1
     assert research_questions.pending(run) is None

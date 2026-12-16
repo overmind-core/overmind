@@ -7,6 +7,7 @@ import pytest
 from conftest import frozen_dataset
 from django.urls import reverse
 from factories import auth_client, make_matrix_row, make_user
+from job_queue import queued
 
 from overbae.models import (
     Capability,
@@ -25,10 +26,9 @@ from overbae.services.finetuning_pricing import (
 )
 from overbae.services.recommendation.analysis import build_analysis
 from overbae.services.recommendation.capability_context import collect_capability_context
+from overbae.tasks.finetuning import follow_training
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("plans")]
-
-CELERY_PATH = "overbae.tasks.finetuning.run_finetuning.apply_async"
 
 
 def _setup() -> tuple[User, Project, Capability]:
@@ -268,21 +268,20 @@ def test_job_create_persists_eval_dataset_and_eval_set():
     eval_set = EvalSet.objects.create(project=p, capability=a, name="active set")
     eval_set.rows.add(make_matrix_row(eval_set.project))
 
-    with patch(CELERY_PATH, return_value=type("R", (), {"id": "task-1"})()):
-        r = auth_client(u).post(
-            reverse("finetuningjob-list"),
-            {
-                "project": str(p.id),
-                "capability": str(a.id),
-                "dataset": str(train.id),
-                "eval_dataset": str(eval_ds.id),
-                "eval_set": str(eval_set.id),
-                "name": "with-eval",
-                "base_model": "meta-llama/Llama-3.2-3B-Instruct",
-                "hyperparameters": {"n_epochs": 1},
-            },
-            format="json",
-        )
+    r = auth_client(u).post(
+        reverse("finetuningjob-list"),
+        {
+            "project": str(p.id),
+            "capability": str(a.id),
+            "dataset": str(train.id),
+            "eval_dataset": str(eval_ds.id),
+            "eval_set": str(eval_set.id),
+            "name": "with-eval",
+            "base_model": "meta-llama/Llama-3.2-3B-Instruct",
+            "hyperparameters": {"n_epochs": 1},
+        },
+        format="json",
+    )
     assert r.status_code == 201, r.data
     job = FinetuningJob.objects.get(pk=r.data["id"])
     assert job.eval_dataset_id == eval_ds.id
@@ -295,24 +294,23 @@ def test_job_create_rejects_eval_set_with_no_generative_members():
     eval_ds = _dataset(p, a, intent="eval", trace_ids=["t2"])
     eval_set = EvalSet.objects.create(project=p, capability=a, name="empty set")
 
-    with patch(CELERY_PATH) as mock_apply:
-        r = auth_client(u).post(
-            reverse("finetuningjob-list"),
-            {
-                "project": str(p.id),
-                "capability": str(a.id),
-                "dataset": str(train.id),
-                "eval_dataset": str(eval_ds.id),
-                "eval_set": str(eval_set.id),
-                "name": "empty-eval-set",
-                "base_model": "meta-llama/Llama-3.2-3B-Instruct",
-                "hyperparameters": {"n_epochs": 1},
-            },
-            format="json",
-        )
+    r = auth_client(u).post(
+        reverse("finetuningjob-list"),
+        {
+            "project": str(p.id),
+            "capability": str(a.id),
+            "dataset": str(train.id),
+            "eval_dataset": str(eval_ds.id),
+            "eval_set": str(eval_set.id),
+            "name": "empty-eval-set",
+            "base_model": "meta-llama/Llama-3.2-3B-Instruct",
+            "hyperparameters": {"n_epochs": 1},
+        },
+        format="json",
+    )
     assert r.status_code == 400
     assert "eval_set" in r.data
-    mock_apply.assert_not_called()
+    assert not queued(follow_training)
 
 
 def test_job_create_rejects_non_eval_intent_eval_dataset():
@@ -321,27 +319,24 @@ def test_job_create_rejects_non_eval_intent_eval_dataset():
     wrong = _dataset(p, a, intent="ft", trace_ids=["t2"])
     eval_set = EvalSet.objects.create(project=p, capability=a, name="Eval set")
 
-    with patch(CELERY_PATH) as mock_apply:
-        r = auth_client(u).post(
-            reverse("finetuningjob-list"),
-            {
-                "project": str(p.id),
-                "dataset": str(train.id),
-                "eval_dataset": str(wrong.id),
-                "eval_set": str(eval_set.id),
-                "name": "bad-eval",
-                "base_model": "meta-llama/Llama-3.2-3B-Instruct",
-            },
-            format="json",
-        )
+    r = auth_client(u).post(
+        reverse("finetuningjob-list"),
+        {
+            "project": str(p.id),
+            "dataset": str(train.id),
+            "eval_dataset": str(wrong.id),
+            "eval_set": str(eval_set.id),
+            "name": "bad-eval",
+            "base_model": "meta-llama/Llama-3.2-3B-Instruct",
+        },
+        format="json",
+    )
     assert r.status_code == 400
     assert "eval_dataset" in r.data
-    mock_apply.assert_not_called()
+    assert not queued(follow_training)
 
 
-def test_job_create_allows_evaluation_that_may_exceed_serving_context(
-    django_capture_on_commit_callbacks,
-):
+def test_job_create_allows_evaluation_that_may_exceed_serving_context():
     u, project, capability = _setup()
     train = _dataset(project, capability, intent="ft", trace_ids=["train"])
     eval_set = EvalSet.objects.create(project=project, capability=capability, name="Evaluation")
@@ -352,24 +347,22 @@ def test_job_create_allows_evaluation_that_may_exceed_serving_context(
         capability=capability,
         contract="eval",
     )
-    with patch(CELERY_PATH) as submit, django_capture_on_commit_callbacks(execute=True):
-        submit.return_value.id = "context-warning-task"
-        response = auth_client(u).post(
-            reverse("finetuningjob-list"),
-            {
-                "project": str(project.pk),
-                "capability": str(capability.pk),
-                "dataset": str(train.pk),
-                "eval_dataset": str(evaluation.pk),
-                "name": "Oversized evaluation",
-                "eval_set": str(eval_set.pk),
-                "base_model": "Qwen/Qwen3.6-27B",
-            },
-            format="json",
-        )
+    response = auth_client(u).post(
+        reverse("finetuningjob-list"),
+        {
+            "project": str(project.pk),
+            "capability": str(capability.pk),
+            "dataset": str(train.pk),
+            "eval_dataset": str(evaluation.pk),
+            "name": "Oversized evaluation",
+            "eval_set": str(eval_set.pk),
+            "base_model": "Qwen/Qwen3.6-27B",
+        },
+        format="json",
+    )
     assert response.status_code == 201, response.data
     assert FinetuningJob.objects.filter(project=project).exists()
-    submit.assert_called_once()
+    assert len(queued(follow_training)) == 1
 
 
 @pytest.mark.usefixtures("trace_collector")

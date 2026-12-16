@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-# ponytail: six Redis DBs, one pair (broker, cache=broker-1) per worker.
+# ponytail: six Redis DBs, one pair (streams and locks, cache one below) per worker.
 # DB 12/11 stay with the load subprocess. More than six workers collide.
 _JOURNEY_REDIS_DBS = (15, 10, 8, 6, 4, 2)
 

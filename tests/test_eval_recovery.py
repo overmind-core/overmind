@@ -1,9 +1,7 @@
 """An evaluation outlives the worker that runs it: a lost scorer is replaced and keeps
-the scores already saved, and a run whose start was lost is sent again."""
+the scores already saved."""
 
-import uuid
 from datetime import timedelta
-from types import SimpleNamespace
 
 import pytest
 from conftest import frozen_dataset
@@ -13,7 +11,7 @@ from factories import make_matrix_row, make_project
 
 from overbae.innermind import dataset, generation, runs
 from overbae.models import EvalMatrix, EvalRun, EvalScore
-from overbae.tasks import innermind as tasks
+from overbae.tasks.innermind import follow_eval_run
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("recovery")]
 
@@ -62,7 +60,7 @@ def test_a_lost_scorer_is_replaced_and_keeps_the_scores_it_saved():
     )
     silence(run)
 
-    runs.reap_stalled()
+    runs.reap_stalled(run.pk)
 
     with pytest.raises(dataset.ScoringLostError):
         dataset._save(EvalScore(project=run.project, run=run, source_id="late"), first, lost)
@@ -86,7 +84,7 @@ def test_a_row_that_failed_scoring_is_scored_by_the_next_scorer():
     first = run.rows.order_by("row_index").first()
     dataset._row_failed(first, lost, "scoring failed: Jev provider_timeout")
     silence(run)
-    runs.reap_stalled()
+    runs.reap_stalled(run.pk)
 
     assert runs.score(run.pk, handed(run))
 
@@ -106,29 +104,15 @@ def test_a_hand_off_that_waited_in_the_queue_starts_with_a_fresh_heartbeat():
     token = handed(run)
     silence(run)
     assert generation.begin_scoring(run.pk, token)
-    runs.reap_stalled()
+    runs.reap_stalled(run.pk)
     assert EvalRun.objects.get(pk=run.pk).scoring_task_id == token
 
 
-def test_a_run_whose_start_was_lost_is_sent_again_then_failed(monkeypatch):
-    sent = []
-    monkeypatch.setattr(
-        tasks.run_eval_run,
-        "delay",
-        lambda **kwargs: sent.append(kwargs) or SimpleNamespace(id=str(uuid.uuid4())),
-    )
-    run = EvalRun.objects.create(project=make_project(), name="lost start")
-    EvalRun.objects.filter(pk=run.pk).update(
-        updated_at=timezone.now() - runs.PENDING_RESEND - timedelta(seconds=1)
-    )
-    runs.reap_stalled()
-    assert sent == [{"eval_run_id": str(run.pk)}]
-    assert EvalRun.objects.get(pk=run.pk).status == EvalRun.Status.PENDING
-
+def test_a_run_that_cannot_start_for_an_hour_fails():
+    run = EvalRun.objects.create(project=make_project(), name="never started")
     EvalRun.objects.filter(pk=run.pk).update(
         updated_at=timezone.now() - runs.PENDING_LIMIT - timedelta(seconds=1)
     )
-    runs.reap_stalled()
+    assert follow_eval_run(str(run.pk)) is None
     run.refresh_from_db()
-    assert run.status == EvalRun.Status.FAILED
-    assert "never started" in run.error
+    assert run.status == EvalRun.Status.FAILED and "never started" in run.error

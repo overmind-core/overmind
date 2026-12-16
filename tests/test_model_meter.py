@@ -2,14 +2,13 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from asgiref.sync import async_to_sync
-from factories import make_member, make_project, make_span, make_user
+from factories import make_member, make_project, make_user
+from job_queue import queued
 
 from overbae.core.llms import IncompleteCompletionError, call_llm, stream_llm_tools
-from overbae.innermind import span_processor
 from overbae.models import BillingService, BillingTelemetry
 from overbae.services import billing_ledger, model_meter
-from overbae.tasks import billing as billing_tasks
+from overbae.tasks.billing import price_generation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("ledger")]
 
@@ -60,22 +59,18 @@ def test_an_answer_cut_at_its_token_limit_is_still_charged(fake_llm, project):
     assert [row.amount for row in usage_rows()] == [Decimal("-0.01")]
 
 
-def test_an_unpriced_stream_is_charged_once_the_provider_prices_it(
-    fake_llm, owner, project, monkeypatch
-):
-    later = []
-    monkeypatch.setattr(billing_tasks.price_generation, "delay", lambda *a: later.append(a))
+def test_an_unpriced_stream_is_charged_once_the_provider_prices_it(fake_llm, owner, project):
     fake_llm.stream_rounds([([], "Hello.")], cost=None)
     found = billing_ledger.cause(project.pk, "assistant", "assistant_thread", str(uuid.uuid4()))
     with model_meter.billed(found):
         stream_llm_tools([{"role": "user", "content": "hi"}], [])
     assert usage_rows() == []
-    ((cause, generation, model, cost, usage),) = later
-    assert cost is None
+    (later,) = queued(price_generation)
+    assert later["cost"] is None
 
-    fake_llm.generations[generation] = 0.02
+    fake_llm.generations[later["generation"]] = 0.02
     for _ in range(2):
-        billing_tasks.price_generation.apply(args=(cause, generation, model, cost, usage))
+        price_generation(**later)
     (row,) = usage_rows()
     assert (row.amount, row.user_id, row.cause_kind) == (
         Decimal("-0.02"),
@@ -91,7 +86,7 @@ def test_a_deleted_projects_generation_keeps_its_project_and_owner(fake_llm, own
     project_id = project.pk
     project.delete()
     fake_llm.generations["gen-gone"] = 0.03
-    billing_tasks.price_generation.apply(args=(cause, "gen-gone", "m", None, {}))
+    price_generation(cause, "gen-gone", "m", None, {})
     (row,) = usage_rows()
     assert (row.amount, row.user_id, row.project_id) == (Decimal("-0.03"), owner.pk, project_id)
 
@@ -101,12 +96,3 @@ def test_a_call_with_no_cause_is_named_and_charged_to_no_one(fake_llm, caplog):
     call_llm("hi")
     assert usage_rows() == []
     assert "OpenRouter generation without a billing cause" in caplog.text
-
-
-def test_scoring_waits_while_the_owner_has_no_credits(fake_llm, owner, project):
-    billing_ledger.append_entry(user=owner, amount=Decimal("-50"), service="assistant")
-    span = make_span(project, trace_id="t-1")
-    assert async_to_sync(span_processor.score_project_spans)(project.pk, [span]) == []
-    assert fake_llm.requests == [] and fake_llm.decisions == []
-    span.refresh_from_db()
-    assert "score" not in span.eval_attributes

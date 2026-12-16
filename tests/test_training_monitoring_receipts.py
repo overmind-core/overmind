@@ -2,6 +2,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from job_queue import queued
 
 from modal_shared.training_monitoring import fingerprint
 from overbae.models import (
@@ -14,6 +15,7 @@ from overbae.models import (
 )
 from overbae.services import training_monitoring
 from overbae.services.training_cancellation import cancel
+from overbae.tasks.finetuning import collect_training_evidence
 
 pytestmark = pytest.mark.covers("work-once")
 
@@ -174,7 +176,7 @@ def test_background_collection_reads_full_artifact_once(monitoring_job, fake_mod
         {**artifact, "examples": examples}
     ).encode()
 
-    collect_training_evidence.run(str(monitoring_job.pk))
+    collect_training_evidence(str(monitoring_job.pk))
     check = monitoring_job.validation_runs.get()
     saved_name = check.evidence.name
     page = training_monitoring.examples(monitoring_job, str(check.pk), offset=27980, limit=10)
@@ -186,7 +188,7 @@ def test_background_collection_reads_full_artifact_once(monitoring_job, fake_mod
     assert monitoring_job.progress["monitoring"]["optimizer_seconds"] == 999
     assert monitoring_job.progress["monitoring"]["collection"]["state"] == "observed"
     fake_modal.files.clear()
-    collect_training_evidence.run(str(monitoring_job.pk))
+    collect_training_evidence(str(monitoring_job.pk))
     check.refresh_from_db()
     assert check.evidence.name == saved_name
     assert fake_modal.spawns() == []
@@ -268,16 +270,13 @@ def test_cancel_is_idempotent_preserves_checks_and_reports_provider_failure(moni
     monitoring_job.provider = "modal"
     monitoring_job.save()
     training_monitoring.ingest(monitoring_job, {"checks": [receipt()]})
-    with (
-        patch("overbae.services.training_cancellation.get_runner") as runner,
-        patch("overbae.tasks.finetuning.collect_training_evidence.apply_async") as collect,
-    ):
+    with patch("overbae.services.training_cancellation.get_runner") as runner:
         runner.return_value.poll.side_effect = RuntimeError("unavailable")
         runner.return_value.cancel.side_effect = RuntimeError("provider did not acknowledge")
         cancel(monitoring_job)
         cancel(monitoring_job)
     assert runner.return_value.cancel.call_count == 1
-    assert collect.call_count == 1
+    assert len(queued(collect_training_evidence)) == 1
     monitoring_job.refresh_from_db()
     assert monitoring_job.status == "cancelled"
     assert "provider did not acknowledge" in monitoring_job.error_message

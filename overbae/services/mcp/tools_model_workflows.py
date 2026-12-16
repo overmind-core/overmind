@@ -43,10 +43,6 @@ from overbae.services.mcp.contracts.model_workflows import (
 )
 from overbae.services.mcp.errors import MCPError, dataset_mcp_error, serializer_fields
 from overbae.services.mcp.resources import resource_link
-from overbae.tasks.data_exploration import run as explore
-from overbae.tasks.data_partitions import build_plan
-from overbae.tasks.decision_performance import measure
-from overbae.tasks.native_evaluation import advance_plan
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +89,6 @@ def explore_data(payload, context):
         kind="profile",
         sampling_request=payload.sampling.model_dump() if payload.sampling else None,
     )
-    if op.state == "queued":
-        explore.delay(str(op.pk))
     return output("data_exploration", op)
 
 
@@ -106,8 +100,6 @@ def derive_data(payload, context):
         request_key=payload.request_key,
         kind="derive",
     )
-    if op.state == "queued":
-        explore.delay(str(op.pk))
     return output("data_exploration", op)
 
 
@@ -120,8 +112,6 @@ def create_partition(payload, context):
     plan = partition_plans.request_plan(
         context.project, source_cell=cell(context, payload.source_cell), **values
     )
-    if plan.state == "queued":
-        build_plan.delay(str(plan.pk))
     return output("data_partition", plan)
 
 
@@ -157,7 +147,6 @@ def resume_comparison(payload, context):
         call_id=payload.call_id,
         user=context.user,
     )
-    advance_plan.delay(str(plan.pk))
     return output("native_evaluation", plan)
 
 
@@ -267,20 +256,13 @@ def create_performance(payload, context):
     require_credits(context.project)
     plan = workflow(context, "native_evaluation", payload.evaluation)
     run = decision_performance.create(plan, **payload.model_dump(exclude={"evaluation"}))
-    if run.state == "queued":
-        measure.delay(str(run.pk))
     return output("decision_performance", run)
 
 
 def resume_performance(payload, context):
     require_credits(context.project)
     run = workflow(context, "decision_performance", payload.performance_run)
-    if run.state != "failed":
-        raise ValueError("Only stopped measurements can be resumed")
-    run.state, run.error = "queued", ""
-    run.save()
-    measure.delay(str(run.pk))
-    return output("decision_performance", run)
+    return output("decision_performance", decision_performance.resume(run))
 
 
 def decision_catalog(payload, context):
@@ -290,7 +272,6 @@ def decision_catalog(payload, context):
 def retry_partition(payload, context):
     plan = workflow(context, "data_partition", payload.partition)
     partition_plans.retry(plan)
-    build_plan.delay(str(plan.pk))
     plan.refresh_from_db()
     return output("data_partition", plan)
 

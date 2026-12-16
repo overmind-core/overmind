@@ -2,11 +2,9 @@ import math
 from datetime import UTC, datetime
 
 from django.db import transaction
-from django.db.models import CharField, OuterRef, Subquery, Value
-from django.db.models.functions import Cast, Replace
 from django.utils import timezone
 
-from overbae.models import FinetuningJob, OperationalEvent, OperationalRun
+from overbae.models import OperationalEvent, OperationalRun
 from overbae.services.activity import update_task
 
 FACTS = frozenset(
@@ -286,34 +284,6 @@ def training(job):
             "run_id": diagnostics.get("run_id"),
         },
     )
-
-
-def reconcile_training_terminals(limit=100):
-    # SQLite stores UUIDs without separators; recorded operation references use UUID text.
-    latest_status = (
-        OperationalRun.objects.filter(kind="finetune_job", project_id=OuterRef("project_id"))
-        .annotate(job_reference=Replace("reference", Value("-"), Value("")))
-        .filter(job_reference=OuterRef("operation_reference"))
-        .order_by("-created_at")
-        .values("snapshot__status")[:1]
-    )
-    jobs = (
-        FinetuningJob.objects.filter(status__in=TERMINAL)
-        .annotate(
-            operation_reference=Replace(Cast("pk", CharField()), Value("-"), Value("")),
-            operation_status=Subquery(latest_status),
-        )
-        .filter(operation_status__isnull=False)
-        .exclude(operation_status__in=TERMINAL)
-        .order_by("completed_at", "pk")[:limit]
-    )
-    count = 0
-    for job in jobs:
-        job.refresh_from_db()
-        if job.status in TERMINAL:
-            training(job)
-            count += 1
-    return count
 
 
 def deployment(deployed):

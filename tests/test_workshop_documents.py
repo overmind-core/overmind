@@ -8,13 +8,14 @@ from pathlib import Path
 import pypdfium2 as pdfium
 import pytest
 from django.utils import timezone
+from job_queue import land_sources, queued
 from PIL import Image
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import documents, events, paths, store
-from overbae.tasks import datasets as tasks
+from overbae.services.datasets import admission, documents, events, paths, store
+from overbae.tasks.datasets import land
 from sandbox.documents import ocr
 from sandbox.documents.extract import DocumentError as ParserError
 from sandbox.documents.extract import extract as parse_document
@@ -68,9 +69,7 @@ def upload(client, filename, content):
     return upload_id, inspected.data
 
 
-def test_intent_first_then_source_keeps_the_original_request(
-    workshop, django_capture_on_commit_callbacks
-):
+def test_intent_first_then_source_keeps_the_original_request(workshop):
     client, project = workshop
     brief = "Help me explore these documents before choosing a training task."
     created = client.post(
@@ -84,10 +83,10 @@ def test_intent_first_then_source_keeps_the_original_request(
         client, "handbook.md", b"# Delivery\n\nStandard delivery takes three days.\n"
     )
     assert inspection["rows"] is None
-    with django_capture_on_commit_callbacks(execute=True):
-        attached = client.post(
-            f"/api/datasets/{dataset.id}/source/", {"uploads": [upload_id]}, format="json"
-        )
+    attached = client.post(
+        f"/api/datasets/{dataset.id}/source/", {"uploads": [upload_id]}, format="json"
+    )
+    land_sources()
     assert attached.status_code == 202, attached.data
     dataset.refresh_from_db()
     assert dataset.source.ran and dataset.brief == brief
@@ -136,6 +135,7 @@ def test_document_rows_remain_evidence_not_fabricated_training_answers(workshop)
         },
         format="json",
     )
+    land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
@@ -155,6 +155,7 @@ def land_pdf(workshop, name):
         format="json",
     )
     assert created.status_code == 201, created.data
+    land_sources()
     return Dataset.objects.get(pk=created.data["id"]), content
 
 
@@ -181,6 +182,7 @@ def test_document_formats_preserve_text_or_fail_without_publication(
         {"project": str(project.id), "source": {"uploads": [upload_id]}},
         format="json",
     )
+    land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     if error:
@@ -321,6 +323,7 @@ def test_image_upload_extracts_text_with_upright_evidence_and_original_download(
         {"project": str(project.id), "source": {"uploads": [upload_id]}},
         format="json",
     )
+    land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.source is not None, dataset.error
@@ -355,7 +358,7 @@ def test_image_upload_extracts_text_with_upright_evidence_and_original_download(
 
 @pytest.mark.parametrize("failure", ["corrupt", "animated", "disguised", "oversized"])
 def test_invalid_image_does_not_partially_append_a_batch(
-    workshop, django_capture_on_commit_callbacks, monkeypatch, failure, in_process_parser
+    workshop, monkeypatch, failure, in_process_parser
 ):
     client, project = workshop
     created = client.post(
@@ -363,6 +366,7 @@ def test_invalid_image_does_not_partially_append_a_batch(
         {"project": str(project.id), "source": {"rows": [{"text": "original"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     original = paths.cell_path(dataset.id, dataset.source.id).read_bytes()
     if failure == "oversized":
@@ -379,12 +383,12 @@ def test_invalid_image_does_not_partially_append_a_batch(
     name = "broken.webp" if failure == "animated" else "broken.png"
     good, _ = upload(client, "more.txt", b"This must not land on its own.")
     bad, _ = upload(client, name, content)
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post(
-            f"/api/datasets/{dataset.id}/source/",
-            {"uploads": [good, bad]},
-            format="json",
-        )
+    response = client.post(
+        f"/api/datasets/{dataset.id}/source/",
+        {"uploads": [good, bad]},
+        format="json",
+    )
+    land_sources()
     assert response.status_code == 202, response.data
     dataset.refresh_from_db()
     assert dataset.state == "error"
@@ -409,6 +413,7 @@ def test_image_without_text_lands_as_an_empty_recorded_part_of_a_batch(workshop)
         {"project": str(project.id), "source": {"uploads": [good, blank]}},
         format="json",
     )
+    land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.source is not None, dataset.error
@@ -440,6 +445,7 @@ def test_photographed_page_falls_back_to_single_block_ocr(workshop, monkeypatch,
         {"project": str(project.id), "source": {"uploads": [upload_id]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.source is not None, dataset.error
     frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
@@ -447,22 +453,23 @@ def test_photographed_page_falls_back_to_single_block_ocr(workshop, monkeypatch,
     assert {p["extraction"]["psm"] for p in frame["_overmind_evidence"]} == {6}
 
 
-def test_image_can_be_added_to_an_existing_workshop(workshop, django_capture_on_commit_callbacks):
+def test_image_can_be_added_to_an_existing_workshop(workshop):
     client, project = workshop
     created = client.post(
         "/api/datasets/",
         {"project": str(project.id), "source": {"rows": [{"text": "existing"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     original = paths.cell_path(dataset.id, dataset.source.id).read_bytes()
     upload_id, _ = upload(client, "policy.png", image_bytes("PNG"))
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post(
-            f"/api/datasets/{dataset.id}/source/",
-            {"uploads": [upload_id]},
-            format="json",
-        )
+    response = client.post(
+        f"/api/datasets/{dataset.id}/source/",
+        {"uploads": [upload_id]},
+        format="json",
+    )
+    land_sources()
     assert response.status_code == 202
     dataset.refresh_from_db()
     added = dataset.chain[-1]
@@ -515,15 +522,14 @@ def test_ocr_failure_never_lands_partial_native_rows(
     assert "No partial source was landed" in dataset.error
 
 
-def test_source_upload_merges_after_existing_cells_and_preserves_frozen_versions(
-    workshop, django_capture_on_commit_callbacks
-):
+def test_source_upload_merges_after_existing_cells_and_preserves_frozen_versions(workshop):
     client, project = workshop
     created = client.post(
         "/api/datasets/",
         {"project": str(project.id), "source": {"rows": [{"text": "original"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     from conftest import import_version
 
@@ -539,12 +545,12 @@ def test_source_upload_merges_after_existing_cells_and_preserves_frozen_versions
     dataset.active = dataset.source
     dataset.save(update_fields=["active"])
     upload_id, _ = upload(client, "more.csv", b"text,category\nnew,example\n")
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post(
-            f"/api/datasets/{dataset.id}/source/",
-            {"uploads": [upload_id]},
-            format="json",
-        )
+    response = client.post(
+        f"/api/datasets/{dataset.id}/source/",
+        {"uploads": [upload_id]},
+        format="json",
+    )
+    land_sources()
     assert response.status_code == 202, response.data
     dataset.refresh_from_db()
     merged = dataset.chain[-1]
@@ -568,36 +574,35 @@ def test_source_upload_merges_after_existing_cells_and_preserves_frozen_versions
     assert edited.status_code == 404
 
 
-def test_source_attachment_batch_is_atomic_and_can_be_retried(
-    workshop, django_capture_on_commit_callbacks
-):
+def test_source_attachment_batch_is_atomic_and_can_be_retried(workshop):
     client, project = workshop
     created = client.post(
         "/api/datasets/",
         {"project": str(project.id), "source": {"rows": [{"text": "kept"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     valid, _ = upload(client, "valid.txt", b"A readable document.\n")
     bad = client.post("/api/uploads/", {"filename": "broken.json"}, format="json").data["upload_id"]
     client.put(
         f"/api/uploads/{bad}/chunk/?offset=0", b"{invalid", content_type="application/octet-stream"
     )
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post(
-            f"/api/datasets/{dataset.id}/source/",
-            {"uploads": [valid, bad]},
-            format="json",
-        )
+    response = client.post(
+        f"/api/datasets/{dataset.id}/source/",
+        {"uploads": [valid, bad]},
+        format="json",
+    )
+    land_sources()
     assert response.status_code == 202, response.data
     dataset.refresh_from_db()
     assert dataset.state == "error" and dataset.cells.count() == 1
     assert dataset.active_cell.rows == 1
     fresh, _ = upload(client, "fresh.txt", b"New document evidence.\n")
-    with django_capture_on_commit_callbacks(execute=True):
-        retried = client.post(
-            f"/api/datasets/{dataset.id}/source/", {"uploads": [fresh]}, format="json"
-        )
+    retried = client.post(
+        f"/api/datasets/{dataset.id}/source/", {"uploads": [fresh]}, format="json"
+    )
+    land_sources()
     assert retried.status_code == 202, retried.data
     dataset.refresh_from_db()
     assert dataset.active_cell.rows == 2
@@ -605,30 +610,28 @@ def test_source_attachment_batch_is_atomic_and_can_be_retried(
     assert frame.iloc[1]["_overmind_evidence"]["evidence"]
 
 
-def test_source_attachment_busy_scope_and_duplicate_delivery(
-    workshop, monkeypatch, django_capture_on_commit_callbacks
-):
+def test_source_attachment_busy_scope_and_duplicate_delivery(workshop):
     client, project = workshop
     created = client.post(
         "/api/datasets/",
         {"project": str(project.id), "source": {"rows": [{"text": "kept"}]}},
         format="json",
     )
+    land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
-    queued = []
-    monkeypatch.setattr(tasks.land, "apply_async", lambda kwargs, **_: queued.append(kwargs))
     upload_id, _ = upload(client, "more.csv", b"text\nnew\n")
-    with django_capture_on_commit_callbacks(execute=True):
-        accepted = client.post(
-            f"/api/datasets/{dataset.id}/source/", {"uploads": [upload_id]}, format="json"
-        )
+    accepted = client.post(
+        f"/api/datasets/{dataset.id}/source/", {"uploads": [upload_id]}, format="json"
+    )
     assert accepted.status_code == 202
     busy = client.post(
         f"/api/datasets/{dataset.id}/source/", {"uploads": [upload_id]}, format="json"
     )
     assert busy.status_code == 409
-    assert tasks.land(**queued[0])["status"] == "ok"
-    tasks.land(**queued[0])
+    admission.dispatch()
+    (delivery,) = queued(land)
+    for _ in range(2):
+        land(**delivery)
     dataset.refresh_from_db()
     assert dataset.cells.count() == 2 and dataset.active_cell.rows == 2
     foreign = Dataset.objects.create(
@@ -637,4 +640,5 @@ def test_source_attachment_busy_scope_and_duplicate_delivery(
     denied = client.post(
         f"/api/datasets/{foreign.id}/source/", {"rows": [{"text": "no"}]}, format="json"
     )
+    land_sources()
     assert denied.status_code == 404

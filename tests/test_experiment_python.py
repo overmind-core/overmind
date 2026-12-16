@@ -244,7 +244,6 @@ def test_workspace_creation_rechecks_authority_after_provider_lookup(
         return lookup(*args, **kwargs)
 
     monkeypatch.setattr(provider, method, held_lookup)
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     with in_worker(lambda: research_workspace.attach(lead)) as future:
         try:
             assert entered.wait(20)
@@ -286,10 +285,9 @@ def test_workspace_creation_rechecks_authority_after_provider_lookup(
 
 
 def test_workspace_stop_reconciles_unknown_creation_without_initialization(
-    native_workspace, fake_modal, monkeypatch
+    native_workspace, fake_modal
 ):
     work, lead = assignment()
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     fake_modal.sandbox_create_error = TimeoutError("Creation acknowledgement lost")
     with pytest.raises(TimeoutError):
         research_workspace.attach(lead)
@@ -333,7 +331,6 @@ def test_workspace_creation_ack_after_stop_keeps_original_exit_receipt(
         return sandbox
 
     monkeypatch.setattr(modal.Sandbox, "create", held_ack)
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     with in_worker(lambda: research_workspace.attach(lead)) as future:
         try:
             assert entered.wait(20)
@@ -368,7 +365,6 @@ def test_workspace_staging_rechecks_after_file_transfer_before_execution(
         assert release.wait(20)
 
     monkeypatch.setattr(sandbox.filesystem, "write_bytes", held_write)
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     before = len(fake_modal.log)
     with in_worker(
         lambda: research_workspace.stage(lead, "input.json", b"private rows", sandbox=sandbox)
@@ -387,13 +383,12 @@ def test_workspace_staging_rechecks_after_file_transfer_before_execution(
 
 @pytest.mark.parametrize("operation", ["write", "python", "reset"])
 def test_workspace_new_rpc_rechecks_current_authority_on_a_retained_sandbox(
-    native_workspace, fake_modal, monkeypatch, operation
+    native_workspace, fake_modal, operation
 ):
     work, lead = assignment()
     sandbox = research_workspace.attach(lead)
     request = Workspace(operation=operation, code="print('new work')", path="new.txt", text="new")
     action = research.claim(lead, "queued-rpc", "workspace", request.model_dump(mode="json"))
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     research.stop(work)
     before = len(fake_modal.log)
     with pytest.raises(InputValidationError):
@@ -404,13 +399,12 @@ def test_workspace_new_rpc_rechecks_current_authority_on_a_retained_sandbox(
 
 
 def test_workspace_terminal_observation_and_stop_do_not_start_a_replacement(
-    native_workspace, fake_modal, monkeypatch
+    native_workspace, fake_modal
 ):
     work, lead = assignment()
     action = invoke(lead, "workspace", {"operation": "python", "code": "print('original')"})
     sandbox = next(iter(fake_modal.sandboxes.values()))
     original = settle(native_workspace, str(action.pk))
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     research.stop(work)
     result = research_workspace.checked_rpc(
         lead, sandbox, {"operation": "status", "execution": str(action.pk)}
@@ -451,7 +445,7 @@ def test_workspace_report_retention_remains_readable_under_selection_lock(
     "disposition", ["model_call_limit", "model_provider_unavailable", "model_provider_rejected"]
 )
 def test_pinned_python_next_node_and_output_collection_continue_under_decision_limits(
-    native_workspace, fake_modal, monkeypatch, disposition
+    native_workspace, fake_modal, disposition
 ):
     experiment, user = flow()
     document = deepcopy(experiment.revisions.get(number=1).document)
@@ -483,7 +477,6 @@ def test_pinned_python_next_node_and_output_collection_continue_under_decision_l
     controller = research_experiments.start(
         experiment, user, revision=3, request_key="python-controller", budget={}
     )
-    monkeypatch.setattr("overbae.tasks.research.advance_flow.delay", lambda *_: None)
     allocation = invoke(
         controller.agents.get(parent__isnull=True),
         "experiment",
@@ -560,7 +553,7 @@ def test_pinned_python_next_node_and_output_collection_continue_under_decision_l
 
 
 def test_workspace_stop_during_initialization_cannot_publish_a_ready_session(
-    native_workspace, fake_modal, monkeypatch
+    native_workspace, fake_modal
 ):
     work, lead = assignment()
     entered, release = Event(), Event()
@@ -574,7 +567,6 @@ def test_workspace_stop_during_initialization_cannot_publish_a_ready_session(
         return result
 
     fake_modal.sandbox_exec_handler = held_initialization
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     with in_worker(lambda: research_workspace.attach(lead)) as future:
         try:
             assert entered.wait(20)
@@ -593,7 +585,7 @@ def test_workspace_stop_during_initialization_cannot_publish_a_ready_session(
 
 
 def test_workspace_interrupt_after_stop_uses_only_the_retained_execution(
-    native_workspace, fake_modal, monkeypatch
+    native_workspace, fake_modal
 ):
     work, lead = assignment()
     sandbox = research_workspace.attach(lead)
@@ -610,7 +602,6 @@ def test_workspace_interrupt_after_stop_uses_only_the_retained_execution(
         },
     )
     assert result["state"] in {"accepted", "running"}
-    monkeypatch.setattr("overbae.tasks.research.settle_stop.delay", lambda *_: None)
     research.stop(work)
     research_workspace.checked_rpc(
         lead, sandbox, {"operation": "interrupt", "execution": str(action.pk)}

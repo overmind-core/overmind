@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 from django.utils import timezone
+from factories import look_at_training
+from job_queue import queued
 from starlette.testclient import TestClient
 from test_data_first_workflow import workspace
 from test_mcp_research_journey import call
@@ -16,18 +18,14 @@ from overbae.services.deployment import advance_deployment
 from overbae.services.finetuning_runner import PollSnapshot
 from overbae.services.mcp.server import create_mcp_application
 from overbae.services.provider_progress import read_page as read_provider_page
-from overbae.tasks.finetuning import observe_finetuning_job
-from overbae.tasks.finetuning_reconciler import reconcile_finetuning_jobs
+from overbae.tasks.inference_requests import collect_operation_progress
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("measured-facts")]
 emit_provider_event = Journal.emit
 
 
 @pytest.mark.parametrize("terminal", ["succeeded", "failed", "cancelled"])
-@pytest.mark.parametrize("lost_transition", [False, True])
-def test_training_terminal_timeline_matches_mcp_without_another_provider_call(
-    terminal, lost_transition, fake_modal
-):
+def test_training_terminal_timeline_matches_mcp_without_another_provider_call(terminal, fake_modal):
     project, _, dataset = workspace()
     user = project.memberships.select_related("user").first().user
     heartbeat = timezone.now() - timedelta(seconds=10)
@@ -57,46 +55,30 @@ def test_training_terminal_timeline_matches_mcp_without_another_provider_call(
     runner.is_terminal_fail.side_effect = lambda state: state == "failed"
     runner.is_terminal_cancelled.side_effect = lambda state: state == "cancelled"
     runner.fetch_epoch_losses.return_value = []
-    with (
-        patch("overbae.services.finetuning_runner.get_runner", return_value=runner),
-        patch("overbae.tasks.model_deployment.register_finetuned_model.delay") as deploy,
-        patch("overbae.celery.get_celery_app") as app,
-    ):
-        inventory = app.return_value.control.inspect.return_value
-        for method in ("active", "reserved", "scheduled"):
-            getattr(inventory, method).return_value = {"worker": []}
-        if lost_transition:
-            FinetuningJob.objects.filter(pk=job.pk).update(
-                status=terminal, completed_at=timezone.now()
-            )
-        else:
-            observe_finetuning_job(job)
-            if terminal == "succeeded":
-                job.refresh_from_db()
-                assert job.status == "deploying"
-                deploy.assert_called_once_with(job_id=str(job.pk))
-                deployed = DeployedModel.objects.create(
-                    project=project,
-                    finetuning_job=job,
-                    model_id="native-timeline",
-                    inference_contract="decision",
-                    serving_runtime={"environment": "test"},
-                    checkpoint_hash="checkpoint",
-                    status="warming",
-                    deployment_stage="warm",
-                    deployment_call_id="fc-warm",
-                )
-                fake_modal.adopt(
-                    "fc-warm",
-                    state="done",
-                    result={"verified": True, "artifact_identity": "checkpoint"},
-                )
-                advance_deployment(deployed.pk)
+    deployed = DeployedModel.objects.create(
+        project=project,
+        finetuning_job=job,
+        model_id="native-timeline",
+        inference_contract="decision",
+        serving_runtime={"environment": "test"},
+        checkpoint_hash="checkpoint",
+        status="warming",
+        deployment_stage="warm",
+        deployment_call_id="fc-warm",
+    )
+    fake_modal.adopt(
+        "fc-warm", state="done", result={"verified": True, "artifact_identity": "checkpoint"}
+    )
+    with patch("overbae.services.finetuning_runner.get_runner", return_value=runner):
+        look_at_training(job)
+        if terminal == "succeeded":
+            job.refresh_from_db()
+            assert job.status == "deploying"
+            for _ in range(2):
                 DeployedModel.objects.filter(pk=deployed.pk).update(deployment_next_poll_at=None)
                 advance_deployment(deployed.pk)
         calls = runner.poll.call_count
-        reconcile_finetuning_jobs()
-        reconcile_finetuning_jobs()
+        look_at_training(job)
         assert runner.poll.call_count == calls
         runner.submit.assert_not_called()
     job.refresh_from_db()
@@ -380,9 +362,8 @@ def test_terminal_operation_keeps_durable_collection_work_until_backlog_is_drain
     monkeypatch.setattr(provider_progress, "read_page", page)
     provider_progress.collect(run, environment="test", call_id="fc-backlog")
     run.refresh_from_db()
-    assert run.next_collection_at is not None
+    assert queued(collect_operation_progress) == [{"operation_id": str(run.pk)}]
     assert run.collection["call_id"] == "fc-backlog"
     provider_progress.collect(run, environment="test", call_id="fc-backlog")
-    run.refresh_from_db()
-    assert run.next_collection_at is None
+    assert len(queued(collect_operation_progress)) == 1
     assert run.events.filter(event="provider").count() == 2

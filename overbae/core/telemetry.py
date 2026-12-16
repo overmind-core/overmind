@@ -58,6 +58,20 @@ def annotate(**attributes: Any) -> None:
     newrelic.agent.add_custom_attributes(values.items())
 
 
+@contextmanager
+def job(name: str, *, queue: str, arguments: dict[str, Any]) -> Iterator[None]:
+    """One background job: its own New Relic transaction, carrying the IDs it was given."""
+    ids = {
+        key: value
+        for key, value in arguments.items()
+        if (key.endswith("_id") or key == "identifier") and isinstance(value, str | int)
+    }
+    application = newrelic.agent.application()
+    with scope(), newrelic.agent.BackgroundTask(application, name=name, group="Job"):
+        annotate(task=name, queue=queue, **ids)
+        yield
+
+
 def current() -> dict[str, Any]:
     return dict(_attributes.get() or {})
 
@@ -70,7 +84,7 @@ def report_failure(message: str, **attributes: Any) -> None:
     """Record a caught failure as a New Relic error.
 
     ``message`` must not contain IDs, so repeats group together; IDs go in ``attributes``.
-    Outside a transaction (a Celery parent process) the error goes to the application.
+    Outside a transaction (the worker's supervisor) the error goes to the application.
     """
     try:
         raise PlatformError(message)

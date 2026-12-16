@@ -12,7 +12,6 @@ from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, DataPartitionMember, DataPartitionPlan, Project
 from overbae.services.datasets.partition_plans import request_plan, retry
 from overbae.services.datasets.workbench import caller_key
-from overbae.tasks.data_partitions import build_plan
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +98,6 @@ class DataPartitionViewSet(
             raise ValidationError(
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe"
             ) from None
-        if plan.state == "queued":
-            build_plan.delay(str(plan.pk))
         return Response(PartitionPlanSerializer(plan).data, status=202)
 
     @extend_schema(request=None, responses={202: PartitionPlanSerializer})
@@ -116,6 +113,5 @@ class DataPartitionViewSet(
             raise ValidationError(
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe"
             ) from None
-        build_plan.delay(str(plan.pk))
         plan.refresh_from_db()
         return Response(PartitionPlanSerializer(plan).data, status=202)

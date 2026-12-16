@@ -487,7 +487,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
             # Django closes a request's connection only once the response ends, which for
             # a stream is minutes away: one held connection per open stream.
             await sync_to_async(connections.close_all)()
-            r = aredis.from_url(settings.CELERY_BROKER_URL, decode_responses=True)
+            r = aredis.from_url(settings.REDIS_URL, decode_responses=True)
             pubsub = r.pubsub()
             try:
                 # Subscribed first: a change after the page's reads reaches it. Redis

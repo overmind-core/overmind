@@ -7,12 +7,12 @@ from collections import defaultdict
 from contextlib import closing
 
 import modal
-from django.core.cache import cache
 from django.utils import timezone
 
 from modal_shared.decision_metrics import score_decision
 from modal_shared.serving.artifacts import atomic_json, digest_file
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.services.decision_benchmark_scoring import METRICS, records
 from overbae.services.evaluation_inputs import artifact_lock
 from overbae.services.native_evaluation import calibrated, directory, participants, provider_stage
@@ -668,5 +668,4 @@ def request_refresh(plan):
     # The task imports this service; indexing is local and never invokes inference.
     from overbae.tasks.native_evaluation import refresh_monitor
 
-    if cache.add(f"native-monitor:{plan.pk}", True, timeout=60):
-        refresh_monitor.delay(str(plan.pk))
+    enqueue(refresh_monitor, plan.pk)

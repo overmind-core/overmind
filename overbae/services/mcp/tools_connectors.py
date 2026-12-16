@@ -27,6 +27,7 @@ from overbae.services.connectors.feedforward import save_sync_config
 from overbae.services.connectors.profiling import profile_capability_candidates
 from overbae.services.connectors.sync import (
     enqueue_connector_sync,
+    follow,
     import_projects,
     will_recarve,
 )
@@ -629,6 +630,7 @@ def _configure_connector_sync(
                 connector.save(
                     update_fields=["auto_sync_enabled", "poll_interval_seconds", "updated_at"]
                 )
+                follow(connector)
         elif payload.poll_interval_seconds is not None:
             connector.poll_interval_seconds = payload.poll_interval_seconds
             connector.save(update_fields=["poll_interval_seconds", "updated_at"])
@@ -733,14 +735,7 @@ def _sync_connector_sync(payload: SyncConnectorInput, context: MCPContext) -> Sy
         )
     _require_import_reach(context, connector)
     recarving = will_recarve(connector)
-    try:
-        enqueue_connector_sync(connector)
-    except Exception as exc:
-        raise MCPError(
-            "connector_sync_dispatch_failed",
-            "The connector sync could not be queued.",
-            retryable=True,
-        ) from exc
+    enqueue_connector_sync(connector)
     connector.refresh_from_db()
     job = ConnectorJobReference(
         id=str(connector.id),

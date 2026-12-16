@@ -28,7 +28,6 @@ from overbae.services.native_evaluation import (
     reuse_predictions,
 )
 from overbae.services.native_evaluation_monitor import inspect
-from overbae.tasks.native_evaluation import advance_plan
 
 logger = logging.getLogger(__name__)
 
@@ -412,7 +411,6 @@ class NativeEvaluationViewSet(
             raise ValidationError(
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe"
             ) from None
-        advance_plan.delay(str(plan.pk))
         return Response(NativeEvaluationSerializer(plan).data, status=202)
 
     @extend_schema(

@@ -5,6 +5,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
+from job_queue import land_sources
 from mcp_fixtures import call_tool
 
 from collector import seed_trace_rows
@@ -281,6 +282,7 @@ def test_llm_call_creation_lands_one_row_per_call():
         },
         context,
     )
+    land_sources()
     assert result.isError is False, result.structuredContent
     assert result.structuredContent["calls"] == 1
     dataset = Dataset.objects.get(pk=result.structuredContent["dataset"]["id"])

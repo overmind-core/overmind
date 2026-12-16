@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 from factories import make_project
+from job_queue import queued
 
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetLandingWork
@@ -23,8 +24,8 @@ def test_lost_started_import_is_fenced_without_replay_and_other_projects_keep_ca
     settings.DATASET_LANDING_MAX_IN_FLIGHT = 2
     noisy, quiet = make_project(), make_project()
     first, later, other = queue(noisy), queue(noisy), queue(quiet)
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
+    admission.dispatch()
+    messages = queued(land)
     assert {x["task_id"] for x in messages} == {str(first.pk), str(other.pk)}
     first.refresh_from_db()
     other.refresh_from_db()
@@ -34,39 +35,27 @@ def test_lost_started_import_is_fenced_without_replay_and_other_projects_keep_ca
     DatasetLandingWork.objects.filter(pk=first.pk).update(
         lease_until=timezone.now() - timedelta(seconds=1)
     )
-    messages.clear()
-    admission.reconcile(lambda **message: messages.append(message))
+    admission.reconcile()
     first.refresh_from_db()
     other.refresh_from_db()
     later.refresh_from_db()
     assert first.state == "failed" and other.state == "running"
-    assert later.state == "admitted" and messages[0]["task_id"] == str(later.pk)
-    stale = land.apply(
-        kwargs=first.inputs, task_id=str(first.pk), headers={admission.HEADER: str(first.owner)}
-    )
-    assert stale.get() == {"status": "not_claimed"}
+    assert later.state == "admitted" and queued(land)[-1]["task_id"] == str(later.pk)
+    land(str(first.pk), str(first.owner))
     assert not first.dataset.cells.exists()
 
 
-def test_unacknowledged_publication_can_recover_but_old_delivery_cannot_claim():
+def test_an_admission_that_waited_too_long_is_given_a_new_owner():
     work = queue(make_project())
-    messages = []
-
-    def interrupted(**message):
-        messages.append(message)
-        raise ConnectionError("acknowledgement lost")
-
-    admission.dispatch(interrupted)
-    old = messages[0]
+    admission.dispatch()
     DatasetLandingWork.objects.filter(pk=work.pk).update(
         lease_until=timezone.now() - timedelta(seconds=1)
     )
-    admission.reconcile(lambda **message: messages.append(message))
-    assert len(messages) == 2
-    assert not admission.claim(work.pk, old["headers"][admission.HEADER])
-    assert admission.claim(work.pk, messages[1]["headers"][admission.HEADER])
-    work.refresh_from_db()
-    admission.finish(work.pk, old["headers"][admission.HEADER])
+    admission.reconcile()
+    old, new = queued(land)
+    assert not admission.claim(work.pk, old["owner"])
+    assert admission.claim(work.pk, new["owner"])
+    admission.finish(work.pk, old["owner"])
     work.refresh_from_db()
     assert work.state == "running"
 
@@ -79,19 +68,16 @@ def test_repeated_task_identity_preserves_its_receipt_and_rejects_changed_inputs
     assert DatasetLandingWork.objects.count() == 1
 
 
-def test_admission_uses_reported_scaled_capacity_and_retains_the_configured_ceiling(settings):
-    from django.core.cache import cache
-
+def test_admission_fills_the_compute_processes_up_to_the_configured_ceiling(settings):
     settings.DATASET_LANDING_MAX_IN_FLIGHT = 4
-    jobs = [queue(make_project()) for _ in range(6)]
-    cache.set("queue-capacity:landing:workers", 6, timeout=90)
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
-    assert len(messages) == 4
-    cache.set("queue-capacity:landing:workers", 2, timeout=90)
-    assert admission.dispatch(lambda **message: messages.append(message))["admitted"] == 0
+    interactive = ["compute-interactive"]
+    settings.WORKER_COMPUTE = [interactive] * 6
+    for _ in range(6):
+        queue(make_project())
+    assert admission.dispatch()["admitted"] == 4
+    settings.WORKER_COMPUTE = [interactive, interactive, ["compute-batch"]]
+    assert admission.dispatch()["admitted"] == 0
     assert DatasetLandingWork.objects.filter(state="waiting").count() == 2
-    assert {x["task_id"] for x in messages}.issubset({str(job.pk) for job in jobs})
 
 
 def test_only_an_explicit_resumed_source_receipt_can_requeue_terminal_admission():
@@ -108,15 +94,14 @@ def test_only_an_explicit_resumed_source_receipt_can_requeue_terminal_admission(
         inputs=work.inputs,
         state="queued",
         queued_at=timezone.now(),
-        published_at=None,
     )
     resumed = admission.enqueue(work.inputs, work.pk)
     assert resumed.state == "waiting" and resumed.owner is None
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
+    admission.dispatch()
+    messages = queued(land)
     assert messages[0]["task_id"] == str(work.pk)
     assert not admission.claim(work.pk, old_owner)
-    assert admission.claim(work.pk, messages[0]["headers"][admission.HEADER])
+    assert admission.claim(work.pk, messages[0]["owner"])
 
 
 def test_split_recovery_skips_publishing_rows_then_stops_both_members_without_replay():
@@ -135,8 +120,7 @@ def test_split_recovery_skips_publishing_rows_then_stops_both_members_without_re
         },
         uuid.uuid4(),
     )
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
+    admission.dispatch()
     work.refresh_from_db()
     assert admission.claim(work.pk, work.owner)
     DatasetLandingWork.objects.filter(pk=work.pk).update(
@@ -158,32 +142,31 @@ def test_split_recovery_skips_publishing_rows_then_stops_both_members_without_re
     thread.start()
     assert locked.wait(5)
     try:
-        admission.reconcile(lambda **message: messages.append(message))
+        admission.reconcile()
         work.refresh_from_db()
         assert work.state == "running"
     finally:
         release.set()
         thread.join(timeout=5)
     assert not thread.is_alive()
-    admission.reconcile(lambda **message: messages.append(message))
+    admission.reconcile()
     work.refresh_from_db()
     primary.refresh_from_db()
     evaluation.refresh_from_db()
     assert work.state == "failed"
     assert primary.state == evaluation.state == "error"
     assert primary.operation["state"] == evaluation.operation["state"] == "failed"
-    assert len(messages) == 1
+    assert len(queued(land)) == 1
     assert not primary.cells.exists() and not evaluation.cells.exists()
 
 
 def test_publication_allows_its_independent_heartbeat_and_still_rejects_expired_ownership():
     from concurrent.futures import ThreadPoolExecutor
 
-    from celery import shared_task
     from django.db import close_old_connections, connection, transaction
 
     work = queue(make_project())
-    admission.dispatch(lambda **message: None)
+    admission.dispatch()
     work.refresh_from_db()
     assert admission.claim(work.pk, work.owner)
     deadline = timezone.now() + timedelta(seconds=60)
@@ -198,35 +181,28 @@ def test_publication_allows_its_independent_heartbeat_and_still_rejects_expired_
         finally:
             connection.close()
 
-    @shared_task
-    def publication():
-        with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
-            Dataset.objects.select_for_update().get(pk=work.dataset_id)
+    with (
+        ThreadPoolExecutor(max_workers=1) as pool,
+        admission.owned(work.pk, work.owner),
+        transaction.atomic(),
+    ):
+        Dataset.objects.select_for_update().get(pk=work.dataset_id)
+        admission.check_current()
+        pool.submit(heartbeat).result(timeout=5)
+        work.refresh_from_db()
+        assert work.lease_until > deadline
+        admission.check_current()
+        DatasetLandingWork.objects.filter(pk=work.pk).update(
+            lease_until=timezone.now() - timedelta(seconds=1)
+        )
+        with pytest.raises(DatasetError, match="ownership expired"):
             admission.check_current()
-            pool.submit(heartbeat).result(timeout=5)
-            work.refresh_from_db()
-            assert work.lease_until > deadline
-            admission.check_current()
-            DatasetLandingWork.objects.filter(pk=work.pk).update(
-                lease_until=timezone.now() - timedelta(seconds=1)
-            )
-            with pytest.raises(DatasetError, match="ownership expired"):
-                admission.check_current()
-
-    publication.apply(task_id=str(work.pk), headers={admission.HEADER: str(work.owner)}).get(
-        propagate=True
-    )
 
 
-def admitted_upload(monkeypatch, filename, content):
-    from functools import partial
-
+def admitted_upload(filename, content):
     from overbae.models import DatasetImport
     from overbae.services.datasets import dispatch, files
-    from overbae.tasks.datasets import LandingTask
 
-    # Submissions go through admission, as on a deployed worker.
-    monkeypatch.setattr(land, "apply_async", partial(LandingTask.apply_async, land))
     upload_id, _ = files.begin_upload(filename)
     files.append_chunk(upload_id, 0, content)
     files.inspect_upload(upload_id, size=files.upload_received(upload_id))
@@ -244,52 +220,47 @@ def lapse(run):
     DatasetImport.objects.filter(pk=run.pk).update(lease_until=lapsed)
 
 
-def test_a_lost_upload_retries_under_a_new_owner_until_its_attempt_limit(monkeypatch):
+def test_a_lost_upload_retries_under_a_new_owner_until_its_attempt_limit():
     from overbae.services.datasets import files, imports
 
     dataset, run, upload_id = admitted_upload(
-        monkeypatch, "passengers.csv", b"passenger_id,survived\n1,0\n2,1\n"
+        "passengers.csv", b"passenger_id,survived\n1,0\n2,1\n"
     )
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
-    owners = []
+    admission.dispatch()
+    messages = queued(land)
     for attempt in range(1, imports.MAX_ATTEMPTS + 1):
-        owner = messages[-1]["headers"][admission.HEADER]
-        owners.append(owner)
+        owner = queued(land)[-1]["owner"]
         assert admission.claim(run.pk, owner)
         assert imports.claim(run.pk) is not None
         lapse(run)
-        imports.reconcile()
-        admission.reconcile(lambda **message: messages.append(message))
+        admission.reconcile()
         run.refresh_from_db()
         dataset.refresh_from_db()
         if attempt < imports.MAX_ATTEMPTS:
             assert (run.state, dataset.state) == ("queued", "landing")
-            assert len(messages) == attempt + 1
+            assert len(queued(land)) == attempt + 1
     assert run.state == "blocked" and run.failure_code == "attempts_exhausted"
     assert dataset.state == "error"
     assert DatasetLandingWork.objects.get(pk=run.pk).state == "failed"
     assert files.upload_data_path(upload_id).exists()
-    stale = land.apply(
-        kwargs=messages[0]["kwargs"], task_id=str(run.pk), headers={admission.HEADER: owners[0]}
-    )
-    assert stale.get() == {"status": "not_claimed"}
+    land(**messages[0])
+    assert not dataset.cells.exists()
 
 
-def test_a_document_read_cut_by_a_sandbox_restart_is_retried(monkeypatch, settings):
+def test_a_document_read_cut_by_a_sandbox_restart_is_retried(settings):
     from pathlib import Path
 
     settings.SANDBOX_URL = "http://127.0.0.1:9"
     scanned = (Path(__file__).parent / "fixtures/documents/scanned.pdf").read_bytes()
-    dataset, run, _ = admitted_upload(monkeypatch, "scanned.pdf", scanned)
-    messages = []
-    admission.dispatch(lambda **message: messages.append(message))
+    dataset, run, _ = admitted_upload("scanned.pdf", scanned)
+    admission.dispatch()
+    messages = queued(land)
     [message] = messages
-    assert land.apply(**message).get()["status"] == "retry"
+    land(**message)
     run.refresh_from_db()
     dataset.refresh_from_db()
     assert (run.state, dataset.state) == ("running", "landing")
     lapse(run)
-    admission.reconcile(lambda **message: messages.append(message))
+    admission.reconcile()
     run.refresh_from_db()
-    assert run.state == "queued" and len(messages) == 2
+    assert run.state == "queued" and len(queued(land)) == 2

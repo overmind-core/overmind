@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 import pytest
 from conftest import TRAIN_ROWS, frozen_dataset
 from django.utils import timezone
-from factories import make_project, make_user
+from factories import look_at_training, make_project, make_user
+from job_queue import queued
 from modal.exception import NotFoundError
 from rest_framework.test import APIClient
 
@@ -16,7 +17,8 @@ from overbae.core.errors import DatasetError
 from overbae.models import FinetuningJob, Project, ProjectMembership, User
 from overbae.services import training_preparation as preparation
 from overbae.services.sft_assets.preprocess import preprocess_rows
-from overbae.tasks.finetuning import run_finetuning
+from overbae.tasks.finetuning import export_training, follow_training
+from overbae.tasks.training_preparation import inspect_preparation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("model-runtime")]
 
@@ -421,15 +423,13 @@ def test_retry_cancels_confirmed_remote_attempt_and_preserves_uncertain_failures
     assert prep.state == "queued" and not prep.remote_id and not prep.report
 
 
-def test_preparation_api_is_project_scoped_and_does_not_start_training(cell, monkeypatch):
+def test_preparation_api_is_project_scoped_and_does_not_start_training(cell):
     user = User.objects.create_user(
         email="prep@example.test", password="test", clerk_user_id="prep"
     )
     ProjectMembership.objects.create(project=cell.dataset.project, user=user)
     client = APIClient()
     client.force_authenticate(user)
-    queue = Mock()
-    monkeypatch.setattr("overbae.api.training_preparation.inspect_preparation.delay", queue)
     body = {"dataset": str(cell.dataset_id), "model": "Qwen/Qwen3.5-9B", "context_length": 4096}
     response = client.post("/api/training-preparations/", body, format="json")
     assert response.status_code == 202, response.data
@@ -442,7 +442,7 @@ def test_preparation_api_is_project_scoped_and_does_not_start_training(cell, mon
     listed = client.get("/api/finetuning-jobs/runs/", {"project": str(cell.dataset.project_id)})
     assert listed.status_code == 200, listed.data
     assert listed.data["results"][0]["jobs"][0]["id"] == str(job.pk)
-    assert queue.call_count == 2
+    assert queued(inspect_preparation) == [{"preparation_id": response.data["id"]}]
     assert client.get(f"/api/training-preparations/{response.data['id']}/").status_code == 200
     failure = preparation_failure("worker_out_of_date")
     preparation.TrainingPreparation.objects.filter(pk=response.data["id"]).update(
@@ -456,27 +456,21 @@ def test_preparation_api_is_project_scoped_and_does_not_start_training(cell, mon
     assert client.post("/api/training-preparations/", body, format="json").status_code == 404
 
 
-def test_preparation_job_waits_for_launch_and_promotes_once(
-    cell, monkeypatch, settings, django_capture_on_commit_callbacks
-):
+def test_preparation_job_waits_for_launch_and_promotes_once(cell, settings):
     settings.STRIPE_SECRET_KEY = ""
     user = User.objects.create_user(email="setup-launch@example.test", password="test")
     ProjectMembership.objects.create(project=cell.dataset.project, user=user)
     client = APIClient()
     client.force_authenticate(user)
-    submit = Mock(return_value=SimpleNamespace(id="training-task"))
-    monkeypatch.setattr(run_finetuning, "apply_async", submit)
     prep = preparation.begin_preparation(cell, "Qwen/Qwen3.5-9B", 4096, user=user)
     job = prep.training_jobs.get()
-    assert run_finetuning(job_id=str(job.pk)) == {"status": "preprocessing"}
     prep.state = "ready"
     prep.report = {"ready": True}
     prep.save()
     preparation.sync_setup_jobs(prep)
     job.refresh_from_db()
     assert job.status == "awaiting_launch"
-    assert run_finetuning(job_id=str(job.pk)) == {"status": "awaiting_launch"}
-    submit.assert_not_called()
+    assert not queued(follow_training)
     launch = {
         "project": str(cell.dataset.project_id),
         "dataset": str(cell.dataset_id),
@@ -487,8 +481,7 @@ def test_preparation_job_waits_for_launch_and_promotes_once(
         "eval_model_after": False,
         "request_key": "setup-launch",
     }
-    with django_capture_on_commit_callbacks(execute=True):
-        response = client.post("/api/finetuning-jobs/", launch, format="json")
+    response = client.post("/api/finetuning-jobs/", launch, format="json")
     assert response.status_code == 201, response.data
     assert response.data["id"] == str(job.pk)
     assert response.data["status"] == "queued"
@@ -496,7 +489,7 @@ def test_preparation_job_waits_for_launch_and_promotes_once(
     assert repeated.status_code == 201, repeated.data
     assert repeated.data["id"] == str(job.pk)
     assert FinetuningJob.objects.count() == 1
-    submit.assert_called_once()
+    assert queued(follow_training) == [{"job_id": str(job.pk)}]
     preparation.sync_setup_jobs(prep)
     job.refresh_from_db()
     assert job.status == "queued" and job.requested_configuration
@@ -504,15 +497,12 @@ def test_preparation_job_waits_for_launch_and_promotes_once(
     assert client.post("/api/finetuning-jobs/", changed, format="json").status_code == 400
 
 
-def test_failed_setup_retry_and_cancel_cannot_dispatch_training(cell, monkeypatch, settings):
+def test_failed_setup_retry_and_cancel_cannot_dispatch_training(cell, settings):
     settings.STRIPE_SECRET_KEY = ""
     user = User.objects.create_user(email="setup-retry@example.test", password="test")
     ProjectMembership.objects.create(project=cell.dataset.project, user=user)
     client = APIClient()
     client.force_authenticate(user)
-    submit, inspect = Mock(), Mock()
-    monkeypatch.setattr(run_finetuning, "apply_async", submit)
-    monkeypatch.setattr("overbae.tasks.training_preparation.inspect_preparation.delay", inspect)
     prep = preparation.begin_preparation(cell, "Qwen/Qwen3.5-9B", 4096, user=user)
     job = prep.training_jobs.get()
     prep.state, prep.error, prep.report = "failed", "Worker unavailable", {"retryable": True}
@@ -523,24 +513,22 @@ def test_failed_setup_retry_and_cancel_cannot_dispatch_training(cell, monkeypatc
     retried = client.post(f"/api/finetuning-jobs/{job.pk}/retry/")
     assert retried.status_code == 200, retried.data
     assert retried.data["status"] == "preprocessing"
-    inspect.assert_called_once_with(str(prep.pk))
+    assert queued(inspect_preparation) == [{"preparation_id": str(prep.pk)}]
     cancelled = client.post(f"/api/finetuning-jobs/{job.pk}/cancel/")
     assert cancelled.status_code == 200, cancelled.data
     prep.refresh_from_db()
     preparation.sync_setup_jobs(prep)
     job.refresh_from_db()
     assert job.status == "cancelled"
-    submit.assert_not_called()
+    assert not queued(follow_training)
 
 
 @pytest.mark.parametrize("context_length", [128, 5000])
-def test_preparation_api_rejects_settings_that_would_be_changed(cell, monkeypatch, context_length):
+def test_preparation_api_rejects_settings_that_would_be_changed(cell, context_length):
     user = User.objects.create_user(email="prep-context@example.test", password="test")
     ProjectMembership.objects.create(project=cell.dataset.project, user=user)
     client = APIClient()
     client.force_authenticate(user)
-    queue = Mock()
-    monkeypatch.setattr("overbae.api.training_preparation.inspect_preparation.delay", queue)
     response = client.post(
         "/api/training-preparations/",
         {
@@ -553,7 +541,7 @@ def test_preparation_api_rejects_settings_that_would_be_changed(cell, monkeypatc
     assert response.status_code == 400, response.data
     assert "context_length" in str(response.data)
     assert not preparation.TrainingPreparation.objects.exists()
-    queue.assert_not_called()
+    assert not queued(inspect_preparation)
 
 
 @pytest.fixture
@@ -575,19 +563,17 @@ def retry_job(cell, monkeypatch, settings):
         error_message="Original preprocessing error",
         triggered_by=user,
     )
-    queue = Mock(return_value=SimpleNamespace(id="training-task"))
-    monkeypatch.setattr("overbae.tasks.finetuning.run_finetuning.apply_async", queue)
     reset_evals = Mock()
     monkeypatch.setattr(
         "overbae.services.finetuning_eval.reset_before_evals_for_retry", reset_evals
     )
     client = APIClient()
     client.force_authenticate(user)
-    return job, client, queue, reset_evals
+    return job, client, reset_evals
 
 
 def test_training_retry_recovers_cached_missing_function_failure(retry_job, monkeypatch):
-    job, client, queue, _ = retry_job
+    job, client, _ = retry_job
     prep = preparation.for_job(job)
     old_deadline = prep.deadline
     spawn = Mock(side_effect=NotFoundError("prepare_sft_u2026_8_18 not found"))
@@ -607,7 +593,7 @@ def test_training_retry_recovers_cached_missing_function_failure(retry_job, monk
     assert prep.state == "queued" and not prep.error and not prep.report
     assert prep.deadline > old_deadline
     assert job.status == "queued" and not job.error_message
-    queue.assert_called_once_with(kwargs={"job_id": str(job.id)})
+    assert queued(follow_training) == [{"job_id": str(job.id)}]
 
     spawn.side_effect = None
     spawn.return_value = SimpleNamespace(object_id="fc-prepared")
@@ -619,7 +605,7 @@ def test_training_retry_recovers_cached_missing_function_failure(retry_job, monk
 
 @pytest.mark.parametrize("state", ["ready", "queued", "starting", "running"])
 def test_training_retry_preserves_usable_or_inflight_preparation(retry_job, state):
-    job, client, queue, _ = retry_job
+    job, client, _ = retry_job
     prep = preparation.for_job(job)
     prep.state, prep.remote_id, prep.report = state, "fc-existing", {"tokens": 100}
     prep.save()
@@ -629,12 +615,12 @@ def test_training_retry_preserves_usable_or_inflight_preparation(retry_job, stat
     prep.refresh_from_db()
     assert prep.state == state and prep.remote_id == "fc-existing"
     assert prep.report == {"tokens": 100} and prep.deadline == deadline
-    queue.assert_called_once()
+    assert len(queued(follow_training)) == 1
 
 
 @pytest.mark.parametrize("state", ["failed", "incompatible"])
 def test_training_retry_does_not_requeue_unsafe_or_incompatible_preparation(retry_job, state):
-    job, client, queue, reset_evals = retry_job
+    job, client, reset_evals = retry_job
     prep = preparation.for_job(job)
     prep.state, prep.report = state, {"retryable": False}
     prep.save()
@@ -644,13 +630,13 @@ def test_training_retry_does_not_requeue_unsafe_or_incompatible_preparation(retr
     job.refresh_from_db()
     assert prep.state == state and job.status == "failed"
     assert job.error_message == "Original preprocessing error"
-    queue.assert_not_called()
+    assert not queued(follow_training)
     reset_evals.assert_not_called()
 
 
 @pytest.mark.parametrize("remote", ["fc-training", ""])
 def test_preparation_retry_skips_submitted_training_or_other_backends(retry_job, settings, remote):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     job.remote_job_id = remote
     if not remote:
         settings.FINETUNING_BACKEND = "other"
@@ -663,7 +649,7 @@ def test_preparation_retry_skips_submitted_training_or_other_backends(retry_job,
     "model", ["Qwen/Qwen3.5-9B", "Qwen/Qwen3.6-27B", "meta-llama/Llama-3.1-8B-Instruct"]
 )
 def test_job_preparation_sizes_pinned_rows_despite_smaller_requested_context(retry_job, model):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     job.base_model = model
     job.cell.stats = {**job.cell.stats, "max_token_length": 7145}
     prep = preparation.for_job(job)
@@ -674,7 +660,7 @@ def test_job_preparation_sizes_pinned_rows_despite_smaller_requested_context(ret
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_job_preparation_includes_only_enabled_validation_rows(retry_job, enabled):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     validation = frozen_dataset(job.project, TRAIN_ROWS, contract="train").active_cell
     validation.stats = {**validation.stats, "max_token_length": 10_000}
     job.validation_enabled = enabled
@@ -685,7 +671,7 @@ def test_job_preparation_includes_only_enabled_validation_rows(retry_job, enable
 
 
 def test_exact_overflow_requests_matching_larger_artifact_before_training(retry_job):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     first = preparation.for_job(job)
     first.state = "incompatible"
     first.report = {"max_tokens": 7190, "incompatible_rows": 3}
@@ -703,7 +689,7 @@ def test_exact_overflow_requests_matching_larger_artifact_before_training(retry_
 
 
 def test_training_retry_recovers_undersized_context_through_normal_queue(retry_job):
-    job, client, queue, _ = retry_job
+    job, client, _ = retry_job
     first = preparation.for_job(job)
     first.state, first.report = "incompatible", {"max_tokens": 7190, "incompatible_rows": 3}
     first.save()
@@ -712,32 +698,26 @@ def test_training_retry_recovers_undersized_context_through_normal_queue(retry_j
     job.refresh_from_db()
     assert job.status == "queued"
     assert preparation.for_job(job).config["context_length"] == 8192
-    queue.assert_called_once_with(kwargs={"job_id": str(job.id)})
+    assert queued(follow_training) == [{"job_id": str(job.id)}]
 
 
 def test_training_waits_for_resized_preparation_without_submitting_gpu_work(retry_job):
-    job, _, queue, _ = retry_job
+    job, _, _ = retry_job
     job.status = "queued"
     job.save(update_fields=["status"])
     first = preparation.for_job(job)
     first.state, first.report = "incompatible", {"max_tokens": 7190, "incompatible_rows": 3}
     first.save()
-    with (
-        patch("overbae.services.finetuning_runner.get_runner") as runner,
-        patch("overbae.tasks.finetuning.inspect_preparation.delay") as inspect,
-    ):
-        result = run_finetuning(job_id=str(job.id))
+    with patch("overbae.services.finetuning_runner.get_runner"):
+        look_at_training(job)
     resized = preparation.for_job(job)
-    assert result["status"] == "preparing"
-    inspect.assert_called_once_with(str(resized.id))
-    queue.assert_called_once_with(kwargs={"job_id": str(job.id)}, countdown=15)
-    runner.return_value.submit.assert_not_called()
+    assert {"preparation_id": str(resized.id)} in queued(inspect_preparation)
     job.refresh_from_db()
-    assert job.status == "preparing" and not job.remote_job_id
+    assert job.status == "preparing" and not queued(export_training)
 
 
 def test_training_reports_configuration_check_before_exact_preprocessing(retry_job):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     job.status = "queued"
     job.save(update_fields=["status"])
     observed = []
@@ -751,14 +731,13 @@ def test_training_reports_configuration_check_before_exact_preprocessing(retry_j
     with (
         patch("overbae.services.finetuning_runner.get_runner"),
         patch("overbae.tasks.finetuning.for_job", side_effect=inspect_start),
-        patch("overbae.tasks.finetuning.inspect_preparation.delay"),
     ):
-        assert run_finetuning(job_id=str(job.id))["status"] == "preparing"
+        look_at_training(job)
     assert observed == [("preparing", "checking_training_configuration")]
 
 
 def test_live_training_metrics_include_preprocessing_counts(retry_job):
-    job, client, _, _ = retry_job
+    job, client, _ = retry_job
     job.status = "preparing"
     job.progress = {
         "preparation": {
@@ -776,7 +755,7 @@ def test_live_training_metrics_include_preprocessing_counts(retry_job):
 
 
 def test_live_training_metrics_read_newer_preprocessing_counts(retry_job):
-    job, client, _, _ = retry_job
+    job, client, _ = retry_job
     prep = preparation.for_job(job)
     prep.state = "running"
     prep.report = {"progress": {"stage": "tokenizing", "completed_rows": 500, "total_rows": 1000}}
@@ -799,7 +778,7 @@ def test_live_training_metrics_read_newer_preprocessing_counts(retry_job):
 
 
 def test_resizing_does_not_accept_other_incompatibilities(retry_job):
-    job, _, queue, _ = retry_job
+    job, _, _ = retry_job
     first = preparation.for_job(job)
     first.state, first.report = "incompatible", {"max_tokens": 7190, "incompatible_rows": 3}
     first.save()
@@ -813,12 +792,12 @@ def test_resizing_does_not_accept_other_incompatibilities(retry_job):
     resized.save()
     with pytest.raises(ValueError, match="1 rows are incompatible"):
         preparation.retry_for_job(job)
-    queue.assert_not_called()
+    assert not queued(follow_training)
 
 
 @pytest.mark.parametrize("extra_tokens", [0, 1])
 def test_exact_sizing_respects_training_limit_without_estimate_headroom(retry_job, extra_tokens):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     maximum = preparation.training_context_length(
         preparation.get_model_config_any_backend(job.base_model), "lora"
     )
@@ -837,7 +816,7 @@ def test_exact_sizing_respects_training_limit_without_estimate_headroom(retry_jo
 
 
 def test_overestimated_lengths_do_not_reject_data_before_exact_preparation(retry_job):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     job.cell.stats = {**job.cell.stats, "max_token_length": 2_000_000}
     current = preparation.for_job(job)
     maximum = preparation.training_context_length(
@@ -884,7 +863,7 @@ def test_preparation_timeout_exposes_committed_counters_without_restarting(cell,
 
 
 def test_exact_overflow_raises_a_requested_context_that_matches_the_estimate(retry_job):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     job.cell.stats = {**job.cell.stats, "max_token_length": 7145}
     job.cell.save(update_fields=["stats"])
     job.hyperparameters = {**job.hyperparameters, "context_length": 8192}
@@ -899,7 +878,7 @@ def test_exact_overflow_raises_a_requested_context_that_matches_the_estimate(ret
     assert resized.config["context_length"] == 16384
 
 
-def test_setup_job_follows_measured_context_when_preparation_used_the_estimate(cell, monkeypatch):
+def test_setup_job_follows_measured_context_when_preparation_used_the_estimate(cell):
     cell.stats = {**cell.stats, "max_token_length": 7145}
     cell.save(update_fields=["stats"])
     user = User.objects.create_user(email="measured-context@example.test", password="test")
@@ -908,17 +887,15 @@ def test_setup_job_follows_measured_context_when_preparation_used_the_estimate(c
     prep.state = "incompatible"
     prep.report = {"max_tokens": 9925, "incompatible_rows": 4, "ready": False}
     prep.save()
-    queue = Mock()
-    monkeypatch.setattr("overbae.tasks.training_preparation.inspect_preparation.delay", queue)
     preparation.sync_setup_jobs(prep)
     job.refresh_from_db()
     assert job.status == "preprocessing" and not job.error_message
     assert job.preparation_id != prep.id
     assert job.preparation.config["context_length"] == 16384
-    queue.assert_called_once_with(str(job.preparation_id))
+    assert {"preparation_id": str(job.preparation_id)} in queued(inspect_preparation)
 
 
-def test_setup_job_raises_a_context_the_measured_rows_exceed(cell, monkeypatch):
+def test_setup_job_raises_a_context_the_measured_rows_exceed(cell):
     cell.stats = {**cell.stats, "max_token_length": 7145}
     cell.save(update_fields=["stats"])
     user = User.objects.create_user(email="fixed-context@example.test", password="test")
@@ -927,18 +904,16 @@ def test_setup_job_raises_a_context_the_measured_rows_exceed(cell, monkeypatch):
     prep.state = "incompatible"
     prep.report = {"max_tokens": 7190, "incompatible_rows": 3, "ready": False}
     prep.save()
-    queue = Mock()
-    monkeypatch.setattr("overbae.tasks.training_preparation.inspect_preparation.delay", queue)
     preparation.sync_setup_jobs(prep)
     job.refresh_from_db()
     assert job.status == "preprocessing" and not job.error_message
     assert job.preparation_id != prep.id
     assert job.preparation.config["context_length"] == 8192
-    queue.assert_called_once_with(str(job.preparation_id))
+    assert {"preparation_id": str(job.preparation_id)} in queued(inspect_preparation)
 
 
 def test_exact_preparation_raises_an_explicit_context_the_rows_exceed(retry_job):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     job.requested_configuration["configuration"] = {"hyperparameters": {"context_length": 4096}}
     job.save(update_fields=["requested_configuration"])
     job.cell.stats = {**job.cell.stats, "max_token_length": 7145}
@@ -953,7 +928,7 @@ def test_exact_preparation_raises_an_explicit_context_the_rows_exceed(retry_job)
 
 
 def test_exact_preparation_keeps_a_context_the_model_cannot_cover(retry_job):
-    job, _, _, _ = retry_job
+    job, _, _ = retry_job
     job.requested_configuration["configuration"] = {"hyperparameters": {"context_length": 4096}}
     job.save(update_fields=["requested_configuration"])
     first = preparation.for_job(job)

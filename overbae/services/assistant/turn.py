@@ -19,9 +19,9 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.core import telemetry
 from overbae.core.llms import IncompleteCompletionError, call_llm_tools, stream_llm_tools
 from overbae.core.model_registry import TaskType, model_chain
+from overbae.jobs import enqueue
 from overbae.models import (
     AssistantEvent,
     AssistantInput,
@@ -65,10 +65,10 @@ class _StoppedError(Exception):
 
 def wake(thread: AssistantThread) -> None:
     """Start a turn once the change that asks for it is committed. A turn that runs reads
-    new messages itself; a second task finds the thread taken and ends."""
+    new messages itself; the next one finds nothing to do and ends."""
     from overbae.tasks.assistant import run_turn  # lazy: tasks import the API serializers
 
-    transaction.on_commit(lambda: run_turn.delay(str(thread.pk)))
+    enqueue(run_turn, thread.pk)
 
 
 def ready(thread):
@@ -117,24 +117,17 @@ def _interrupt(held) -> None:
         wake(held)
 
 
-def resume_lost() -> int:
-    """Wake every turn whose worker stopped beating; ``run`` takes each over."""
-    from overbae.tasks.assistant import run_turn  # lazy: tasks import the API serializers
-
-    lost = AssistantThread.objects.filter(
-        state=State.RUNNING, updated_at__lt=timezone.now() - LEASE
-    ).values_list("pk", flat=True)
-    for thread_id in lost:
-        telemetry.report_failure("Assistant turn lost its worker", thread_id=thread_id)
-        run_turn.delay(str(thread_id))
-    return len(lost)
+def _next_look(thread_id) -> int | None:
+    """When to look at a turn that another worker holds, in case that worker is lost."""
+    held = AssistantThread.objects.filter(pk=thread_id, state=State.RUNNING)
+    return int(LEASE.total_seconds()) if held.exists() else None
 
 
-def run(thread_id) -> None:
-    """The task: one turn, and the next one when messages arrived as it ended."""
+def run(thread_id) -> int | None:
+    """One turn, and the next one when messages arrived as it ended."""
     thread, resumed = _begin(thread_id)
     if thread is None:
-        return
+        return _next_look(thread_id)
     beat = heartbeat.start(
         lambda: _held(thread).update(updated_at=timezone.now()), owner=f"assistant {thread_id}"
     )
@@ -144,7 +137,7 @@ def run(thread_id) -> None:
         _turn(thread)
     except log.LostTurnError:
         logger.warning("assistant turn on %s was taken over", thread_id)
-        return
+        return _next_look(thread_id)
     except _StoppedError:
         _stopped(thread)
     except Exception:
@@ -156,6 +149,7 @@ def run(thread_id) -> None:
         log.changed(thread)
         if ready(thread).exists():
             wake(thread)
+    return None
 
 
 def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
@@ -582,9 +576,7 @@ def stop(thread: AssistantThread) -> None:
         if held.state == State.RUNNING:
             held.stop_requested = True
             held.save(update_fields=["stop_requested"])
-            transaction.on_commit(
-                lambda: stop_kernel.delay(str(held.project_id), str(held.pk), held.turn)
-            )
+            enqueue(stop_kernel, held.project_id, held.pk, held.turn)
         elif held.inputs.filter(state=Queued).exists():
             # Messages that wait for the dataset's source to land.
             log.append(held, Kind.STATUS, {"state": "stopped", "detail": "Stopped."})

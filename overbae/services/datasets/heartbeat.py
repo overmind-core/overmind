@@ -66,6 +66,13 @@ def take(job, *, running: bool) -> str:
     return "taken"
 
 
+def next_look(rows: QuerySet, identifier) -> int | None:
+    """When a job that follows a ``Leased`` row looks again: while another worker's lease
+    runs, or None once the row has settled."""
+    waiting = rows.filter(pk=identifier, state__in=["queued", "running", "preparing"])
+    return INTERVAL_SECONDS if waiting.exists() else None
+
+
 def hold(rows: QuerySet, *, owner: str, field: str = "lease_until") -> threading.Event:
     """Renew ``field`` on ``rows`` until the event is set. ``rows`` names the holder, so a
     worker whose job was taken over renews nothing."""
