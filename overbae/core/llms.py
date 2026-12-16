@@ -14,7 +14,6 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import json_repair
 import openai
-from celery.exceptions import SoftTimeLimitExceeded
 from openai import AsyncOpenAI, OpenAI
 from openai.lib._pydantic import to_strict_json_schema
 from pydantic import BaseModel
@@ -31,6 +30,7 @@ from modal_shared import container_meter
 from modal_shared.context_budget import INCOMPLETE_FINISH_REASONS
 from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import routing_headers as _modal_routing_headers
+from overbae.core.errors import INTERRUPTIONS, DeadlineExceededError
 from overbae.core.model_registry import (
     OPENROUTER_BASE_URL,
     PROVIDERS,
@@ -254,14 +254,14 @@ def completion_failure(exc: Exception) -> dict:
         "retryable": _retryable_llm_error(provider)
         if isinstance(provider, openai.APIError)
         else any(
-            isinstance(item, (IncompleteCompletionError, TimeoutError, SoftTimeLimitExceeded))
+            isinstance(item, (IncompleteCompletionError, TimeoutError, DeadlineExceededError))
             for item in chain
         ),
     }
 
 
 # A request path holds a browser connection open, so it must give up long before
-# a Celery task does. Callers pass the deadline that suits them.
+# a job does. Callers pass the deadline that suits them.
 RETRY_DEADLINE_INTERACTIVE = float(os.environ.get("LLM_RETRY_DEADLINE_INTERACTIVE", "45"))
 RETRY_DEADLINE_BACKGROUND = float(os.environ.get("LLM_RETRY_DEADLINE_BACKGROUND", "300"))
 
@@ -331,7 +331,7 @@ async def _create_completion(
         try:
             response = await client.chat.completions.create(**completion_kwargs, **request_kwargs)
         except openai.APIConnectionError as exc:
-            if isinstance(exc.__cause__, SoftTimeLimitExceeded):
+            if isinstance(exc.__cause__, INTERRUPTIONS):
                 raise exc.__cause__ from None
             raise
         if answered is not None:
@@ -680,7 +680,7 @@ def call_llm(
         )
         return _extract_llm_response(response)
 
-    except (IncompleteCompletionError, SoftTimeLimitExceeded):
+    except (IncompleteCompletionError, *INTERRUPTIONS):
         raise
     except Exception as e:
         raise RuntimeError(f"Error calling LLM: {e}") from e
@@ -780,7 +780,7 @@ def call_llm_tools(
         response = _do_openai_completion(
             _provider_client("openrouter"), completion_kwargs, {}, retry_deadline, max_attempts
         )
-    except SoftTimeLimitExceeded:
+    except INTERRUPTIONS:
         raise
     except Exception as e:
         raise RuntimeError(f"Error calling LLM: {e}") from e

@@ -9,6 +9,7 @@ from django.db.models import Max, Q
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError
+from overbae.jobs import enqueue, until
 from overbae.models import Cell, Dataset, DatasetPipeline, DatasetPipelineBinding, Project
 from overbae.services.datasets import land, measure, paths, selection, store, workbench
 
@@ -162,6 +163,8 @@ def save(
 
 
 def set_state(project, *, binding, expected_version, enabled):
+    from overbae.tasks.datasets import follow_binding  # The task runs this service.
+
     with transaction.atomic():
         current = (
             DatasetPipelineBinding.objects.select_for_update()
@@ -180,6 +183,8 @@ def set_state(project, *, binding, expected_version, enabled):
         current.enabled, current.next_check_at = enabled, timezone.now() if enabled else None
         current.version += 1
         current.save(update_fields=["enabled", "next_check_at", "version", "updated_at"])
+        if enabled:
+            enqueue(follow_binding, current.pk)
         return current
 
 
@@ -302,14 +307,18 @@ def advance(project, binding_id, *, manual=False):
         return run
 
 
-def tick():
+def follow(binding_id) -> float | None:
+    """Start the binding's next run when it is due. Returns the seconds until then."""
     now = timezone.now()
-    for binding in (
-        DatasetPipelineBinding.objects.filter(enabled=True)
-        .exclude(trigger="manual")
-        .filter(Q(next_check_at__isnull=True) | Q(next_check_at__lte=now))
-        .select_related("project")[:100]
-    ):
+    due = DatasetPipelineBinding.objects.filter(pk=binding_id, enabled=True).exclude(
+        trigger="manual"
+    )
+    binding = (
+        due.filter(Q(next_check_at__isnull=True) | Q(next_check_at__lte=now))
+        .select_related("project")
+        .first()
+    )
+    if binding is not None:
         try:
             advance(binding.project, binding.pk)
         except DatasetError as exc:
@@ -322,3 +331,6 @@ def tick():
                 error="Source inspection failed. Inspect the source and re-enable the binding.",
                 enabled=False,
             )
+    binding = due.first()
+    # A binding whose last run still works stays due: it is looked at again in 30 seconds.
+    return binding and max(until(binding.next_check_at), 30)

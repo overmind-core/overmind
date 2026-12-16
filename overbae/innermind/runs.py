@@ -12,14 +12,15 @@ from itertools import batched
 from statistics import mean
 from typing import Any
 
-from celery import current_app
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from overbae import jobs
 from overbae.core import async_loop, telemetry
 from overbae.innermind import classes, comparison, dataset, evals, generation
 from overbae.innermind.metrics import FAIL_BELOW
+from overbae.jobs import enqueue
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalSet, FinetuningJob
 from overbae.services.activity import update_task
 from overbae.services.datasets import heartbeat
@@ -36,8 +37,7 @@ STALL = timedelta(minutes=30)
 # scorer skips the scores already saved.
 SCORER_STALE = timedelta(seconds=heartbeat.STALE_SECONDS)
 SCORING_ATTEMPTS = 3
-# A pending run whose start message was lost is sent again, then failed.
-PENDING_RESEND = timedelta(minutes=10)
+# A pending run whose start keeps failing is failed after this long.
 PENDING_LIMIT = timedelta(minutes=60)
 
 
@@ -85,19 +85,9 @@ def create_run(
 
 def launch(run: EvalRun) -> None:
     # tasks.innermind imports this module.
-    from overbae.tasks.innermind import run_eval_run  # noqa: PLC0415
+    from overbae.tasks.innermind import follow_eval_run  # noqa: PLC0415
 
-    def enqueue() -> None:
-        try:
-            result = run_eval_run.delay(eval_run_id=str(run.pk))
-        except Exception:
-            logger.exception("Queueing run %s failed", run.pk)
-            fail(run.pk, "Could not queue the run. Re-launch it.")
-            return
-        EvalRun.objects.filter(pk=run.pk).update(celery_task_id=result.id)
-
-    # The worker must see the committed row, or it exits "not found" and orphans the run.
-    transaction.on_commit(enqueue)
+    enqueue(follow_eval_run, run.pk)
 
 
 def relaunch(run: EvalRun) -> bool:
@@ -169,6 +159,9 @@ def seed_rows(run: EvalRun) -> int:
 def start(run_id) -> str:
     """Claims a pending run and seeds its rows. Returns ``"generate"`` when rows wait
     for generation, ``"score"`` when the run is ready to score, or ``""`` when skipped."""
+    late = Q(status=EvalRun.Status.PENDING, updated_at__lt=timezone.now() - PENDING_LIMIT)
+    if _reaped(run_id, "The run never started. Re-launch it.", where=late):
+        return ""
     try:
         # Admission must never observe a running run with an incomplete row inventory.
         with transaction.atomic():
@@ -307,19 +300,17 @@ def fail(run_id, reason: str, *, where: Q = Q()) -> bool:
 
 
 def revoke(run: EvalRun) -> int:
-    """Under prefork ``terminate`` kills a running generation; queued ones never start."""
-    task_ids = [run.celery_task_id] if run.celery_task_id else []
-    task_ids += list(
-        run.rows.filter(state__in=generation.IN_FLIGHT)
-        .exclude(task_id="")
-        .values_list("task_id", flat=True)
-    )
+    """Interrupts the running generations; queued ones never start."""
+    # tasks.innermind imports this module.
+    from overbae.tasks.innermind import generate_row  # noqa: PLC0415
+
+    in_flight = list(run.rows.filter(state__in=generation.IN_FLIGHT).values_list("pk", flat=True))
     run.rows.filter(state__in=generation.UNFINISHED).update(
         state=EvalRunRow.State.CANCELLED, finished_at=timezone.now()
     )
-    if task_ids:
-        current_app.control.revoke(task_ids, terminate=True, signal="SIGTERM")
-    return len(task_ids)
+    for row_id in in_flight:
+        jobs.cancel(generate_row, row_id=str(row_id))
+    return len(in_flight)
 
 
 def cancel(run: EvalRun) -> int:
@@ -350,53 +341,30 @@ def _reaped(run_id, reason: str, **kwargs) -> bool:
     return failed
 
 
-def reap_stalled() -> int:
+def reap_stalled(run_id) -> bool:
+    """Replace a running run's silent scorer, or fail the run when nothing moves it."""
     now = timezone.now()
-    reaped = 0
-    running = EvalRun.objects.filter(status=EvalRun.Status.RUNNING)
-    silent = Q(updated_at__lt=now - SCORER_STALE)
-    for run_id, token, started, attempts, updated in (
-        running.exclude(scoring_task_id="")
-        .filter(silent)
-        .values_list(
-            "pk", "scoring_task_id", "scoring_started_at", "scoring_attempts", "updated_at"
-        )
-    ):
-        if started is None and updated >= now - STALL:
-            continue  # The hand-off may still wait in the queue.
-        # A scorer that beat again since the read keeps its run.
-        still = silent & Q(scoring_task_id=token)
-        if started is not None and attempts >= SCORING_ATTEMPTS:
-            reaped += _reaped(run_id, f"scoring stopped {attempts} times", where=still)
-            continue
-        # The dispatcher hands the run to a new scorer; the old token can no longer save.
-        running.filter(still, pk=run_id).update(
-            scoring_task_id="", scoring_started_at=None, updated_at=now
-        )
-    for run_id in running.filter(scoring_task_id="", updated_at__lt=now - STALL).values_list(
-        "pk", flat=True
-    ):
-        if generation.wait_is_healthy(run_id):
-            continue
-        reaped += _reaped(
+    run = EvalRun.objects.filter(pk=run_id, status=EvalRun.Status.RUNNING).first()
+    if run is None:
+        return False
+    if not run.scoring_task_id:
+        if run.updated_at >= now - STALL or generation.wait_is_healthy(run_id):
+            return False
+        return _reaped(
             run_id, f"evaluation stalled for over {int(STALL.total_seconds() // 60)} minutes"
         )
-    # tasks.innermind imports this module.
-    from overbae.tasks.innermind import run_eval_run  # noqa: PLC0415
-
-    for run_id, updated in EvalRun.objects.filter(
-        status=EvalRun.Status.PENDING, updated_at__lt=now - PENDING_RESEND
-    ).values_list("pk", "updated_at"):
-        if updated < now - PENDING_LIMIT:
-            never_started = Q(status=EvalRun.Status.PENDING, updated_at__lt=now - PENDING_LIMIT)
-            reaped += _reaped(run_id, "The run never started. Re-launch it.", where=never_started)
-            continue
-        # start() claims the run once, so a duplicate start does nothing.
-        result = run_eval_run.delay(eval_run_id=str(run_id))
-        EvalRun.objects.filter(pk=run_id, status=EvalRun.Status.PENDING).update(
-            celery_task_id=result.id
-        )
-    return reaped
+    silence = SCORER_STALE if run.scoring_started_at else STALL
+    if run.updated_at >= now - silence:
+        return False
+    # A scorer that beat again since the read keeps its run.
+    still = Q(updated_at__lt=now - silence, scoring_task_id=run.scoring_task_id)
+    if run.scoring_started_at and run.scoring_attempts >= SCORING_ATTEMPTS:
+        return _reaped(run_id, f"scoring stopped {run.scoring_attempts} times", where=still)
+    # The dispatcher hands the run to a new scorer; the old token can no longer save.
+    EvalRun.objects.filter(still, pk=run_id, status=EvalRun.Status.RUNNING).update(
+        scoring_task_id="", scoring_started_at=None, updated_at=now
+    )
+    return False
 
 
 def prediction_identity(output: Any) -> Any:

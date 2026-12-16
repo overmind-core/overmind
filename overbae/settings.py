@@ -60,7 +60,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "django_filters",
     "drf_spectacular",
-    "django_celery_beat",
+    "procrastinate.contrib.django",
     "storages",
     "overbae",
 ]
@@ -399,7 +399,22 @@ SPECTACULAR_SETTINGS = {
     "SECURITY": [{"ApiKeyAuth": []}, {"BearerAuth": []}],
 }
 
-# db 1, kept off the Celery broker's db 0. Backs the model-catalog and grounding
+# Live streams, locks and rate limits.
+REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+
+# LISTEN pins a session, so behind a pooling proxy the worker's job listener connects to
+# the database itself.
+POSTGRES_LISTEN_HOST = os.environ.get("POSTGRES_LISTEN_HOST") or DATABASES["default"]["HOST"]
+# The queues of each compute process: "interactive,interactive,batch" starts three, and
+# "interactive+batch" one that serves both.
+WORKER_COMPUTE = [
+    [f"compute-{name}" for name in process.split("+")]
+    for process in os.environ.get("WORKER_COMPUTE", "interactive,interactive,batch").split(",")
+]
+# A daily job whose minute passed while no worker ran starts with the next worker.
+PROCRASTINATE_PERIODIC_DEFAULTS = {"max_delay": 12 * 60 * 60}
+
+# db 1, kept off db 0. Backs the model-catalog and grounding
 # caches and the scoring locks.
 CACHES = {
     "default": {
@@ -408,26 +423,7 @@ CACHES = {
     }
 }
 
-CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://redis:6379/0")
-CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
-# Redis hands a message unacknowledged this long to another worker. Late-ack tasks
-# hold theirs for their whole run, so this must exceed every such time limit.
-CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 2 * 60 * 60}
-CELERY_TASK_SERIALIZER = "json"
-CELERY_RESULT_SERIALIZER = "json"
-CELERY_ACCEPT_CONTENT = ["json"]
-CELERY_TIMEZONE = "UTC"
-
-# Workers are resource profiles, queues are fairness classes. Only prefork
-# enforces time_limit and revoke(terminate=True), so every time-limited task
-# routes to a prefork lane; test_celery_topology asserts it. io_traces has its own
-# worker so trace scoring cannot occupy preparation and serving slots. Landing
-# has its own process pool: fair scheduling cannot preempt six occupied bulk slots.
-CELERY_TASK_DEFAULT_QUEUE = "control"
-# How long a reconciler collects the workers' answers about the tasks they hold.
-WORKER_INVENTORY_SECONDS = 2
-
-# Enabled explicitly on the hosted control worker; local development is offline.
+# Enabled explicitly on the hosted worker; local development is offline.
 QUEUE_METRICS_ENABLED = os.environ.get("QUEUE_METRICS_ENABLED", "0") == "1"
 QUEUE_METRICS_CLUSTER = os.environ.get("QUEUE_METRICS_CLUSTER", "")
 
@@ -436,229 +432,6 @@ EVAL_MAX_IN_FLIGHT = int(os.environ.get("EVAL_MAX_IN_FLIGHT", "12"))
 EVAL_MAX_IN_FLIGHT_PER_PROJECT = int(os.environ.get("EVAL_MAX_IN_FLIGHT_PER_PROJECT", "4"))
 EVAL_MAX_IN_FLIGHT_PER_RUN = int(os.environ.get("EVAL_MAX_IN_FLIGHT_PER_RUN", "2"))
 DATASET_IMPORT_MAX_QUEUE_SECONDS = int(os.environ.get("DATASET_IMPORT_MAX_QUEUE_SECONDS", "0"))
-LIVE_SCORING_MAX_IN_FLIGHT = int(os.environ.get("LIVE_SCORING_MAX_IN_FLIGHT", "16"))
-LIVE_SCORING_MAX_PER_PROJECT = int(os.environ.get("LIVE_SCORING_MAX_PER_PROJECT", "2"))
-
-CELERY_TASK_ROUTES = {
-    "overbae.tasks.slack.deliver_notifications": {"queue": "io"},
-    "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
-    "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
-    "overbae.tasks.training_experiments.prepare_experiment": {"queue": "batch"},
-    "overbae.tasks.training_agent.send_controls": {"queue": "io"},
-    "overbae.tasks.training_agent.review_check": {"queue": "interactive"},
-    "overbae.tasks.training_campaigns.reconcile": {"queue": "io"},
-    "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs": {"queue": "io"},
-    "overbae.tasks.training_campaigns.advance": {"queue": "batch"},
-    "overbae.tasks.data_exploration.run": {"queue": "batch"},
-    "overbae.tasks.data_partitions.build_plan": {"queue": "batch"},
-    "overbae.tasks.decision_performance.measure": {"queue": "batch"},
-    "overbae.tasks.native_evaluation.advance_plan": {"queue": "batch"},
-    "overbae.tasks.native_evaluation.refresh_monitor": {"queue": "batch"},
-    "overbae.tasks.training_preparation.inspect_preparation": {"queue": "io"},
-    # A streamed model reply holds a worker slot for its whole length, so steps have their
-    # own queue. The reconciler only reads and enqueues: it must run when that queue is full.
-    "overbae.tasks.assistant.resume_lost_turns": {"queue": "control"},
-    "overbae.tasks.assistant.run_turn": {"queue": "assistant"},
-    "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
-    "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
-    "overbae.tasks.assistant.remove_workspace": {"queue": "assistant"},
-    "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
-    "overbae.tasks.billing.price_generation": {"queue": "io"},
-    "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
-    "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
-    "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
-    "overbae.tasks.research.dispatch_wakes": {"queue": "control"},
-    "overbae.tasks.research.fire_triggers": {"queue": "control"},
-    "overbae.tasks.research.settle_stop": {"queue": "control"},
-    "overbae.tasks.research.advance": {"queue": "control"},
-    "overbae.tasks.research.advance_flow": {"queue": "interactive"},
-    "overbae.tasks.research.qualify": {"queue": "batch"},
-    "overbae.tasks.research.reconcile": {"queue": "batch"},
-    "overbae.tasks.research.predict_row": {"queue": "batch"},
-    "overbae.tasks.research.execute_component": {"queue": "batch"},
-    "overbae.tasks.innermind.generate_row": {"queue": "batch"},
-    "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
-    # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
-    "overbae.tasks.innermind.run_eval_run": {"queue": "io"},
-    "overbae.tasks.datasets.land": {"queue": "landing"},
-    "overbae.tasks.datasets.execute_pipeline": {"queue": "interactive"},
-    "overbae.tasks.connector_sync.sync_connector_chunk": {"queue": "batch"},
-    "overbae.tasks.model_deployment.advance_model_deployment": {"queue": "io"},
-    "overbae.tasks.dedicated_deployment.advance_dedicated_deployment": {"queue": "io"},
-    "overbae.tasks.inference_requests.inspect_inference_request": {"queue": "io"},
-    "overbae.tasks.inference_requests.collect_operation_progress": {"queue": "io"},
-    "overbae.tasks.connector_sync.poll_connectors": {"queue": "io"},
-    "overbae.tasks.connector_sync.sweep_abandoned_drafts": {"queue": "io"},
-    "overbae.tasks.capability_rebind.rebind_unbound_spans": {"queue": "io"},
-    "overbae.tasks.innermind.dispatch_live_scoring": {"queue": "control"},
-    "overbae.tasks.innermind.execute_live_scoring": {"queue": "io_traces"},
-    "overbae.tasks.innermind.score_spans": {"queue": "io_traces"},
-    "overbae.tasks.innermind.sweep_unscored_spans": {"queue": "io_traces"},
-    "overbae.tasks.innermind.score_trajectories": {"queue": "io_traces"},
-}
-
-CELERY_BEAT_SCHEDULE = {
-    "slack-notifications": {
-        "task": "overbae.tasks.slack.deliver_notifications",
-        "schedule": 30.0,
-        "options": {"expires": 25.0},
-    },
-    "workshop-bindings": {
-        "task": "overbae.tasks.datasets.refresh_pipeline_bindings",
-        "schedule": 30.0,
-        "options": {"expires": 25.0},
-    },
-    "workshop-runtime-health": {
-        "task": "overbae.tasks.datasets.check_pipeline_runtime",
-        "schedule": 15.0,
-        "options": {"expires": 14.0},
-    },
-    "reconcile-dataset-imports": {
-        "task": "overbae.tasks.datasets.reconcile_imports",
-        "schedule": 30.0,
-        "options": {"expires": 25.0},
-    },
-    "dispatch-evaluation-generation": {
-        "task": "overbae.tasks.innermind.dispatch_generation",
-        "schedule": 30.0,
-        "options": {"expires": 25.0},
-    },
-    "queue-capacity-metrics": {
-        "task": "overbae.tasks.queue_metrics.publish",
-        "schedule": 60.0,
-        "options": {"expires": 55.0},
-    },
-    "inference-request-reconcile": {
-        "task": "overbae.tasks.inference_requests.reconcile_inference_requests",
-        "schedule": 15.0,
-    },
-    "training-experiment-preparation": {
-        "task": "overbae.tasks.training_experiments.reconcile",
-        "schedule": 30.0,
-    },
-    "data-exploration-reconcile": {
-        "task": "overbae.tasks.data_exploration.reconcile",
-        "schedule": 30.0,
-    },
-    "data-partition-reconciliation": {
-        "task": "overbae.tasks.data_partitions.reconcile",
-        "schedule": 60.0,
-    },
-    "decision-performance-reconcile": {
-        "task": "overbae.tasks.decision_performance.reconcile",
-        "schedule": 60.0,
-    },
-    "native-evaluation-reconciliation": {
-        "task": "overbae.tasks.native_evaluation.reconcile",
-        "schedule": 30.0,
-    },
-    "training-preparation": {
-        "task": "overbae.tasks.training_preparation.reconcile",
-        "schedule": 15.0,
-    },
-    # Plans the next run of a training campaign once its newest run has ended.
-    "reconcile-training-campaigns": {
-        "task": "overbae.tasks.training_campaigns.reconcile",
-        "schedule": 60.0,
-        "options": {"expires": 55.0},
-    },
-    # Observe remote training independently of its submitting worker.
-    "reconcile-finetuning-jobs": {
-        "task": "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs",
-        "schedule": 15.0,
-    },
-    # Hands a silent scorer to a new worker, resends a lost run start and fails stalled runs.
-    "reap-stalled-eval-runs": {
-        "task": "overbae.tasks.innermind.reap_stalled_runs",
-        "schedule": 300.0,
-    },
-    # Reaps notebook runs orphaned by a killed worker.
-    "reap-stuck-dataset-runs": {
-        "task": "overbae.tasks.datasets.reap_stuck_runs",
-        "schedule": 60.0,
-        "options": {"expires": 55.0},
-    },
-    "cleanup-dataset-uploads": {
-        "task": "overbae.tasks.cleanup_tmp.cleanup_uploads",
-        "schedule": 21600.0,
-    },
-    "cleanup-data-tmp": {
-        "task": "overbae.tasks.cleanup_tmp.cleanup_data_tmp",
-        "schedule": 21600.0,
-    },
-    "prune-modal-sft-volume": {
-        "task": "overbae.tasks.cleanup_modal.prune_modal_sft_volume",
-        "schedule": 86400.0,
-    },
-    "sweep-guest-workspaces": {
-        "task": "overbae.tasks.guest_cleanup.sweep_guest_workspaces",
-        "schedule": 86400.0,
-    },
-    # Modal containers report every minute; each collection charges what they reported.
-    "collect-container-meters": {
-        "task": "overbae.tasks.billing.collect_container_meters",
-        "schedule": 60.0,
-        "options": {"expires": 55.0},
-    },
-    # Read-only: alerts when the ledger and the providers' bills differ by more than 2%.
-    "check-provider-bills": {
-        "task": "overbae.tasks.billing.check_provider_bills",
-        "schedule": 86400.0,
-    },
-    "bill-workspaces": {
-        "task": "overbae.tasks.assistant.bill_workspaces",
-        "schedule": 900.0,
-    },
-    "sweep-idle-workspaces": {
-        "task": "overbae.tasks.assistant.sweep_idle_workspaces",
-        "schedule": 86400.0,
-    },
-    "reconcile-deployments": {
-        "task": "overbae.tasks.inference_controller.reconcile_deployments",
-        "schedule": 15.0,
-    },
-    "research-assignments": {
-        "task": "overbae.tasks.research.reconcile",
-        "schedule": 5.0,
-        "options": {"expire_seconds": 5},
-    },
-    "research-triggers": {
-        "task": "overbae.tasks.research.fire_triggers",
-        "schedule": 60.0,
-    },
-    "resume-lost-assistant-turns": {
-        "task": "overbae.tasks.assistant.resume_lost_turns",
-        "schedule": 60.0,
-        "options": {"expires": 55.0},
-    },
-    # Re-drives spans still waiting for an ancestor, stale claims and lost enqueues.
-    "admit-live-scoring": {
-        "task": "overbae.tasks.innermind.dispatch_live_scoring",
-        "schedule": 15.0,
-        "options": {"expires": 14.0},
-    },
-    "sweep-unscored-spans": {
-        "task": "overbae.tasks.innermind.sweep_unscored_spans",
-        "schedule": 120.0,
-        "options": {"expires": 110.0},
-    },
-    "score-trajectories": {
-        "task": "overbae.tasks.innermind.score_trajectories",
-        "schedule": 300.0,
-        "options": {"expires": 290.0},
-    },
-    # This cadence is only the outer tick: per-credential pacing and backoff are
-    # gated by ConnectorCredential.next_poll_at. Kept at 60s so the fastest
-    # user-configurable poll_interval_seconds preset (1 min) is meaningful.
-    "poll-connectors": {
-        "task": "overbae.tasks.connector_sync.poll_connectors",
-        "schedule": 60.0,
-    },
-    "sweep-connector-drafts": {
-        "task": "overbae.tasks.connector_sync.sweep_abandoned_drafts",
-        "schedule": 3600.0,
-    },
-}
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")

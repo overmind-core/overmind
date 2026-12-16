@@ -222,7 +222,7 @@ def record_pre_dispatch_stage(job, stage, message, *, diagnostics=None, expected
 
 @transaction.atomic
 def restage(job):
-    """Called only after the reconciler confirms the staging task is absent."""
+    """Called only while no job stages or submits this one."""
     locked = FinetuningJob.objects.select_for_update().get(pk=job.pk)
     intent = locked.provider_submission
     if (
@@ -233,13 +233,11 @@ def restage(job):
         or intent.get("state") not in {"submitting", "unknown"}
         or intent.get("run_id")
         or intent.get("dispatch_at")
-        or locked.celery_task_id != job.celery_task_id
         or intent != job.provider_submission
     ):
         return False
     progress = locked.progress or {}
     recovered = {
-        "task_id": locked.celery_task_id,
         "submission": intent,
         "recovered_at": timezone.now().isoformat(),
         "reason": "Staging task exited before GPU dispatch",
@@ -247,7 +245,6 @@ def restage(job):
     FinetuningJob.objects.filter(pk=job.pk).update(
         status="queued",
         provider_submission={},
-        celery_task_id="",
         error_message="",
         progress={
             **progress,

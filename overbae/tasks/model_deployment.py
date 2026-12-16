@@ -1,28 +1,26 @@
-from celery import shared_task
-
-from overbae.services.deployment import (
-    advance_deployment,
-    ensure_baseline_deployment,
-    ensure_training_deployment,
-)
-from overbae.services.model_activation import advance_activation
+from overbae.jobs import task
+from overbae.services import dedicated, deployment, finetuning_eval, model_activation
 
 
-@shared_task
-def register_finetuned_model(*, job_id: str) -> None:
-    ensure_training_deployment(job_id)
+@task("background", recheck=60)
+def advance_model_deployment(deployment_id):
+    deployment.advance_deployment(deployment_id)
+    return deployment.next_look(deployment_id)
 
 
-@shared_task
-def deploy_base_model_for_eval(*, job_id: str) -> None:
-    ensure_baseline_deployment(job_id)
+@task("background", recheck=60)
+def advance_dedicated_deployment(deployment_id):
+    dedicated.advance(deployment_id)
+    return dedicated.next_look(deployment_id)
 
 
-@shared_task
-def advance_model_deployment(*, deployment_id: str) -> None:
-    advance_deployment(deployment_id)
+@task("background", recheck=60)
+def advance_model_activation(activation_id):
+    model_activation.advance_activation(activation_id)
+    return model_activation.next_look(activation_id)
 
 
-@shared_task
-def advance_model_activation(*, activation_id: str) -> None:
-    advance_activation(activation_id)
+@task("background", recheck=60)
+def follow_training_evaluations(job_id):
+    deployment.ensure_baseline_deployment(job_id)
+    return finetuning_eval.next_look(job_id)

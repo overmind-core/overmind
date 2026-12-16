@@ -1,20 +1,9 @@
-from celery import shared_task
-from django.db.models import Q
-
+from overbae.jobs import task
 from overbae.models import DataPartitionPlan
-from overbae.services.datasets import heartbeat
-from overbae.services.datasets.partition_plans import build
+from overbae.services.datasets import heartbeat, partition_plans
 
 
-@shared_task(name="overbae.tasks.data_partitions.reconcile")
-def reconcile():
-    pending = DataPartitionPlan.objects.filter(
-        Q(state="queued") | (Q(state="running") & heartbeat.lapsed())
-    )
-    for plan_id in pending.values_list("pk", flat=True).iterator():
-        build_plan.delay(str(plan_id))
-
-
-@shared_task(name="overbae.tasks.data_partitions.build_plan", soft_time_limit=1200, time_limit=1260)
+@task("compute-batch", deadline=1200, recheck=heartbeat.STALE_SECONDS)
 def build_plan(plan_id):
-    build(plan_id)
+    partition_plans.build(plan_id)
+    return heartbeat.next_look(DataPartitionPlan.objects, plan_id)

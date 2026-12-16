@@ -13,7 +13,6 @@ from typing import Any
 import requests
 from django.conf import settings
 from django.db.models import Q
-from django.utils import timezone
 
 from modal_shared.context_budget import (
     CONTEXT_BUDGET_MESSAGE,
@@ -24,7 +23,7 @@ from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import WEIGHTS_PATH_HEADER
 from modal_shared.shared import routing_headers as _routing_headers
 from overbae.services import dedicated
-from overbae.services.deployment import saved_base_identity, serving_gpu
+from overbae.services.deployment import look_now, saved_base_identity, serving_gpu
 
 
 class InferenceClientError(Exception):
@@ -241,8 +240,8 @@ class InferenceClient:
             status=DeployedModel.Status.DELETING,
             deployment_notify=False,
             deployment_cancel_pending=~Q(deployment_call_id=""),
-            deployment_next_poll_at=timezone.now(),
         )
+        look_now(DeployedModel.objects.filter(model_id=model_id, deployment_cancel_pending=True))
         row = DeployedModel.objects.filter(model_id=model_id).first()
         if row is not None and row.adapter_path:
             weights_path = row.adapter_path

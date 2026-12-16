@@ -5,7 +5,6 @@ from functools import lru_cache
 from time import perf_counter
 from uuid import UUID
 
-from celery.signals import worker_process_shutdown, worker_shutdown
 from django.conf import settings
 from django.db import transaction
 from opentelemetry import trace
@@ -25,11 +24,6 @@ def flush(**kwargs):
         tracing.flush_traces(timeout_millis=1000)
     except Exception:
         logger.warning("Research telemetry shutdown flush failed")
-
-
-# Prefork recycling exits without Python's atexit exporter shutdown.
-worker_process_shutdown.connect(flush, weak=False)
-worker_shutdown.connect(flush, weak=False)
 
 
 def configure():

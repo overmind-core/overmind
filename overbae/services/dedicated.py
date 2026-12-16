@@ -14,6 +14,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue, until
 from overbae.models import BillingTelemetry, DedicatedDeployment, DeployedModel
 from overbae.services import dedicated_progress, dedicated_runtime
 from overbae.services.billing_ledger import balance_usd
@@ -160,22 +161,25 @@ def start(
     price, credits, fetched = _quote(gpu_type)
     _require_floor(deployed.project, price, minimum)
     try:
-        return DedicatedDeployment.objects.create(
-            project_id=deployed.project_id,
-            deployed_model=deployed,
-            started_by=user,
-            gpu_type=gpu_type,
-            serving_shape=serving_shape(deployed),
-            min_replicas=minimum,
-            max_replicas=maximum,
-            scale_to_zero=minimum == 0,
-            idle_shutdown_seconds=idle,
-            modal_app=dedicated_runtime.APP_NAME,
-            rate_usd_per_gpu_hour=price,
-            credits_per_gpu_hour=credits,
-            rates_fetched_at=fetched,
-            next_poll_at=timezone.now(),
-        )
+        with transaction.atomic():
+            row = DedicatedDeployment.objects.create(
+                project_id=deployed.project_id,
+                deployed_model=deployed,
+                started_by=user,
+                gpu_type=gpu_type,
+                serving_shape=serving_shape(deployed),
+                min_replicas=minimum,
+                max_replicas=maximum,
+                scale_to_zero=minimum == 0,
+                idle_shutdown_seconds=idle,
+                modal_app=dedicated_runtime.APP_NAME,
+                rate_usd_per_gpu_hour=price,
+                credits_per_gpu_hour=credits,
+                rates_fetched_at=fetched,
+                next_poll_at=timezone.now(),
+            )
+            _wake(row)
+            return row
     except IntegrityError as exc:
         raise InputValidationError(ALREADY_RUNNING) from exc
 
@@ -209,24 +213,27 @@ def update(
         dedicated_runtime.release(row, row.gpu_type)
         price, credits, fetched = _quote(gpu)
         _require_floor(row.project, price, minimum)
-    DedicatedDeployment.objects.filter(pk=row.pk).update(
-        gpu_type=gpu,
-        min_replicas=minimum,
-        max_replicas=maximum,
-        scale_to_zero=minimum == 0,
-        idle_shutdown_seconds=idle,
-        rate_usd_per_gpu_hour=price,
-        credits_per_gpu_hour=credits,
-        rates_fetched_at=fetched,
-        status=DedicatedDeployment.Status.DEPLOYING if gpu != row.gpu_type else row.status,
-        probe_call_id="" if gpu != row.gpu_type else row.probe_call_id,
-        online_at=None if gpu != row.gpu_type else row.online_at,
-        next_poll_at=timezone.now(),
-    )
+    with transaction.atomic():
+        DedicatedDeployment.objects.filter(pk=row.pk).update(
+            gpu_type=gpu,
+            min_replicas=minimum,
+            max_replicas=maximum,
+            scale_to_zero=minimum == 0,
+            idle_shutdown_seconds=idle,
+            rate_usd_per_gpu_hour=price,
+            credits_per_gpu_hour=credits,
+            rates_fetched_at=fetched,
+            status=DedicatedDeployment.Status.DEPLOYING if gpu != row.gpu_type else row.status,
+            probe_call_id="" if gpu != row.gpu_type else row.probe_call_id,
+            online_at=None if gpu != row.gpu_type else row.online_at,
+            next_poll_at=timezone.now(),
+        )
+        _wake(row)
     row.refresh_from_db()
     return row
 
 
+@transaction.atomic
 def stop(row: DedicatedDeployment):
     if row.status == DedicatedDeployment.Status.OFFLINE:
         return row
@@ -234,15 +241,22 @@ def stop(row: DedicatedDeployment):
         status=DedicatedDeployment.Status.SHUTTING_DOWN,
         next_poll_at=timezone.now(),
     )
+    _wake(row)
     row.refresh_from_db()
     return row
 
 
-def due():
-    now = timezone.now()
-    return DedicatedDeployment.objects.filter(status__in=DedicatedDeployment.LIVE).filter(
-        Q(next_poll_at__isnull=True) | Q(next_poll_at__lte=now)
-    )
+def _wake(row: DedicatedDeployment) -> None:
+    from overbae.tasks.model_deployment import advance_dedicated_deployment  # The task runs this.
+
+    enqueue(advance_dedicated_deployment, row.pk)
+
+
+def next_look(deployment_id) -> float | None:
+    row = DedicatedDeployment.objects.filter(
+        pk=deployment_id, status__in=DedicatedDeployment.LIVE
+    ).first()
+    return row and until(row.next_poll_at)
 
 
 def _meter(row: DedicatedDeployment, now) -> None:

@@ -9,7 +9,7 @@ from django.utils import timezone
 from overbae.core.errors import DatasetError
 from overbae.models import Capability, Dataset, DatasetImport, DatasetTransfer
 from overbae.services.activity import asset, record
-from overbae.services.datasets import dispatch, files, imports
+from overbae.services.datasets import admission, dispatch, files, imports
 
 logger = logging.getLogger(__name__)
 PROTOCOL_VERSION = 1
@@ -138,25 +138,6 @@ def append(transfer, offset, content, *, file_index=0):
     return transfer
 
 
-def dispatch_landing(transfer_id):
-    # A lost broker acknowledgement can redeliver this same task; landing claims
-    # the dataset and attachment identity atomically before publishing any cells.
-    from overbae.tasks.datasets import land
-
-    transfer = DatasetTransfer.objects.get(pk=transfer_id)
-    if not transfer.task or transfer.dispatched_at:
-        return
-    try:
-        land.apply_async(kwargs=transfer.task, task_id=str(transfer.pk))
-    except Exception:
-        logger.exception("Dataset transfer landing dispatch unacknowledged: %s", transfer.pk)
-        return
-    DatasetTransfer.objects.filter(pk=transfer.pk).update(dispatched_at=timezone.now())
-    DatasetImport.objects.filter(pk=transfer.pk, state="queued").update(
-        published_at=timezone.now(), next_publish_at=None
-    )
-
-
 @transaction.atomic
 def complete(transfer):
     transfer = (
@@ -165,8 +146,6 @@ def complete(transfer):
         .get(pk=transfer.pk)
     )
     if transfer.state == "published":
-        if not transfer.dispatched_at:
-            transaction.on_commit(lambda: dispatch_landing(transfer.pk))
         return transfer
     spec = transfer.specification
     members = transfer_files(transfer)
@@ -258,9 +237,17 @@ def complete(transfer):
         imports.queue_landing_receipt(dataset, transfer.pk, transfer.task)
     transfer.state = "published"
     transfer.received = sum(item["size"] for item in members)
-    transfer.published_at = timezone.now()
+    transfer.published_at = transfer.dispatched_at = timezone.now()
     transfer.save(
-        update_fields=["state", "result", "task", "received", "published_at", "updated_at"]
+        update_fields=[
+            "state",
+            "result",
+            "task",
+            "received",
+            "published_at",
+            "dispatched_at",
+            "updated_at",
+        ]
     )
 
     record(
@@ -273,5 +260,5 @@ def complete(transfer):
         actor_name="Overmind CLI",
         assets=[asset("dataset", dataset.pk, dataset.name)],
     )
-    transaction.on_commit(lambda: dispatch_landing(transfer.pk))
+    admission.enqueue(transfer.task, transfer.pk)
     return transfer

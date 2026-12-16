@@ -66,9 +66,9 @@ RUNS_DIR = f"{DATA_MOUNT}/runs"
 TRAIN_TIMEOUT_S = 24 * 60 * 60  # Modal's per-attempt ceiling
 _ASSETS_REMOTE_DIR = "/root/sft_assets"
 
-# modal_shared lives outside overbae on purpose: overbae/__init__.py imports
-# Celery, which configures Django settings — that must never run inside a
-# bare Modal container (or in CI's `modal deploy`, which has no Django setup).
+# modal_shared lives outside overbae on purpose: overbae modules configure
+# Django settings, and that must never run inside a bare Modal container (or in CI's
+# `modal deploy`, which has no Django setup).
 from modal_shared.images.train import TRAIN_IMAGES, light_image  # noqa: E402
 from modal_shared.stacks import (  # noqa: E402
     TRAIN_FUNCTION_NAMES,

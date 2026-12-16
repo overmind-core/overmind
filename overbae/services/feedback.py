@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models import Count, OuterRef, Subquery
 from django.utils import timezone
 
+from overbae.jobs import enqueue
 from overbae.models import Feedback, Project, User
 from overbae.services.overwatch_privacy import report_text
 
@@ -159,7 +160,7 @@ def _notify(feedback: Feedback) -> None:
         return
     from overbae.tasks.feedback import post_to_slack  # Lazy: tasks import this module.
 
-    transaction.on_commit(lambda: post_to_slack.delay(str(feedback.pk)))
+    enqueue(post_to_slack, feedback.pk)
 
 
 def seen(feedback: Feedback) -> int:

@@ -1,16 +1,15 @@
-from celery import shared_task
+from procrastinate import RetryStrategy
 
+from overbae.jobs import task
 from overbae.services import training_agent
 
 
-@shared_task(name="overbae.tasks.training_agent.send_controls", max_retries=5, bind=True)
-def send_controls(self, job_id):
-    try:
-        training_agent.send(job_id)
-    except Exception as exc:  # noqa: BLE001 — Modal reachability; the list is resent whole
-        raise self.retry(exc=exc, countdown=10) from exc
+@task("interactive", once=True, retry=RetryStrategy(max_attempts=5, wait=10))
+def send_controls(job_id):
+    # The list is sent whole, so a retry of an unreachable Modal repeats nothing.
+    training_agent.send(job_id)
 
 
-@shared_task(name="overbae.tasks.training_agent.review_check", soft_time_limit=120, time_limit=150)
+@task("background", deadline=120)
 def review_check(check_id):
     training_agent.review_check(check_id)

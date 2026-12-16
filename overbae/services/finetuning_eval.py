@@ -17,12 +17,15 @@ from django.utils import timezone
 
 from overbae.core.model_registry import PROVIDERS
 from overbae.innermind import comparison, runs
+from overbae.jobs import enqueue
 from overbae.models import EvalRun, FinetuningJob
 from overbae.services.datasets.alignment import system_prompt
 from overbae.services.model_catalog import resolve_training_openrouter_slug
 from overbae.services.serving_context import evaluation_budget
 
 logger = logging.getLogger(__name__)
+
+LOOK_SECONDS = 15
 
 
 def _is_self_hosted(job) -> bool:
@@ -272,22 +275,50 @@ def comparison_eval(job):
 def start_before_evals(job) -> None:
     """Launch selected baseline evaluations without gating training submission."""
     from overbae.models import FinetuningJob
-    from overbae.tasks.model_deployment import deploy_base_model_for_eval
 
     if not job_wants_evals(job) or not (job.eval_incumbent_before or job.eval_model_before):
         return
     progress = dict(job.progress or {})
-    first_launch = progress.get("before_evals_started_at") is None
-    if first_launch:
+    if progress.get("before_evals_started_at") is None:
         progress["before_evals_started_at"] = timezone.now().timestamp()
         FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
         job.progress = progress
-    try:
-        if first_launch and baseline_needs_base_deploy(job):
-            deploy_base_model_for_eval.delay(job_id=str(job.id))
-    except Exception:  # noqa: BLE001 — evaluation setup must not block GPU training
-        logger.exception("Baseline deployment launch failed for FT job %s", job.id)
+    follow(job)
     tick_job_evals(job)
+
+
+def follow(job) -> None:
+    """Launch the job's evaluations as their models become ready, and copy their scores."""
+    from overbae.tasks.model_deployment import follow_training_evaluations  # The task runs this.
+
+    if job_wants_evals(job):
+        enqueue(follow_training_evaluations, job.pk)
+
+
+def next_look(job_id) -> int | None:
+    from overbae.models import FinetuningJob, FinetuningJobEval
+
+    job = FinetuningJob.objects.filter(pk=job_id).first()
+    if job is None or job.status in ("failed", "cancelled") or not job_wants_evals(job):
+        return None
+    if job.status != "succeeded":
+        return LOOK_SECONDS
+    kinds = FinetuningJobEval.Kind
+    expected = {
+        kind
+        for kind, wanted in (
+            (kinds.BASELINE, job.eval_incumbent_before),
+            (kinds.MODEL_BEFORE, job.eval_model_before),
+            (kinds.INCUMBENT_AFTER, job.eval_incumbent_after),
+            (kinds.FINAL, job.eval_model_after),
+        )
+        if wanted
+    }
+    rows = list(job.job_evals.values_list("kind", "status"))
+    settled = expected <= {kind for kind, _ in rows} and not any(
+        status in ("pending", "running") for _, status in rows
+    )
+    return None if settled else LOOK_SECONDS
 
 
 def reset_before_evals_for_retry(job) -> None:
@@ -900,10 +931,6 @@ def _launch_eval(
         )
 
     runs.launch(run)
-    transaction.on_commit(
-        lambda: FinetuningJobEval.objects.filter(pk=row.pk).update(
-            status=FinetuningJobEval.Status.RUNNING
-        )
-    )
     row.status = FinetuningJobEval.Status.RUNNING
+    row.save(update_fields=["status"])
     return row

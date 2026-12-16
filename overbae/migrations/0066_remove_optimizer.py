@@ -19,23 +19,13 @@ def delete_optimizer_eval_runs(apps, schema_editor):
     EvalRun.objects.filter(models.Q(pk__in=run_ids) | models.Q(mode="provided")).delete()
 
 
-def retire_optimizer_reconciler(apps, schema_editor):
-    # The database scheduler keeps a row for every entry it ever loaded from settings.
-    PeriodicTask = apps.get_model("django_celery_beat", "PeriodicTask")
-    PeriodicTask.objects.using(schema_editor.connection.alias).filter(
-        task="overbae.tasks.optimizer_reconciler.reconcile_optimizer_experiments"
-    ).delete()
-
-
 class Migration(migrations.Migration):
     dependencies = [
         ("overbae", "0065_job_leases"),
-        ("django_celery_beat", "0001_initial"),
     ]
 
     operations = [
         migrations.RunPython(optimizer_feedback_to_other, migrations.RunPython.noop),
-        migrations.RunPython(retire_optimizer_reconciler, migrations.RunPython.noop),
         migrations.RunPython(delete_optimizer_eval_runs, migrations.RunPython.noop),
         migrations.AlterField(
             model_name="feedback",

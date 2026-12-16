@@ -3,16 +3,11 @@
 install-hooks:
 	uv run pre-commit install
 
-# Local celery worker (macOS). --pool=solo because forking after the httpx Modal
-# warmup copies locked mDNS/getaddrinfo state into the child and SIGSEGVs. Solo
-# is concurrency 1, so a long landing or script run blocks everything else locally.
-# -Q lists every queue: this one process stands in for the whole compose fleet.
-# Data Workshop scripts need `make sandbox` running and SANDBOX_URL=http://127.0.0.1:8080
-# with the same SANDBOX_TOKEN in .env.
+# Runs every background job, as compose's `worker` does. Data Workshop scripts need
+# `make sandbox` running and SANDBOX_URL=http://127.0.0.1:8080 with the same SANDBOX_TOKEN
+# in .env.
 worker:
-	OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES \
-		uv run celery -A overbae worker -l info --pool=solo -n local@%h \
-		-Q control,io,assistant,io_traces,batch,landing,interactive
+	OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES uv run python -m overbae.worker
 
 # Temporal workers for research and Workshop agents; they need a Temporal server
 # (`temporal server start-dev`, or compose's `temporal` service).

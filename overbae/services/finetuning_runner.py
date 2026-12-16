@@ -569,9 +569,8 @@ class BaseFinetuningRunner(ABC):
     def submit(
         self,
         job,
-        training_file_path: str,
-        num_examples: int | None,
-        validation_file_path: str | None = None,
+        directory,
+        selections: dict[str, dict],
     ) -> SubmissionResult:
         """Upload training data and start a fine-tuning job."""
 
@@ -618,13 +617,31 @@ class ModalRunner(BaseFinetuningRunner):
             raise ValueError("Training observer requires a pinned worker environment.")
         return self.release["environment"]
 
-    def _await_base_model(self, hf_base: str) -> dict:
-        """Block until ``.base_models/`` has this repo. Concurrent jobs share the mutex."""
+    def base_model_ready(self, job) -> bool:
+        """Start the download of the job's base model into ``.base_models/``, which can take
+        hours; False while it runs. Concurrent jobs share the mutex."""
         import modal  # noqa: PLC0415
 
-        return modal.Function.from_name(
-            "overmind-register", "fetch_base_model", environment_name=self._modal_env()
-        ).remote(base_model=hf_base)
+        from overbae.modal.model_registry import get_hf_base  # noqa: PLC0415
+
+        call_id = (job.progress or {}).get("base_model_call")
+        if call_id is None:
+            container_meter.note_base_fetch(get_hf_base(job.base_model), f"finetune_job:{job.pk}")
+            call = modal.Function.from_name(
+                "overmind-register", "fetch_base_model", environment_name=self._modal_env()
+            ).spawn(base_model=get_hf_base(job.base_model))
+            job.progress = {**(job.progress or {}), "base_model_call": call.object_id}
+            return False
+        try:
+            modal.FunctionCall.from_id(call_id).get(timeout=0)
+        except TimeoutError:
+            return False
+        except Exception:
+            # The next attempt starts a download of its own.
+            job.progress.pop("base_model_call")
+            type(job).objects.filter(pk=job.pk).update(progress=job.progress)
+            raise
+        return True
 
     _TERMINAL_OK = {"succeeded"}
     _TERMINAL_FAIL = {"failed"}
@@ -768,17 +785,14 @@ class ModalRunner(BaseFinetuningRunner):
     def submit(
         self,
         job,
-        training_file_path: str,
-        num_examples: int | None,
-        validation_file_path: str | None = None,
+        directory,
+        selections: dict[str, dict],
     ) -> SubmissionResult:
         import uuid as _uuid  # noqa: PLC0415
 
         import modal  # noqa: PLC0415
 
-        if num_examples == 0:
-            raise RuntimeError("Dataset produced 0 training examples.")
-
+        num_examples = selections["data"]["rows"]
         from overbae.modal.training_type import training_context_length  # noqa: PLC0415
 
         model_cfg = self.model_config(job.base_model)
@@ -797,7 +811,7 @@ class ModalRunner(BaseFinetuningRunner):
         gpu_type, gpu_count = self._select_training_gpu(job, context_length=early_ctx)
         plan = derive_training_plan(
             hyperparameters=job.hyperparameters,
-            num_train_examples=int(num_examples or 0),
+            num_train_examples=num_examples,
             dataset_stats=stats,
             params_b=float(model_cfg.get("total_params_b") or 0),
             model_max_context=model_max,
@@ -910,22 +924,12 @@ class ModalRunner(BaseFinetuningRunner):
         if hp.get("checkpoint_policy"):
             env["DECISION_CHECKPOINT_POLICY"] = json.dumps(hp["checkpoint_policy"])
         volume = modal.Volume.from_name("overmind-sft", environment_name=env_name)
-        paths = {"data": training_file_path}
-        if validation_file_path:
-            paths["val"] = validation_file_path
         from overbae.services import training_submission  # noqa: PLC0415
 
-        stage_data(job, paths, run_id, preparation, volume, upload_fn, num_examples=num_examples)
+        stage_data(job, directory, selections, run_id, preparation, volume, upload_fn)
 
         training_submission.record_pre_dispatch_stage(
-            job,
-            "preparing_base_model",
-            "Checking base model weights and downloading missing files",
-        )
-        container_meter.note_base_fetch(env["MODEL_ID"], f"finetune_job:{job.pk}")
-        self._await_base_model(env["MODEL_ID"])
-        training_submission.record_pre_dispatch_stage(
-            job, "starting_training_worker", "Base model weights ready; starting training worker"
+            job, "starting_training_worker", "Training data ready; starting training worker"
         )
 
         # One Function per frozen train stack — see modal_shared.stacks.TRAIN_FUNCTION_NAMES.

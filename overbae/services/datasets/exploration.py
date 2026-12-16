@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import Cell, DataExploration, Dataset, Project
 from overbae.services.datasets import (
     events,
@@ -30,6 +31,8 @@ PROFILE_VERSION = 4
 
 @transaction.atomic
 def request(project, *, source_cell, name, request_key, kind, sampling_request=None):
+    from overbae.tasks.data_exploration import explore  # The task runs this service.
+
     if source_cell.dataset.project_id != project.pk or kind not in {"profile", "derive"}:
         raise InputValidationError(
             "Select a source version in this project and a supported operation"
@@ -52,13 +55,14 @@ def request(project, *, source_cell, name, request_key, kind, sampling_request=N
         if prior.state == "failed":
             prior.state, prior.error = "queued", ""
             prior.save()
+            enqueue(explore, prior.pk)
         return prior
     Dataset.objects.select_for_update().get(pk=source_cell.dataset_id)
     source = source_cell.dataset.cells.get(pk=source_cell.pk)
     if not source.ran:
         raise InputValidationError("Select a readable source version")
     use.freeze(source)
-    return DataExploration.objects.create(
+    op = DataExploration.objects.create(
         project=project,
         name=name,
         request_key=request_key,
@@ -67,6 +71,8 @@ def request(project, *, source_cell, name, request_key, kind, sampling_request=N
         kind=kind,
         config=config,
     )
+    enqueue(explore, op.pk)
+    return op
 
 
 def advance(identifier):

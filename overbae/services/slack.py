@@ -6,17 +6,19 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Activity, ProjectMembership, ResearchAssignment
+from overbae.jobs import enqueue
+from overbae.models import ProjectMembership, ResearchAssignment
 from overbae.models.slack import (
     SlackAuthorization,
     SlackConnection,
     SlackDelivery,
     SlackRunSubscription,
 )
+
+UNCONFIRMED = "Slack delivery could not be confirmed. It will not be resent."
 
 
 def configured():
@@ -149,8 +151,17 @@ def finish_authorization(state, code):
 
 
 def update_connection(project, **values):
-    if not SlackConnection.objects.filter(project=project).update(**values):
-        raise InputValidationError("Connect Slack first.")
+    from overbae.tasks.slack import deliver_notification  # The task runs this service.
+
+    with transaction.atomic():
+        if not SlackConnection.objects.filter(project=project).update(**values):
+            raise InputValidationError("Connect Slack first.")
+        if values.get("enabled"):
+            # Deliveries that came due while the connection was off stayed pending.
+            for delivery in SlackDelivery.objects.filter(
+                connection__project=project, status="pending"
+            ):
+                enqueue(deliver_notification, delivery.pk)
     return connection_status(project)
 
 
@@ -165,13 +176,23 @@ def queue_test(project, request_key):
     connection = SlackConnection.objects.filter(project=project, enabled=True).first()
     if not connection:
         raise InputValidationError("Connect and enable Slack first.")
-    delivery, _ = SlackDelivery.objects.get_or_create(
-        connection=connection,
-        event_key=f"test:{request_key}",
-        defaults={
-            "text": "Overmind is connected. Project notifications will appear in this channel."
-        },
+    return _send(
+        connection,
+        f"test:{request_key}",
+        text="Overmind is connected. Project notifications will appear in this channel.",
     )
+
+
+@transaction.atomic
+def _send(connection, event_key, **values):
+    """Deliver each event once."""
+    from overbae.tasks.slack import deliver_notification  # The task runs this service.
+
+    delivery, created = SlackDelivery.objects.get_or_create(
+        connection=connection, event_key=event_key, defaults=values
+    )
+    if created:
+        enqueue(deliver_notification, delivery.pk)
     return delivery
 
 
@@ -213,98 +234,56 @@ def run_notification(project, run_id, *, enabled=None):
         }
 
 
-def queue_run_notifications():
-    existing = SlackDelivery.objects.filter(subscription_id=OuterRef("pk"))
-    subscriptions = (
+def run_ended(run):
+    subscription = (
         SlackRunSubscription.objects.filter(
-            enabled=True,
-            connection__enabled=True,
-            run__state__in=["completed", "failed", "cancelled"],
+            run=run, enabled=True, connection__enabled=True, connection__project=run.project_id
         )
-        .annotate(delivered=Exists(existing))
-        .filter(delivered=False)
-        .select_related("connection", "run__experiment_revision")
-        .order_by("created_at")[:100]
+        .select_related("connection")
+        .first()
     )
-    for subscription in subscriptions.iterator():
-        run = subscription.run
-        if subscription.connection.project_id != run.project_id:
-            continue
+    if subscription:
         url = f"{settings.FRONTEND_URL.rstrip('/')}/experiments/{run.experiment_revision.experiment_id}?projectId={run.project_id}&run={run.pk}"
-        SlackDelivery.objects.get_or_create(
-            connection=subscription.connection,
-            event_key=f"experiment-run:{run.pk}",
-            defaults={
-                "subscription": subscription,
-                "text": f"Overmind experiment {run.state}.\n{url}",
-            },
+        _send(
+            subscription.connection,
+            f"experiment-run:{run.pk}",
+            subscription=subscription,
+            text=f"Overmind experiment {run.state}.\n{url}",
         )
 
 
-def queue_notifications():
-    queue_run_notifications()
-    for connection in SlackConnection.objects.filter(enabled=True).iterator():
-        statuses = []
-        if connection.notify_completed:
-            statuses.append("completed")
-        if connection.notify_failed:
-            statuses.append("failed")
-        existing = SlackDelivery.objects.filter(connection=connection, activity_id=OuterRef("pk"))
-        activities = (
-            Activity.objects.filter(
-                project_id=connection.project_id,
-                updated_at__gte=connection.connected_at,
-                status__in=statuses,
-            )
-            .exclude(task_kind="")
-            .annotate(delivered=Exists(existing))
-            .filter(delivered=False)
-            .order_by("updated_at")[:100]
-        )
-        for activity in activities:
-            # Fixed text avoids Slack mention markup and excludes prompts, payloads and secrets.
-            text = f"Overmind task {activity.status}.\n{settings.FRONTEND_URL.rstrip('/')}/?projectId={connection.project_id}"
-            SlackDelivery.objects.get_or_create(
-                connection=connection,
-                event_key=f"activity:{activity.pk}",
-                defaults={"activity": activity, "text": text},
-            )
-
-
-def deliver_pending():
-    now = timezone.now()
-    stale = SlackDelivery.objects.filter(
-        status="sending", updated_at__lt=now - timedelta(minutes=5)
-    )
-    SlackConnection.objects.filter(pk__in=stale.values("connection_id")).update(
-        delivery_error="Slack delivery could not be confirmed. It will not be resent."
-    )
-    stale.update(status="unknown", updated_at=now)
-    ids = list(
-        SlackDelivery.objects.filter(
-            status="pending", next_attempt_at__lte=now, connection__enabled=True
-        )
-        .order_by("next_attempt_at")
-        .values_list("pk", flat=True)[:20]
-    )
-    for identity in ids:
-        deliver(identity)
+def task_ended(activity):
+    wanted = {"completed": "notify_completed", "failed": "notify_failed"}.get(activity.status)
+    if not wanted or not activity.task_kind:
+        return
+    connection = SlackConnection.objects.filter(
+        project=activity.project_id, enabled=True, **{wanted: True}
+    ).first()
+    if connection:
+        # Fixed text avoids Slack mention markup and excludes prompts, payloads and secrets.
+        text = f"Overmind task {activity.status}.\n{settings.FRONTEND_URL.rstrip('/')}/?projectId={activity.project_id}"
+        _send(connection, f"activity:{activity.pk}", activity=activity, text=text)
 
 
 def deliver(identity):
+    from overbae.tasks.slack import deliver_notification  # The task runs this service.
+
     with transaction.atomic():
         delivery = (
-            SlackDelivery.objects.select_for_update(skip_locked=True)
+            SlackDelivery.objects.select_for_update(of=("self",))
             .select_related("connection")
-            .filter(
-                pk=identity,
-                status="pending",
-                next_attempt_at__lte=timezone.now(),
-                connection__enabled=True,
-            )
+            .filter(pk=identity, status__in=["pending", "sending"], connection__enabled=True)
             .first()
         )
         if not delivery:
+            return
+        if delivery.status == "sending":
+            # The worker that sent it was lost before Slack's answer was saved.
+            delivery.status = "unknown"
+            delivery.save(update_fields=["status", "updated_at"])
+            SlackConnection.objects.filter(pk=delivery.connection_id).update(
+                delivery_error=UNCONFIRMED
+            )
             return
         if (
             delivery.subscription_id
@@ -341,7 +320,7 @@ def deliver(identity):
         status, message, delay = "pending", "Slack is unreachable. Delivery will retry.", 60
     except httpx.HTTPError:
         # Webhooks cannot reconcile a lost acknowledgement, so an uncertain send is never repeated.
-        status, message = "unknown", "Slack delivery could not be confirmed. It will not be resent."
+        status, message = "unknown", UNCONFIRMED
     if status == "pending" and delivery.attempts >= 5:
         status, message = "failed", "Slack delivery failed after five attempts."
     with transaction.atomic():
@@ -355,3 +334,5 @@ def deliver(identity):
             if status == "sent":
                 values["last_sent_at"] = timezone.now()
             SlackConnection.objects.filter(pk=delivery.connection_id).update(**values)
+            if status == "pending":
+                enqueue(deliver_notification, delivery.pk, delay=delay)

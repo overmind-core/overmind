@@ -221,17 +221,13 @@ def create(assignment, prediction_set, suite_id, request_key):
 
 
 def reconcile(assignment):
-    from overbae.tasks.innermind import hand_to_scoring  # Tasks call scoring services.
-
+    """Stop the scoring a run may no longer pay for. A run's own job drives the rest."""
+    if experiment_predictions.authorized(assignment, continuation=True):
+        return
     for evaluation in PredictionEvaluation.objects.filter(
         assignment=assignment, run__status__in=["pending", "running"]
     ).select_related("run"):
-        if not experiment_predictions.authorized(assignment, continuation=True):
-            runs.cancel(evaluation.run)
-            continue
-        if evaluation.run.status == "pending":
-            runs.start(evaluation.run_id)
-        hand_to_scoring(str(evaluation.run_id))
+        runs.cancel(evaluation.run)
 
 
 def observations(assignment):

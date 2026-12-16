@@ -823,17 +823,16 @@ def project_span_records(project: Project, records: list[dict[str, Any]]) -> dic
 
 
 def accept_spans(all_spans: list[Span]) -> dict[str, int]:
-    """Upsert, bind capability and conversation, then enqueue scoring.
+    """Upsert, then bind capability and conversation.
 
     One poison span must not fail the batch: exporters retry a 500 forever.
     """
     storable = [span for span in all_spans if _storable(span)]
     rejected = len(all_spans) - len(storable)
     all_spans = storable
-    unscored: list[Span] = []
     if all_spans:
         with transaction.atomic():
-            all_spans, unscored, refused = _persist_storable_spans(all_spans)
+            all_spans, refused = _persist_storable_spans(all_spans)
             rejected += refused
 
             for project_id in {span.project_id for span in all_spans}:
@@ -852,7 +851,6 @@ def accept_spans(all_spans: list[Span]) -> dict[str, int]:
         except Exception:
             logger.exception("post-processing failed for span %s", span.span_id)
 
-    enqueue_scoring(unscored)
     return {
         "spans_ingested": len(all_spans),
         "spans_post_processed": post_processed,
@@ -881,7 +879,7 @@ def _storable(span: Span) -> bool:
     )
 
 
-def _persist_storable_spans(spans: list[Span]) -> tuple[list[Span], list[Span], int]:
+def _persist_storable_spans(spans: list[Span]) -> tuple[list[Span], int]:
     """A span whose JSON PostgreSQL refuses (a NUL escape) is rejected alone: the batch is
     retried in halves until only refused spans are left out."""
     try:
@@ -889,19 +887,19 @@ def _persist_storable_spans(spans: list[Span]) -> tuple[list[Span], list[Span], 
             return _persist_owned_spans(spans)
     except DataError:
         if len(spans) == 1:
-            return [], [], 1
+            return [], 1
     middle = len(spans) // 2
-    kept, unscored, rejected = _persist_storable_spans(spans[:middle])
-    more, pending, refused = _persist_storable_spans(spans[middle:])
-    return kept + more, unscored + pending, rejected + refused
+    kept, rejected = _persist_storable_spans(spans[:middle])
+    more, refused = _persist_storable_spans(spans[middle:])
+    return kept + more, rejected + refused
 
 
-def _persist_owned_spans(spans: list[Span]) -> tuple[list[Span], list[Span], int]:
+def _persist_owned_spans(spans: list[Span]) -> tuple[list[Span], int]:
     """``span_id`` is the primary key across projects. Insert-or-skip, then update only
     rows this batch's project owns, so a concurrent first writer keeps its span.
     A stored score whose evidence is unchanged is left in place.
 
-    Returns the owned spans, the ones that still need scoring, and how many were rejected.
+    Returns the owned spans and how many were rejected.
     """
     batch: dict[str, Span] = {}
     rejected = 0
@@ -935,17 +933,4 @@ def _persist_owned_spans(spans: list[Span]) -> tuple[list[Span], list[Span], int
         )
     if rejected:
         logger.warning("OTLP ingest rejected %d span(s) owned by another project", rejected)
-    unscored = [span for span in kept if span.span_id not in unchanged]
-    return kept, unscored, rejected
-
-
-def enqueue_scoring(spans: list[Span]) -> None:
-    """Also called by connector sync, whose ``bulk_create`` has no other enqueue path.
-    A broker hiccup never fails ingest; the beat sweep re-drives unscored spans."""
-    # overbae.tasks imports this module at package init.
-    from overbae.tasks.innermind import enqueue_span_scoring  # noqa: PLC0415
-
-    try:
-        enqueue_span_scoring([(span.trace_id, span.span_id) for span in spans])
-    except Exception:  # noqa: BLE001
-        logger.warning("Failed to enqueue scoring for %d spans", len(spans), exc_info=True)
+    return kept, rejected

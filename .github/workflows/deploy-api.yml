@@ -126,7 +126,7 @@ jobs:
           IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
         run: python scripts/deploy_ecs.py migrate
 
-  # A failed migration blocks every service. The services then roll together.
+  # A failed migration blocks every service.
   deploy-sandbox:
     runs-on: ubuntu-latest
     needs: [build-and-push, migrate]
@@ -144,57 +144,6 @@ jobs:
           SERVICE: sandbox
         run: python scripts/deploy_ecs.py deploy
 
-  deploy-landing:
-    runs-on: ubuntu-latest
-    needs: [build-and-push, migrate]
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v5
-      - uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: github-${{ github.run_id }}-landing
-      # Fail here if the reviewed capacity plan has not provisioned the service.
-      # ECS health requires this exact worker's registered landing-only consumer.
-      - name: Deploy and verify isolated landing capacity
-        env:
-          IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
-          SERVICE: celery-landing-worker
-        run: python scripts/deploy_ecs.py deploy
-
-  deploy-control:
-    runs-on: ubuntu-latest
-    needs: [build-and-push, migrate]
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v5
-      - uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-      - name: Deploy the control worker
-        env:
-          IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
-          SERVICE: celery-control-worker
-        run: python scripts/deploy_ecs.py deploy
-
-  deploy-traces:
-    runs-on: ubuntu-latest
-    needs: [build-and-push, migrate]
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v5
-      - uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-      - name: Deploy the traces worker
-        env:
-          IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
-          SERVICE: celery-traces-worker
-        run: python scripts/deploy_ecs.py deploy
-
   deploy-workers:
     runs-on: ubuntu-latest
     needs: [build-and-push, migrate]
@@ -202,13 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service:
-          - celery-io-worker
-          - celery-assistant-worker
-          - celery-batch-worker
-          - celery-interactive-worker
-          - research-agent
-          - workshop-agent
+        service: [worker, research-agent, workshop-agent]
     steps:
       - uses: actions/checkout@v5
       - uses: aws-actions/configure-aws-credentials@v6
@@ -220,23 +163,6 @@ jobs:
         env:
           IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
           SERVICE: ${{ matrix.service }}
-        run: python scripts/deploy_ecs.py deploy
-
-  deploy-beat:
-    runs-on: ubuntu-latest
-    needs: [build-and-push, migrate]
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v5
-      - uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: github-${{ github.run_id }}-beat
-      - name: Deploy the scheduler
-        env:
-          IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
-          SERVICE: celery-beat
         run: python scripts/deploy_ecs.py deploy
 
   deploy-api:
@@ -255,3 +181,21 @@ jobs:
           IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
           SERVICE: api
         run: python scripts/deploy_ecs.py deploy
+
+  # An unfinished item that has no job gets one. After the rollouts: a task of the previous
+  # release may have started work until it stopped.
+  seed-jobs:
+    runs-on: ubuntu-latest
+    needs: [build-and-push, deploy-workers, deploy-api]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-${{ github.run_id }}-seed-jobs
+      - name: Give every unfinished item its job
+        env:
+          IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
+        run: python scripts/deploy_ecs.py seed-jobs

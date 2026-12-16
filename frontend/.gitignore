@@ -158,8 +158,6 @@ app/model_adapters/__pycache__/nlp_adapter.cpython-312.pyc
 app/__pycache__/main.cpython-312.pyc
 app/__pycache__/__init__.cpython-312.pyc
 
-# Celery
-celerybeat-schedule*
 src/api/docs
 .vite
 *.tsbuildinfo

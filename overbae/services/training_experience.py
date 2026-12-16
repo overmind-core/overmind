@@ -5,7 +5,6 @@ import os
 from threading import Lock
 from uuid import NAMESPACE_URL, uuid5
 
-from celery.signals import worker_process_shutdown, worker_shutdown
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -25,8 +24,6 @@ def flush(**_):
 
 
 atexit.register(flush)
-worker_process_shutdown.connect(flush, weak=False)
-worker_shutdown.connect(flush, weak=False)
 
 
 def _capture(event, event_id, project_id, properties):

@@ -82,8 +82,7 @@ class ConnectorCredential(models.Model):
     # explicitly enable automatic polling. Manual "Sync now" ignores this flag.
     auto_sync_enabled = models.BooleanField(default=False)
     # How often the live poller re-checks this connector once caught up.
-    # Clamped to [60, 86400] at the serializer; the outer beat tick (see
-    # settings.CELERY_BEAT_SCHEDULE["poll-connectors"]) is the real floor.
+    # Clamped to [60, 86400] at the serializer.
     poll_interval_seconds = models.PositiveIntegerField(default=300)
     last_synced_at = models.DateTimeField(null=True, blank=True)
 

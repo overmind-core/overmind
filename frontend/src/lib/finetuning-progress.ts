@@ -112,6 +112,7 @@ const SETUP_MILESTONES = [
     "uploading",
     "materializing",
     "indexing_prepared_rows",
+    "preparing_base_model",
   ],
   ["exporting_training_rows", "validating_training_files", "verifying_prepared_data"],
   [
@@ -123,7 +124,7 @@ const SETUP_MILESTONES = [
     "committing_training_data",
     "training_data_ready",
   ],
-  ["submitting_training_job", "preparing_base_model", "starting_training_worker", "resuming"],
+  ["submitting_training_job", "starting_training_worker", "resuming"],
   ["staging_training_files", "initializing_training_runtime", "downloading_base_model"],
   ["loading_model", "model_loaded"],
   ["configuring_adapters", "verifying_training_tokenizer"],

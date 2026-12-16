@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue, until
 from overbae.models import Capability, DeployedModel, ModelActivation
 from overbae.services import operational_progress, provider_progress
 from overbae.services.deployment import modal_environment, poll_operation, spawn_verification
@@ -18,6 +19,8 @@ ACTIVE_STAGES = ("checking", "verifying", "switching")
 
 
 def start_activation(capability_id, target_id) -> ModelActivation | None:
+    from overbae.tasks.model_deployment import advance_model_activation  # The task runs this.
+
     with transaction.atomic():
         capability = Capability.objects.select_for_update().get(pk=capability_id)
         activation = ModelActivation.objects.filter(capability=capability).first()
@@ -79,24 +82,22 @@ def start_activation(capability_id, target_id) -> ModelActivation | None:
             },
         )
         operational_progress.activation(activation)
+        enqueue(advance_model_activation, activation.pk)
         return activation
 
 
-def due_activations():
-    now = timezone.now()
-    return ModelActivation.objects.filter(stage__in=ACTIVE_STAGES, next_poll_at__lte=now).filter(
-        Q(claim_until__isnull=True) | Q(claim_until__lte=now)
-    )
+def next_look(activation_id) -> float | None:
+    activation = ModelActivation.objects.filter(pk=activation_id, stage__in=ACTIVE_STAGES).first()
+    return activation and until(activation.next_poll_at, activation.claim_until)
 
 
 def advance_activation(activation_id) -> None:
     claim = uuid.uuid4()
     now = timezone.now()
-    if (
-        not due_activations()
-        .filter(pk=activation_id)
-        .update(claim=claim, claim_until=now + timedelta(seconds=45))
-    ):
+    due = ModelActivation.objects.filter(
+        pk=activation_id, stage__in=ACTIVE_STAGES, next_poll_at__lte=now
+    ).filter(Q(claim_until__isnull=True) | Q(claim_until__lte=now))
+    if not due.update(claim=claim, claim_until=now + timedelta(seconds=45)):
         return
     activation = ModelActivation.objects.select_related("target").get(pk=activation_id)
     owned = ModelActivation.objects.filter(

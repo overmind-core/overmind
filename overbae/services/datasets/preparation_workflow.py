@@ -151,10 +151,9 @@ def update(dataset, preparation_id, state, outputs):
         "completed": ("completed", "Prepared"),
         "cancelled": ("cancelled", "Stopped preparation of"),
     }[state]
-    Activity.objects.filter(key=f"preparation:{preparation.pk}").update(
-        status=status, action=action, updated_at=timezone.now()
-    )
-    activity.changed(dataset.project_id)
+    event = Activity.objects.filter(key=f"preparation:{preparation.pk}").first()
+    if event:
+        activity.move(event, status=status, action=action)
     return preparation
 
 

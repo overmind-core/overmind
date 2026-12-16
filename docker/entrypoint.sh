@@ -11,7 +11,7 @@ fi
 # Instrument with New Relic only when the license key is injected (production:
 # NEW_RELIC_LICENSE_KEY comes from Secrets Manager, NEW_RELIC_APP_NAME from the
 # ECS task definition). The agent reads both from the environment — no config
-# file needed. Wrapping here covers web and celery regardless of the container
+# file needed. Wrapping here covers web and worker regardless of the container
 # command; local/dev runs without the key are untouched.
 if [ -n "${NEW_RELIC_LICENSE_KEY}" ]; then
   set -- newrelic-admin run-program "$@"

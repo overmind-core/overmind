@@ -12,7 +12,6 @@ from overbae.api.scoping import project_ids_for
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Dataset, TrainingPreparation
 from overbae.services.training_preparation import begin_preparation, retry_preparation
-from overbae.tasks.training_preparation import inspect_preparation
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +77,6 @@ class TrainingPreparationViewSet(mixins.RetrieveModelMixin, viewsets.GenericView
         except (ValueError, RuntimeError, OSError) as exc:
             logger.exception("Could not retry training preparation %s", pk)
             raise ValidationError("Could not retry preprocessing. Try again.") from exc
-        if preparation.state == "queued":
-            inspect_preparation.delay(str(preparation.id))
         return Response(TrainingPreparationSerializer(preparation).data, status=202)
 
     @extend_schema(
@@ -129,6 +126,4 @@ class TrainingPreparationViewSet(mixins.RetrieveModelMixin, viewsets.GenericView
             raise ValidationError(
                 "Could not prepare this dataset for training. Try again."
             ) from exc
-        if preparation.state == "queued":
-            inspect_preparation.delay(str(preparation.id))
         return Response(TrainingPreparationSerializer(preparation).data, status=202)

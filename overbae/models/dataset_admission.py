@@ -22,7 +22,6 @@ class DatasetLandingWork(models.Model):
     queued_at = models.DateTimeField(default=timezone.now)
     failure_code = models.CharField(max_length=64, blank=True, default="")
     admitted_at = models.DateTimeField(null=True, blank=True)
-    published_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     lease_until = models.DateTimeField(null=True, blank=True)

@@ -1,4 +1,6 @@
-"""Provider-specific logic lives in :mod:`overbae.services.finetuning_runner`; the active
+"""One fine-tune, in four steps: ``follow_training`` checks it, ``export_training`` selects
+its rows, ``submit_training`` starts the remote run, and ``follow_training`` observes that run.
+Provider-specific logic lives in :mod:`overbae.services.finetuning_runner`; the active
 provider comes from the ``FINETUNING_BACKEND`` environment variable."""
 
 from __future__ import annotations
@@ -7,68 +9,77 @@ import json
 import logging
 import math
 import os
+import shutil
 import tempfile
 import time
 from itertools import chain
 from typing import Any
 
-from celery import shared_task
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
+from procrastinate import RetryStrategy
 
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
-from overbae.models import FinetuningJob
+from overbae.jobs import JobAborted, enqueue, pending, task
+from overbae.models import FinetuningJob, FinetuningJobEvent
 from overbae.services import (
+    finetuning_eval,
+    finetuning_runner,
     operational_progress,
     training_agent,
     training_monitoring,
     training_submission,
+    training_transfer,
 )
-from overbae.services.finetuning_runner import get_runner
+from overbae.services.datasets import paths
+from overbae.services.datasets import rows as row_store
+from overbae.services.deployment import ensure_training_deployment
 from overbae.services.training_preparation import for_job, preparation_error
-from overbae.tasks.training_preparation import inspect_preparation
-from overbae.tasks.utils.task_lock import acquire_task_lock
 
 logger = logging.getLogger(__name__)
 
-# DEPLOYING is projected too — it is the status that carries output_model_name.
-
-# Fail on silence, not duration. Beat is 15s; 20 misses ≈ 5 min of dead provider.
+ACTIVE = (
+    FinetuningJob.Status.QUEUED,
+    FinetuningJob.Status.PREPARING,
+    FinetuningJob.Status.RUNNING,
+    FinetuningJob.Status.SUBMISSION_UNKNOWN,
+)
+# A run that ended is followed until its deployment exists.
+UNFINISHED = Q(status__in=ACTIVE) | Q(
+    status=FinetuningJob.Status.DEPLOYING, deployed_model__isnull=True
+)
+LOOK_SECONDS = 15
+# Fail on silence, not duration: 20 missed looks are about 5 minutes of a dead provider.
 STALL_S = 30 * 60
 POLL_ERROR_LIMIT = 20
 
 
-@shared_task(bind=True, max_retries=4, queue="io")
-def collect_training_evidence(self, job_id):
-    with acquire_task_lock(f"training_evidence:{job_id}", timeout=30, renew=True) as acquired:
-        if not acquired:
+@task("background", once=True, retry=RetryStrategy(max_attempts=4, wait=30, linear_wait=60))
+def collect_training_evidence(job_id):
+    job = FinetuningJob.objects.filter(pk=job_id).first()
+    if job is None or not job.remote_job_id:
+        return
+    snapshot = finetuning_runner.get_runner(job.provider, job=job).poll(job.remote_job_id)
+    payload = (snapshot.raw or {}).get("monitoring")
+    if not payload:
+        return
+    summary = training_monitoring.observe(job, payload, collect_examples=True)
+    with transaction.atomic():
+        current = FinetuningJob.objects.select_for_update().filter(pk=job.pk).first()
+        if current is None:
             return
-        job = FinetuningJob.objects.filter(pk=job_id).first()
-        if job is None or not job.remote_job_id:
-            return
-        try:
-            snapshot = get_runner(job.provider, job=job).poll(job.remote_job_id)
-            payload = (snapshot.raw or {}).get("monitoring")
-            if not payload:
-                return
-            summary = training_monitoring.observe(job, payload, collect_examples=True)
-            with transaction.atomic():
-                current = FinetuningJob.objects.select_for_update().filter(pk=job.pk).first()
-                if current is None:
-                    return
-                progress = current.progress or {}
-                monitoring = {
-                    **(progress.get("monitoring") or summary),
-                    "collection": summary["collection"],
-                }
-                FinetuningJob.objects.filter(pk=job.pk).update(
-                    progress={**progress, "monitoring": monitoring}
-                )
-            if summary["collection"]["state"] == "unavailable":
-                raise RuntimeError(summary["collection"]["error"])
-        except Exception as exc:
-            raise self.retry(exc=exc, countdown=min(30 * 2**self.request.retries, 300)) from exc
+        progress = current.progress or {}
+        monitoring = {
+            **(progress.get("monitoring") or summary),
+            "collection": summary["collection"],
+        }
+        FinetuningJob.objects.filter(pk=job.pk).update(
+            progress={**progress, "monitoring": monitoring}
+        )
+    if summary["collection"]["state"] == "unavailable":
+        raise RuntimeError(summary["collection"]["error"])
 
 
 def _training_line(row) -> str:
@@ -91,16 +102,13 @@ def _write_rows(rows, *, prefix: str) -> tuple[str, int]:
 
 
 def _build_training_jsonl(version) -> tuple[str, int]:
-    from overbae.services.datasets import rows as row_store
-
     row_store.verify(version)
     return _write_rows(row_store.iter_rows(version), prefix="ft-train-")
 
 
-def _resolve_train_val_paths(job, supports_validation: bool) -> tuple[str, str | None, int, dict]:
+def _resolve_train_val_paths(job) -> tuple[str, str | None, int, dict]:
     """Returns ``(training_path, validation_path | None, num_train_rows, event_metadata)``."""
     from overbae.services.datasets import lineage
-    from overbae.services.datasets import rows as row_store
     from overbae.services.finetuning_split import split_datapoint_ids
 
     meta: dict[str, Any] = {
@@ -114,7 +122,7 @@ def _resolve_train_val_paths(job, supports_validation: bool) -> tuple[str, str |
     if version is None:
         raise RuntimeError("This job has no pinned version.")
 
-    if not supports_validation or not job.validation_enabled:
+    if not job.validation_enabled:
         training_path, num_train = _build_training_jsonl(version)
         meta["train_examples"] = num_train
         return training_path, None, num_train, meta
@@ -174,8 +182,6 @@ def _validate_jsonl_or_fail(jsonl_path: str) -> None:
 
 
 def _record_event(job, event_type: str, message: str = "", data: dict | None = None) -> None:
-    from overbae.models import FinetuningJobEvent
-
     FinetuningJobEvent.objects.create(
         job=job,
         event_type=event_type,
@@ -184,8 +190,8 @@ def _record_event(job, event_type: str, message: str = "", data: dict | None = N
     )
 
 
+@transaction.atomic
 def _transition(job, status: str, *, message: str = "", error: str = "") -> None:
-    from overbae.models import FinetuningJob
     from overbae.services.finetuning_runner import sanitize_job_error
 
     updates: dict[str, Any] = {"status": status}
@@ -249,7 +255,6 @@ def _finite_json(value):
 
 
 def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
-    from overbae.models import FinetuningJob
     from overbae.services.finetuning_runner import progress_from_snapshot
 
     job.refresh_from_db(
@@ -268,7 +273,7 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
     if monitoring:
         progress["monitoring"] = training_monitoring.observe(job, monitoring)
         if progress["monitoring"]["collection"]["state"] in {"pending", "unavailable"}:
-            collect_training_evidence.apply_async(kwargs={"job_id": str(job.pk)}, countdown=30)
+            enqueue(collect_training_evidence, job.pk, delay=30)
     if snap.state in {"failed", "error", "cancelled"}:
         training_monitoring.interrupt(job, reason=snap.state)
     if snap.state in {"succeeded", "failed", "error", "cancelled"}:
@@ -276,6 +281,7 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
     prev = job.progress if isinstance(job.progress, dict) else {}
     for key in (
         "judge_evals",
+        "base_model_call",
         "preparation",
         "submission_recoveries",
         "monitoring",
@@ -288,8 +294,7 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
         activity = list(prev.get("activity") or [])
         if (
             not progress.get("stage")
-            and prev.get("stage")
-            in {"transferring", "preparing_base_model", "starting_training_worker"}
+            and prev.get("stage") in {"transferring", "starting_training_worker"}
             and snap.state not in {"succeeded", "failed", "cancelled"}
         ):
             progress["stage"] = prev["stage"]
@@ -359,9 +364,7 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
 
     if tick_evals:
         try:
-            from overbae.services.finetuning_eval import tick_job_evals
-
-            tick_job_evals(job)
+            finetuning_eval.tick_job_evals(job)
             job.refresh_from_db(fields=["progress"])
             progress = job.progress if isinstance(job.progress, dict) else progress
         except Exception:  # noqa: BLE001 — never abort training on eval errors
@@ -405,8 +408,6 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
 
 
 def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
-    from overbae.models import FinetuningJob
-
     job.refresh_from_db(fields=["status", "started_at", "progress"])
     if job.status not in (
         FinetuningJob.Status.RUNNING,
@@ -456,287 +457,285 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
         data={"status": FinetuningJob.Status.DEPLOYING},
     )
     try:
-        from overbae.services.finetuning_eval import tick_job_evals
-
-        tick_job_evals(job)
+        finetuning_eval.tick_job_evals(job)
     except Exception:  # noqa: BLE001
         logger.exception("Final in-training eval tick failed for job %s", job.pk)
-    try:
-        from overbae.tasks.model_deployment import register_finetuned_model
-
-        register_finetuned_model.delay(job_id=str(job.id))
-        logger.info("Queued inference deployment for job %s", job.id)
-    except Exception:  # noqa: BLE001
-        logger.exception("Failed to queue inference deployment for job %s — continuing", job.id)
+    finetuning_eval.follow(job)
+    ensure_training_deployment(str(job.pk))
     return {"status": "deploying", "job_id": remote}
 
 
-@shared_task(
-    name="overbae.tasks.finetuning.run_finetuning",
-    autoretry_for=(),
-    max_retries=0,
-)
-def run_finetuning(*, job_id: str) -> dict[str, Any]:
-    # The reconciler re-drives a submission only while nobody holds this lock.
-    with acquire_task_lock(f"training_submission:{job_id}", timeout=30, renew=True) as acquired:
-        if not acquired:
-            return {"status": "skipped", "reason": "submission_driver_active"}
-        return _drive_submission(job_id)
+@task("background", recheck=60)
+def follow_training(job_id):
+    """Take a fine-tune from its first check to the deployment of its model, one look at a
+    time. ``export_training`` and ``submit_training`` do the long steps between."""
+    job = (
+        FinetuningJob.objects.select_related("cell__dataset", "validation_cell__dataset")
+        .filter(UNFINISHED, pk=job_id)
+        .first()
+    )
+    if job is None:
+        return None
+    training_transfer.observe(job)
+    if job.status == FinetuningJob.Status.DEPLOYING:
+        ensure_training_deployment(str(job.pk))
+    elif job.remote_job_id:
+        observe_finetuning_job(job)
+    elif not (pending(export_training, job_id=job_id) or pending(submit_training, job_id=job_id)):
+        # The submission may have ended since the read above.
+        job.refresh_from_db()
+        try:
+            if job.status in ACTIVE and not job.remote_job_id and _nothing_submitted(job):
+                _check(job)
+        except Exception as exc:  # noqa: BLE001 - the job records why it failed
+            logger.exception("Fine-tuning check failed for job %s", job_id)
+            _handle_failure(job, str(exc))
+    unfinished = FinetuningJob.objects.filter(UNFINISHED, pk=job_id).exists()
+    return LOOK_SECONDS if unfinished else None
 
 
-def _drive_submission(job_id: str) -> dict[str, Any]:
-    from django.conf import settings
-
-    from overbae.models import FinetuningJob
-    from overbae.services.finetuning_runner import get_runner
-
+def _nothing_submitted(job) -> bool:
+    """Whether the job may be staged. A submission that lost its worker is staged again when
+    it never reached the provider, and looked up there when it may have."""
+    training_submission.restage(job)
+    if job.provider_submission and job.status != FinetuningJob.Status.SUBMISSION_UNKNOWN:
+        training_submission.unknown(job, RuntimeError("The submission lost its worker"))
+        job.refresh_from_db()
+    if job.status != FinetuningJob.Status.SUBMISSION_UNKNOWN:
+        return True
     try:
-        job = FinetuningJob.objects.select_related(
-            "capability", "cell__dataset", "validation_cell__dataset"
-        ).get(pk=job_id)
-    except FinetuningJob.DoesNotExist:
-        return {"error": f"FinetuningJob {job_id} not found"}
+        training_submission.recover(job)
+    except Exception:  # noqa: BLE001 - the next look asks again
+        logger.exception("Provider submission reconciliation unavailable for %s", job.pk)
+    return False
 
-    if job.status in (
-        FinetuningJob.Status.PREPROCESSING,
-        FinetuningJob.Status.AWAITING_LAUNCH,
-        FinetuningJob.Status.CANCELLED,
-        FinetuningJob.Status.FAILED,
-        FinetuningJob.Status.SUBMISSION_UNKNOWN,
-    ):
-        return {"status": job.status}
 
+def _check(job) -> None:
+    """Hand the job to ``export_training`` once its data is tokenized and its base model is
+    on the volume."""
     # Pin the capability's production model at submit time, or a later prod model change
     # would retroactively skew the before/after delta.
     if not job.baseline_model and job.capability_id:
-        from overbae.services.finetuning_eval import resolve_baseline_model
-
-        incumbent = resolve_baseline_model(job)
+        incumbent = finetuning_eval.resolve_baseline_model(job)
         if incumbent:
             FinetuningJob.objects.filter(pk=job.pk).update(baseline_model=incumbent)
             job.baseline_model = incumbent
 
-    runner = get_runner(job=job)
-    backend = (
-        "modal"
-        if (job.requested_configuration or {}).get("runtime")
-        else getattr(settings, "FINETUNING_BACKEND", "modal")
+    FinetuningJob.objects.filter(pk=job.pk).update(provider=FinetuningJob.Provider.MODAL)
+    job.provider = FinetuningJob.Provider.MODAL
+    newly_preparing = job.status != FinetuningJob.Status.PREPARING
+    if newly_preparing:
+        _transition(job, FinetuningJob.Status.PREPARING, message="Checking training configuration")
+    if newly_preparing or not (job.progress or {}).get("preparation"):
+        training_submission.record_preparation_stage(
+            job,
+            "checking_training_configuration",
+            "Checking pinned data and model configuration",
+        )
+    preparation = for_job(job)
+    if preparation.state in {"failed", "incompatible"}:
+        raise ValueError(preparation_error(preparation))
+    weights_ready = finetuning_runner.get_runner(job=job).base_model_ready(job)
+    previous_preparation = (job.progress or {}).get("preparation") or {}
+    observed_preparation = {
+        "id": str(preparation.id),
+        "state": preparation.state,
+        "report": preparation.report,
+        **(preparation.report.get("progress") or {}),
+    }
+    job.progress = {**(job.progress or {}), "preparation": observed_preparation}
+    _record_preparation(job, observed_preparation, previous_preparation)
+    FinetuningJob.objects.filter(pk=job.pk).update(progress=job.progress)
+    if preparation.state != "ready":
+        return
+    if not weights_ready:
+        training_submission.record_preparation_stage(
+            job,
+            "preparing_base_model",
+            "Checking base model weights and downloading missing files",
+        )
+        return
+    with transaction.atomic():
+        FinetuningJob.objects.filter(pk=job.pk).update(
+            hyperparameters={
+                **job.hyperparameters,
+                "context_length": preparation.config["context_length"],
+            },
+            error_message="",
+        )
+        training_submission.record_preparation_stage(
+            job, "exporting_training_rows", "Splitting and exporting training rows"
+        )
+        enqueue(export_training, job.pk)
+
+
+def _record_preparation(job, observed, previous) -> None:
+    stage = observed.get("stage")
+    if stage not in {"exporting", "tokenizing", "uploading"}:
+        return
+    uploading, tokenizing = stage == "uploading", stage == "tokenizing"
+    done, total = (
+        ("files_completed", "files_total") if uploading else ("completed_rows", "total_rows")
     )
-    # Modal's train.py reads an optional val.jsonl.
-    supports_validation = backend == "modal"
+    unit = "files" if uploading else "rows"
+    training_submission.record_measured_stage_progress(
+        job,
+        job.progress,
+        stage=stage,
+        label={
+            "uploading": "Uploading training data",
+            "exporting": "Exporting rows",
+            "tokenizing": "Tokenizing",
+        }[stage],
+        completed=observed.get(done),
+        total=observed.get(total),
+        unit=unit,
+        reused_rows=observed.get("reused_rows") if tokenizing else None,
+        committed_shards=observed.get("committed_shards") if tokenizing else None,
+        previous={
+            "stage": previous.get("stage"),
+            "completed": previous.get(done),
+            "total": previous.get(total),
+            "unit": unit,
+            "reused_rows": previous.get("reused_rows"),
+            "committed_shards": previous.get("committed_shards"),
+        },
+    )
 
-    # An existing remote id means this is a re-drive — skip submission, go to polling.
-    existing_remote_id = _remote_id(job)
 
-    if not existing_remote_id:
-        try:
-            from overbae.services.finetuning_eval import start_before_evals
+def _stageable(job_id):
+    return (
+        FinetuningJob.objects.select_related(
+            "capability", "cell__dataset", "validation_cell__dataset", "eval_cell"
+        )
+        .filter(
+            pk=job_id,
+            status=FinetuningJob.Status.PREPARING,
+            remote_job_id="",
+            provider_submission={},
+        )
+        .first()
+    )
 
-            provider = {"modal": FinetuningJob.Provider.MODAL}[backend]
-            FinetuningJob.objects.filter(pk=job.pk).update(provider=provider)
-            job.provider = provider
-            if backend == "modal":
-                newly_preparing = job.status != FinetuningJob.Status.PREPARING
-                if newly_preparing:
-                    _transition(
-                        job,
-                        FinetuningJob.Status.PREPARING,
-                        message="Checking training configuration",
-                    )
-                if newly_preparing or not (job.progress or {}).get("preparation"):
-                    training_submission.record_preparation_stage(
-                        job,
-                        "checking_training_configuration",
-                        "Checking pinned data and model configuration",
-                    )
-                preparation = for_job(job)
-                if preparation.state in {"failed", "incompatible"}:
-                    raise ValueError(preparation_error(preparation))
-                previous_preparation = (job.progress or {}).get("preparation") or {}
-                observed_preparation = {
-                    "id": str(preparation.id),
-                    "state": preparation.state,
-                    "report": preparation.report,
-                    **(preparation.report.get("progress") or {}),
-                }
-                job.progress = {
-                    **(job.progress or {}),
-                    "preparation": observed_preparation,
-                }
-                preparation_stage = observed_preparation.get("stage")
-                if preparation_stage in {"exporting", "tokenizing", "uploading"}:
-                    uploading = preparation_stage == "uploading"
-                    training_submission.record_measured_stage_progress(
-                        job,
-                        job.progress,
-                        stage=preparation_stage,
-                        label=(
-                            "Uploading training data"
-                            if uploading
-                            else "Exporting rows"
-                            if preparation_stage == "exporting"
-                            else "Tokenizing"
-                        ),
-                        completed=observed_preparation.get(
-                            "files_completed" if uploading else "completed_rows"
-                        ),
-                        total=observed_preparation.get(
-                            "files_total" if uploading else "total_rows"
-                        ),
-                        unit="files" if uploading else "rows",
-                        reused_rows=observed_preparation.get("reused_rows")
-                        if preparation_stage == "tokenizing"
-                        else None,
-                        committed_shards=observed_preparation.get("committed_shards")
-                        if preparation_stage == "tokenizing"
-                        else None,
-                        previous={
-                            "stage": previous_preparation.get("stage"),
-                            "completed": previous_preparation.get(
-                                "files_completed" if uploading else "completed_rows"
-                            ),
-                            "total": previous_preparation.get(
-                                "files_total" if uploading else "total_rows"
-                            ),
-                            "unit": "files" if uploading else "rows",
-                            "reused_rows": previous_preparation.get("reused_rows"),
-                            "committed_shards": previous_preparation.get("committed_shards"),
-                        },
-                    )
-                FinetuningJob.objects.filter(pk=job.pk).update(progress=job.progress)
-                if preparation.state != "ready":
-                    if preparation.state == "queued":
-                        inspect_preparation.delay(str(preparation.id))
-                    result = run_finetuning.apply_async(
-                        kwargs={"job_id": str(job.id)}, countdown=15
-                    )
-                    FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
-                    return {"status": "preparing", "job_id": str(job.id)}
-                job.hyperparameters = {
-                    **job.hyperparameters,
-                    "context_length": preparation.config["context_length"],
-                }
-                FinetuningJob.objects.filter(pk=job.pk).update(hyperparameters=job.hyperparameters)
-            FinetuningJob.objects.filter(pk=job.pk).update(error_message="")
-            if job.status != FinetuningJob.Status.PREPARING:
-                _transition(job, FinetuningJob.Status.PREPARING, message="Preparing dataset")
-            training_submission.record_preparation_stage(
-                job, "exporting_training_rows", "Splitting and exporting training rows"
-            )
 
-            if job.eval_dataset_id and job.cell_id:
-                from overbae.services.datasets import rows as row_store
-
-                eval_version = job.eval_cell
-                if eval_version is not None:
-                    overlap = row_store.contamination(job.cell, eval_version)["overlap_count"]
-                    if overlap:
-                        _record_event(
-                            job,
-                            "log",
-                            message=f"Warning: {overlap} training rows overlap the pinned eval dataset. Scores are not held-out estimates.",
-                            data={"overlap_count": overlap, "eval_cell": str(eval_version.id)},
-                        )
-
-            training_path, validation_path, num_examples, split_meta = _resolve_train_val_paths(
-                job, supports_validation
-            )
-            file_count = 2 if validation_path else 1
-            training_submission.record_preparation_stage(
-                job,
-                "validating_training_files",
-                f"Exported {split_meta['train_examples']:,} training rows and {split_meta['val_examples']:,} validation rows",
-                completed=0,
-                total=file_count,
-                unit="files",
-            )
-            _validate_jsonl_or_fail(training_path)
-            training_submission.record_preparation_stage(
-                job,
-                "validating_training_files",
-                "Validating training files",
-                completed=1,
-                total=file_count,
-                unit="files",
-            )
-            if validation_path:
-                _validate_jsonl_or_fail(validation_path)
-                training_submission.record_preparation_stage(
-                    job,
-                    "validating_training_files",
-                    "Validating training files",
-                    completed=2,
-                    total=2,
-                    unit="files",
-                )
-
-            try:
-                start_before_evals(job)
-            except Exception:  # noqa: BLE001 — evaluator launch is independent of training
-                logger.exception("Baseline eval launch failed for job %s", job_id)
-
+@task("compute-batch", deadline=3600)
+def export_training(job_id):
+    """Split, export and validate the pinned rows, and leave their keys for the submission."""
+    job = _stageable(job_id)
+    if job is None:
+        return
+    directory = paths.training_dir(job.pk)
+    shutil.rmtree(directory, ignore_errors=True)
+    try:
+        selections, split = _select_training_rows(job, directory)
+        with transaction.atomic():
             training_submission.record_preparation_stage(
                 job, "submitting_training_job", "Training files validated; submitting job"
             )
+            enqueue(submit_training, job.pk, selections, split)
+    except JobAborted:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the job records why it failed
+        logger.exception("Training export failed for job %s", job_id)
+        _handle_failure(job, str(exc))
 
-            try:
-                training_submission.claim(job)
-                try:
-                    result = runner.submit(
-                        job=job,
-                        training_file_path=training_path,
-                        num_examples=num_examples,
-                        validation_file_path=validation_path,
-                    )
-                except Exception as exc:
-                    if training_submission.release_before_dispatch(job):
-                        raise
-                    training_submission.unknown(job, exc)
-                    return {"status": "submission_unknown", "job_id": str(job.id)}
-            except training_submission.SubmissionUnresolvedError:
-                return {"status": "submission_unknown", "job_id": str(job.id)}
-            finally:
-                for p in (training_path, validation_path):
-                    if p and os.path.exists(p):
-                        os.unlink(p)
 
-            training_submission.acknowledge(job, result.remote_id)
-            job.remote_job_id = result.remote_id
-
-            val_note = ""
-            if split_meta.get("val_examples"):
-                val_note = f", {split_meta['val_examples']} validation"
+def _select_training_rows(job, directory) -> tuple[dict, dict]:
+    if job.eval_dataset_id and job.eval_cell is not None:
+        overlap = row_store.contamination(job.cell, job.eval_cell)["overlap_count"]
+        if overlap:
             _record_event(
                 job,
                 "log",
-                message=f"Materialised {split_meta['train_examples']} training{val_note} examples",
-                data=split_meta,
+                message=f"Warning: {overlap} training rows overlap the pinned eval dataset. Scores are not held-out estimates.",
+                data={"overlap_count": overlap, "eval_cell": str(job.eval_cell_id)},
             )
+    training_path, validation_path, _, split = _resolve_train_val_paths(job)
+    sources = {"data": training_path, **({"val": validation_path} if validation_path else {})}
 
-            if result.num_examples is not None:
-                _record_event(
-                    job,
-                    "log",
-                    message=f"Uploaded {result.num_examples} training examples",
-                    data={"num_examples": result.num_examples},
-                )
+    def validated(count, message):
+        training_submission.record_preparation_stage(
+            job,
+            "validating_training_files",
+            message,
+            completed=count,
+            total=len(sources),
+            unit="files",
+        )
 
-            _transition(
-                job,
-                FinetuningJob.Status.RUNNING,
-                message=f"Submitted (remote_id={result.remote_id})",
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Fine-tuning submission failed for job %s", job_id)
-            _handle_failure(job, str(exc))
-            return {"status": "failed", "error": str(exc)}
+    def building(completed, total):
+        training_submission.record_preparation_stage(
+            job,
+            "building_selections",
+            "Building row selections",
+            completed=completed,
+            total=total,
+            unit="bytes",
+        )
 
-    # Submitted (or already had a remote id). The beat observes the FunctionCall;
-    # this task must not occupy a worker for the GPU lease.
-    job.refresh_from_db(fields=["status", "remote_job_id"])
-    if job.status == FinetuningJob.Status.QUEUED and _remote_id(job):
-        _transition(job, FinetuningJob.Status.RUNNING, message="Resuming observe")
-    return {"status": "running", "job_id": _remote_id(job)}
+    try:
+        validated(
+            0,
+            f"Exported {split['train_examples']:,} training rows and {split['val_examples']:,} validation rows",
+        )
+        for count, source in enumerate(sources.values(), start=1):
+            _validate_jsonl_or_fail(source)
+            validated(count, "Validating training files")
+        directory.mkdir(parents=True)
+        return training_transfer.select_rows(sources, directory, progress=building), split
+    finally:
+        for source in sources.values():
+            os.unlink(source)
+
+
+@task("background")
+def submit_training(job_id, selections, split):
+    """Upload the selected row keys and start the remote run."""
+    job = _stageable(job_id)
+    if job is None:
+        return
+    try:
+        finetuning_eval.start_before_evals(job)
+    except Exception:  # noqa: BLE001 — evaluator launch is independent of training
+        logger.exception("Baseline eval launch failed for job %s", job_id)
+    directory = paths.training_dir(job.pk)
+    try:
+        training_submission.claim(job)
+        try:
+            result = finetuning_runner.get_runner(job=job).submit(job, directory, selections)
+        except JobAborted:
+            raise
+        except Exception as exc:
+            if training_submission.release_before_dispatch(job):
+                raise
+            training_submission.unknown(job, exc)
+            return
+        training_submission.acknowledge(job, result.remote_id)
+        job.refresh_from_db()
+        if job.status == FinetuningJob.Status.CANCELLED:
+            _cancel_remote(finetuning_runner.get_runner(job=job), result.remote_id)
+            return
+        val_note = f", {split['val_examples']} validation" if split.get("val_examples") else ""
+        _record_event(
+            job,
+            "log",
+            message=f"Materialised {split['train_examples']} training{val_note} examples",
+            data=split,
+        )
+        _transition(
+            job,
+            FinetuningJob.Status.RUNNING,
+            message=f"Submitted (remote_id={result.remote_id})",
+        )
+    except JobAborted:
+        raise
+    except training_submission.SubmissionUnresolvedError:
+        # Cancelled, or sent before: ``follow_training`` looks at what is saved.
+        logger.info("Fine-tuning job %s was not submitted again", job_id)
+    except Exception as exc:  # noqa: BLE001 - the job records why it failed
+        logger.exception("Fine-tuning submission failed for job %s", job_id)
+        _handle_failure(job, str(exc))
+    shutil.rmtree(directory, ignore_errors=True)
 
 
 def _cancel_remote(runner, remote: str) -> None:
@@ -773,10 +772,7 @@ def _stalled(progress: dict) -> bool:
 
 
 def observe_finetuning_job(job) -> dict[str, Any]:
-    """One poll of a submitted remote job. Beat driver. Never blocks."""
-    from overbae.models import FinetuningJob
-    from overbae.services.finetuning_runner import get_runner
-
+    """One poll of a submitted remote job. Never blocks."""
     job.refresh_from_db()
     if job.status == FinetuningJob.Status.CANCELLED:
         return {"status": "cancelled"}
@@ -799,7 +795,7 @@ def observe_finetuning_job(job) -> dict[str, Any]:
     ):
         return {"status": job.status}
 
-    runner = get_runner(job.provider, job=job)
+    runner = finetuning_runner.get_runner(job.provider, job=job)
     try:
         snap = runner.poll(remote)
     except Exception as exc:  # noqa: BLE001
@@ -857,7 +853,6 @@ def _transient_name_resolution(job, error: str) -> bool:
 
 
 def _handle_failure(job, error: str) -> None:
-    from overbae.models import FinetuningJob
     from overbae.services.finetuning_runner import sanitize_job_error
 
     # Keep the raw reason in logs/events for ops; persist only the scrubbed form.
@@ -875,7 +870,7 @@ def _handle_failure(job, error: str) -> None:
             "error",
             message=f"retry {job.retry_count + 1}/{job.max_retries}: {error}",
         )
-        run_finetuning(job_id=str(job.id))
+        # ``follow_training`` stages it again at its next look.
         return
 
     _transition(job, FinetuningJob.Status.FAILED, error=error)

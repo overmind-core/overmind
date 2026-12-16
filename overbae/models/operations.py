@@ -12,7 +12,6 @@ class OperationalRun(models.Model):
     snapshot = models.JSONField(default=dict)
     provider_state = models.JSONField(default=dict)
     collection = models.JSONField(default=dict)
-    next_collection_at = models.DateTimeField(null=True, db_index=True)
     sequence = models.PositiveBigIntegerField(default=0)
     last_observed_at = models.DateTimeField(null=True)
     last_heartbeat_at = models.DateTimeField(null=True)

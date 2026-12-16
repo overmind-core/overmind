@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 def store(database=None):
     config = database or connection.settings_dict
     options = config.get("OPTIONS", {})
-    # LangGraph's saver needs psycopg 3 with autocommit; Django's own connection is psycopg2.
+    # LangGraph's saver needs a connection with autocommit, which Django's own may not be.
     with Connection.connect(
         dbname=config["NAME"],
         user=config["USER"],

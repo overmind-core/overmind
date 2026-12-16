@@ -13,6 +13,7 @@ from django.utils import timezone
 from overbae.api.credit_gate import require_credits
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import TaskType, resolve_model
+from overbae.jobs import enqueue
 from overbae.models import (
     Capability,
     Cell,
@@ -180,6 +181,7 @@ def initialize(project, *, user, **values):
         model=resolve_model(TaskType.RESEARCH_AGENT),
     )
     event(assignment, "accepted", {"objective": request.objective, "context": str(snapshot.pk)})
+    follow(assignment)
     return assignment
 
 
@@ -700,6 +702,12 @@ def observation_identity(assignment):
     return assignment.events.aggregate(latest=Max("pk"))["latest"] or 0
 
 
+def follow(assignment):
+    from overbae.tasks.research import follow_run  # lazy: tasks import the agents
+
+    enqueue(follow_run, assignment.pk)
+
+
 @transaction.atomic
 def stop(assignment):
     # Serving imports the assignment authority and budget service.
@@ -721,11 +729,7 @@ def stop(assignment):
         assignment.save(update_fields=["state", "cleanup_completed_at"])
         assignment.agents.update(lease=None, lease_expires_at=None)
         event(assignment, "stop_requested", {})
-        # Settled now, not at the next periodic pass.
-        from overbae.tasks.research import settle_stop  # lazy: tasks import the agents
-
-        identifier = str(assignment.pk)
-        transaction.on_commit(lambda: settle_stop.delay(identifier), robust=True)
+        follow(assignment)
     return assignment
 
 
@@ -883,4 +887,5 @@ def resume(assignment, *, request_key, instructions, max_model_calls=None, renew
             "deadline",
         ]
     )
+    follow(assignment)
     return assignment

@@ -22,6 +22,7 @@ from modal_shared.decisions import DECISION_OBJECTIVES
 from overbae.core.errors import InputValidationError
 from overbae.core.llms import call_llm
 from overbae.core.model_registry import TaskType, model_chain, resolve_model
+from overbae.jobs import enqueue
 from overbae.models import (
     BillingService,
     FinetuningJob,
@@ -204,11 +205,9 @@ def request(
         if operation == "stop":
             transaction.on_commit(lambda: stop(control.pk), robust=True)
         else:
-            from overbae.tasks.training_agent import (
-                send_controls,  # noqa: PLC0415 — task module imports this one
-            )
+            from overbae.tasks.training_agent import send_controls  # The task runs this.
 
-            transaction.on_commit(lambda: send_controls.delay(str(job.pk)), robust=True)
+            enqueue(send_controls, job.pk)
     return control
 
 

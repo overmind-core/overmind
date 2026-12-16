@@ -15,6 +15,7 @@ from overbae.models import (
     Capability,
     FinetuningJob,
 )
+from overbae.services import slack
 from overbae.services.datasets import events
 
 # Clients name themselves differently in MCP initialize and OAuth registration
@@ -198,9 +199,24 @@ def record(
             actor_kind=actor_kind, actor_name=actor_name
         )
     )
+    if created:
+        slack.task_ended(event)
     if created or relabelled:
         changed(project_id, user_id)
     return event
+
+
+@transaction.atomic
+def move(event, **values):
+    """Change a row once, and notify when its task ended. False when it already has these
+    values."""
+    rows = Activity.objects.filter(pk=event.pk).exclude(**values)
+    if not rows.update(**values, updated_at=timezone.now()):
+        return False
+    event.refresh_from_db()
+    slack.task_ended(event)
+    changed(event.project_id)
+    return True
 
 
 def visible(user, project_ids, project_id=None, *, include_account=True):
@@ -258,9 +274,9 @@ def update_task(project_id, kind, identity, status):
         .order_by("-created_at")
         .values("pk")[:1]
     )
-    rows = Activity.objects.filter(pk__in=latest).exclude(status=normalized)
-    if rows.update(status=normalized, updated_at=timezone.now()):
-        changed(project_id)
+    event = Activity.objects.filter(pk__in=latest).first()
+    if event:
+        move(event, status=normalized)
 
 
 def mcp_succeeded(name, definition, output, context):
@@ -541,17 +557,12 @@ def prepared(dataset):
         task_id=dataset.pk,
         assets=[asset("dataset", dataset.pk, dataset.name)],
     )
-    if (
-        Activity.objects.filter(pk=event.pk)
-        .exclude(kind="preparation_published", status="completed")
-        .update(
-            kind="preparation_published",
-            action="Published dataset preparation",
-            status="completed",
-            updated_at=timezone.now(),
-        )
-    ):
-        changed(dataset.project_id)
+    move(
+        event,
+        kind="preparation_published",
+        action="Published dataset preparation",
+        status="completed",
+    )
 
 
 def source_ready(dataset, cell_id, user=None):

@@ -4,18 +4,21 @@ import logging
 from dataclasses import replace
 from typing import Any
 
-import redis
-from celery import Task, shared_task
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.core import telemetry
+from overbae.jobs import DeadlineExceededError, task
+from overbae.models import Dataset, DatasetImport, DatasetLandingWork, DatasetPipelineRun, User
+from overbae.services.datasets import (
+    admission,
+    attachments,
+    files,
+    heartbeat,
+    imports,
+    operations,
+)
 
 logger = logging.getLogger(__name__)
-
-LAND_SOFT_LIMIT = 55 * 60
-LAND_HARD_LIMIT = 60 * 60
-REAP_GRACE = 5 * 60
 
 
 def _landed(targets: list) -> dict[str, Any]:
@@ -44,7 +47,6 @@ def _ensure_contract(dataset) -> bool:
 
 
 def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bool:
-    from overbae.models import Dataset
     from overbae.services.datasets import land as landing
     from overbae.services.datasets import llm_calls
 
@@ -102,7 +104,6 @@ def _emit(dataset_id: Any, event: dict[str, Any]) -> None:
 
 
 def _fail(dataset_id: Any, error: str, *, task_id=None) -> None:
-    from overbae.models import Dataset
 
     targets = Dataset.objects.filter(pk=dataset_id)
     if task_id:
@@ -111,111 +112,57 @@ def _fail(dataset_id: Any, error: str, *, task_id=None) -> None:
         _emit(dataset_id, {"type": "land_failed", "error": error[:2000]})
 
 
-class LandingTask(Task):
-    def apply_async(self, args=None, kwargs=None, task_id=None, **options):
-        import uuid
-
-        from overbae.services.datasets import admission
-
-        if args:
-            raise ValueError("Landing submissions require named arguments")
-        task_id = str(task_id or uuid.uuid4())
-        admission.enqueue(kwargs or {}, task_id)
-        return self.AsyncResult(task_id)
-
-    def publish_admitted(self, *, kwargs, task_id, headers):
-        return super().apply_async(kwargs=kwargs, task_id=task_id, headers=headers, retry=False)
+@task("control", recheck=120)
+def follow_landing(task_id):
+    """Admit a landing when its project's turn comes, and recover one that lost its worker."""
+    admission.reconcile()
+    imports.settle_lost(task_id)
+    return 60 if admission.waiting(task_id) else None
 
 
-@shared_task(name="overbae.tasks.datasets.dispatch_landings")
+@task("control", alone=True)
 def dispatch_landings():
-    from django.core.cache import cache
-
-    from overbae.services.datasets import admission
-
-    cache.delete(admission.WAKE_KEY)
-    return admission.reconcile(land.publish_admitted)
+    admission.reconcile()
 
 
-@shared_task(
-    bind=True,
-    name="overbae.tasks.datasets.land",
-    base=LandingTask,
-    soft_time_limit=LAND_SOFT_LIMIT,
-    time_limit=LAND_HARD_LIMIT,
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
-def land(
-    self,
+@task("compute-interactive", deadline=55 * 60)
+def land(task_id, owner):
+    """Read a landing's source and publish its rows. Landing records evidence and returns to
+    idle without scheduling an agent."""
+    if not admission.claim(task_id, owner):
+        admission.wake()
+        return
+    inputs = DatasetLandingWork.objects.values_list("inputs", flat=True).get(pk=task_id)
+    beat = heartbeat.start(lambda: admission.renew(task_id, owner), owner=f"landing {task_id}")
+    outcome = None
+    try:
+        with admission.owned(task_id, owner):
+            outcome = execute_landing(task_id, **inputs)
+    finally:
+        beat.set()
+        admission.finish(task_id, owner, outcome)
+
+
+def execute_landing(
+    task_id,
     *,
-    dataset_id: str,
-    source: dict[str, Any],
-    user_id: str | None = None,
-    split: dict[str, Any] | None = None,
-    infer_capability: bool = True,
-    attachment_request: str = "",
-    research_action: str | None = None,
+    dataset_id,
+    source,
+    user_id=None,
+    split=None,
+    infer_capability=True,
+    attachment_request="",
+    research_action=None,
 ) -> dict[str, Any]:
     """``source`` is ``{"uploads": [...]}``, ``{"upload_id", "filename"}``, ``{"rows": [...]}``,
     ``{"traces": {trace_ids | filters}}`` or ``{"llm_calls": {...}}``. With ``split``
     (``eval_dataset_id``, ``eval_percent``, ``position``) the source is read once and cut
-    in two. Landing records evidence and returns to idle without scheduling an agent."""
-    from overbae.services.datasets import admission, heartbeat
-
-    inputs = dict(
-        dataset_id=dataset_id,
-        source=source,
-        user_id=user_id,
-        split=split,
-        infer_capability=infer_capability,
-        attachment_request=attachment_request,
-    )
-    if research_action is not None:
-        inputs["research_action"] = research_action
-    owner = (self.request.headers or {}).get(admission.HEADER)
-    task_id = self.request.id
-    if owner:
-        if not admission.claim(self.request.id, owner):
-            admission.wake()
-            return {"status": "not_claimed"}
-    elif not self.request.is_eager and not self.request.called_directly:
-        admission.enqueue(inputs, self.request.id)
-        return {"status": "queued_for_admission"}
-    beat = (
-        heartbeat.start(lambda: admission.renew(task_id, owner), owner=f"landing {self.request.id}")
-        if owner
-        else None
-    )
-    outcome = None
-    try:
-        outcome = _execute_landing(self, **inputs)
-        return outcome
-    finally:
-        if beat:
-            beat.set()
-        if owner:
-            admission.finish(self.request.id, owner, outcome)
-
-
-def _execute_landing(
-    task,
-    *,
-    dataset_id,
-    source,
-    user_id,
-    split,
-    infer_capability,
-    attachment_request,
-    research_action=None,
-):
-
-    from overbae.models import Dataset, DatasetImport, User
-    from overbae.services.datasets import attachments, files, imports, operations
+    in two."""
+    task_id = str(task_id)
 
     if (
         not attachment_request
-        or DatasetImport.objects.filter(pk=task.request.id, dataset_id=dataset_id).exists()
+        or DatasetImport.objects.filter(pk=task_id, dataset_id=dataset_id).exists()
     ):
         inputs = {
             "dataset_id": dataset_id,
@@ -227,7 +174,7 @@ def _execute_landing(
             inputs["split"] = split
         if research_action is not None:
             inputs["research_action"] = research_action
-        return imports.execute(task.request.id, inputs)
+        return imports.execute(task_id, inputs)
     from overbae.services.datasets import land as landing
 
     dataset = Dataset.objects.filter(pk=dataset_id).first()
@@ -267,22 +214,9 @@ def _execute_landing(
                             "The paired source import was cancelled or replaced. Attach the source again.",
                         )
             return {"status": "landed"}
-        # An unacknowledged worker kill must not trigger an unbounded import retry loop.
-        if (task.request.delivery_info or {}).get("redelivered"):
-            if any(
-                target.operation.get("task_id") not in (None, "", task.request.id)
-                for target in targets
-            ):
-                return {"status": "not_claimed"}
-            error = "Source import was interrupted. Check worker memory and retry the upload."
-            for target in targets:
-                _fail(target.id, error)
-            return {"status": "failed", "error": error}
         for target in targets:
             if (
-                operations.started(
-                    target.id, task.request.id or "", attachment_request=attachment_request
-                )
+                operations.started(target.id, task_id, attachment_request=attachment_request)
                 is None
             ):
                 transaction.set_rollback(True)
@@ -303,7 +237,7 @@ def _execute_landing(
             changed = Dataset.objects.filter(
                 pk=target.id,
                 state=Dataset.State.LANDING,
-                operation__task_id=task.request.id,
+                operation__task_id=task_id,
                 source_spec__attachment_request=attachment_request,
             ).update(source_spec=target.source_spec, updated_at=timezone.now())
             if changed:
@@ -419,7 +353,7 @@ def _execute_landing(
             )
     except landing.LandError as exc:
         for target in targets:
-            _fail(target.id, str(exc), task_id=task.request.id)
+            _fail(target.id, str(exc), task_id=task_id)
         return {"status": "failed", "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 — the dataset must reach a terminal state
         logger.exception("landing failed for dataset %s", dataset_id)
@@ -427,12 +361,12 @@ def _execute_landing(
             _fail(
                 target.id,
                 "Landing failed on the server. The file was not the cause.",
-                task_id=task.request.id,
+                task_id=task_id,
             )
         return {"status": "failed", "error": str(exc)}
     finally:
         for target in targets:
-            operations.finished(target.id, task_id=task.request.id or "")
+            operations.finished(target.id, task_id=task_id)
         if upload_id:
             files.discard_upload(upload_id)
         for uploaded_id in upload_ids:
@@ -448,147 +382,42 @@ def _execute_landing(
         rows += landed
         _emit(target.id, {"type": "land_done", "rows": landed})
         if target.operation.get("state") != "cancelled":
-            Dataset.objects.filter(pk=target.pk, operation__task_id=task.request.id).update(
+            Dataset.objects.filter(pk=target.pk, operation__task_id=task_id).update(
                 state=Dataset.State.IDLE
             )
     return {"status": "ok", "rows": rows}
 
 
-@shared_task(name="overbae.tasks.datasets.reconcile_imports")
-def reconcile_imports():
-    from overbae.services.datasets import imports, ocr_cache
+@task("compute-batch", deadline=540, recheck=600)
+def follow_binding(binding_id):
+    from overbae.services.datasets import pipeline_bindings
 
-    result = imports.reconcile()
-    result["ocr_checkpoints_pruned"] = ocr_cache.prune()
-    from overbae.services.datasets import admission
-
-    result["landing_admission"] = admission.reconcile(land.publish_admitted)
-    return result
+    return pipeline_bindings.follow(binding_id)
 
 
-@shared_task(name="overbae.tasks.datasets.reap_stuck_runs")
-def reap_stuck_runs() -> dict[str, Any]:
-    """A killed worker never marks its dataset terminal; anything busy for
-    longer than the hard limit is dead."""
-    from datetime import timedelta
+@task("interactive", deadline=1500, recheck=60)
+def execute_pipeline(run_id):
+    """Run a pipeline once its project has a free place, and follow it until it ends."""
+    from overbae.services.datasets import pipeline_runner, workbench
 
-    from overbae.models import Dataset, DatasetPipelineRun
-    from overbae.services.datasets import imports
-
-    imports.reconcile()
-
-    now = timezone.now()
-    from overbae.services.datasets.workbench import expire_runs
-
-    expire_runs()
-    active_workflows = DatasetPipelineRun.objects.filter(state__in=["queued", "running"]).values(
-        "dataset_id"
-    )
-    ids: list[Any] = []
-    for state, limit in ((Dataset.State.LANDING, LAND_HARD_LIMIT),):
-        stuck = (
-            Dataset.objects.filter(
-                state=state, updated_at__lt=now - timedelta(seconds=limit + REAP_GRACE)
+    runs = DatasetPipelineRun.objects.filter(pk=run_id, state__in=["queued", "running"])
+    workbench.settle_lost(run_id)
+    run = runs.select_related("dataset").first()
+    if run is None:
+        return None
+    if run.state == "queued":
+        beat = heartbeat.start(pipeline_runner.heartbeat, owner=f"pipeline {run.pk}")
+        try:
+            workbench.execute(run_id, script_executor=pipeline_runner.execute_script)
+        except DeadlineExceededError:
+            workbench.fail(
+                run_id,
+                "The interactive task exceeded its 25 minute deadline. No output was published.",
+                attempt=run.attempt,
             )
-            .exclude(pk__in=active_workflows)
-            .filter(import_run__isnull=True, split_imports__isnull=True)
-        )
-        with transaction.atomic():
-            rows = list(
-                stuck.select_for_update(skip_locked=True, of=("self",)).values_list(
-                    "id", "project_id"
-                )
-            )
-            found = [dataset_id for dataset_id, _ in rows]
-            Dataset.objects.filter(pk__in=found, state=state).update(
-                state=Dataset.State.ERROR,
-                error="The worker stopped before this finished.",
-                updated_at=now,
-            )
-        ids += found
-        for dataset_id, project_id in rows:
-            telemetry.report_failure(
-                "Dataset landing reaped after its worker stopped",
-                dataset_id=dataset_id,
-                project_id=project_id,
-            )
-    for dataset_id in ids:
-        _emit(
-            dataset_id, {"type": "run_failed", "error": "The worker stopped before this finished."}
-        )
-    return {"reaped": len(ids)}
-
-
-@shared_task(
-    name="overbae.tasks.datasets.check_pipeline_runtime", soft_time_limit=10, time_limit=15
-)
-def check_pipeline_runtime():
-    from overbae.services.datasets.pipeline_runner import heartbeat
-
-    return heartbeat()
-
-
-@shared_task(
-    name="overbae.tasks.datasets.refresh_pipeline_bindings", soft_time_limit=540, time_limit=600
-)
-def refresh_pipeline_bindings():
-    from overbae.services.datasets.pipeline_bindings import tick
-
-    tick()
-
-
-@shared_task(
-    bind=True,
-    name="overbae.tasks.datasets.execute_pipeline",
-    soft_time_limit=1500,
-    time_limit=1560,
-    acks_late=True,
-    reject_on_worker_lost=True,
-    max_retries=None,
-)
-def execute_pipeline(self, run_id):
-    import uuid
-
-    from billiard.exceptions import SoftTimeLimitExceeded
-
-    from overbae.models import DatasetPipelineRun
-    from overbae.services.datasets import heartbeat, pipeline_runner, workbench
-
-    run = DatasetPipelineRun.objects.select_related("dataset").filter(pk=run_id).first()
-    # Celery never replays a claimed run; a lost one comes back queued under a new attempt.
-    if run is None or run.state != "queued":
-        return
-    cutoff = timezone.now()
-    if run.lease_until is not None and run.lease_until < cutoff:
-        workbench.fail(
-            run.pk,
-            "The run waited 15 minutes for interactive capacity. Submit a new request key to retry.",
-            expired_before=cutoff,
-            attempt=run.attempt,
-        )
-        return
-    owner = uuid.uuid4().hex
-    try:
-        admitted = pipeline_runner.take_slot(run.dataset.project_id, owner)
-    except (redis.ConnectionError, redis.TimeoutError) as exc:
-        raise self.retry(exc=exc, countdown=2) from exc
-    if not admitted:
-        raise self.retry(countdown=2)
-
-    def beat_once():
-        pipeline_runner.renew_slot(run.dataset.project_id, owner)
-        pipeline_runner.heartbeat()
-
-    beat = heartbeat.start(beat_once, owner=f"pipeline {run.pk}")
-    try:
-        workbench.execute(run_id, script_executor=pipeline_runner.execute_script)
-    except SoftTimeLimitExceeded:
-        workbench.fail(
-            run_id,
-            "The interactive task exceeded its 25 minute deadline. No output was published.",
-            attempt=run.attempt,
-        )
-        raise
-    finally:
-        beat.set()
-        pipeline_runner.release_slot(run.dataset.project_id, owner)
+            raise
+        finally:
+            beat.set()
+            if not runs.exists():
+                workbench.wake_next(run.dataset.project_id)
+    return 15 if runs.exists() else None

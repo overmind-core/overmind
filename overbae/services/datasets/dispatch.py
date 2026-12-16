@@ -6,7 +6,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from overbae.models import Dataset, DatasetImport
-from overbae.services.datasets import files, imports, selection
+from overbae.services.datasets import admission, files, imports, selection
 from overbae.services.datasets.land import SPLIT_POSITIONS
 from overbae.services.datasets.lifecycle import (
     DatasetError,
@@ -134,8 +134,6 @@ def attach_source(dataset, user, source: dict) -> Dataset:
         dataset.refresh_from_db(fields=["ocr_languages"])
         if dataset.ocr_languages:
             source = {**source, "ocr_languages": dataset.ocr_languages}
-        from overbae.tasks.datasets import land
-
         if (
             not dataset.cells.exists()
             and not DatasetImport.objects.filter(dataset=dataset).exists()
@@ -152,16 +150,15 @@ def attach_source(dataset, user, source: dict) -> Dataset:
             )
             dataset.refresh_from_db()
             return dataset
-        transaction.on_commit(
-            lambda: land.apply_async(
-                kwargs={
-                    "dataset_id": str(dataset.pk),
-                    "source": source,
-                    "user_id": _user_id(user),
-                    "infer_capability": False,
-                    "attachment_request": request_id,
-                }
-            )
+        admission.enqueue(
+            {
+                "dataset_id": str(dataset.pk),
+                "source": source,
+                "user_id": _user_id(user),
+                "infer_capability": False,
+                "attachment_request": request_id,
+            },
+            uuid.uuid4(),
         )
     dataset.refresh_from_db()
     return dataset

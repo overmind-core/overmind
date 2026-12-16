@@ -14,6 +14,7 @@ from rest_framework.exceptions import ValidationError as SerializerValidationErr
 
 from agent_runtime.tool_contract import ToolArgumentsError
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     Cell,
     DataPartitionMember,
@@ -952,7 +953,7 @@ def supervise(action, request):
     experiment_operator.require_remediation(assignment, run=run)
     experiment_engine.retry(run, request_key=f"operator:{action.pk}")
     identifier = str(run.pk)
-    transaction.on_commit(lambda: advance_flow.delay(identifier), robust=True)
+    enqueue(advance_flow, identifier)
     return experiment_operator.acted(action, "retry", {"run": identifier, "state": "running"})
 
 

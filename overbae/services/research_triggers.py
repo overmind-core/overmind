@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -13,6 +12,7 @@ from pydantic import ValidationError
 
 from overbae.api.credit_gate import PaymentRequired
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue, until
 from overbae.models import (
     BillingTelemetry,
     Capability,
@@ -58,20 +58,6 @@ MAX_TRIGGERS = 5
 RECHECK = timedelta(minutes=5)
 PAGE = 200
 logger = logging.getLogger(__name__)
-
-
-def configured_experiments():
-    since = os.environ.get("RESEARCH_LOCAL_CREATED_SINCE")
-    if not since:
-        return None
-    selected = [
-        uuid.UUID(value.strip())
-        for value in os.environ.get("RESEARCH_LOCAL_EXPERIMENT_IDS", "").split(",")
-        if value.strip()
-    ]
-    return ResearchExperiment.objects.filter(
-        Q(created_at__gte=datetime.fromisoformat(since)) | Q(pk__in=selected)
-    )
 
 
 class TriggerError(InputValidationError):
@@ -400,7 +386,7 @@ def configure(experiment, user, *, operation, payload, trigger_id=None):
         resulting_version=trigger.version,
         response=response,
     )
-    dispatch()
+    dispatch(experiment.pk)
     return response
 
 
@@ -458,10 +444,10 @@ def remove(experiment, user, trigger_id):
         )
 
 
-def dispatch():
-    from overbae.tasks.research import fire_triggers  # Tasks call this admission service.
+def dispatch(experiment_id):
+    from overbae.tasks.research import follow_triggers  # Tasks call this admission service.
 
-    transaction.on_commit(lambda: fire_triggers.delay(), robust=True)
+    enqueue(follow_triggers, experiment_id)
 
 
 @transaction.atomic
@@ -512,7 +498,7 @@ def receive(experiment, user, payload):
         ResearchTriggerEvent.objects.filter(pk=record.pk).update(
             duplicate_deliveries=F("duplicate_deliveries") + 1
         )
-    dispatch()
+    dispatch(experiment.pk)
     return event_receipt(record)
 
 
@@ -1081,8 +1067,7 @@ def admit_locked(identifier, comparison):
                     }
                 ),
             )
-            # This transaction owns the target assignment; generation and delivery receipt commit together.
-            research_wakes.record(run.pk)
+            research_wakes.request(run.pk)
             fire.assignment, fire.admitted_at = run, timezone.now()
             fire.evidence = {**fire.evidence, "evidence_event": evidence.pk}
             fire.state = "completed" if trigger.target == "wake" else "admitted"
@@ -1117,7 +1102,7 @@ def admit_locked(identifier, comparison):
     return fire
 
 
-def wake_pending(experiment_id, *, enqueue=True):
+def wake_pending(experiment_id):
     admitted = ResearchTriggerFire.objects.filter(
         trigger__experiment_id=experiment_id, state="admitted"
     ).update(next_attempt_at=timezone.now())
@@ -1130,12 +1115,12 @@ def wake_pending(experiment_id, *, enqueue=True):
         ResearchTriggerFire.objects.filter(pk=fire.pk, state="pending").update(
             next_attempt_at=timezone.now()
         )
-    if enqueue and (fire or admitted):
-        dispatch()
+    if fire or admitted:
+        dispatch(experiment_id)
 
 
 @transaction.atomic
-def settle_fire(identifier, *, enqueue=True):
+def settle_fire(identifier):
     from overbae.services import research_agent  # Recovery shares native experiment admission.
 
     initial = ResearchTriggerFire.objects.select_related("trigger").get(pk=identifier)
@@ -1166,7 +1151,7 @@ def settle_fire(identifier, *, enqueue=True):
     if research_effects.pending(owners) or research_agent.provider_recovery_pending(owner):
         return defer(fire, "active_work")
     finish_fire(fire, "completed" if owner.state == "completed" else "failed", owner.state)
-    transaction.on_commit(lambda: wake_pending(trigger.experiment_id, enqueue=enqueue), robust=True)
+    transaction.on_commit(lambda: wake_pending(trigger.experiment_id), robust=True)
     return fire
 
 
@@ -1183,7 +1168,7 @@ def reconcile(limit=PAGE, *, experiments=None):
         .order_by("next_attempt_at", "received_at", "pk")
         .values_list("pk", flat=True)[:limit]
     ):
-        settle_fire(identifier, enqueue=experiments is None)
+        settle_fire(identifier)
     due_projects = fires.filter(state="pending", next_attempt_at__lte=timezone.now()).values(
         "trigger__experiment__project_id"
     )
@@ -1219,18 +1204,25 @@ def reconcile(limit=PAGE, *, experiments=None):
     return considered
 
 
-def pending_due(*, experiments=None):
-    fires = ResearchTriggerFire.objects.all()
-    triggers = ResearchExperimentTrigger.objects.all()
-    if experiments is not None:
-        fires = fires.filter(trigger__experiment__in=experiments)
-        triggers = triggers.filter(experiment__in=experiments)
-    return (
-        fires.filter(state="pending", next_attempt_at__lte=timezone.now()).exists()
-        or triggers.filter(
-            enabled=True, scans__state="building", next_at__lte=timezone.now()
-        ).exists()
+def look(experiments) -> float | None:
+    """One pass over ``experiments``. Returns the seconds until the next one is due, or None
+    when no trigger, event or fire is left to follow."""
+    matched = match_events(experiments=experiments)
+    considered = reconcile(experiments=experiments)
+    fires = ResearchTriggerFire.objects.filter(trigger__experiment__in=experiments)
+    triggers = ResearchExperimentTrigger.objects.filter(
+        experiment__in=experiments, experiment__deleted_at__isnull=True, enabled=True
     )
+    if matched >= PAGE or considered:
+        return 0
+    due = [
+        *fires.filter(state="pending").values_list("next_attempt_at", flat=True),
+        *triggers.filter(next_at__isnull=False).values_list("next_at", flat=True),
+    ]
+    if due:
+        # A dataset version that is published between two looks is found at the next one.
+        return min(max(until(min(due)), 1), 60)
+    return 60 if fires.filter(state="admitted").exists() else None
 
 
 def inspect(

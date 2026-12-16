@@ -13,6 +13,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError, InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     Cell,
     DataPartitionMember,
@@ -114,6 +115,8 @@ def validate_recipe(recipe):
 
 @transaction.atomic
 def request_plan(project, *, name, request_key, source_cell, recipe):
+    from overbae.tasks.data_partitions import build_plan  # The task runs this service.
+
     if source_cell.dataset.project_id != project.pk:
         raise InputValidationError("The source must belong to this project")
     recipe = validate_recipe(recipe)
@@ -134,7 +137,7 @@ def request_plan(project, *, name, request_key, source_cell, recipe):
     if not source_cell.ran or not source_cell.rows:
         raise InputValidationError("Partitioning requires a nonempty readable version")
     use.freeze(source_cell)
-    return DataPartitionPlan.objects.create(
+    plan = DataPartitionPlan.objects.create(
         project=project,
         name=name,
         request_key=request_key,
@@ -142,6 +145,8 @@ def request_plan(project, *, name, request_key, source_cell, recipe):
         source_fingerprint=source_cell.fingerprint,
         recipe=recipe,
     )
+    enqueue(build_plan, plan.pk)
+    return plan
 
 
 def related_cells(cell):
@@ -559,11 +564,15 @@ def describe(plan):
     }
 
 
+@transaction.atomic
 def retry(plan):
+    from overbae.tasks.data_partitions import build_plan  # The task runs this service.
+
     if not DataPartitionPlan.objects.filter(pk=plan.pk, state="failed").update(
         state="queued", error=""
     ):
         raise InputValidationError("Only failed partition construction can be retried")
+    enqueue(build_plan, plan.pk)
 
 
 def verified_plan(cell, recipe, *, exclude_partition=None):

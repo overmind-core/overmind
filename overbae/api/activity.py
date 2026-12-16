@@ -143,7 +143,7 @@ class ActivityViewSet(viewsets.GenericViewSet):
             loop = asyncio.get_running_loop()
             # The stream ends so the client reconnects and membership is checked again.
             deadline = loop.time() + STREAM_SECONDS
-            client = aredis.from_url(settings.CELERY_BROKER_URL, decode_responses=True)
+            client = aredis.from_url(settings.REDIS_URL, decode_responses=True)
             pubsub = client.pubsub()
             previous = None
             try:

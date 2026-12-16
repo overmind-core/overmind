@@ -3,7 +3,7 @@
 ``traces/search`` returns trace metadata only; the span tree for each match is
 a second call per trace id, so a page here costs one search request plus one
 request per trace returned. The search page is kept small
-(``client.DEFAULT_SEARCH_LIMIT``) so one celery chunk stays well inside the pacer.
+(``client.DEFAULT_SEARCH_LIMIT``) so one sync chunk stays well inside the pacer.
 """
 
 from __future__ import annotations

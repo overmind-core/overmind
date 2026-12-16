@@ -2,6 +2,7 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import ResearchAssignment
 from overbae.services import (
     experiment_conversation,
@@ -30,7 +31,7 @@ def invoke(name, payload, context):
                     context.project, user=context.user, **payload.model_dump(mode="json")
                 )
                 owner = assignment.agents.get(parent__isnull=True)
-                transaction.on_commit(lambda: advance.delay(str(owner.pk)), robust=True)
+                enqueue(advance, owner.pk)
         else:
             assignment = ResearchAssignment.objects.filter(
                 project=context.project, pk=payload.assignment
@@ -49,7 +50,7 @@ def invoke(name, payload, context):
                     else:
                         research_questions.answer(assignment, **values)
                     owner = assignment.agents.get(parent__isnull=True)
-                    transaction.on_commit(lambda: advance.delay(str(owner.pk)), robust=True)
+                    enqueue(advance, owner.pk)
             elif name == "stop_research_assignment":
                 assignment = research.stop(assignment)
             elif name == "resume_research_assignment":
@@ -61,13 +62,13 @@ def invoke(name, payload, context):
                         max_model_calls=payload.max_model_calls,
                     )
                     owner = assignment.agents.get(parent__isnull=True)
-                    transaction.on_commit(lambda: advance.delay(str(owner.pk)), robust=True)
+                    enqueue(advance, owner.pk)
             elif name == "qualify_research_model":
                 with transaction.atomic():
                     qualification = research_qualification.request(
                         assignment, **payload.model_dump(exclude={"assignment"})
                     )
-                    transaction.on_commit(lambda: qualify.delay(str(qualification.pk)), robust=True)
+                    enqueue(qualify, qualification.pk)
         return ResearchReceipt(
             assignment=research.describe(assignment, after=getattr(payload, "after", 0))
         )

@@ -1,8 +1,8 @@
 from asgiref.sync import sync_to_async
-from django.db import transaction
 from django.db.models import Q
 
 from overbae.core.errors import DatasetError, InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import ResearchAction, ResearchExperiment
 from overbae.services import (
     experiment_engine,
@@ -106,7 +106,7 @@ def invoke(name, payload, context):
             from overbae.tasks.research import advance_flow
 
             run = experiment_engine.start(experiment, context.user, budget={}, **arguments)
-            transaction.on_commit(lambda: advance_flow.delay(str(run.pk)))
+            enqueue(advance_flow, run.pk)
             return ExperimentReceipt(experiment=research_experiments.run_record(run))
         if name == "save_experiment_source":
             return ExperimentReceipt(

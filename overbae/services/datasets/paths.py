@@ -24,3 +24,8 @@ def source_path(dataset_id: Any, artifact_id: str) -> Path:
 
 def attachment_path(dataset_id: Any, cell_id: Any) -> Path:
     return dataset_dir(dataset_id) / "attachments" / f"{cell_id}.parquet"
+
+
+def training_dir(job_id: Any) -> Path:
+    """Where a fine-tune's row selections wait for its submission."""
+    return media_root() / "training" / str(job_id)

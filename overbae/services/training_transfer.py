@@ -1,6 +1,5 @@
 import json
 import math
-import tempfile
 from pathlib import Path
 
 import modal
@@ -8,6 +7,7 @@ from modal.exception import ConnectionError as ModalConnectionError
 from modal.exception import InternalError, NotFoundError, ServiceError
 
 from modal_shared.training_data import write_selection
+from overbae.core.redis_locks import hold_one_slot
 from overbae.services import training_monitoring, training_release, training_submission
 
 # Modal's published v1 guidance: a handful of concurrent small commits.
@@ -25,10 +25,30 @@ STAGES = {
 }
 
 
-def stage_data(job, paths, run_id, preparation, volume, upload_fn, *, num_examples=None):
+def select_rows(sources, directory, *, progress):
+    """Write the keys of each source's rows into ``directory``; what the worker checks them
+    against."""
+    total = sum(Path(source).stat().st_size for source in sources.values())
+    selections, consumed = {}, 0
+
+    def building(values):
+        progress(consumed + values["completed"], total)
+
+    for name, source in sources.items():
+        selections[name] = write_selection(source, _keys(directory, name), progress=building)
+        consumed += Path(source).stat().st_size
+    return selections
+
+
+def _keys(directory, name) -> Path:
+    return Path(directory) / f"{name}.keys"
+
+
+def stage_data(job, directory, selections, run_id, preparation, volume, upload_fn):
+    total_bytes = sum(spec["rows"] * 32 for spec in selections.values())
     details = {
         "run_id": run_id,
-        "files_total": len(paths),
+        "files_total": len(selections),
         "files_completed": 0,
         "acknowledged_bytes": 0,
     }
@@ -38,63 +58,35 @@ def stage_data(job, paths, run_id, preparation, volume, upload_fn, *, num_exampl
             job, "transferring", STAGES[values["stage"]], diagnostics={**details, **values}
         )
 
-    source_bytes = sum(Path(source).stat().st_size for source in paths.values())
-    consumed = 0
+    def uploading(completed):
+        report(
+            {
+                "stage": "uploading_selections",
+                "completed": completed,
+                "total": total_bytes,
+                "unit": "bytes",
+                "measurement": "provider_acknowledged_files",
+            }
+        )
 
-    def building(values):
-        report({**values, "completed": consumed + values["completed"], "total": source_bytes})
-
-    selections = {}
-    with tempfile.TemporaryDirectory(prefix="training-selection-") as directory:
-        for name, source in paths.items():
-            selections[name] = write_selection(
-                source, Path(directory) / f"{name}.keys", progress=building
-            )
-            consumed += Path(source).stat().st_size
-        if num_examples is not None and selections["data"]["rows"] != num_examples:
-            raise ValueError("The training selection does not match the selected row count.")
-        total_bytes = sum(spec["rows"] * 32 for spec in selections.values())
-        # Lazy: task_lock imports the Celery app, which imports this module.
-        from overbae.tasks.utils.task_lock import hold_one_slot
-
-        # One commit for every selection file, and at most five launches at once.
-        # A commit per file across a sweep stacks volume layers until Modal refuses.
-        with hold_one_slot("sft-volume", VOLUME_WRITERS, timeout=3600):
-            with volume.batch_upload() as batch:
-                for name in paths:
-                    report(
-                        {
-                            "stage": "uploading_selections",
-                            "completed": details["acknowledged_bytes"],
-                            "total": total_bytes,
-                            "unit": "bytes",
-                            "measurement": "provider_acknowledged_files",
-                        }
-                    )
-                    # put_file only queues bytes; successful context exit acknowledges the file.
-                    batch.put_file(
-                        Path(directory) / f"{name}.keys", f"/runs/{run_id}/selected-{name}.keys"
-                    )
-            for name in paths:
-                details["files_completed"] += 1
-                details["acknowledged_bytes"] += selections[name]["rows"] * 32
-            report(
-                {
-                    "stage": "uploading_selections",
-                    "completed": total_bytes,
-                    "total": total_bytes,
-                    "unit": "bytes",
-                    "measurement": "provider_acknowledged_files",
-                }
-            )
-            report({"stage": "waiting_for_materialization"})
-            result = upload_fn.remote(
-                run_id=run_id,
-                preparation_id=str(preparation.id),
-                artifact_sha256=preparation.report["artifact_sha256"],
-                selections=selections,
-                monitoring=(job.hyperparameters or {}).get("monitoring"),
-            )
+    # One commit for every selection file, and at most five launches at once.
+    # A commit per file across a sweep stacks volume layers until Modal refuses.
+    with hold_one_slot("sft-volume", VOLUME_WRITERS, timeout=3600):
+        with volume.batch_upload() as batch:
+            uploading(0)
+            for name in selections:
+                # put_file only queues bytes; successful context exit acknowledges the file.
+                batch.put_file(_keys(directory, name), f"/runs/{run_id}/selected-{name}.keys")
+        details.update(files_completed=len(selections), acknowledged_bytes=total_bytes)
+        uploading(total_bytes)
+        report({"stage": "waiting_for_materialization"})
+        result = upload_fn.remote(
+            run_id=run_id,
+            preparation_id=str(preparation.id),
+            artifact_sha256=preparation.report["artifact_sha256"],
+            selections=selections,
+            monitoring=(job.hyperparameters or {}).get("monitoring"),
+        )
     if isinstance(result, dict) and result.get("monitoring_plan"):
         training_monitoring.save_plan(job, result["monitoring_plan"])
 

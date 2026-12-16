@@ -12,6 +12,7 @@ from django.utils import timezone
 from modal_shared.modelfam import serve_image_key
 from modal_shared.operational_events import STORE, pool_key
 from modal_shared.shared import rel_weights_path, worker_cls_name
+from overbae.jobs import enqueue
 from overbae.models import OperationalEvent, OperationalRun
 from overbae.services import operational_progress
 
@@ -75,9 +76,7 @@ def collect(run, *, environment, call_id="", deployed=None):
         )
         or (now + timedelta(hours=1)).isoformat(),
     }
-    OperationalRun.objects.filter(pk=run.pk).update(
-        collection=collection, next_collection_at=now + timedelta(minutes=1)
-    )
+    OperationalRun.objects.filter(pk=run.pk).update(collection=collection)
     run.collection = collection
     incomplete = False
     graph = cache.get("operation-graph:" + call_id) if call_id else None
@@ -225,10 +224,7 @@ def collect(run, *, environment, call_id="", deployed=None):
                 }
                 current.provider_state = state
                 current.save(update_fields=["provider_state"])
-    OperationalRun.objects.filter(pk=run.pk).update(
-        next_collection_at=(
-            timezone.now() + timedelta(minutes=1)
-            if incomplete and operational_progress.timestamp(collection["until"]) > timezone.now()
-            else None
-        )
-    )
+    if incomplete and operational_progress.timestamp(collection["until"]) > timezone.now():
+        from overbae.tasks.inference_requests import collect_operation_progress  # It runs this.
+
+        enqueue(collect_operation_progress, run.pk, delay=60)

@@ -14,6 +14,7 @@ from pathlib import Path
 import modal
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from modal.exception import ConnectionError as ModalConnectionError
 from modal.exception import InternalError, NotFoundError, ServiceError
@@ -32,6 +33,8 @@ from modal_shared.stacks import (
 )
 from modal_shared.training_data import file_digest
 from overbae.core.errors import InputValidationError
+from overbae.core.redis_locks import hold_one_slot
+from overbae.jobs import enqueue
 from overbae.modal.decision_catalog import get as decision_catalog_model
 from overbae.modal.decision_catalog import training_refusal
 from overbae.modal.model_registry import (
@@ -54,6 +57,8 @@ from overbae.services.finetuning_validator import row_to_finetuning_line
 from overbae.services.training_contract import dataset_objective
 
 logger = logging.getLogger(__name__)
+
+LOOK_SECONDS = 15
 
 FINISHED_JOBS = (
     FinetuningJob.Status.SUCCEEDED,
@@ -137,22 +142,39 @@ def request_preparation(
         "stack": training_stack(model, objective),
     }
     signature = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
-    preparation, _ = TrainingPreparation.objects.get_or_create(
-        signature=signature,
-        defaults={
-            "cell": cell,
-            "validation_cell": validation_cell,
-            "config": config,
-            "deadline": timezone.now() + timedelta(hours=24),
-        },
-    )
+    with transaction.atomic():
+        preparation, created = TrainingPreparation.objects.get_or_create(
+            signature=signature,
+            defaults={
+                "cell": cell,
+                "validation_cell": validation_cell,
+                "config": config,
+                "deadline": timezone.now() + timedelta(hours=24),
+            },
+        )
+        if created:
+            _wake(preparation.pk)
     if preparation.state == "cancelled":
         if preparation.remote_id and not stop_remote(preparation):
             raise InputValidationError(
                 "The cancelled preprocessing call has not stopped yet. Try again shortly."
             )
         # A cancelled preparation stopped its remote call; a new request starts it again.
-        TrainingPreparation.objects.filter(pk=preparation.pk, state="cancelled").update(
+        _start_again(TrainingPreparation.objects.filter(pk=preparation.pk, state="cancelled"))
+        preparation.refresh_from_db()
+    return preparation
+
+
+def _wake(preparation_id) -> None:
+    from overbae.tasks.training_preparation import inspect_preparation  # The task runs this.
+
+    enqueue(inspect_preparation, preparation_id)
+
+
+@transaction.atomic
+def _start_again(rows) -> None:
+    for preparation_id in list(rows.select_for_update().values_list("pk", flat=True)):
+        TrainingPreparation.objects.filter(pk=preparation_id).update(
             state="queued",
             remote_id="",
             report={},
@@ -160,8 +182,15 @@ def request_preparation(
             deadline=timezone.now() + timedelta(hours=24),
             touched_at=timezone.now(),
         )
-        preparation.refresh_from_db()
-    return preparation
+        _wake(preparation_id)
+
+
+def next_look(preparation_id) -> int | None:
+    live = Q(state__in=["queued", "starting", "running"])
+    # A cancelled preparation whose remote call has not stopped yet is asked again.
+    unstopped = Q(state="cancelled") & ~Q(remote_id="")
+    waiting = TrainingPreparation.objects.filter(live | unstopped, pk=preparation_id)
+    return LOOK_SECONDS if waiting.exists() else None
 
 
 def cancel_for_job(job) -> TrainingPreparation | None:
@@ -183,7 +212,7 @@ def cancel_for_job(job) -> TrainingPreparation | None:
 
 def stop_remote(prep) -> bool:
     """Cancels a cancelled preparation's remote call and forgets it once Modal acknowledges.
-    An unacknowledged cancel keeps the call id, so the reconciler tries again."""
+    An unacknowledged cancel keeps the call id, so the next look tries again."""
     try:
         modal.FunctionCall.from_id(prep.remote_id).cancel()
     except NotFoundError:
@@ -203,15 +232,10 @@ def retry_preparation(preparation):
         raise InputValidationError("This preprocessing operation cannot be retried safely.")
     if preparation.remote_id:
         modal.FunctionCall.from_id(preparation.remote_id).cancel()
-    TrainingPreparation.objects.filter(
-        pk=preparation.pk, state="failed", touched_at=preparation.touched_at
-    ).update(
-        state="queued",
-        remote_id="",
-        report={},
-        error="",
-        deadline=timezone.now() + timedelta(hours=24),
-        touched_at=timezone.now(),
+    _start_again(
+        TrainingPreparation.objects.filter(
+            pk=preparation.pk, state="failed", touched_at=preparation.touched_at
+        )
     )
     preparation.refresh_from_db()
     sync_setup_jobs(preparation)
@@ -298,10 +322,6 @@ def _adopt_measured_context(prep):
     )
     if not moved:
         return prep
-    if measured.state == "queued":
-        from overbae.tasks.training_preparation import inspect_preparation
-
-        inspect_preparation.delay(str(measured.id))
     return measured
 
 
@@ -539,7 +559,6 @@ def advance(preparation_id):
                 # Same cap as training-file commits. A launch wave otherwise stacks layers
                 # until Modal refuses every writer on this volume.
                 from overbae.services.training_transfer import VOLUME_WRITERS
-                from overbae.tasks.utils.task_lock import hold_one_slot
 
                 with (
                     hold_one_slot("sft-volume", VOLUME_WRITERS, timeout=3600),

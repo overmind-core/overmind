@@ -7,6 +7,7 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.jobs import enqueue
 from overbae.services.connectors.sync import restart_connector_import
 
 _UNSET = object()
@@ -58,9 +59,9 @@ def save_sync_config(
             )
     if prev is None and credential.auto_sync_enabled:
         # First config + auto-sync: kick a normal backfill.
-        from overbae.tasks.connector_sync import sync_connector_chunk
+        from overbae.tasks.connector_sync import follow_connector
 
         type(credential).objects.filter(pk=credential.pk).update(next_poll_at=None)
-        sync_connector_chunk.apply_async(args=[str(credential.id)])
+        enqueue(follow_connector, credential.pk)
 
     return config

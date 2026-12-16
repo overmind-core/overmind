@@ -10,7 +10,7 @@ import os
 
 
 def base_weights_for(model_id: str) -> str:
-    """The shared ``.base_models/`` snapshot. Celery waits on ``fetch_base_model`` first.
+    """The shared ``.base_models/`` snapshot. The platform waits on ``fetch_base_model`` first.
 
     ``MODEL_ID`` stays the identity everywhere else — family resolution, pretok and the adapter's
     recorded base all need the repo id, not a path. The name check matters because env_overrides

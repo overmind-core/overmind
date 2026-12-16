@@ -17,9 +17,8 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from celery.exceptions import SoftTimeLimitExceeded
-
 from modal_shared.context_budget import INCOMPLETE_FINISH_REASONS
+from overbae.core.errors import INTERRUPTIONS
 from overbae.core.llms import IncompleteCompletionError, ModelSpec, call_llm
 from overbae.services.llm_context import request_context
 from overbae.services.transcripts import chatml, normalizer
@@ -303,7 +302,7 @@ def generate_decision(
             reasoning_effort=reasoning_effort,
             max_tokens=max_tokens,
         )
-    except SoftTimeLimitExceeded:
+    except INTERRUPTIONS:
         raise
     except IncompleteCompletionError as exc:
         raw, stats = exc.content, exc.stats
@@ -408,7 +407,7 @@ def run_capability(
                 reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens,
             )
-        except SoftTimeLimitExceeded:
+        except INTERRUPTIONS:
             raise
         except IncompleteCompletionError as exc:
             raw, stats = exc.content, exc.stats

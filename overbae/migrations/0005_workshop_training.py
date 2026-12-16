@@ -5,13 +5,6 @@ import uuid
 from django.db import migrations, models
 
 
-def retire_janitor(apps, schema_editor):
-    periodic_task = apps.get_model("django_celery_beat", "PeriodicTask")
-    periodic_task.objects.using(schema_editor.connection.alias).filter(
-        task="overbae.tasks.inference_controller.janitor_stuck_fsm",
-    ).update(enabled=False)
-
-
 def pin_existing_evaluations(apps, schema_editor):
     Job = apps.get_model("overbae", "FinetuningJob")
     JobEval = apps.get_model("overbae", "FinetuningJobEval")
@@ -57,7 +50,6 @@ class Migration(migrations.Migration):
     ]
 
     dependencies = [
-        ("django_celery_beat", "0001_initial"),
         ("overbae", "0004_finetuningjob_eval_cell"),
     ]
 
@@ -184,10 +176,6 @@ class Migration(migrations.Migration):
             field=models.ManyToManyField(
                 blank=True, related_name="evaluation_deployments", to="overbae.finetuningjob"
             ),
-        ),
-        migrations.RunPython(
-            code=retire_janitor,
-            reverse_code=migrations.RunPython.noop,
         ),
         migrations.AddField(
             model_name="cell",

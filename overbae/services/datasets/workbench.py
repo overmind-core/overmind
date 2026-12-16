@@ -8,11 +8,13 @@ from contextlib import ExitStack
 from datetime import timedelta
 from itertools import islice
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError, InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import (
     Cell,
     Dataset,
@@ -343,21 +345,45 @@ def submit(
             active=locked.active_cell,
             updated_at=timezone.now(),
         )
-        # Importing the worker here breaks the service/task dependency cycle.
-        from overbae.tasks.datasets import execute_pipeline
-
-        transaction.on_commit(lambda: _enqueue(run, execute_pipeline))
+        _enqueue(run)
         transaction.on_commit(lambda: events.publish(locked.pk, {"type": "dataset_changed"}))
     run.refresh_from_db()
     return run
 
 
-def _enqueue(run, task):
-    try:
-        task.delay(str(run.pk))
-    except Exception:
-        logger.exception("Could not queue pipeline run %s", run.pk)
-        fail(run.pk, "The work could not be queued. Submit a new request key to retry.")
+def _enqueue(run):
+    from overbae.tasks.datasets import execute_pipeline  # The task runs this service.
+
+    enqueue(execute_pipeline, run.pk)
+
+
+def wake_next(project_id):
+    """A run ended: the project's oldest waiting run may take its place."""
+    run = (
+        DatasetPipelineRun.objects.filter(dataset__project=project_id, state="queued")
+        .order_by("created_at")
+        .first()
+    )
+    if run:
+        _enqueue(run)
+
+
+@transaction.atomic
+def _claim(run) -> bool:
+    """Take the run when its project runs fewer than its limit. A run whose worker was lost
+    holds its place until its lease lapses."""
+    Project.objects.lock(run.dataset.project_id)
+    now = timezone.now()
+    running = DatasetPipelineRun.objects.filter(
+        dataset__project=run.dataset.project_id, state="running", lease_until__gt=now
+    ).count()
+    return running < settings.WORKSHOP_PROJECT_CONCURRENCY and bool(
+        DatasetPipelineRun.objects.filter(pk=run.pk, state="queued", attempt=run.attempt).update(
+            state="running",
+            updated_at=now,
+            lease_until=now + timedelta(seconds=heartbeat.STALE_SECONDS),
+        )
+    )
 
 
 def authorize_execution(run):
@@ -442,16 +468,9 @@ def execute(run_id, *, script_executor=None):
     from overbae.services.datasets.pipeline_runner import SandboxLostError, scratch
 
     # A heartbeat renews the lease while the worker lives, so a lost run goes back in the
-    # queue within minutes; the worker's hard time limit bounds the whole run.
+    # queue within minutes; the job's deadline bounds the whole run.
     seconds = heartbeat.STALE_SECONDS
-    claimed = DatasetPipelineRun.objects.filter(
-        pk=run_id, state="queued", attempt=candidate.attempt
-    ).update(
-        state="running",
-        updated_at=timezone.now(),
-        lease_until=timezone.now() + timedelta(seconds=seconds),
-    )
-    if not claimed:
+    if not _claim(candidate):
         return
     run = (
         DatasetPipelineRun.objects.select_related(
@@ -1073,7 +1092,7 @@ def fail(run_id, error, *, expired_before=None, attempt=None):
                 run.attempt,
                 stage="failed",
                 status="failed",
-                # Scripts change nothing outside the run (see expire_runs).
+                # Scripts change nothing outside the run (see hand_off).
                 facts={"retry_safe": True},
             )
             Dataset.objects.filter(pk=run.dataset_id).update(
@@ -1089,19 +1108,22 @@ def fail(run_id, error, *, expired_before=None, attempt=None):
             )
 
 
-def expire_runs():
+def settle_lost(run_id):
+    """Hand on a run whose worker stopped, and fail one that waited too long."""
     expired_before = timezone.now()
-    for run_id, state in DatasetPipelineRun.objects.filter(
-        state__in=["queued", "running"], lease_until__lt=expired_before
-    ).values_list("pk", "state"):
-        if state == "running":
-            hand_off(run_id, expired_before=expired_before)
-        else:
-            fail(
-                run_id,
-                "Execution timed out. No output was published. Submit a new request key to retry.",
-                expired_before=expired_before,
-            )
+    state = (
+        DatasetPipelineRun.objects.filter(pk=run_id, lease_until__lt=expired_before)
+        .values_list("state", flat=True)
+        .first()
+    )
+    if state == "running":
+        hand_off(run_id, expired_before=expired_before)
+    elif state == "queued":
+        fail(
+            run_id,
+            "The run waited 15 minutes for interactive capacity. Submit a new request key to retry.",
+            expired_before=expired_before,
+        )
 
 
 def hand_off(run_id, *, attempt=None, expired_before=None):
@@ -1109,8 +1131,6 @@ def hand_off(run_id, *, attempt=None, expired_before=None):
     Scripts run in a sandbox with no network, credentials or shared disk, and only the
     attempt that holds the run publishes, so running one again changes nothing outside
     the run. A run stopped too often fails."""
-    from overbae.tasks.datasets import execute_pipeline
-
     with transaction.atomic():
         run = DatasetPipelineRun.objects.select_for_update().get(pk=run_id)
         if run.state != "running":
@@ -1133,7 +1153,7 @@ def hand_off(run_id, *, attempt=None, expired_before=None):
                     "updated_at",
                 ]
             )
-            transaction.on_commit(lambda: _enqueue(run, execute_pipeline))
+            _enqueue(run)
             transaction.on_commit(
                 lambda: events.publish(run.dataset_id, {"type": "dataset_changed"})
             )
@@ -1309,17 +1329,24 @@ def describe(
 
 
 def runner_status():
-    worker = DatasetPipelineRunner.objects.filter(pk="sandbox").first()
-    recent = bool(worker and worker.heartbeat_at > timezone.now() - timedelta(seconds=45))
+    """What the sandbox last reported; asked again when nobody asked for 45 seconds."""
+    from overbae.services.datasets import pipeline_runner  # The runner reads this service's store.
+
+    fresh = DatasetPipelineRunner.objects.filter(
+        pk="sandbox", heartbeat_at__gt=timezone.now() - timedelta(seconds=45)
+    )
+    if not fresh.exists():
+        pipeline_runner.heartbeat()
+    worker = DatasetPipelineRunner.objects.get(pk="sandbox")
     return {
-        "status": worker.status if recent else "unavailable",
+        "status": worker.status,
         "images": [pipeline_packages.runtime_id()],
-        "last_heartbeat_at": worker.heartbeat_at.isoformat() if worker else None,
+        "last_heartbeat_at": worker.heartbeat_at.isoformat(),
         "network": "disabled",
         "package_max_bytes": pipeline_packages.MAX_BYTES,
-        "action": "Check the sandbox service and interactive Celery consumer; their runtime releases must match."
-        if not recent
-        else None,
+        "action": None
+        if worker.status == "ready"
+        else "Check the sandbox service; its runtime release must match the platform's.",
     }
 
 

@@ -24,7 +24,6 @@ from overbae.services.datasets.workbench_requests import (
 )
 from overbae.services.research_contract import Contract
 from overbae.services.training_plan_contract import TrainingPlanRequest
-from overbae.tasks.data_partitions import build_plan
 
 
 class Catalog(Contract):
@@ -280,8 +279,6 @@ def invoke(
                 source_cell=source,
                 **request.model_dump(exclude={"source_cell"}),
             )
-            if plan.state == "queued":
-                transaction.on_commit(lambda: build_plan.delay(str(plan.pk)), robust=True)
         return {
             "workflow": {"id": str(plan.pk), "kind": "data_partition", "state": plan.state},
             "progress": partition_plans.describe(plan),

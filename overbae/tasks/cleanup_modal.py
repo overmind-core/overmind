@@ -13,7 +13,6 @@ import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
-from celery import shared_task
 from django.utils import timezone
 
 from overbae.services import training_release
@@ -117,7 +116,6 @@ def plan_run_retention(runs: Mapping[str, float], *, now=None) -> dict[str, list
     return {"purge": purge, "trim": trim, "drop_final": drop_final, "orphans": orphans}
 
 
-@shared_task(name="overbae.tasks.cleanup_modal.prune_modal_sft_volume")
 def prune_modal_sft_volume() -> dict:
     import modal
 

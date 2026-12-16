@@ -1,32 +1,22 @@
-from celery import shared_task
-
+from overbae.jobs import task
 from overbae.models import TrainingExperiment
 from overbae.services.datasets import heartbeat
 
 
-@shared_task(
-    name="overbae.tasks.training_experiments.prepare_experiment",
-    soft_time_limit=1200,
-    time_limit=1260,
-)
+@task("compute-interactive", deadline=1200, recheck=heartbeat.STALE_SECONDS)
 def prepare_experiment(identifier):
     # Serializers load training task modules while importing the service.
     from overbae.services.training_experiments import prepare
 
     prepare(TrainingExperiment.objects.get(pk=identifier))
+    return heartbeat.next_look(TrainingExperiment.objects, identifier)
 
 
-@shared_task(name="overbae.tasks.training_experiments.reconcile")
-def reconcile():
-    for identifier in TrainingExperiment.objects.filter(
-        heartbeat.lapsed(), state="preparing"
-    ).values_list("pk", flat=True):
-        prepare_experiment.delay(str(identifier))
+@task("background", recheck=60)
+def follow_experiment(identifier):
+    """Copy the state of a launched experiment from its runs and its evaluation."""
+    from overbae.services.training_experiments import OPEN, reconcile
 
-    # The service imports this task through API serializers.
-    from overbae.services.training_experiments import reconcile as reconcile_experiment
-
-    for experiment in TrainingExperiment.objects.filter(
-        state__in=["launched", "training", "evaluating", "incomplete"]
-    ):
-        reconcile_experiment(experiment)
+    reconcile(TrainingExperiment.objects.get(pk=identifier))
+    waiting = TrainingExperiment.objects.filter(pk=identifier, state__in=OPEN)
+    return 30 if waiting.exists() else None
