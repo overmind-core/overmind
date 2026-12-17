@@ -61,6 +61,10 @@ fn now_ns() -> u64 {
         .as_nanos() as u64
 }
 
+fn judges() -> Arc<evals::OpenRouterJevClient> {
+    Arc::new(evals::OpenRouterJevClient::new(evals::JevClientConfig::from_env()).unwrap())
+}
+
 #[tokio::test]
 async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
     let app = test_app();
@@ -837,7 +841,7 @@ async fn multi_project_isolation_single_duckdb_per_project() {
     }));
     let auth =
         controlplane::AuthRegistry::new(store.clone(), b"test-secret".to_vec(), None).unwrap();
-    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
+    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), judges(), true);
 
     let trace_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let trace_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1143,7 +1147,7 @@ async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
     }));
     let ctx = pool.get_or_open(&project_id).unwrap();
     let auth = controlplane::AuthRegistry::new(cp.clone(), b"test-secret".to_vec(), None).unwrap();
-    let multi_app = server::multi_project_router(cp, auth, Arc::clone(&pool), false);
+    let multi_app = server::multi_project_router(cp, auth, Arc::clone(&pool), judges(), false);
 
     let (status, body) = send_json(&multi_app, "GET", "/healthz", &[], None).await;
     assert_eq!(status, StatusCode::OK);
@@ -1245,14 +1249,14 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     let alice_jwt = auth
         .jwt()
         .unwrap()
-        .sign_access_token(alice.user_id, 4_102_444_800)
+        .sign("access", alice.user_id, 4_102_444_800)
         .unwrap();
     let bob_jwt = auth
         .jwt()
         .unwrap()
-        .sign_access_token(bob.user_id, 4_102_444_800)
+        .sign("access", bob.user_id, 4_102_444_800)
         .unwrap();
-    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
+    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), judges(), true);
 
     let proj_b = bob.project_id.to_string();
     let key_a = alice.raw_key.clone();
@@ -1470,4 +1474,109 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     controlplane::fixtures::delete_user(&store, alice.user_id).await;
     controlplane::fixtures::delete_user(&store, bob.user_id).await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// Answers every judge call after a pause, and counts them.
+async fn slow_judge(calls: Arc<std::sync::atomic::AtomicUsize>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/systemone",
+        axum::routing::post(move || async move {
+            let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            axum::Json(json!({
+                "id": format!("gen-{call}"),
+                "model": "judge/pinned",
+                "answers": { "meets": {
+                    "type": "choice", "choice": "yes", "confidence": 1.0,
+                    "probabilities": { "yes": 1.0, "partial": 0.0, "no": 0.0 },
+                } },
+                "usage": { "cost": 0.25, "prompt_tokens": 10 },
+            }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn scoring_takes_only_the_service_token_and_pays_once_for_a_repeated_request() {
+    let store = test_store().await;
+    let tenant = controlplane::fixtures::seed_tenant(
+        &store,
+        &format!("scoring-{}@overmind.test", now_ns()),
+        false,
+        &["read", "write"],
+    )
+    .await
+    .unwrap();
+    let project = tenant.project_id.to_string();
+    let auth =
+        controlplane::AuthRegistry::new(store.clone(), b"test-secret".to_vec(), None).unwrap();
+    let token = |kind: &str| {
+        let signed = auth.jwt().unwrap().sign(kind, tenant.user_id, 4_102_444_800);
+        format!("Bearer {}", signed.unwrap())
+    };
+    let (user, service) = (token("access"), token("service"));
+    let api_key = format!("Bearer {}", tenant.raw_key);
+
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let config = evals::JevClientConfig {
+        api_key: Some("key".into()),
+        base_url: slow_judge(Arc::clone(&calls)).await,
+        ..evals::JevClientConfig::from_env()
+    };
+    let app = server::multi_project_router(
+        store.clone(),
+        auth,
+        Arc::new(server::ProjectStorePool::new(Default::default())),
+        Arc::new(evals::OpenRouterJevClient::new(config).unwrap()),
+        true,
+    );
+    let body = json!({
+        "rowId": "0000000000000001",
+        "input": "Question?",
+        "output": "42",
+        "expected": "42",
+        "decisionModel": "judge/pinned",
+        "criteria": [
+            { "name": "answers", "type": "llm", "source": "Answers the question." },
+            { "name": "equal", "type": "deterministic",
+              "source": "def evaluate(span):\n    return span.output != span.expected" },
+        ],
+    });
+    let path = "/api.v1.EvalService/ScoreOutput";
+    let score = |authorization: String| {
+        let (app, body, project) = (app.clone(), body.clone(), project.clone());
+        async move {
+            let headers = [
+                ("authorization", authorization.as_str()),
+                ("x-project-id", project.as_str()),
+            ];
+            send_json(&app, "POST", path, &headers, Some(body)).await
+        }
+    };
+
+    for refused in [user, api_key] {
+        assert_eq!(score(refused).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let (first, second) = tokio::join!(score(service.clone()), score(service.clone()));
+    assert_eq!(first.0, StatusCode::OK, "{:?}", first.1);
+    assert_eq!(first.1, second.1);
+    assert_eq!(first.1, score(service).await.1);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(first.1["score"], 0.5);
+    assert_eq!(first.1["charges"][0]["generationId"], "gen-0");
+    assert_eq!(first.1["charges"][0]["usd"], 0.25);
+    let verdicts: Vec<&Value> = first.1["criteria"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|criterion| &criterion["verdict"])
+        .collect();
+    assert_eq!(verdicts, ["yes", "no"]);
+    controlplane::fixtures::delete_user(&store, tenant.user_id).await;
 }

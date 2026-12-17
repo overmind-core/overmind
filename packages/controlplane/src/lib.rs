@@ -7,7 +7,8 @@ pub mod model;
 pub mod store;
 
 pub use auth::{
-    AuthRegistry, DjangoApiKeyAuth, DjangoJwtAuth, Principal, ProjectAccess, authorize_project,
+    AuthRegistry, DjangoApiKeyAuth, DjangoJwtAuth, Principal, ProjectAccess, SERVICE_SCHEME,
+    authorize_project,
     looks_like_jwt,
 };
 pub use clerk::ClerkAuthExtension;

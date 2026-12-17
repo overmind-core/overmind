@@ -43,14 +43,17 @@ COPY buf.yaml buf.lock ./
 COPY api/ ./api/
 COPY scripts/connect_rust.rs ./scripts/connect_rust.rs
 COPY packages/ ./packages/
+# The checks and the runner that isolates them are compiled into the server.
+COPY overbae/innermind/checks/ ./overbae/innermind/checks/
 RUN cargo build --release --no-default-features -p server \
     && cp /app/target/release/server /app/server-bin
 
 # Official Caddy release binaries are static, so the alpine image's binary runs on glibc.
 FROM caddy:2-alpine AS caddy-bin
 
-# Stage 3: Lean runtime image. One image runs both `server` and the Caddy sidecar.
-FROM debian:bookworm-slim
+# Stage 3: Lean runtime image. One image runs both `server` and the Caddy sidecar. Python runs
+# the checks that users write; its version matches the backend, which validates them.
+FROM python:3.13-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \

@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Context;
 use axum::{Router, routing::get};
 use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
+use evals::{JevClientConfig, OpenRouterJevClient};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
     eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
@@ -102,10 +103,13 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = Arc::new(ProjectStorePool::new(pool_config));
 
+    let judges = Arc::new(OpenRouterJevClient::new(JevClientConfig::from_env())?);
+
     let (stop_worker, worker_stopped) = tokio::sync::oneshot::channel();
     let mut worker_handle = spawn_unified_worker(
         Arc::clone(&pool),
         controlplane.clone(),
+        Arc::clone(&judges),
         Duration::from_secs(signals_interval_secs),
         Duration::from_secs(graph_interval_secs),
         worker_stopped,
@@ -143,7 +147,13 @@ async fn main() -> anyhow::Result<()> {
     let auth = AuthRegistry::new(controlplane.clone(), django_secret.into_bytes(), clerk)
         .context("building auth registry")?;
 
-    let app = server::multi_project_router(controlplane, auth, Arc::clone(&pool), auth_required);
+    let app = server::multi_project_router(
+        controlplane,
+        auth,
+        Arc::clone(&pool),
+        judges,
+        auth_required,
+    );
 
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -202,29 +212,24 @@ async fn main() -> anyhow::Result<()> {
 fn spawn_unified_worker(
     pool: Arc<ProjectStorePool>,
     controlplane: PgControlPlaneStore,
+    judges: Arc<OpenRouterJevClient>,
     signals_interval: Duration,
     graph_interval: Duration,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
-    let eval_state =
-        EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_backend(&cfg) {
-            Ok((backend, spend)) => {
-                let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
-                    Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
-                tracing::info!(
-                    decision_model = %cfg.jev.decision_model,
-                    jev_configured = cfg.jev.is_configured(),
-                    interval_secs = cfg.interval.as_secs(),
-                    max_spans_per_tick = cfg.max_spans_per_tick,
-                    "starting unified multi-project rust eval worker"
-                );
-                Some((matrix_provider, backend, cfg, spend))
-            }
-            Err(error) => {
-                tracing::error!(?error, "failed to build eval backend");
-                None
-            }
-        });
+    let eval_state = EvalWorkerConfig::from_env().map(|cfg| {
+        let (backend, spend) = eval_worker::live_backend(&judges);
+        let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
+            Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
+        tracing::info!(
+            decision_model = %cfg.jev.decision_model,
+            jev_configured = cfg.jev.is_configured(),
+            interval_secs = cfg.interval.as_secs(),
+            max_spans_per_tick = cfg.max_spans_per_tick,
+            "starting unified multi-project rust eval worker"
+        );
+        (matrix_provider, backend, cfg, spend)
+    });
     if eval_state.is_none() {
         tracing::info!("async rust eval worker disabled (EVALS_ENABLED=0)");
     }

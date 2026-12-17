@@ -16,6 +16,7 @@ on:
       - "packages/**"
       - "collector/**"
       - "scripts/connect_rust.rs"
+      - "overbae/innermind/checks/**"
       - "scripts/deploy_ecs.py"
       - ".github/workflows/deploy-collector.yml"
   release:

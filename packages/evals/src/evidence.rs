@@ -198,6 +198,25 @@ pub fn cost(span: &SpanRecord) -> Option<f64> {
     number_from_attrs(attrs_map(span), COST_KEYS)
 }
 
+/// The usage attributes a script reads, under the names the shipped checks use.
+pub fn usage_attributes(span: &SpanRecord) -> Value {
+    let mut usage = match &span.usage.slice {
+        Some(Value::Object(slice)) => slice.clone(),
+        _ => Map::new(),
+    };
+    let measured = [
+        ("genai.cost", cost(span).map(Value::from)),
+        ("genai.total_tokens", tokens(span).map(Value::from)),
+        ("genai.model", span.usage.model.clone().map(Value::from)),
+    ];
+    for (key, value) in measured {
+        if let Some(value) = value {
+            usage.entry(key).or_insert(value);
+        }
+    }
+    Value::Object(usage)
+}
+
 pub fn seconds(span: &SpanRecord) -> f64 {
     if span.duration_ns > 0 {
         span.duration_ns as f64 / 1e9

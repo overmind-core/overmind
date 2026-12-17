@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package api.v1;
+
+// Scoring for the platform's own evaluation runs. Only the backend's service token may call it.
+service EvalService {
+  // Scores one output. An identical request joins the scoring that is already running, or returns
+  // its result. Unavailable means it is still running: send the same request again.
+  rpc ScoreOutput(ScoreOutputRequest) returns (ScoreOutputResponse);
+}
+
+message JudgeOption {
+  string label = 1;
+  double score = 2;
+}
+
+message Criterion {
+  string name = 1;
+  // "deterministic" or "llm".
+  string type = 2;
+  // A check's script, or the sentence the output must meet.
+  string source = 3;
+  // The judge's answers and their scores. Empty uses yes, partial and no.
+  repeated JudgeOption options = 4;
+}
+
+message ScoreOutputRequest {
+  // Names the row within its run.
+  string row_id = 1;
+  string intent = 2;
+  string input = 3;
+  string output = 4;
+  string expected = 5;
+  repeated Criterion criteria = 6;
+  // Empty uses the service's own judges.
+  string decision_model = 7;
+  repeated string explanation_models = 8;
+}
+
+message CriterionScore {
+  string name = 1;
+  string type = 2;
+  string expectation = 3;
+  optional double score = 4;
+  string verdict = 5;
+  string reason = 6;
+  string error = 7;
+}
+
+// One billed provider answer. An unset price was not reported.
+message ProviderCharge {
+  string generation_id = 1;
+  string model = 2;
+  optional double usd = 3;
+  optional int64 prompt_tokens = 4;
+  optional int64 completion_tokens = 5;
+}
+
+message ScoreOutputResponse {
+  // The mean of the criteria that have a score; unset when none has.
+  optional double score = 1;
+  string intent = 2;
+  repeated CriterionScore criteria = 3;
+  // Why no score exists after every attempt. The output can be scored again.
+  string error = 4;
+  repeated ProviderCharge charges = 5;
+}

@@ -135,7 +135,7 @@ async fn score_row(
     intent: &str,
 ) -> Result<Metric, DecisionError> {
     match row.row_type {
-        EvalRowType::Deterministic => Ok(checks::evaluate_deterministic(row, span, trace_nodes)),
+        EvalRowType::Deterministic => Ok(checks::evaluate_deterministic(row, span, trace_nodes).await),
         EvalRowType::Llm => {
             let state = llm_evidence(span, intent, &row.source);
             if !state.contains_key("output") {

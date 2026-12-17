@@ -1,9 +1,9 @@
-//! Native Rust implementations of all 12 built-in deterministic checks from
-//! `overbae/innermind/checks/scripts/*.py`, plus a Python-header literal parser so
-//! user-configured constants in `eval_matrix.source` execute natively with zero
-//! Python runtime dependency.
+//! The deterministic checks. A row's Python script decides its score. A row that still carries a
+//! shipped script from `overbae/innermind/checks/scripts`, whatever its constants, is scored by the
+//! native version of that script here. Every other script, and every case where Rust and Python
+//! could disagree, runs in `script`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -13,6 +13,7 @@ use trace_types::SpanRecord;
 use crate::{
     evidence,
     model::{EvalMatrixRow, EvalRowType, Metric},
+    script,
 };
 
 static FENCE_RE: LazyLock<Regex> =
@@ -70,6 +71,33 @@ impl BuiltinCheck {
         }
     }
 
+    /// The script that ships for this check.
+    pub fn source(self) -> &'static str {
+        macro_rules! shipped {
+            ($name:literal) => {
+                include_str!(concat!(
+                    "../../../overbae/innermind/checks/scripts/",
+                    $name,
+                    ".py"
+                ))
+            };
+        }
+        match self {
+            Self::OutputIsValidJson => shipped!("output_is_valid_json"),
+            Self::ToolSelection => shipped!("tool_selection"),
+            Self::ExactMatch => shipped!("exact_match"),
+            Self::Contains => shipped!("contains"),
+            Self::Regex => shipped!("regex"),
+            Self::GoalStateMatch => shipped!("goal_state_match"),
+            Self::JsonRequiredKeys => shipped!("json_required_keys"),
+            Self::SchemaFieldConformance => shipped!("schema_field_conformance"),
+            Self::ToolArgsMatch => shipped!("tool_args_match"),
+            Self::LlmCallBudget => shipped!("llm_call_budget"),
+            Self::LatencyBudget => shipped!("latency_budget"),
+            Self::CostBudget => shipped!("cost_budget"),
+        }
+    }
+
     pub fn default_span_type(self) -> &'static str {
         match self {
             Self::LatencyBudget | Self::CostBudget => "llm_call",
@@ -117,98 +145,124 @@ pub fn default_catalog_rows(project_id: &str) -> Vec<EvalMatrixRow> {
         .collect()
 }
 
-/// Resolves a deterministic `EvalMatrixRow` to one of the 12 built-in checks,
-/// matching by row name first and falling back to template signature detection
-/// for user-renamed copies of catalog checks.
-pub fn resolve_builtin_check(row_name: &str, source: &str) -> Option<BuiltinCheck> {
-    if let Some(check) = BuiltinCheck::from_name(row_name) {
-        return Some(check);
+/// The constants a row may change and still run natively.
+const PARAMETERS: &[&str] = &[
+    "REFERENCE",
+    "CASE_INSENSITIVE",
+    "NEEDLE",
+    "PATTERN",
+    "MUST_MATCH",
+    "GOAL_MARKERS",
+    "REQUIRED_KEYS",
+    "FIELDS",
+    "EXPECTED_CALLS",
+    "MODE",
+    "MAX_LLM_CALLS",
+    "MAX_SECONDS",
+    "MAX_COST",
+];
+
+static SHIPPED: LazyLock<Vec<(BuiltinCheck, Script)>> = LazyLock::new(|| {
+    BuiltinCheck::ALL
+        .iter()
+        .map(|check| (*check, Script::read(check.source())))
+        .collect()
+});
+
+/// A script split into the constants above its first function and the rest of its code.
+#[derive(Debug, PartialEq)]
+struct Script {
+    /// `None` marks a value that is not a plain literal.
+    constants: BTreeMap<String, Option<Value>>,
+    code: Vec<String>,
+}
+
+impl Script {
+    /// The same code, where only `PARAMETERS` have other values.
+    fn is_version_of(&self, shipped: &Script) -> bool {
+        self.code == shipped.code
+            && self.constants.len() == shipped.constants.len()
+            && self.constants.iter().all(|(name, value)| {
+                value.is_some()
+                    && shipped.constants.get(name).is_some_and(|original| {
+                        original == value || PARAMETERS.contains(&name.as_str())
+                    })
+            })
     }
-    let constants = parse_header_constants(source);
-    if constants.contains_key("GOAL_MARKERS") {
-        return Some(BuiltinCheck::GoalStateMatch);
+}
+
+fn native(row: &EvalMatrixRow) -> Option<(BuiltinCheck, HashMap<String, Value>)> {
+    if row.source.trim().is_empty() {
+        return Some((BuiltinCheck::from_name(&row.name)?, HashMap::new()));
     }
-    if constants.contains_key("REQUIRED_KEYS") {
-        return Some(BuiltinCheck::JsonRequiredKeys);
-    }
-    if constants.contains_key("EXPECTED_CALLS") {
-        return Some(BuiltinCheck::ToolArgsMatch);
-    }
-    if constants.contains_key("MAX_LLM_CALLS") {
-        return Some(BuiltinCheck::LlmCallBudget);
-    }
-    if constants.contains_key("MAX_SECONDS") {
-        return Some(BuiltinCheck::LatencyBudget);
-    }
-    if constants.contains_key("MAX_COST") {
-        return Some(BuiltinCheck::CostBudget);
-    }
-    if constants.contains_key("REFERENCE") && constants.contains_key("CASE_INSENSITIVE") {
-        return Some(BuiltinCheck::ExactMatch);
-    }
-    if constants.contains_key("NEEDLE") && constants.contains_key("CASE_INSENSITIVE") {
-        return Some(BuiltinCheck::Contains);
-    }
-    if constants.contains_key("PATTERN") && constants.contains_key("MUST_MATCH") {
-        return Some(BuiltinCheck::Regex);
-    }
-    if constants.contains_key("FIELDS") && source.contains("TYPE_CHECKS") {
-        return Some(BuiltinCheck::SchemaFieldConformance);
-    }
-    if source.contains("output is valid JSON") {
-        return Some(BuiltinCheck::OutputIsValidJson);
-    }
-    if source.contains("no reference tool was called") {
-        return Some(BuiltinCheck::ToolSelection);
-    }
-    None
+    let script = Script::read(&row.source);
+    let (check, _) = SHIPPED
+        .iter()
+        .find(|(_, shipped)| script.is_version_of(shipped))?;
+    let constants = script
+        .constants
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect();
+    Some((*check, constants))
 }
 
 /// Evaluates one deterministic `EvalMatrixRow` against `span` and its `trace` spans.
-pub fn evaluate_deterministic(row: &EvalMatrixRow, span: &SpanRecord, trace: &[SpanRecord]) -> Metric {
-    let Some(check) = resolve_builtin_check(&row.name, &row.source) else {
-        return Metric::abstained(
-            &row.name,
-            "custom python deterministic script not supported in rust runtime",
-        );
+pub async fn evaluate_deterministic(
+    row: &EvalMatrixRow,
+    span: &SpanRecord,
+    trace: &[SpanRecord],
+) -> Metric {
+    let native = native(row);
+    if let Some((check, constants)) = &native {
+        match run_native(*check, constants, span, trace) {
+            CheckOutcome::Abstained => {
+                return Metric::abstained(&row.name, "evaluate returned None");
+            }
+            CheckOutcome::Scored(score, reason) => {
+                return Metric::checked(&row.name, score, reason);
+            }
+            CheckOutcome::AskScript => {}
+        }
+    }
+    let source = if row.source.trim().is_empty() {
+        native.map(|(check, _)| check.source())
+    } else {
+        Some(row.source.as_str())
     };
-    let constants = parse_header_constants(&row.source);
-    let outcome = match check {
+    match source {
+        Some(source) => script::evaluate(&row.name, source, span, trace).await,
+        None => Metric::errored(&row.name, "the check has no script"),
+    }
+}
+
+fn run_native(
+    check: BuiltinCheck,
+    constants: &HashMap<String, Value>,
+    span: &SpanRecord,
+    trace: &[SpanRecord],
+) -> CheckOutcome {
+    match check {
         BuiltinCheck::OutputIsValidJson => check_output_is_valid_json(span),
         BuiltinCheck::ToolSelection => check_tool_selection(span, trace),
-        BuiltinCheck::ExactMatch => check_exact_match(span, &constants),
-        BuiltinCheck::Contains => check_contains(span, &constants),
-        BuiltinCheck::Regex => check_regex(span, &constants),
-        BuiltinCheck::GoalStateMatch => check_goal_state_match(span, &constants),
-        BuiltinCheck::JsonRequiredKeys => check_json_required_keys(span, &constants),
-        BuiltinCheck::SchemaFieldConformance => check_schema_field_conformance(span, &constants),
-        BuiltinCheck::ToolArgsMatch => check_tool_args_match(span, trace, &constants),
-        BuiltinCheck::LlmCallBudget => check_llm_call_budget(span, trace, &constants),
-        BuiltinCheck::LatencyBudget => check_latency_budget(span, &constants),
-        BuiltinCheck::CostBudget => check_cost_budget(span, &constants),
-    };
-
-    match outcome {
-        CheckOutcome::Abstained(reason) => Metric::abstained(&row.name, reason),
-        CheckOutcome::Error(err) => Metric::errored(&row.name, err),
-        CheckOutcome::Scored(score, reason) => {
-            let clamped = score.clamp(0.0, 1.0);
-            let verdict = if (clamped - 1.0).abs() < f64::EPSILON {
-                "yes"
-            } else if clamped.abs() < f64::EPSILON {
-                "no"
-            } else {
-                ""
-            };
-            Metric::scored(&row.name, clamped, verdict, reason)
-        }
+        BuiltinCheck::ExactMatch => check_exact_match(span, constants),
+        BuiltinCheck::Contains => check_contains(span, constants),
+        BuiltinCheck::Regex => check_regex(span, constants),
+        BuiltinCheck::GoalStateMatch => check_goal_state_match(span, constants),
+        BuiltinCheck::JsonRequiredKeys => check_json_required_keys(span, constants),
+        BuiltinCheck::SchemaFieldConformance => check_schema_field_conformance(span, constants),
+        BuiltinCheck::ToolArgsMatch => check_tool_args_match(span, trace, constants),
+        BuiltinCheck::LlmCallBudget => check_llm_call_budget(span, trace, constants),
+        BuiltinCheck::LatencyBudget => check_latency_budget(span, constants),
+        BuiltinCheck::CostBudget => check_cost_budget(span, constants),
     }
 }
 
 enum CheckOutcome {
-    Abstained(String),
+    Abstained,
     Scored(f64, String),
-    Error(String),
+    /// Python may read this input another way, so the script itself decides.
+    AskScript,
 }
 
 fn bool_outcome(passed: bool, reason: impl Into<String>) -> CheckOutcome {
@@ -260,17 +314,17 @@ fn check_output_is_valid_json(span: &SpanRecord) -> CheckOutcome {
     let mut text = output.trim();
     if !text.starts_with('{') && !text.starts_with('[') {
         let Some(caps) = FENCE_RE.captures(text) else {
-            return CheckOutcome::Abstained(String::new());
+            return CheckOutcome::Abstained;
         };
         let inner = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
         if !inner.starts_with('{') && !inner.starts_with('[') {
-            return CheckOutcome::Abstained(String::new());
+            return CheckOutcome::Abstained;
         }
         text = inner;
     }
     match serde_json::from_str::<Value>(text) {
         Ok(_) => bool_outcome(true, "output is valid JSON"),
-        Err(err) => bool_outcome(false, format!("output is not valid JSON: {err}")),
+        Err(_) => CheckOutcome::AskScript,
     }
 }
 
@@ -282,7 +336,7 @@ fn check_tool_selection(span: &SpanRecord, trace: &[SpanRecord]) -> CheckOutcome
         .map(evidence::tool_name)
         .collect();
     if expected.is_empty() || called.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let hits = called.intersection(&expected).count();
     if hits == 0 {
@@ -317,7 +371,7 @@ fn check_exact_match(span: &SpanRecord, constants: &HashMap<String, Value>) -> C
         .unwrap_or(true);
     let output = evidence::read_output(span);
     if reference.is_empty() || output.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let (got, want) = if case_insensitive {
         (output.to_lowercase(), reference.trim().to_lowercase())
@@ -342,7 +396,7 @@ fn check_contains(span: &SpanRecord, constants: &HashMap<String, Value>) -> Chec
         .unwrap_or(true);
     let output = evidence::read_output(span);
     if needle.is_empty() || output.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let found = if case_insensitive {
         output.to_lowercase().contains(&needle.to_lowercase())
@@ -367,11 +421,11 @@ fn check_regex(span: &SpanRecord, constants: &HashMap<String, Value>) -> CheckOu
         .unwrap_or(true);
     let output = evidence::read_output(span);
     if pattern.is_empty() || output.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let re = match Regex::new(pattern) {
         Ok(r) => r,
-        Err(err) => return CheckOutcome::Error(format!("invalid regex {pattern:?}: {err}")),
+        Err(_) => return CheckOutcome::AskScript,
     };
     let found = re.is_match(&output);
     if found == must_match {
@@ -396,7 +450,7 @@ fn check_goal_state_match(span: &SpanRecord, constants: &HashMap<String, Value>)
         .unwrap_or_default();
     let output = evidence::read_output(span).to_lowercase();
     if markers.is_empty() || output.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let missing: Vec<&str> = markers
         .iter()
@@ -451,11 +505,11 @@ fn check_json_required_keys(span: &SpanRecord, constants: &HashMap<String, Value
         .unwrap_or_default();
     let output = evidence::read_output(span);
     if required.is_empty() || output.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let parsed = match parse_json_or_fenced(&output) {
         Ok(val) => val,
-        Err(_) => return bool_outcome(false, "output is not valid JSON"),
+        Err(_) => return CheckOutcome::AskScript,
     };
     let is_empty_rejection = match &parsed {
         Value::Null => true,
@@ -464,7 +518,7 @@ fn check_json_required_keys(span: &SpanRecord, constants: &HashMap<String, Value
         _ => false,
     };
     if is_empty_rejection {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let missing: Vec<&str> = required
         .iter()
@@ -582,15 +636,15 @@ fn check_schema_field_conformance(
     constants: &HashMap<String, Value>,
 ) -> CheckOutcome {
     let Some(fields) = constants.get("FIELDS").and_then(Value::as_object) else {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     };
     let output = evidence::read_output(span);
     if fields.is_empty() || output.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let parsed = match parse_json_or_fenced(&output) {
         Ok(val) => val,
-        Err(_) => return CheckOutcome::Scored(0.0, "output is not valid JSON".to_string()),
+        Err(_) => return CheckOutcome::AskScript,
     };
 
     let mut checked = 0usize;
@@ -609,7 +663,7 @@ fn check_schema_field_conformance(
         }
     }
     if checked == 0 {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let passed = checked - failures.len();
     let mut reason = format!("{passed}/{checked} present fields conform");
@@ -684,7 +738,7 @@ fn check_tool_args_match(
     constants: &HashMap<String, Value>,
 ) -> CheckOutcome {
     let Some(expected_calls) = constants.get("EXPECTED_CALLS").and_then(Value::as_array) else {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     };
     let mode = constants
         .get("MODE")
@@ -696,7 +750,7 @@ fn check_tool_args_match(
         .map(|node| (evidence::tool_name(node), arguments_of(node)))
         .collect();
     if expected_calls.is_empty() || calls.is_empty() {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let empty_map = Map::new();
     let mut unmatched = Vec::new();
@@ -732,14 +786,14 @@ fn check_llm_call_budget(
     constants: &HashMap<String, Value>,
 ) -> CheckOutcome {
     let Some(max_calls) = constants.get("MAX_LLM_CALLS").and_then(Value::as_u64) else {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     };
     let mut count = u64::from(evidence::is_llm(span));
     for node in descendants(span, trace) {
         count += u64::from(evidence::is_llm(node));
     }
     if count == 0 {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     bool_outcome(
         count <= max_calls,
@@ -749,11 +803,11 @@ fn check_llm_call_budget(
 
 fn check_latency_budget(span: &SpanRecord, constants: &HashMap<String, Value>) -> CheckOutcome {
     let Some(max_seconds) = constants.get("MAX_SECONDS").and_then(Value::as_f64) else {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     };
     let dur = evidence::seconds(span);
     if dur <= 0.0 {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     }
     let rounded = (dur * 1000.0).round() / 1000.0;
     bool_outcome(
@@ -764,10 +818,10 @@ fn check_latency_budget(span: &SpanRecord, constants: &HashMap<String, Value>) -
 
 fn check_cost_budget(span: &SpanRecord, constants: &HashMap<String, Value>) -> CheckOutcome {
     let Some(max_cost) = constants.get("MAX_COST").and_then(Value::as_f64) else {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     };
     let Some(cost) = evidence::cost(span) else {
-        return CheckOutcome::Abstained(String::new());
+        return CheckOutcome::Abstained;
     };
     bool_outcome(
         cost <= max_cost,
@@ -791,45 +845,43 @@ fn trim_float(v: f64) -> String {
     }
 }
 
-/// Parses top-of-file `CONSTANT = <python_literal>` assignments above the first `def `
-/// in a Python check script. Supports Python literals (`None`, `True`, `False`, numbers,
-/// single/double/raw strings, tuples, lists, dicts, comments, multi-line expressions).
-pub fn parse_header_constants(source: &str) -> HashMap<String, Value> {
-    let header = if source.starts_with("def ") {
-        ""
-    } else if let Some(idx) = source.find("\ndef ") {
-        &source[..idx]
-    } else {
-        source
-    };
+impl Script {
+    fn read(source: &str) -> Self {
+        let (header, body) = if source.starts_with("def ") {
+            ("", source)
+        } else if let Some(idx) = source.find("\ndef ") {
+            source.split_at(idx)
+        } else {
+            (source, "")
+        };
 
-    let mut out = HashMap::new();
-    let lines: Vec<&str> = header.lines().collect();
-    let mut i = 0;
-    while i < lines.len() {
-        let trimmed = lines[i].trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            i += 1;
-            continue;
-        }
-        // Skip module docstrings.
-        if trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") {
-            let quote = &trimmed[..3];
-            if trimmed.len() >= 6 && trimmed[3..].contains(quote) {
+        let mut constants = BTreeMap::new();
+        let mut code = Vec::new();
+        let lines: Vec<&str> = header.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            let trimmed = lines[i].trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 i += 1;
                 continue;
             }
-            i += 1;
-            while i < lines.len() && !lines[i].contains(quote) {
+            // Skip module docstrings.
+            if trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") {
+                let quote = &trimmed[..3];
+                if trimmed.len() < 6 || !trimmed[3..].contains(quote) {
+                    i += 1;
+                    while i < lines.len() && !lines[i].contains(quote) {
+                        i += 1;
+                    }
+                }
                 i += 1;
+                continue;
             }
-            i += 1;
-            continue;
-        }
 
-        if let Some((lhs, rhs)) = trimmed.split_once('=') {
-            let name = lhs.trim();
-            if is_const_ident(name) && !rhs.starts_with('=') {
+            if let Some((lhs, rhs)) = lines[i].split_once('=')
+                && is_const_ident(lhs.trim_end())
+                && !rhs.starts_with('=')
+            {
                 let mut expr = rhs.trim().to_string();
                 let mut depth = bracket_balance(&expr);
                 while depth > 0 && i + 1 < lines.len() {
@@ -838,14 +890,20 @@ pub fn parse_header_constants(source: &str) -> HashMap<String, Value> {
                     expr.push_str(lines[i]);
                     depth = bracket_balance(&expr);
                 }
-                if let Some(val) = parse_py_literal(&expr) {
-                    out.insert(name.to_string(), val);
-                }
+                constants.insert(lhs.trim_end().to_string(), parse_py_literal(&expr));
+            } else {
+                code.push(lines[i].trim_end().to_string());
             }
+            i += 1;
         }
-        i += 1;
+        code.extend(
+            body.lines()
+                .map(str::trim_end)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string),
+        );
+        Self { constants, code }
     }
-    out
 }
 
 fn is_const_ident(name: &str) -> bool {
@@ -1094,14 +1152,8 @@ mod tests {
 
     use super::*;
 
-    fn span_with(
-        id: &str,
-        parent: Option<&str>,
-        name: &str,
-        attrs: Value,
-        duration_ns: i64,
-        usage: SpanUsage,
-    ) -> SpanRecord {
+    fn span(id: &str, parent: Option<&str>, name: &str, attributes: Value) -> SpanRecord {
+        let usage = SpanUsage::from_normalized(attributes.as_object().unwrap());
         SpanRecord {
             span_id: id.into(),
             trace_id: "t1".into(),
@@ -1109,15 +1161,15 @@ mod tests {
             name: name.into(),
             kind: 1,
             start_time_ns: 0,
-            end_time_ns: duration_ns,
-            duration_ns,
+            end_time_ns: 1_500_000_000,
+            duration_ns: 1_500_000_000,
             status_code: 1,
             status_message: String::new(),
             service_name: "svc".into(),
             resource_attrs: json!({}),
             scope_name: String::new(),
             scope_version: String::new(),
-            attributes: attrs,
+            attributes,
             events: json!([]),
             links: json!([]),
             usage,
@@ -1125,219 +1177,163 @@ mod tests {
         }
     }
 
-    fn row(name: &str, source: &str) -> EvalMatrixRow {
+    fn output(text: &str) -> SpanRecord {
+        span("s1", None, "llm", json!({ "overmind.output": text }))
+    }
+
+    /// The shipped script with some of its constants set, as the Console saves it.
+    fn row(check: BuiltinCheck, constants: &[(&str, &str)]) -> EvalMatrixRow {
+        let mut source = check.source().to_string();
+        for (name, value) in constants {
+            let line = source
+                .lines()
+                .find(|line| line.starts_with(&format!("{name} = ")))
+                .unwrap_or_else(|| panic!("{} has no {name}", check.name()))
+                .to_string();
+            source = source.replacen(&line, &format!("{name} = {value}"), 1);
+        }
         EvalMatrixRow {
-            id: None,
-            project_id: "p1".into(),
-            capability_id: None,
-            name: name.into(),
-            row_type: EvalRowType::Deterministic,
-            source: source.into(),
-            span_type: String::new(),
-            span_name: String::new(),
-            enabled: true,
-            judge_options: None,
+            source,
+            ..EvalMatrixRow::deterministic("p1", check.name())
         }
     }
 
-    #[test]
-    fn output_is_valid_json_handles_plain_fenced_and_invalid() {
-        let r = row("output_is_valid_json", "");
-        let plain = span_with("s1", None, "a", json!({"overmind.output": "hello"}), 0, SpanUsage::default());
-        assert_eq!(evaluate_deterministic(&r, &plain, &[]).verdict, "abstain");
-
-        let valid = span_with(
-            "s2",
-            None,
-            "a",
-            json!({"overmind.output": "```json\n{\"ok\": true}\n```"}),
-            0,
-            SpanUsage::default(),
-        );
-        assert_eq!(evaluate_deterministic(&r, &valid, &[]).score, Some(1.0));
-
-        let broken = span_with(
-            "s3",
-            None,
-            "a",
-            json!({"overmind.output": "{\"ok\": }"}),
-            0,
-            SpanUsage::default(),
-        );
-        let m = evaluate_deterministic(&r, &broken, &[]);
-        assert_eq!(m.score, Some(0.0));
-        assert!(m.reason.contains("output is not valid JSON"));
-    }
-
-    #[test]
-    fn tool_selection_computes_f1_over_descendants() {
-        let root = span_with(
-            "r",
-            None,
-            "agent",
-            json!({"overmind.reference_trajectory": ["search", "book"]}),
-            0,
-            SpanUsage::default(),
-        );
-        let t1 = span_with(
-            "t1",
-            Some("r"),
-            "search",
-            json!({"overmind.span.type": "tool_call"}),
-            0,
-            SpanUsage::default(),
-        );
-        let t2 = span_with(
-            "t2",
-            Some("r"),
-            "cancel",
-            json!({"overmind.span.type": "tool_call"}),
-            0,
-            SpanUsage::default(),
-        );
-        let r = row("tool_selection", "");
-        let m = evaluate_deterministic(&r, &root, &[root.clone(), t1, t2]);
-        assert!((m.score.unwrap() - 0.5).abs() < 1e-9);
-        assert!(m.reason.contains("not called: book"));
-        assert!(m.reason.contains("not in reference: cancel"));
-    }
-
-    #[test]
-    fn exact_contains_regex_and_goal_state_match() {
-        let s = span_with(
-            "s1",
-            None,
-            "llm",
-            json!({"overmind.output": "Order #42 confirmed for Lisbon"}),
-            0,
-            SpanUsage::default(),
-        );
-        let exact = evaluate_deterministic(
-            &row("exact_match", "REFERENCE = 'order #42 confirmed for lisbon'\nCASE_INSENSITIVE = True\ndef evaluate(span): pass"),
-            &s,
-            &[],
-        );
-        assert_eq!(exact.score, Some(1.0));
-
-        let contains = evaluate_deterministic(
-            &row("contains", "NEEDLE = 'Lisbon'\nCASE_INSENSITIVE = False\ndef evaluate(span): pass"),
-            &s,
-            &[],
-        );
-        assert_eq!(contains.score, Some(1.0));
-
-        let regex_gate = evaluate_deterministic(
-            &row("regex", "PATTERN = r'error|panic'\nMUST_MATCH = False\ndef evaluate(span): pass"),
-            &s,
-            &[],
-        );
-        assert_eq!(regex_gate.score, Some(1.0));
-        assert_eq!(regex_gate.reason, "pattern absent");
-
-        let goals = evaluate_deterministic(
-            &row("goal_state_match", "GOAL_MARKERS = ('confirmed', 'lisbon', 'receipt')\ndef evaluate(span): pass"),
-            &s,
-            &[],
-        );
-        assert_eq!(goals.score, Some(0.0));
-        assert!(goals.reason.contains("2/3 goal markers present; missing: receipt"));
-    }
-
-    #[test]
-    fn json_required_keys_and_schema_field_conformance() {
-        let s = span_with(
-            "s1",
-            None,
-            "llm",
-            json!({"overmind.output": r#"{"result": {"status": "OPEN", "total": -5}}"#}),
-            0,
-            SpanUsage::default(),
-        );
-        let keys = evaluate_deterministic(
-            &row("json_required_keys", "REQUIRED_KEYS = ('status', 'total')\ndef evaluate(span): pass"),
-            &s,
-            &[],
-        );
-        assert_eq!(keys.score, Some(1.0));
-
-        let schema = evaluate_deterministic(
-            &row(
-                "schema_field_conformance",
-                "FIELDS = {'status': {'enum': ['open', 'closed']}, 'total': {'type': 'number', 'min': 0}}\ndef evaluate(span): pass",
+    fn agent_trace() -> Vec<SpanRecord> {
+        vec![
+            span(
+                "r",
+                None,
+                "agent",
+                json!({
+                    "overmind.span.type": "workflow",
+                    "overmind.reference_trajectory": ["search_flights", "book"],
+                }),
             ),
-            &s,
-            &[],
-        );
-        assert_eq!(schema.score, Some(0.5));
-        assert!(schema.reason.contains("1/2 present fields conform"));
-        assert!(schema.reason.contains("total: -5 below minimum 0"));
+            span(
+                "l1",
+                Some("r"),
+                "chat",
+                json!({ "overmind.span.type": "llm_call", "genai.cost": 0.02 }),
+            ),
+            span(
+                "t1",
+                Some("r"),
+                "search_flights",
+                json!({
+                    "overmind.span.type": "tool_call",
+                    "overmind.arg.destination": "LIS",
+                    "overmind.arg.adults": 2,
+                }),
+            ),
+            span(
+                "t2",
+                Some("t1"),
+                "cancel",
+                json!({ "overmind.span.type": "tool_call", "overmind.input": "{\"id\": 7}" }),
+            ),
+        ]
     }
 
-    #[test]
-    fn tool_args_and_budgets() {
-        let root = span_with(
-            "r",
-            None,
-            "workflow",
-            json!({"overmind.span.type": "workflow"}),
-            0,
-            SpanUsage::default(),
-        );
-        let llm = span_with(
-            "l1",
-            Some("r"),
-            "chat",
-            json!({"overmind.span.type": "llm_call"}),
-            1_500_000_000,
-            SpanUsage {
-                cost: Some(0.02),
-                ..SpanUsage::default()
-            },
-        );
-        let tool = span_with(
-            "t1",
-            Some("r"),
-            "search_flights",
-            json!({
-                "overmind.span.type": "tool_call",
-                "overmind.arg.destination": "LIS",
-                "overmind.arg.adults": 2
-            }),
-            0,
-            SpanUsage::default(),
-        );
-        let trace = vec![root.clone(), llm.clone(), tool];
+    #[tokio::test]
+    async fn the_native_version_scores_as_the_shipped_script() {
+        use BuiltinCheck as B;
+        let trace = agent_trace();
+        let order = output("Order #42 confirmed for Lisbon");
+        let nested = output(r#"{"result": {"status": "OPEN", "total": -5, "note": null}}"#);
+        let calls = "({'name': 'search_flights', 'arguments': {'destination': 'LIS'}}, {'name': 'book'})";
+        let fields = "{'status': {'enum': ['open', 'closed']}, 'total': {'type': 'number', 'min': 0}, 'note': {'type': 'string'}}";
+        let cases: Vec<(EvalMatrixRow, SpanRecord)> = vec![
+            (row(B::OutputIsValidJson, &[]), output("hello")),
+            (row(B::OutputIsValidJson, &[]), output("```json\n{\"ok\": true}\n```")),
+            (row(B::OutputIsValidJson, &[]), output("{\"ok\": }")),
+            (row(B::OutputIsValidJson, &[]), output("{\"ok\": NaN}")),
+            (row(B::ToolSelection, &[]), trace[0].clone()),
+            (row(B::ToolSelection, &[]), trace[2].clone()),
+            (row(B::ExactMatch, &[]), order.clone()),
+            (row(B::ExactMatch, &[("REFERENCE", "'order #42 confirmed for lisbon'")]), order.clone()),
+            (row(B::ExactMatch, &[("REFERENCE", "'order #42 confirmed for lisbon'"), ("CASE_INSENSITIVE", "False")]), order.clone()),
+            (row(B::Contains, &[("NEEDLE", "'lisbon'")]), order.clone()),
+            (row(B::Contains, &[("NEEDLE", "'lisbon'"), ("CASE_INSENSITIVE", "False")]), order.clone()),
+            (row(B::Regex, &[("PATTERN", "r'#\\d+'")]), order.clone()),
+            (row(B::Regex, &[("PATTERN", "r'error|panic'"), ("MUST_MATCH", "False")]), order.clone()),
+            (row(B::Regex, &[("PATTERN", "r'Order (?=#42)'")]), order.clone()),
+            (row(B::Regex, &[("PATTERN", "r'('")]), order.clone()),
+            (row(B::GoalStateMatch, &[("GOAL_MARKERS", "('confirmed', 'lisbon', 'receipt')")]), order.clone()),
+            (row(B::GoalStateMatch, &[("GOAL_MARKERS", "('confirmed', 42)")]), order.clone()),
+            (row(B::JsonRequiredKeys, &[("REQUIRED_KEYS", "('status', 'total')")]), nested.clone()),
+            (row(B::JsonRequiredKeys, &[("REQUIRED_KEYS", "('status', 'missing')")]), nested.clone()),
+            (row(B::JsonRequiredKeys, &[("REQUIRED_KEYS", "('status',)")]), order.clone()),
+            (row(B::SchemaFieldConformance, &[("FIELDS", fields)]), nested.clone()),
+            (row(B::SchemaFieldConformance, &[("FIELDS", fields)]), order.clone()),
+            (row(B::ToolArgsMatch, &[("EXPECTED_CALLS", calls)]), trace[0].clone()),
+            (row(B::ToolArgsMatch, &[("EXPECTED_CALLS", calls), ("MODE", "'exact'")]), trace[0].clone()),
+            (row(B::LlmCallBudget, &[("MAX_LLM_CALLS", "0")]), trace[0].clone()),
+            (row(B::LlmCallBudget, &[("MAX_LLM_CALLS", "1")]), trace[0].clone()),
+            (row(B::LatencyBudget, &[("MAX_SECONDS", "1.0")]), trace[1].clone()),
+            (row(B::CostBudget, &[("MAX_COST", "0.05")]), trace[1].clone()),
+            (row(B::CostBudget, &[("MAX_COST", "0.01")]), trace[1].clone()),
+        ];
+        let mut differences = Vec::new();
+        for (row, span) in cases {
+            assert!(native(&row).is_some(), "{} did not run natively", row.name);
+            let fast = evaluate_deterministic(&row, &span, &trace).await;
+            let script = script::evaluate(&row.name, &row.source, &span, &trace).await;
+            // The wording of a reason may differ, its score never.
+            if (fast.score, &fast.verdict, &fast.error)
+                != (script.score, &script.verdict, &script.error)
+            {
+                differences.push(format!("{}\n  native {fast:?}\n  script {script:?}", row.source));
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
 
-        let args = evaluate_deterministic(
-            &row(
-                "tool_args_match",
-                "EXPECTED_CALLS = ({'name': 'search_flights', 'arguments': {'destination': 'LIS'}},)\nMODE = 'subset'\ndef evaluate(span): pass",
+    #[tokio::test]
+    async fn an_edited_script_decides_its_own_score() {
+        let span = output("Order #42 confirmed for Lisbon");
+        let edited = EvalMatrixRow {
+            source: BuiltinCheck::Contains.source().replace(
+                "def evaluate(span):",
+                "def evaluate(span):\n    return 0.25, \"edited\"\n\n\ndef unused(span):",
             ),
-            &root,
-            &trace,
-        );
-        assert_eq!(args.score, Some(1.0));
+            ..EvalMatrixRow::deterministic("p1", "contains")
+        };
+        let metric = evaluate_deterministic(&edited, &span, &[]).await;
+        assert_eq!((metric.score, metric.reason.as_str()), (Some(0.25), "edited"));
 
-        let calls = evaluate_deterministic(
-            &row("llm_call_budget", "MAX_LLM_CALLS = 1\ndef evaluate(span): pass"),
-            &root,
-            &trace,
-        );
-        assert_eq!(calls.score, Some(1.0));
+        let other_constant = row(BuiltinCheck::ToolArgsMatch, &[("ARG_PREFIX", "'arg.'")]);
+        assert!(native(&other_constant).is_none());
 
-        let latency = evaluate_deterministic(
-            &row("latency_budget", "MAX_SECONDS = 1.0\ndef evaluate(span): pass"),
-            &llm,
-            &trace,
-        );
-        assert_eq!(latency.score, Some(0.0));
-        assert_eq!(latency.reason, "1.5s, budget 1s");
+        // A row saved with no source takes the script that ships under its name.
+        let seeded = EvalMatrixRow::deterministic("p1", "output_is_valid_json");
+        let metric = evaluate_deterministic(&seeded, &output("{"), &[]).await;
+        assert_eq!(metric.score, Some(0.0));
+    }
 
-        let cost = evaluate_deterministic(
-            &row("cost_budget", "MAX_COST = 0.05\ndef evaluate(span): pass"),
-            &llm,
-            &trace,
+    #[tokio::test]
+    async fn a_script_reads_its_neighbours_and_fails_alone() {
+        let trace = agent_trace();
+        let score = |source: &'static str| {
+            let trace = trace.clone();
+            async move { script::evaluate("custom", source, &trace[2], &trace).await }
+        };
+        let family = score(
+            "def evaluate(span):\n    return len(span.siblings) == 1 and span.parent.name == 'agent' and span.children[0].tool == 'cancel'",
+        )
+        .await;
+        assert_eq!(family.score, Some(1.0), "{family:?}");
+        assert_eq!(
+            score("import os\ndef evaluate(span): return 1").await.error,
+            "import is not allowed"
         );
-        assert_eq!(cost.score, Some(1.0));
+        assert_eq!(
+            score("def evaluate(span): return 1 / 0").await.error,
+            "ZeroDivisionError: division by zero"
+        );
+        assert_eq!(
+            score("def evaluate(span):\n    while True: pass").await.error,
+            "script used more memory or CPU than allowed"
+        );
+        assert_eq!(score("def evaluate(span): return True").await.score, Some(1.0));
     }
 }

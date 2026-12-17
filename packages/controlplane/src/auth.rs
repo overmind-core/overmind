@@ -303,10 +303,10 @@ impl DjangoJwtAuth {
         Ok(Self { store, secret })
     }
 
-    pub fn sign_access_token(&self, user_id: i64, exp: i64) -> Result<String> {
+    pub fn sign(&self, token_type: &str, user_id: i64, exp: i64) -> Result<String> {
         let claims = DjangoClaims {
             user_id,
-            token_type: Some("access".into()),
+            token_type: Some(token_type.into()),
             exp,
         };
         encode(
@@ -318,25 +318,34 @@ impl DjangoJwtAuth {
     }
 
     /// `Ok(None)` when the token is not an HS256 JWT, so another verifier can run.
-    pub fn verify(&self, token: &str) -> Result<Option<i64>> {
+    pub fn verify(&self, token: &str) -> Result<Option<VerifiedJwt>> {
         verify_hs256(&self.secret, token)
     }
 
     pub async fn authenticate(&self, token: &str) -> Result<Option<Principal>> {
-        let Some(user_id) = self.verify(token)? else {
+        let Some(verified) = self.verify(token)? else {
             return Ok(None);
         };
-        let user = self.store.get_user_by_id(user_id).await?.ok_or_else(|| {
+        let user = self.store.get_user_by_id(verified.user_id).await?.ok_or_else(|| {
             ControlPlaneError::Unauthorized("jwt subject is not an active user".into())
         })?;
         Ok(Some(Principal::User {
             user,
-            auth_scheme: "jwt".into(),
+            auth_scheme: if verified.service { SERVICE_SCHEME } else { "jwt" }.into(),
         }))
     }
 }
 
-pub fn verify_hs256(secret: &[u8], token: &str) -> Result<Option<i64>> {
+/// The scheme of a token the backend signed for its own calls. No user ever holds one.
+pub const SERVICE_SCHEME: &str = "service";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedJwt {
+    pub user_id: i64,
+    pub service: bool,
+}
+
+pub fn verify_hs256(secret: &[u8], token: &str) -> Result<Option<VerifiedJwt>> {
     if jsonwebtoken::decode_header(token)
         .ok()
         .as_ref()
@@ -360,7 +369,10 @@ pub fn verify_hs256(secret: &[u8], token: &str) -> Result<Option<i64>> {
             "refresh tokens are not accepted".into(),
         ));
     }
-    Ok(Some(data.claims.user_id))
+    Ok(Some(VerifiedJwt {
+        user_id: data.claims.user_id,
+        service: data.claims.token_type.as_deref() == Some(SERVICE_SCHEME),
+    }))
 }
 
 #[derive(Clone)]
@@ -474,7 +486,11 @@ mod tests {
             &EncodingKey::from_secret(&secret),
         )
         .unwrap();
-        assert_eq!(verify_hs256(&secret, &token).unwrap(), Some(7));
+        let held_by_a_user = Some(VerifiedJwt {
+            user_id: 7,
+            service: false,
+        });
+        assert_eq!(verify_hs256(&secret, &token).unwrap(), held_by_a_user);
         #[derive(Serialize)]
         struct StringUserId {
             user_id: String,
@@ -491,7 +507,7 @@ mod tests {
             &EncodingKey::from_secret(&secret),
         )
         .unwrap();
-        assert_eq!(verify_hs256(&secret, &string_id).unwrap(), Some(7));
+        assert_eq!(verify_hs256(&secret, &string_id).unwrap(), held_by_a_user);
         assert!(matches!(
             verify_hs256(b"other", &token),
             Err(ControlPlaneError::Unauthorized(_))
@@ -529,7 +545,7 @@ mod tests {
         let token = registry
             .jwt()
             .unwrap()
-            .sign_access_token(tenant.user_id, 4_102_444_800)
+            .sign("access", tenant.user_id, 4_102_444_800)
             .unwrap();
         let principal = registry.authenticate_token(&token, None).await.unwrap();
         assert_eq!(principal.user().unwrap().email, email);

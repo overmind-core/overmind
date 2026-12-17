@@ -11,8 +11,10 @@ use axum::{
 };
 use bytes::Bytes;
 use controlplane::{
-    AuthRegistry, ControlPlaneError, PgControlPlaneStore, ProjectAccess, authorize_project,
+    AuthRegistry, ControlPlaneError, PgControlPlaneStore, ProjectAccess, SERVICE_SCHEME,
+    authorize_project,
 };
+use evals::OpenRouterJevClient;
 use graph::{GraphBuilder, GraphStore};
 use serde_json::{Value, json};
 use signals::{SignalRunner, SignalStore};
@@ -20,6 +22,7 @@ use tower::ServiceExt;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 pub mod auth;
+pub mod eval_service;
 pub mod eval_worker;
 pub mod graph_service;
 pub mod lease;
@@ -28,6 +31,7 @@ pub mod project_pool;
 pub mod service;
 
 use auth::attach_auth_context;
+use eval_service::{EvalServer, ScoringProject};
 pub use auth::{AuthContext, Credential};
 pub use project_pool::{ProjectContext, ProjectPoolConfig, ProjectStorePool};
 
@@ -120,6 +124,7 @@ pub fn router_with_options(
 struct MultiProjectState {
     controlplane: PgControlPlaneStore,
     pool: Arc<ProjectStorePool>,
+    scoring: Router,
     auth_required: bool,
 }
 
@@ -129,11 +134,13 @@ pub fn multi_project_router(
     controlplane: PgControlPlaneStore,
     auth: AuthRegistry,
     pool: Arc<ProjectStorePool>,
+    judges: Arc<OpenRouterJevClient>,
     auth_required: bool,
 ) -> Router {
     let state = MultiProjectState {
         controlplane,
         pool,
+        scoring: EvalServer::router(judges),
         auth_required,
     };
 
@@ -155,6 +162,7 @@ pub fn multi_project_router(
         .route("/api.v1.TraceService/{*method}", any(dispatch_rpc))
         .route("/api.v1.SignalService/{*method}", any(dispatch_rpc))
         .route("/api.v1.GraphService/{*method}", any(dispatch_rpc))
+        .route("/api.v1.EvalService/{*method}", any(dispatch_scoring))
         .with_state(state);
 
     let app = Router::new()
@@ -411,6 +419,32 @@ async fn dispatch_rpc(
         Err(err) => return connect_error(err),
     };
     match ctx.rpc_service.clone().oneshot(req).await {
+        Ok(resp) => resp,
+        Err(infallible) => match infallible {},
+    }
+}
+
+/// Scoring spends on the platform's provider account, so no user credential reaches it.
+async fn dispatch_scoring(
+    State(state): State<MultiProjectState>,
+    Extension(auth): Extension<AuthContext>,
+    mut req: Request<Body>,
+) -> Response {
+    match auth.principal() {
+        Ok(Some(principal)) if principal.auth_kind() == SERVICE_SCHEME => {}
+        Ok(_) => {
+            return connect_error(ControlPlaneError::Forbidden(
+                "service token required".into(),
+            ));
+        }
+        Err(err) => return connect_error(err),
+    }
+    let project_id = match resolve_project_id(&state, &auth, ProjectAccess::Read, None).await {
+        Ok(id) => id,
+        Err(err) => return connect_error(err),
+    };
+    req.extensions_mut().insert(ScoringProject(project_id));
+    match state.scoring.clone().oneshot(req).await {
         Ok(resp) => resp,
         Err(infallible) => match infallible {},
     }

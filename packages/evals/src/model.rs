@@ -135,6 +135,17 @@ impl Metric {
         }
     }
 
+    /// A deterministic check's score; only a full or a zero score has a verdict.
+    pub fn checked(expectation: impl Into<String>, score: f64, reason: impl Into<String>) -> Self {
+        let score = score.clamp(0.0, 1.0);
+        let verdict = match score {
+            1.0 => "yes",
+            0.0 => "no",
+            _ => "",
+        };
+        Self::scored(expectation, score, verdict, reason)
+    }
+
     pub fn abstained(expectation: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
             expectation: expectation.into(),

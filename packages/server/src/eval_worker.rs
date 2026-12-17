@@ -191,12 +191,13 @@ impl EvalMatrixProvider for PgEvalMatrixProvider {
     }
 }
 
-pub fn build_backend(
-    config: &EvalWorkerConfig,
-) -> Result<(Arc<dyn DecisionBackend>, evals::SpendQueue)> {
-    let client = OpenRouterJevClient::new(config.jev.clone())?;
+/// The live worker's share of the process's judge client.
+pub fn live_backend(
+    judges: &OpenRouterJevClient,
+) -> (Arc<dyn DecisionBackend>, evals::SpendQueue) {
+    let client = judges.with_judges("", Vec::new());
     let spend = client.spend_queue();
-    Ok((Arc::new(client), spend))
+    (Arc::new(client), spend)
 }
 
 pub async fn flush_scoring_charges(
@@ -211,6 +212,10 @@ pub async fn flush_scoring_charges(
         return;
     };
     for charge in charges {
+        let Some(usd) = charge.usd else {
+            tracing::warn!(generation = %charge.provider_ref, "scoring answer came without a price");
+            continue;
+        };
         let cause_id = if charge.provider_ref.is_empty() {
             format!("{}:{}", charge.kind, charge.model)
         } else {
@@ -219,7 +224,7 @@ pub async fn flush_scoring_charges(
         if let Err(error) = controlplane
             .record_scoring_charge(
                 project_uuid,
-                charge.usd,
+                usd,
                 charge.kind,
                 &cause_id,
                 &charge.model,
@@ -398,7 +403,7 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
         jev: JevClientConfig::from_env(),
     });
     worker_cfg.max_spans_per_tick = cli.limit;
-    let (backend, spend) = build_backend(&worker_cfg)?;
+    let (backend, spend) = live_backend(&OpenRouterJevClient::new(worker_cfg.jev.clone())?);
 
     let project_ids: Vec<String> = if let Some(pid) = cli.project_id {
         vec![normalize_uuid(&pid).map_err(|e| anyhow::anyhow!("{e}"))?.to_string()]

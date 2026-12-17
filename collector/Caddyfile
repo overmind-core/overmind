@@ -13,7 +13,7 @@
 		respond "ok" 200
 	}
 
-	@collector path /healthz /v1/traces /v1/metrics /v1/logs /api/v1/traces /api/v1/metrics /api/v1/logs /api.v1.TraceService/* /api.v1.SignalService/* /api.v1.GraphService/*
+	@collector path /healthz /v1/traces /v1/metrics /v1/logs /api/v1/traces /api/v1/metrics /api/v1/logs /api.v1.TraceService/* /api.v1.SignalService/* /api.v1.GraphService/* /api.v1.EvalService/*
 	handle @collector {
 		reverse_proxy {$RUST_UPSTREAM:127.0.0.1:4318} {
 			lb_try_duration 15s
