@@ -806,7 +806,8 @@ def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
             if response.status_code == 200:
                 return response.json()
             reason = f"Trace collector returned HTTP {response.status_code}."
-            if response.status_code < 500:
+            # 404 is the collector of the release before this one, while a deploy replaces it.
+            if response.status_code < 500 and response.status_code != 404:
                 logger.error(
                     "Collector refused to score for project %s: HTTP %s",
                     project_id,
