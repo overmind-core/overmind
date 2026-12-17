@@ -141,15 +141,6 @@ pub struct SpanPage {
     pub total_count: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PgMigrationState {
-    pub pg_span_count: i64,
-    pub max_received_at_ms: Option<i64>,
-    pub pg_signal_event_count: i64,
-    pub pg_signal_subscription_count: i64,
-    pub migrated_at_ms: i64,
-}
-
 pub struct MetricPage {
     pub points: Vec<MetricPoint>,
     pub total_count: i64,
@@ -740,55 +731,6 @@ impl Store {
         let conn = lock(&self.writer);
         conn.execute_batch("CHECKPOINT;")
             .context("checkpointing otel duckdb")?;
-        Ok(())
-    }
-
-    pub fn pg_migration_state(&self) -> Result<Option<PgMigrationState>> {
-        let conn = lock(&self.writer);
-        ensure_pg_migration_table(&conn)?;
-        let row = conn
-            .query_row(
-                "SELECT pg_span_count, max_received_at_ms, pg_signal_event_count,
-                        pg_signal_subscription_count, migrated_at_ms
-                 FROM pg_migration_state
-                 WHERE id = 1",
-                [],
-                |row| {
-                    Ok(PgMigrationState {
-                        pg_span_count: row.get(0)?,
-                        max_received_at_ms: row.get(1)?,
-                        pg_signal_event_count: row.get(2)?,
-                        pg_signal_subscription_count: row.get(3)?,
-                        migrated_at_ms: row.get(4)?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row)
-    }
-
-    pub fn record_pg_migration_state(&self, state: &PgMigrationState) -> Result<()> {
-        let conn = lock(&self.writer);
-        ensure_pg_migration_table(&conn)?;
-        conn.execute(
-            "INSERT INTO pg_migration_state (
-                 id, pg_span_count, max_received_at_ms, pg_signal_event_count,
-                 pg_signal_subscription_count, migrated_at_ms
-             ) VALUES (1, ?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO UPDATE SET
-                 pg_span_count = EXCLUDED.pg_span_count,
-                 max_received_at_ms = EXCLUDED.max_received_at_ms,
-                 pg_signal_event_count = EXCLUDED.pg_signal_event_count,
-                 pg_signal_subscription_count = EXCLUDED.pg_signal_subscription_count,
-                 migrated_at_ms = EXCLUDED.migrated_at_ms",
-            params![
-                state.pg_span_count,
-                state.max_received_at_ms,
-                state.pg_signal_event_count,
-                state.pg_signal_subscription_count,
-                state.migrated_at_ms,
-            ],
-        )?;
         Ok(())
     }
 
@@ -2525,21 +2467,6 @@ impl SpanSource for Store {
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(spans)
     }
-}
-
-fn ensure_pg_migration_table(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pg_migration_state (
-             id INTEGER PRIMARY KEY,
-             pg_span_count BIGINT NOT NULL,
-             max_received_at_ms BIGINT,
-             pg_signal_event_count BIGINT NOT NULL,
-             pg_signal_subscription_count BIGINT NOT NULL,
-             migrated_at_ms BIGINT NOT NULL
-         );",
-    )
-    .context("creating pg_migration_state table")?;
-    Ok(())
 }
 
 /// Detects DuckDB fatal errors that permanently invalidate the database instance.

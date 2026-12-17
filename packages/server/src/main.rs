@@ -6,9 +6,9 @@ use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
 use evals::{JevClientConfig, OpenRouterJevClient};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
+    backfill::Backfill,
     eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
     lease::WriterLease,
-    migrate::{self, CliAction},
 };
 
 const LEASE_PING: Duration = Duration::from_secs(30);
@@ -22,15 +22,6 @@ async fn main() -> anyhow::Result<()> {
     let mut cli_args = std::env::args().skip(1);
     if let Some(first) = cli_args.next() {
         match first.as_str() {
-            "migrate-from-postgres" => {
-                match migrate::parse_cli_args(cli_args)? {
-                    CliAction::Help => print!("{}", migrate::CLI_USAGE),
-                    CliAction::Run(config) => {
-                        migrate::run(config).await?;
-                    }
-                }
-                return Ok(());
-            }
             "run-evals" => {
                 match eval_worker::parse_cli_args(cli_args)? {
                     eval_worker::CliAction::Help => print!("{}", eval_worker::CLI_USAGE),
@@ -41,17 +32,12 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "-h" | "--help" => {
-                println!("Usage: server [migrate-from-postgres | run-evals [OPTIONS]]");
+                println!("Usage: server [run-evals [OPTIONS]]");
                 println!();
                 println!("Run without arguments to start the HTTP/ConnectRPC collector server.");
-                println!(
-                    "Set MIGRATE_FROM_POSTGRES=1 to run the idempotent Postgres -> DuckDB migration on startup."
-                );
                 return Ok(());
             }
-            other => anyhow::bail!(
-                "unknown subcommand `{other}` (expected `migrate-from-postgres` or `run-evals`)"
-            ),
+            other => anyhow::bail!("unknown subcommand `{other}` (expected `run-evals`)"),
         }
     }
 
@@ -73,10 +59,6 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("waiting for the collector writer lease");
     let mut lease = WriterLease::acquire(&database_url).await?;
     tracing::info!("collector writer lease acquired");
-
-    if let Some(migrate_cfg) = migrate::MigrateConfig::from_env_if_enabled()? {
-        migrate::run(migrate_cfg).await?;
-    }
 
     let auth_required = std::env::var("AUTH_REQUIRED")
         .ok()
@@ -113,6 +95,16 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(signals_interval_secs),
         Duration::from_secs(graph_interval_secs),
         worker_stopped,
+    );
+
+    let (stop_backfill, backfill_stopped) = tokio::sync::watch::channel(false);
+    let backfill = tokio::spawn(
+        Backfill {
+            pg: controlplane.clone(),
+            pool: Arc::clone(&pool),
+            stop: backfill_stopped,
+        }
+        .run(),
     );
 
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
@@ -192,9 +184,13 @@ async fn main() -> anyhow::Result<()> {
     // A tick that already started holds project files on a blocking thread, which
     // abort() cannot stop.
     let _ = stop_worker.send(());
-    if tokio::time::timeout(WORKER_STOP, &mut worker_handle)
-        .await
-        .is_err()
+    let _ = stop_backfill.send(true);
+    if tokio::time::timeout(WORKER_STOP, async {
+        let _ = (&mut worker_handle).await;
+        let _ = backfill.await;
+    })
+    .await
+    .is_err()
     {
         worker_handle.abort();
     }

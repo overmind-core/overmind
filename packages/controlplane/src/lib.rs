@@ -13,7 +13,7 @@ pub use auth::{
 };
 pub use clerk::ClerkAuthExtension;
 pub use migration::{
-    PgProjectSummary, PgSignalEventRow, PgSignalSubscriptionRow, PgSpanIdSize, PgSpanRow,
+    PgEvaluation, PgSignalEventRow, PgSignalSubscriptionRow, PgSpanId, PgSpanRow,
 };
 pub use model::{
     ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, Project, User, VerifiedApiKey,

@@ -26,4 +26,4 @@ pub use runner::{
     EvalRunner, EvalTickReport, ProjectEvalConfig, StaticMatrixProvider, TraceEvalReport,
     TraceReader,
 };
-pub use store::{EvalScoreRecord, EvalStore};
+pub use store::{EvalScoreRecord, EvalStore, PastEval};

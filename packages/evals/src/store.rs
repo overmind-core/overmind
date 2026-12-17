@@ -2,7 +2,7 @@
 //! project's DuckDB file via `from_shared_connection` just like `SignalStore` and `GraphStore`.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
+use serde_json::Value;
 
 use crate::model::{
     CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState,
@@ -75,6 +76,15 @@ pub struct EvalScoreRecord {
     pub score: Option<f64>,
     pub metrics_json: String,
     pub created_at_ms: i64,
+}
+
+/// One span's evaluation as the backend kept it: `{score, metrics, intent, version, trajectory}`.
+#[derive(Debug, Clone)]
+pub struct PastEval {
+    pub span_id: String,
+    pub trace_id: String,
+    pub evaluation: Value,
+    pub at_ms: i64,
 }
 
 #[derive(Clone)]
@@ -423,6 +433,98 @@ impl EvalStore {
         Ok(stored)
     }
 
+    pub fn scored_span_ids(&self) -> Result<HashSet<String>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare("SELECT span_id FROM span_evals WHERE has_score")?;
+        let ids = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<duckdb::Result<HashSet<String>>>()?;
+        Ok(ids)
+    }
+
+    /// Keeps finished scores from before this store. A score given here since then stays.
+    pub fn import_past(&self, evals: &[PastEval]) -> Result<usize> {
+        let mut conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn.transaction()?;
+        let mut imported = 0;
+        for past in evals {
+            let Some(span_score) = past.evaluation.get("score") else {
+                continue;
+            };
+            let metrics = object_text(past.evaluation.get("metrics"));
+            let intent = past.evaluation.get("intent").and_then(Value::as_str);
+            let version = past.evaluation.get("version").and_then(Value::as_i64);
+            // The fingerprint belongs to the attributes as the backend named them. An empty one
+            // keeps the score final.
+            let added = tx.execute(
+                "INSERT INTO span_evals (
+                     span_id, trace_id, version, intent, fingerprint, has_score, score,
+                     metrics, partial, attempts, error, claimed_at_ms, updated_at_ms
+                 ) VALUES (?, ?, ?, ?, '', TRUE, ?, ?, '{}', 1, '', NULL, ?)
+                 ON CONFLICT DO NOTHING",
+                params![
+                    past.span_id,
+                    past.trace_id,
+                    version.unwrap_or(1) as i32,
+                    intent.unwrap_or_default(),
+                    span_score.as_f64(),
+                    metrics,
+                    past.at_ms,
+                ],
+            )?;
+            if added == 0 {
+                continue;
+            }
+            imported += added;
+            let mut history = tx.prepare_cached(
+                "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )?;
+            history.execute(params![
+                "span",
+                past.span_id,
+                past.trace_id,
+                span_score.as_f64(),
+                metrics,
+                past.at_ms
+            ])?;
+            let Some(trajectory) = past.evaluation.get("trajectory").filter(|t| t.is_object())
+            else {
+                continue;
+            };
+            let score = trajectory.get("score").and_then(Value::as_f64);
+            let metrics = object_text(trajectory.get("metrics"));
+            let added = tx.execute(
+                "INSERT INTO trajectory_evals (
+                     trace_id, root_span_id, span_count, has_trajectory, score, passed,
+                     metrics, attempts, updated_at_ms
+                 ) VALUES (?, ?, ?, TRUE, ?, ?, ?, 1, ?)
+                 ON CONFLICT DO NOTHING",
+                params![
+                    past.trace_id,
+                    past.span_id,
+                    trajectory.get("span_count").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    score,
+                    trajectory.get("passed").and_then(Value::as_bool),
+                    metrics,
+                    past.at_ms,
+                ],
+            )?;
+            if added > 0 {
+                history.execute(params![
+                    "trajectory",
+                    past.trace_id,
+                    past.trace_id,
+                    score,
+                    metrics,
+                    past.at_ms
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(imported)
+    }
+
     /// Returns trace IDs that have at least one final `span_evals` row updated since
     /// `since_ms` and do not yet have a final `trajectory_evals` row.
     pub fn pending_trajectory_trace_ids(&self, since_ms: i64, limit: usize) -> Result<Vec<String>> {
@@ -467,6 +569,13 @@ impl EvalStore {
             })?
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+}
+
+fn object_text(value: Option<&Value>) -> String {
+    match value {
+        Some(value @ Value::Object(_)) => value.to_string(),
+        _ => "{}".to_string(),
     }
 }
 
