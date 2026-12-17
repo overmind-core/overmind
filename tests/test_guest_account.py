@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
+import httpx
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
 from django.core.cache import cache
@@ -161,12 +162,18 @@ def test_guest_gate_survives_authorization_header_whitespace(header):
         assert res.json()["code"] == "guest_upgrade_required"
 
 
-def test_guest_cannot_ingest_traces_on_either_route():
-    _user, _project, client, _refresh = _guest_client()
-    for path in ("/api/v1/traces", "/v1/traces"):
-        res = client.post(path, b"\x00", content_type="application/x-protobuf")
-        assert res.status_code == 403, path
-        assert res.json()["code"] == "guest_upgrade_required"
+def test_guest_cannot_ingest_traces(trace_collector):
+    _user, project, access, _refresh = start_guest_session()
+    response = httpx.post(
+        f"{trace_collector}/v1/traces",
+        content=b"",
+        headers={
+            "Authorization": f"Bearer {access}",
+            "Content-Type": "application/x-protobuf",
+            "X-Project-Id": str(project.pk),
+        },
+    )
+    assert response.status_code == 403, response.text
 
 
 def test_guest_starts_with_no_credits():

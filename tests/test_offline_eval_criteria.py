@@ -1,10 +1,7 @@
-"""An offline benchmark carries its own criteria: runs freeze them, live scoring never sees
-them, and a judge criterion scores with its own answers."""
+"""An offline benchmark carries its own criteria: runs freeze them and live scoring never
+sees them."""
 
 from __future__ import annotations
-
-import asyncio
-import uuid
 
 import pytest
 from factories import (
@@ -12,11 +9,9 @@ from factories import (
     make_matrix_row,
     make_member,
     make_project,
-    make_span,
     make_user,
 )
 
-from overbae.innermind.evals import JevEvaluator
 from overbae.models import EvalMatrix, EvalSet
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("metrics-math")]
@@ -56,8 +51,6 @@ def test_benchmark_criteria_freeze_into_runs_without_creating_online_rules():
     assert not EvalMatrix.objects.filter(project=project).exists()
     # Python criteria drop judge-only fields.
     assert eval_set.matrix_snapshot() == [TONE, {k: v for k, v in LENGTH.items() if k != "output"}]
-    frozen = EvalMatrix.from_snapshot(eval_set.matrix_snapshot()[0])
-    assert frozen.judge_options == TONE["options"]
 
     duplicate = {**TONE, "options": [{"label": "Yes", "score": 1}, {"label": "Yes", "score": 0}]}
     rejected = client.patch(
@@ -104,27 +97,3 @@ def test_a_set_that_follows_online_rows_cannot_take_its_own_criteria():
         ).status_code
         == 400
     )
-
-
-def test_a_judge_criterion_scores_with_its_own_answers(fake_llm, settings, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "criteria-test-key")
-    settings.CACHES = {
-        "default": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": "redis://localhost:6379/15",
-        }
-    }
-    project = make_project()
-    span = make_span(project, trace_id=uuid.uuid4().hex, attributes={"output": "Fine."})
-    fake_llm.decide = lambda _key, question, _state: "Neutral"
-    row = EvalMatrix.from_snapshot(TONE)
-
-    metric = asyncio.run(JevEvaluator(str(project.id)).score(row, span, [span]))
-
-    assert metric.score == pytest.approx(0.6)
-    assert metric.verdict == "Neutral"
-    assert set(fake_llm.decisions[-1]["questions"]["meets"]["criteria"]) == {
-        "Polite",
-        "Neutral",
-        "Rude",
-    }

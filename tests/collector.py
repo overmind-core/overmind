@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import secrets
@@ -14,7 +13,7 @@ from factories import make_connector as create_connector
 from factories import make_project as create_project
 from factories import make_user
 
-from overbae.models import ProjectMembership, Span
+from overbae.models import ProjectMembership
 from overbae.services import otel_collector
 
 
@@ -119,43 +118,27 @@ def collector_server(*, llm_url=None):
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
 
-def seed_trace_rows(project):
+def store_spans(project, *spans):
+    """Put spans, with the scores in their ``eval_attributes``, in the project's trace store."""
     if project.owner_id is None:
         project.owner = make_user()
         project.save(update_fields=["owner"])
     ProjectMembership.objects.get_or_create(project=project, user=project.owner)
-    spans = list(Span.objects.filter(project=project).select_related("conversation"))
-    records, scores = [], []
-    for span in spans:
-        record = {field.name: getattr(span, field.attname) for field in Span._meta.fields}
-        record["capability_id"] = span.capability_id
-        attrs = {**(span.usage or {}), **(span.attributes or {})}
-        if span.conversation_id:
-            attrs["gen_ai.conversation.id"] = span.conversation.external_id
-        record["attributes"] = attrs
-        records.append(record)
-        for source_type, source_id, evaluation in (
-            ("span", span.span_id, span.eval_attributes),
-            (
-                "trajectory",
-                span.span_id if span.parent_span_id else span.trace_id,
-                (span.eval_attributes or {}).get("trajectory", {}),
-            ),
-        ):
-            if evaluation:
-                scores.append(
-                    {
-                        "sourceType": source_type,
-                        "sourceId": source_id,
-                        "traceId": span.trace_id,
-                        "rootSpanId": span.span_id,
-                        "score": evaluation.get("score"),
-                        "metricsJson": json.dumps(evaluation.get("metrics", {})),
-                    }
-                )
-    otel_collector.ingest_spans(project.id, records)
-    if scores:
-        otel_collector.import_demo_state(project.id, scores, [])
+    otel_collector.ingest_spans(
+        project.id, [{**vars(span), "capability_id": span.capability_id} for span in spans]
+    )
+    scored = [
+        {
+            "spanId": span.span_id,
+            "traceId": span.trace_id,
+            "evaluation": span.eval_attributes,
+            "scoredAtMs": str(int(time.time() * 1000)),
+        }
+        for span in spans
+        if span.eval_attributes
+    ]
+    if scored:
+        otel_collector.import_history(project.id, evaluations=scored)
 
 
 def make_project(**kwargs):

@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 from django.utils import timezone
+from factories import make_span
 from fakes.vendors import (
     BraintrustAPI,
     GalileoAPI,
@@ -16,8 +17,7 @@ from fakes.vendors import (
     support_desk_trace,
 )
 
-from collector import make_connector, seed_trace_rows
-from overbae.models import Span
+from collector import make_connector, store_spans
 from overbae.services.connectors import get_adapter
 from overbae.services.connectors.braintrust.client import (
     BraintrustAuthError,
@@ -320,18 +320,17 @@ def test_complete_tree_repairs_a_partial_span_at_an_equal_or_absent_version(
     page = adapter.fetch_page({"mode": "live"})
     spans = adapter.to_span_dicts(page.units[0], credential=credential)
     expected = next(span for span in spans if span["parent_span_id"])
-    stored = Span.objects.create(
-        project=credential.project,
+    stored = make_span(
+        credential.project,
         **{
             **expected,
             "parent_span_id": None,
             "span_type": "entry_point",
             "attributes": {**expected["attributes"], "connector.incomplete_ancestry": True},
             "eval_attributes": {"score": 0.1},
-            "eval_claimed_at": timezone.now(),
         },
     )
-    seed_trace_rows(credential.project)
+    store_spans(credential.project, stored)
     credential.sync_cursor = {"mode": "live"}
     credential.save(update_fields=["sync_cursor"])
     sync_connector_chunk(str(credential.pk))

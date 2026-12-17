@@ -12,10 +12,9 @@ with password ``password`` when it does not exist.
 
 The worker stays up while this runs, and the seed's own writes enqueue jobs:
 - every job, run and experiment is TERMINAL, so a job that reads it ends without work;
-- every span carries a final ``eval_attributes`` (a ``score`` key) and every root a
-  ``trajectory``, or the scoring sweeps re-drive them against the judge;
+- every span's final score reaches the collector before the span, and every root has a
+  ``trajectory``, or the scoring worker sends them to the judge;
 - signal subscriptions are deterministic signals only (no ``plan_drift``);
-- the rebind hook that a real sync fires is patched to a no-op;
 - connectors keep ``auto_sync_enabled=False``.
 """
 
@@ -26,6 +25,7 @@ import math
 import random
 import shutil
 import uuid
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -36,9 +36,8 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from overbae.innermind import comparison, evals
+from overbae.innermind import comparison
 from overbae.innermind import runs as innermind_runs
-from overbae.innermind import signals as innermind_signals
 from overbae.models import (
     APIToken,
     BillingService,
@@ -46,7 +45,6 @@ from overbae.models import (
     Capability,
     Cell,
     ConnectorCredential,
-    Conversation,
     DataExploration,
     DataPartitionPlan,
     Dataset,
@@ -79,17 +77,14 @@ from overbae.models import (
     ResearchTriggerFire,
     ResearchTriggerMutation,
     ResearchTriggerScan,
-    SignalEvent,
-    SignalSubscription,
-    Span,
     TrainingExperiment,
     TrainingPlan,
     UserOnboarding,
 )
-from overbae.models.traces import usage_slice
 from overbae.services import (
     experiment_conversation,
     native_evaluation,
+    otel_collector,
     research,
     research_experiments,
     research_tools,
@@ -97,7 +92,6 @@ from overbae.services import (
 )
 from overbae.services import sync as sync_service
 from overbae.services.activity import asset, record
-from overbae.services.capabilities import identity as capability_identity
 from overbae.services.datasets import exploration as dataset_exploration
 from overbae.services.datasets import land as dataset_land
 from overbae.services.datasets import lineage as dataset_lineage
@@ -108,13 +102,14 @@ from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import store as dataset_store
 from overbae.services.datasets.pipeline_execution import Parents, carry
 from overbae.services.feedback import title_from
+from overbae.services.spans import Span
 
 logger = logging.getLogger(__name__)
 
 User = get_user_model()
 
 
-def _span_payload(span) -> dict:
+def _span_payload(span: Span) -> dict:
     return {
         "span_id": span.span_id,
         "trace_id": span.trace_id,
@@ -127,85 +122,12 @@ def _span_payload(span) -> dict:
         "status_message": span.status_message,
         "service_name": span.service_name,
         "span_type": span.span_type,
+        "resource_attrs": span.resource_attrs,
+        "scope_name": span.scope_name,
+        "scope_version": span.scope_version,
         "attributes": span.attributes,
         "capability_id": span.capability_id,
     }
-
-
-def _mirror_demo_batch(project_id, spans, scores) -> None:
-    """Copy a seed batch into the collector. A missing collector leaves the Postgres seed intact."""
-    from overbae.services.otel_collector import (
-        CollectorError,
-        enabled,
-        import_demo_state,
-        ingest_spans,
-    )
-
-    if not spans or not enabled():
-        return
-    try:
-        ingest_spans(project_id, [_span_payload(span) for span in spans])
-        by_span = {span.span_id: span.trace_id for span in spans}
-        demo_scores = []
-        for score in scores:
-            trace_id = (
-                score.source_id
-                if score.source_type == EvalScore.SourceType.TRAJECTORY
-                else by_span.get(score.source_id, "")
-            )
-            demo_scores.append(
-                {
-                    "sourceType": score.source_type,
-                    "sourceId": score.source_id,
-                    "traceId": trace_id or "",
-                    "score": None if score.score is None else float(score.score),
-                    "metricsJson": json.dumps(score.metrics or {}),
-                    "rootSpanId": score.source_id
-                    if score.source_type == EvalScore.SourceType.SPAN
-                    else "",
-                }
-            )
-        if demo_scores:
-            import_demo_state(project_id, demo_scores, [])
-    except CollectorError:
-        logger.warning("Demo spans were not copied to the collector for project %s", project_id)
-
-
-def _mirror_demo_signals(project_id, signal_events) -> None:
-    from overbae.services.otel_collector import CollectorError, enabled, import_demo_state
-
-    if not signal_events or not enabled():
-        return
-    payload = []
-    for event, when in signal_events:
-        payload.append(
-            {
-                "id": str(event.pk),
-                "signalType": event.signal_type,
-                "severity": "warning",
-                "serviceName": event.capability.slug if event.capability_id else "",
-                "message": event.message,
-                "traceId": event.trace_id or "",
-                "conversationId": str(event.conversation_id or ""),
-                "dedupeKey": event.dedupe_key,
-                "occurredAtMs": int(when.timestamp() * 1000),
-            }
-        )
-    try:
-        import_demo_state(project_id, [], payload)
-    except CollectorError:
-        logger.warning("Demo signals were not copied to the collector for project %s", project_id)
-
-
-def _rebuild_demo_graph(project_id) -> None:
-    from overbae.services.otel_collector import CollectorError, enabled, rebuild_graph
-
-    if not enabled():
-        return
-    try:
-        rebuild_graph(project_id)
-    except CollectorError:
-        logger.warning("Demo graph was not rebuilt for project %s", project_id)
 
 
 NOW = timezone.now().replace(minute=0, second=0, microsecond=0)
@@ -844,9 +766,8 @@ class Command(BaseCommand):
             Dataset.objects.filter(project__slug__in=slugs).values_list("id", flat=True)
         )
         # Consumers PROTECT the cell they used; they go first so the project cascade is clean.
-        # Big tables go first, explicitly: the collector's deferred cascade trips the verdict FK.
-        for model in (EvalScore, SignalEvent, Span, Conversation):
-            model.objects.filter(project__slug__in=slugs).delete()
+        # The big table goes first, explicitly: a deferred cascade trips the verdict FK.
+        EvalScore.objects.filter(project__slug__in=slugs).delete()
         # Newer snapshots protect their predecessors until removed.
         for plan in TrainingPlan.objects.filter(project__slug__in=slugs).order_by("-created_at"):
             plan.delete()
@@ -1603,8 +1524,6 @@ class Command(BaseCommand):
             ],
         }
 
-        # A real sync fires a rebind task; the seed writes its outcome itself.
-        capability_identity.enqueue_rebind = lambda project_id: None
         sync_service.apply_snapshot(project, snapshot)
         project.settings["last_synced_at"] = days_ago(0.1).isoformat()
         project.save(update_fields=["settings"])
@@ -1615,7 +1534,6 @@ class Command(BaseCommand):
         capabilities = [triage_capability, kb_capability, dispute_capability]
         for cap in capabilities:
             Capability.objects.filter(pk=cap.pk).update(
-                cli_version="0.1.55",
                 created_at=days_ago(DAYS),
                 updated_at=days_ago(0.2),
             )
@@ -1629,7 +1547,6 @@ class Command(BaseCommand):
             source_path="support/legacy/router.py",
             entrypoint_fn="route",
             status=Capability.Status.LEFTOVER,
-            cli_version="0.1.49",
         )
         stamp(legacy_router, days_ago(DAYS + 1), days_ago(DAYS - 2))
 
@@ -1795,64 +1712,27 @@ class Command(BaseCommand):
             return "starter" if r < 0.45 else ("growth" if r < 0.83 else "enterprise")
 
         span_buf: list[Span] = []
-        score_buf: list[EvalScore] = []
-        score_times: list[datetime] = []
-        usage_acc = {
-            a.pk: {
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "total_tokens": 0,
-                "llm_calls": 0,
-                "tool_calls": 0,
-                "cost_usd": 0.0,
-                "models": {},
-                "_spans": [],
-                "last": None,
-            }
-            for a in capabilities
-        }
+        failed_roots: list[Span] = []
+        seeded = Counter()
         trace_index: dict = {a.pk: [] for a in capabilities}  # (trace_id, t_end, input, output, ok)
 
         def _flush():
-            if span_buf:
-                for sp in span_buf:
-                    sp.usage = usage_slice(sp.attributes)
-                Span.objects.bulk_create(span_buf, batch_size=1000)
-                _mirror_demo_batch(project.pk, list(span_buf), list(score_buf))
-                # The scoring sweeps re-drive spans by ``received_at``; land them at trace time.
-                backdate(
-                    Span,
-                    [
-                        (
-                            sp.pk,
-                            datetime.fromtimestamp(sp.end_time_ns / 1e9, tz=UTC)
-                            + timedelta(seconds=2),
-                        )
-                        for sp in span_buf
-                    ],
-                    "received_at",
-                )
-                span_buf.clear()
-            if score_buf:
-                EvalScore.objects.bulk_create(score_buf, batch_size=1000)
-                backdate(EvalScore, list(zip((e.pk for e in score_buf), score_times, strict=True)))
-                score_buf.clear()
-                score_times.clear()
-
-        def _acc(cap, span_id, model=None, pt=0, ct=0, cost=0.0, tool=False, end=None):
-            u = usage_acc[cap.pk]
-            if model:
-                u["llm_calls"] += 1
-                u["prompt_tokens"] += pt
-                u["completion_tokens"] += ct
-                u["total_tokens"] += pt + ct
-                u["cost_usd"] = round(u["cost_usd"] + cost, 6)
-                u["models"][model] = u["models"].get(model, 0) + 1
-            if tool:
-                u["tool_calls"] += 1
-            u["_spans"].append(span_id)
-            if end is not None and (u["last"] is None or end > u["last"]):
-                u["last"] = end
+            # Scores land first: the scoring worker never sees one of these spans without its own.
+            otel_collector.import_history(
+                project.pk,
+                evaluations=[
+                    {
+                        "spanId": span.span_id,
+                        "traceId": span.trace_id,
+                        "evaluation": span.eval_attributes,
+                        "scoredAtMs": str(span.end_time_ns // 1_000_000 + 120_000),
+                    }
+                    for span in span_buf
+                ],
+            )
+            otel_collector.ingest_spans(project.pk, [_span_payload(span) for span in span_buf])
+            seeded["Spans"] += len(span_buf)
+            span_buf.clear()
 
         def _res_attrs(cap):
             return {
@@ -1928,7 +1808,6 @@ class Command(BaseCommand):
             steps,
             anchors,
             error=None,
-            conversation=None,
             conv_ext="",
             entries=None,
         ):
@@ -1988,9 +1867,8 @@ class Command(BaseCommand):
                             span_id=sid,
                             trace_id=trace_id,
                             parent_span_id=root_id,
-                            project=project,
+                            project_id=project.pk,
                             capability=cap,
-                            conversation=conversation,
                             span_type="llm_call",
                             operation="llm.chat",
                             name=f"chat {smodel}",
@@ -2007,7 +1885,6 @@ class Command(BaseCommand):
                             attributes=attrs,
                         )
                     )
-                    _acc(cap, sid, model=smodel, pt=pt, ct=ct, cost=cost)
                     offset_ns += int(ms * 1e6)
                 else:
                     _, tname, targs, ms, *terr = step
@@ -2020,9 +1897,8 @@ class Command(BaseCommand):
                             span_id=sid,
                             trace_id=trace_id,
                             parent_span_id=root_id,
-                            project=project,
+                            project_id=project.pk,
                             capability=cap,
-                            conversation=conversation,
                             span_type="tool_call",
                             operation=tname,
                             name=tname,
@@ -2047,11 +1923,9 @@ class Command(BaseCommand):
                             },
                         )
                     )
-                    _acc(cap, sid, tool=True)
                     offset_ns += int(ms * 1e6)
             end_ns = start_ns + offset_ns + int(rnd(20, 90) * 1e6)
             end_dt = datetime.fromtimestamp(end_ns / 1e9, tz=UTC)
-            scored_at = end_dt + timedelta(minutes=random.randint(2, 7))
             root_attrs = {
                 "overmind.input.data": inp,
                 "overmind.span.type": "entry_point",
@@ -2073,9 +1947,8 @@ class Command(BaseCommand):
                     span_id=root_id,
                     trace_id=trace_id,
                     parent_span_id=None,
-                    project=project,
+                    project_id=project.pk,
                     capability=cap,
-                    conversation=conversation,
                     span_type="entry_point",
                     operation=f"{cap.slug}.run",
                     name=anchors[0].rsplit(".", 1)[1],
@@ -2093,40 +1966,17 @@ class Command(BaseCommand):
                     eval_attributes=_root_attributes(intent, entries or [], len(steps) + 1, error),
                 )
             )
-            root_scores = span_buf[-1].eval_attributes
-            score_buf.append(
-                EvalScore(
-                    project=project,
-                    source_type=EvalScore.SourceType.SPAN,
-                    source_id=root_id,
-                    score=root_scores["score"],
-                    metrics=root_scores["metrics"],
-                )
-            )
-            score_buf.append(
-                EvalScore(
-                    project=project,
-                    source_type=EvalScore.SourceType.TRAJECTORY,
-                    source_id=trace_id,
-                    score=root_scores["trajectory"]["score"],
-                    metrics=root_scores["trajectory"]["metrics"],
-                )
-            )
-            score_times.extend([scored_at, scored_at + timedelta(minutes=5)])
-            _acc(cap, root_id, end=end_dt)
+            if error:
+                failed_roots.append(span_buf[-1])
+            seeded["Traces"] += 1
             trace_index[cap.pk].append((trace_id, end_dt, inp, out, error is None))
             if len(span_buf) >= 2000:
                 _flush()
             return trace_id, end_dt
 
-        conv_buf: dict = {}
-
-        def _session(cap, t):
-            ext = f"sess_{hexid(8)}"
-            conv = Conversation.objects.create(project=project, external_id=ext, capability=cap)
-            stamp(conv, t)
-            conv_buf[ext] = conv
-            return conv, ext
+        def _session():
+            seeded["Sessions"] += 1
+            return f"sess_{hexid(8)}"
 
         def gen_triage_day(day, n):
             for _ in range(n):
@@ -2163,9 +2013,7 @@ class Command(BaseCommand):
                     "team": out_team,
                     "summary": text.split(".")[0][:110] + ".",
                 }
-                conv = conv_ext = None
-                if random.random() < 0.22:
-                    conv, conv_ext = _session(triage_capability, t0)
+                conv_ext = _session() if random.random() < 0.22 else ""
                 anchors = (
                     [
                         "support.triage.run_triage",
@@ -2238,11 +2086,10 @@ class Command(BaseCommand):
                     steps=steps,
                     anchors=anchors,
                     error=None if ok else "LLM provider timeout after 3 retries",
-                    conversation=conv,
-                    conv_ext=conv_ext or "",
+                    conv_ext=conv_ext,
                     entries=entries,
                 )
-                if conv is not None and random.random() < 0.7:
+                if conv_ext and random.random() < 0.7:
                     q, a, cites = pick(KB_QA)
                     t1 = t0 + timedelta(minutes=random.randint(3, 25))
                     entries2 = None
@@ -2284,7 +2131,6 @@ class Command(BaseCommand):
                             "support.kb.fetch_article",
                             "support.kb.compose_answer",
                         ],
-                        conversation=conv,
                         conv_ext=conv_ext,
                         entries=entries2,
                     )
@@ -2539,82 +2385,37 @@ class Command(BaseCommand):
 
         # ── Signals ──────────────────────────────────────────────────────────────────────
 
-        def _subscribe(signal_type, cap=None, config=None):
-            sub = SignalSubscription.objects.create(
-                project=project,
-                capability=cap,
-                signal_type=signal_type,
-                config=config or {},
-                created_by=owner,
+        for signal_type in ("errors", "tool_errors", "low_score"):
+            otel_collector.set_signal_subscription(
+                project.pk, signal_type=signal_type, enabled_flag=True
             )
-            stamp(sub, days_ago(DAYS - 6), days_ago(DAYS - 6))
-            return sub
-
-        errors_sub = _subscribe("errors")
-        tool_failure_sub = _subscribe("tool_failure", dispute_capability, {"min_calls": 3})
-        _subscribe("low_scores", kb_capability)
-        failed_roots = list(
-            Span.objects.filter(project=project, parent_span_id__isnull=True, status_code=2)
-            .select_related("capability")
-            .order_by("-start_time_ns")[:12]
-        )
         signal_events = []
-        for root in failed_roots:
+        failed_roots.sort(key=lambda root: root.start_time_ns, reverse=True)
+        for index, root in enumerate(failed_roots[:12]):
             when = datetime.fromtimestamp(root.end_time_ns / 1e9, tz=UTC) + timedelta(minutes=5)
-            key = innermind_signals.group_key(root)
-            sub = (
-                tool_failure_sub
-                if root.capability_id == dispute_capability.pk and random.random() < 0.5
-                else errors_sub
-            )
-            message = (
-                "tools failing: fetch_dispute_evidence (3/4)"
-                if sub is tool_failure_sub
-                else f"1 of {random.randint(3, 6)} spans errored: {root.name}"
-            )
-            signal_events.append(
-                (
-                    SignalEvent(
-                        project=project,
-                        capability=root.capability,
-                        subscription=sub,
-                        signal_type=sub.signal_type,
-                        conversation_id=root.conversation_id,
-                        trace_id=root.trace_id,
-                        message=message,
-                        details={"spans": random.randint(3, 6), "group": key},
-                        dedupe_key=innermind_signals.dedupe_key(sub, key, when.date().isoformat()),
-                    ),
-                    when,
-                )
-            )
-        SignalEvent.objects.bulk_create([event for event, _ in signal_events])
-        _mirror_demo_signals(project.pk, signal_events)
-        for i, (event, when) in enumerate(signal_events):
-            SignalEvent.objects.filter(pk=event.pk).update(
-                occurred_at=when, seen_at=when + timedelta(hours=2) if i >= 4 else None
-            )
+            conversation = root.attributes.get("conversation.id", "")
+            group = f"conversation:{conversation}" if conversation else f"trace:{root.trace_id}"
+            tools_failed = root.capability_id == dispute_capability.pk and random.random() < 0.5
+            signal_type = "tool_errors" if tools_failed else "errors"
+            event = {
+                "id": str(uuid.uuid4()),
+                "signalType": signal_type,
+                "traceId": root.trace_id,
+                "conversationId": conversation,
+                "message": "tools failing: fetch_dispute_evidence (3/4)"
+                if tools_failed
+                else f"1 of {random.randint(3, 6)} spans errored: {root.name}",
+                "details": {"spans": random.randint(3, 6), "group": group},
+                "dedupeKey": f"demo:{signal_type}:{group}:{when.date().isoformat()}",
+                "occurredAtMs": str(int(when.timestamp() * 1000)),
+            }
+            if index >= 4:
+                event["seenAtMs"] = str(int((when + timedelta(hours=2)).timestamp() * 1000))
+            signal_events.append(event)
+        otel_collector.import_history(project.pk, signal_events=signal_events)
+        seeded["Signal events"] = len(signal_events)
 
-        for a in capabilities:
-            u = usage_acc[a.pk]
-            Capability.objects.filter(pk=a.pk).update(
-                usage_stats={
-                    "prompt_tokens": u["prompt_tokens"],
-                    "completion_tokens": u["completion_tokens"],
-                    "total_tokens": u["total_tokens"],
-                    "llm_calls": u["llm_calls"],
-                    "tool_calls": u["tool_calls"],
-                    "cost_usd": round(u["cost_usd"], 6),
-                    "models": u["models"],
-                    "_spans": u["_spans"][-2000:],
-                    "updated_at": (u["last"] or NOW).isoformat(),
-                },
-                last_activity_at=u["last"],
-            )
-
-        self.stdout.write(
-            f"   {Span.objects.filter(project=project).count()} spans across {sum(len(v) for v in trace_index.values())} traces"
-        )
+        self.stdout.write(f"   {seeded['Spans']} spans across {seeded['Traces']} traces")
 
         # ── Datasets ─────────────────────────────────────────────────────────────────────
 
@@ -3153,7 +2954,7 @@ class Command(BaseCommand):
                     description=description,
                     judge_model=JUDGE,
                     judge_context={
-                        **evals.judges(JUDGE),
+                        **innermind_runs.default_judges(JUDGE),
                         "intent": dataset.capability.description if dataset.capability else "",
                     },
                     dataset=dataset,
@@ -4227,19 +4028,17 @@ class Command(BaseCommand):
             )
             stamp(event, days_ago(1, m=30 - index), days_ago(1, m=30 - index))
         seed_research_experiment(project, owner)
-        _rebuild_demo_graph(project.pk)
+        otel_collector.rebuild_graph(project.pk)
         self.stdout.write("\nSeed complete — Support Copilot.")
         for label, count in [
             ("Capabilities", Capability.objects.filter(project=project).count()),
-            ("Spans", Span.objects.filter(project=project).count()),
-            ("Traces", Span.objects.filter(project=project, parent_span_id__isnull=True).count()),
-            ("Sessions", Conversation.objects.filter(project=project).count()),
+            *((label, seeded[label]) for label in ("Spans", "Traces", "Sessions")),
             ("Datasets", Dataset.objects.filter(project=project).count()),
             ("Cells", Cell.objects.filter(dataset__project=project).count()),
             ("Eval matrix rows", EvalMatrix.objects.filter(project=project).count()),
             ("Eval runs", EvalRun.objects.filter(project=project).count()),
             ("Eval scores", EvalScore.objects.filter(project=project).count()),
-            ("Signal events", SignalEvent.objects.filter(project=project).count()),
+            ("Signal events", seeded["Signal events"]),
             ("Training jobs", FinetuningJob.objects.filter(project=project).count()),
             ("Deployed models", DeployedModel.objects.filter(project=project).count()),
             ("Inference calls", InferenceCall.objects.filter(project=project).count()),

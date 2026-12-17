@@ -58,7 +58,6 @@ import {
   ResearchAssignmentsApi,
   ResearchExperimentsApi,
   ResponseError,
-  SessionsApi,
   SlackIntegrationsApi,
   TracesApi,
   TrainingCampaignsApi,
@@ -461,7 +460,6 @@ export class API {
   /** OTLP trace ingestion (`POST /api/v1/traces`). */
   projects: ProjectsApi;
   /** Traces grouped by `conversation.id`. */
-  sessions: SessionsApi;
   traces: TracesApi;
   request = request;
   /** OpenRouter catalogue proxy — not this project's deployed models. */
@@ -512,7 +510,6 @@ export class API {
     this.decisionModels = new DecisionModelsApi(this.cfg);
     this.decisionPerformance = new DecisionPerformanceApi(this.cfg);
     this.projects = new ProjectsApi(this.cfg);
-    this.sessions = new SessionsApi(this.cfg);
     this.traces = new TracesApi(this.cfg);
     this.models = new ModelsApi(this.cfg);
     this.evalMatrix = new EvalMatrixApi(this.cfg);

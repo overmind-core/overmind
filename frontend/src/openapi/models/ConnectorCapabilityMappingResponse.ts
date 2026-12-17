@@ -25,12 +25,6 @@ export interface ConnectorCapabilityMappingResponse {
      * @memberof ConnectorCapabilityMappingResponse
      */
     capabilityMapping: any | null;
-    /**
-     *
-     * @type {number}
-     * @memberof ConnectorCapabilityMappingResponse
-     */
-    relabeledSpanCount: number;
 }
 
 /**
@@ -38,7 +32,6 @@ export interface ConnectorCapabilityMappingResponse {
  */
 export function instanceOfConnectorCapabilityMappingResponse(value: object): value is ConnectorCapabilityMappingResponse {
     if (!('capabilityMapping' in value) || value['capabilityMapping'] === undefined) return false;
-    if (!('relabeledSpanCount' in value) || value['relabeledSpanCount'] === undefined) return false;
     return true;
 }
 
@@ -53,7 +46,6 @@ export function ConnectorCapabilityMappingResponseFromJSONTyped(json: any, ignor
     return {
 
         'capabilityMapping': json['capability_mapping'],
-        'relabeledSpanCount': json['relabeled_span_count'],
     };
 }
 
@@ -69,6 +61,5 @@ export function ConnectorCapabilityMappingResponseToJSONTyped(value?: ConnectorC
     return {
 
         'capability_mapping': value['capabilityMapping'],
-        'relabeled_span_count': value['relabeledSpanCount'],
     };
 }

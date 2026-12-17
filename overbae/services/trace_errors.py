@@ -1,4 +1,4 @@
-from overbae.models import Span
+from overbae.services.spans import Span
 
 
 def captured_errors(span: Span) -> dict | None:

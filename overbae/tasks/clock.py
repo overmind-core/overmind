@@ -4,7 +4,7 @@ for it."""
 import logging
 
 from overbae import jobs
-from overbae.services import container_meter, provider_check, workspaces
+from overbae.services import activity, container_meter, provider_check, workspaces
 from overbae.services.datasets import ocr_cache
 from overbae.services.workspaces import idle as idle_workspaces
 from overbae.tasks import cleanup_modal, cleanup_tmp, connector_sync, guest_cleanup, queue_metrics
@@ -30,6 +30,11 @@ def jobs_tick(timestamp):
 def meter_usage(timestamp):
     """Charge the Modal containers and workspaces that did customers' work."""
     _each(container_meter.collect, workspaces.provider().bill)
+
+
+@jobs.task("background", cron="* * * * *")
+def note_first_traces(timestamp):
+    activity.record_first_traces()
 
 
 @jobs.task("background", cron="17 3 * * *")

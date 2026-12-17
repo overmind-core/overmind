@@ -1,7 +1,7 @@
 //! Background and CLI runner wiring `packages/evals` into `packages/server`,
 //! `packages/otel`, and `packages/controlplane`.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{ops::ControlFlow, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use controlplane::{PgControlPlaneStore, normalize_uuid};
@@ -11,7 +11,7 @@ use evals::{
     OpenRouterJevClient, ProjectEvalConfig, TraceReader, jev::BoxFuture,
 };
 use otel::{IngestQueue, Store};
-use trace_types::{SpanEventRecord, SpanSource};
+use trace_types::{ScoreCandidate, SpanEventRecord, SpanRecord, SpanRef};
 
 use crate::project_pool::{ProjectContext, ProjectPoolConfig, ProjectStorePool};
 
@@ -106,16 +106,28 @@ impl OtelTraceReader {
 }
 
 impl TraceReader for OtelTraceReader {
-    fn recent_spans(
+    fn score_candidates(
         &self,
         since_received_ms: i64,
-        limit: usize,
-    ) -> Result<Vec<trace_types::SpanRecord>> {
-        self.store.recent_spans(since_received_ms, limit)
+        scan_limit: usize,
+    ) -> Result<Vec<ScoreCandidate>> {
+        self.store.score_candidates(since_received_ms, scan_limit)
     }
 
-    fn trace_spans(&self, trace_id: &str) -> Result<Vec<trace_types::SpanRecord>> {
-        self.store.trace_spans(trace_id)
+    fn visit_spans(
+        &self,
+        refs: &[SpanRef],
+        visit: &mut dyn FnMut(SpanRecord) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.store.visit_spans(refs, visit)
+    }
+
+    fn trace_spans(&self, trace_id: &str, limit: usize) -> Result<Vec<SpanRecord>> {
+        self.store.first_trace_spans(trace_id, limit as i64)
+    }
+
+    fn fully_scored_traces(&self, trace_ids: &[String], span_cap: usize) -> Result<Vec<String>> {
+        self.store.fully_scored_traces(trace_ids, span_cap)
     }
 
     fn write_score_events(&self, events: Vec<SpanEventRecord>) -> Result<()> {
@@ -191,12 +203,11 @@ impl EvalMatrixProvider for PgEvalMatrixProvider {
     }
 }
 
-pub fn build_backend(
-    config: &EvalWorkerConfig,
-) -> Result<(Arc<dyn DecisionBackend>, evals::SpendQueue)> {
-    let client = OpenRouterJevClient::new(config.jev.clone())?;
+/// The live worker's share of the process's judge client.
+pub fn live_backend(judges: &OpenRouterJevClient) -> (Arc<dyn DecisionBackend>, evals::SpendQueue) {
+    let client = judges.with_judges("", Vec::new());
     let spend = client.spend_queue();
-    Ok((Arc::new(client), spend))
+    (Arc::new(client), spend)
 }
 
 pub async fn flush_scoring_charges(
@@ -204,13 +215,15 @@ pub async fn flush_scoring_charges(
     project_id: &str,
     spend: &evals::SpendQueue,
 ) {
-    let charges = std::mem::take(
-        &mut *spend.lock().unwrap_or_else(|err| err.into_inner()),
-    );
+    let charges = std::mem::take(&mut *spend.lock().unwrap_or_else(|err| err.into_inner()));
     let Ok(project_uuid) = normalize_uuid(project_id) else {
         return;
     };
     for charge in charges {
+        let Some(usd) = charge.usd else {
+            tracing::warn!(generation = %charge.provider_ref, "scoring answer came without a price");
+            continue;
+        };
         let cause_id = if charge.provider_ref.is_empty() {
             format!("{}:{}", charge.kind, charge.model)
         } else {
@@ -219,7 +232,7 @@ pub async fn flush_scoring_charges(
         if let Err(error) = controlplane
             .record_scoring_charge(
                 project_uuid,
-                charge.usd,
+                usd,
                 charge.kind,
                 &cause_id,
                 &charge.model,
@@ -338,10 +351,7 @@ pub fn parse_cli_args(mut args: impl Iterator<Item = String>) -> Result<CliActio
                 let value = args
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("--limit requires a positive integer"))?;
-                limit = value
-                    .parse::<usize>()
-                    .context("parsing --limit")?
-                    .max(1);
+                limit = value.parse::<usize>().context("parsing --limit")?.max(1);
             }
             "--data-dir" => {
                 let value = args
@@ -378,17 +388,19 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
-    let (controlplane, matrix_provider): (Option<PgControlPlaneStore>, Arc<dyn EvalMatrixProvider>) =
-        match database_url {
-            Some(url) => {
-                let pg = PgControlPlaneStore::connect(&url)
-                    .await
-                    .context("connecting to django postgres")?;
-                let provider = Arc::new(PgEvalMatrixProvider::new(pg.clone()));
-                (Some(pg), provider)
-            }
-            None => (None, Arc::new(evals::StaticMatrixProvider::default())),
-        };
+    let (controlplane, matrix_provider): (
+        Option<PgControlPlaneStore>,
+        Arc<dyn EvalMatrixProvider>,
+    ) = match database_url {
+        Some(url) => {
+            let pg = PgControlPlaneStore::connect(&url)
+                .await
+                .context("connecting to django postgres")?;
+            let provider = Arc::new(PgEvalMatrixProvider::new(pg.clone()));
+            (Some(pg), provider)
+        }
+        None => (None, Arc::new(evals::StaticMatrixProvider::default())),
+    };
 
     let mut worker_cfg = EvalWorkerConfig::from_env().unwrap_or(EvalWorkerConfig {
         interval: Duration::from_secs(DEFAULT_EVAL_INTERVAL_SECS),
@@ -398,10 +410,14 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
         jev: JevClientConfig::from_env(),
     });
     worker_cfg.max_spans_per_tick = cli.limit;
-    let (backend, spend) = build_backend(&worker_cfg)?;
+    let (backend, spend) = live_backend(&OpenRouterJevClient::new(worker_cfg.jev.clone())?);
 
     let project_ids: Vec<String> = if let Some(pid) = cli.project_id {
-        vec![normalize_uuid(&pid).map_err(|e| anyhow::anyhow!("{e}"))?.to_string()]
+        vec![
+            normalize_uuid(&pid)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .to_string(),
+        ]
     } else if let Some(pg) = &controlplane {
         pg.list_active_project_ids()
             .await
@@ -598,5 +614,59 @@ mod tests {
             .unwrap()
             .events;
         assert!(events.iter().any(|e| e.name == "overmind.score"));
+    }
+
+    #[tokio::test]
+    async fn a_scored_span_is_read_again_only_after_it_changed() {
+        let trace_store = Store::in_memory().unwrap();
+        let eval_store =
+            EvalStore::from_shared_connection(trace_store.try_clone_connection().unwrap(), 2)
+                .unwrap();
+        let span = |output: &str| SpanRecord {
+            span_id: "s1".into(),
+            trace_id: "t1".into(),
+            parent_span_id: None,
+            name: "llm".into(),
+            kind: 1,
+            start_time_ns: 1_000,
+            end_time_ns: 2_000,
+            duration_ns: 1_000,
+            status_code: 1,
+            status_message: String::new(),
+            service_name: "demo".into(),
+            resource_attrs: json!({}),
+            scope_name: String::new(),
+            scope_version: String::new(),
+            attributes: json!({ "overmind.span.type": "llm", "overmind.output": output }),
+            events: json!([]),
+            links: json!([]),
+            usage: SpanUsage::default(),
+            received_at_ms: i64::MAX / 2,
+        };
+        let runner = EvalRunner::new(
+            "proj-1",
+            Arc::new(OtelTraceReader::new(trace_store.clone(), None)),
+            eval_store,
+            Arc::new(StaticMatrixProvider::with_rows(vec![
+                EvalMatrixRow::deterministic("proj-1", "output_is_valid_json"),
+            ])),
+            Arc::new(FakeDecisionBackend),
+        );
+        let waiting = || trace_store.score_candidates(0, 10).unwrap().len();
+
+        trace_store.insert_spans(vec![span("{}")]).unwrap();
+        assert_eq!(waiting(), 1);
+        assert_eq!(runner.run_once().await.unwrap().spans_finalized, 1);
+        assert_eq!(waiting(), 0);
+
+        // Sent again as it was: read once more, and not scored.
+        trace_store.insert_spans(vec![span("{}")]).unwrap();
+        assert_eq!(waiting(), 1);
+        assert_eq!(runner.run_once().await.unwrap().spans_evaluated, 0);
+        assert_eq!(waiting(), 0);
+
+        trace_store.insert_spans(vec![span("{")]).unwrap();
+        assert_eq!(runner.run_once().await.unwrap().spans_finalized, 1);
+        assert_eq!(waiting(), 0);
     }
 }

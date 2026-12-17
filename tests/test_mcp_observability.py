@@ -5,19 +5,18 @@ import uuid
 
 import pytest
 from asgiref.sync import async_to_sync
+from factories import make_span
 from mcp_fixtures import call_tool
 
-from collector import seed_trace_rows
+from collector import store_spans
 from overbae.models import (
     APIToken,
     Capability,
-    Conversation,
     Dataset,
     EvalRun,
     FinetuningJob,
     Project,
     ProjectMembership,
-    Span,
     User,
 )
 from overbae.services.mcp.catalog import CATALOG
@@ -42,17 +41,17 @@ def _context() -> tuple[MCPContext, Capability, Dataset]:
 
 def test_all_tools_return_structured_content_and_project_scoped_rows():
     context, capability, dataset = _context()
-    Span.objects.create(
-        span_id="6588f4b26e9ae139",
-        trace_id="b" * 32,
-        project=context.project,
-        capability=capability,
-        name="support request",
-        start_time_ns=1,
-        end_time_ns=2,
-        duration_ns=1,
-        status_code=1,
-        eval_attributes={"score": 0.5, "trajectory": {"score": 0.8}},
+    store_spans(
+        context.project,
+        make_span(
+            context.project,
+            trace_id="b" * 32,
+            capability=capability,
+            name="support request",
+            start_ns=1,
+            end_time_ns=2,
+            eval_attributes={"score": 0.5, "trajectory": {"score": 0.8}},
+        ),
     )
     eval_run = EvalRun.objects.create(project=context.project, name="Eval", dataset=dataset)
     finetune = FinetuningJob.objects.create(
@@ -70,8 +69,6 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
         ("get_job", {"kind": "finetune", "id": str(finetune.id)}),
         ("get_job", {"kind": "dataset_run", "id": str(dataset.id)}),
     ]
-
-    seed_trace_rows(context.project)
 
     async def invoke():
         results = []
@@ -102,23 +99,22 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
 
 def test_query_failures_includes_failed_check_when_span_average_passes():
     context, capability, _ = _context()
-    Span.objects.create(
-        span_id="6c8ac7ab438620e2",
-        trace_id="c" * 32,
-        project=context.project,
-        capability=capability,
-        name="answer",
-        start_time_ns=time.time_ns(),
-        eval_attributes={
-            "score": 0.8,
-            "metrics": {
-                "format": {"score": 0.2, "reason": "Expected JSON"},
-                "grounding": {"score": 1.0},
+    store_spans(
+        context.project,
+        make_span(
+            context.project,
+            capability=capability,
+            name="answer",
+            start_ns=time.time_ns(),
+            eval_attributes={
+                "score": 0.8,
+                "metrics": {
+                    "format": {"score": 0.2, "reason": "Expected JSON"},
+                    "grounding": {"score": 1.0},
+                },
             },
-        },
+        ),
     )
-
-    seed_trace_rows(context.project)
     result = call_tool("query_failures", {"capability": "support"}, context)
 
     assert result.isError is False
@@ -130,47 +126,22 @@ def test_query_failures_includes_failed_check_when_span_average_passes():
 def test_query_traces_exact_session_counts_root_traces():
     context, capability, _ = _context()
     correlation = "instrumentation-smoke-test"
-    session = Conversation.objects.create(
-        project=context.project,
-        capability=capability,
-        external_id=correlation,
-    )
-    first_trace = "1" * 32
-    second_trace = "2" * 32
-    Span.objects.bulk_create(
-        [
-            Span(
-                span_id="c10fd306904c2b50",
-                trace_id=first_trace,
-                project=context.project,
-                capability=capability,
-                conversation=session,
-                name="run",
-                start_time_ns=1,
-            ),
-            Span(
-                span_id="14c8011b79fbd5c5",
-                trace_id=first_trace,
-                parent_span_id="c10fd306904c2b50",
-                project=context.project,
-                capability=capability,
-                conversation=session,
-                name="step",
-                start_time_ns=2,
-            ),
-            Span(
-                span_id="a44d6964b19bd68b",
-                trace_id=second_trace,
-                project=context.project,
-                capability=capability,
-                conversation=session,
-                name="run",
-                start_time_ns=3,
-            ),
-        ]
-    )
-
-    seed_trace_rows(context.project)
+    first_trace, second_trace = "1" * 32, "2" * 32
+    root = make_span(context.project, trace_id=first_trace, capability=capability, name="run")
+    spans = [
+        root,
+        make_span(
+            context.project,
+            trace_id=first_trace,
+            parent_span_id=root.span_id,
+            capability=capability,
+            name="step",
+        ),
+        make_span(context.project, trace_id=second_trace, capability=capability, name="run"),
+    ]
+    for span in spans:
+        span.attributes["conversation.id"] = correlation
+    store_spans(context.project, *spans)
 
     async def invoke():
         return await CATALOG.call(
@@ -191,25 +162,22 @@ def test_query_traces_exact_session_counts_root_traces():
 
 def test_query_traces_span_rows_carry_their_own_usage():
     context, capability, _ = _context()
-    trace = "3" * 32
     calls = [("2d5982f8aaf363cd", 10, 0.5), ("6d186313850c4830", 30, 1.5)]
-    Span.objects.bulk_create(
-        [
-            Span(
+    store_spans(
+        context.project,
+        *(
+            make_span(
+                context.project,
                 span_id=span_id,
-                trace_id=trace,
-                project=context.project,
+                trace_id="3" * 32,
                 capability=capability,
                 name="chat",
-                start_time_ns=index,
+                start_ns=index,
                 attributes={"genai.total_tokens": tokens, "genai.cost": cost},
-                usage={"genai.total_tokens": tokens, "genai.cost": cost},
             )
             for index, (span_id, tokens, cost) in enumerate(calls)
-        ]
+        ),
     )
-
-    seed_trace_rows(context.project)
 
     async def invoke(all_spans):
         return await CATALOG.call("query_traces", {"all_spans": all_spans, "limit": 10}, context)
@@ -223,14 +191,17 @@ def test_query_traces_span_rows_carry_their_own_usage():
 @pytest.mark.parametrize("status", ["error", "2"])
 def test_error_status_aliases_return_error_traces(status):
     context, capability, _ = _context()
-    for code in (0, 1, 2):
-        Span.objects.create(
-            span_id=f"{code + 1:016x}",
-            trace_id=str(code) * 32,
-            project=context.project,
-            capability=capability,
-            status_code=code,
-        )
-    seed_trace_rows(context.project)
+    store_spans(
+        context.project,
+        *(
+            make_span(
+                context.project,
+                trace_id=str(code + 1) * 32,
+                capability=capability,
+                status_code=code,
+            )
+            for code in (0, 1, 2)
+        ),
+    )
     result = call_tool("query_traces", {"status": status}, context)
-    assert [trace["trace_id"] for trace in result.structuredContent["traces"]] == ["2" * 32]
+    assert [trace["trace_id"] for trace in result.structuredContent["traces"]] == ["3" * 32]

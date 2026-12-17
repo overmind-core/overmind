@@ -18,7 +18,7 @@ import json
 import re
 from typing import Any
 
-from overbae.models.traces import is_tool_operation
+from overbae.services.spans import is_tool_operation
 from overbae.services.transcripts import chatml
 from overbae.services.transcripts import envelope as eval_envelope
 

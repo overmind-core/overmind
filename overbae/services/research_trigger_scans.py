@@ -1,9 +1,7 @@
-from django.db.models import Q
-
 from overbae.core.errors import InputValidationError
-from overbae.innermind.metrics import FAIL_BELOW
-from overbae.models import ResearchTriggerScan, ResearchTriggerScanPage, Span
-from overbae.services import context_graph
+from overbae.models import ResearchTriggerScan, ResearchTriggerScanPage
+from overbae.models.innermind import FAIL_BELOW
+from overbae.services import context_graph, otel_collector
 
 PAGE = 200
 
@@ -14,25 +12,19 @@ def advance(trigger, *, since, until):
         scan = ResearchTriggerScan.objects.create(
             trigger=trigger, version=trigger.version, since=since, until=until
         )
-    roots = Span.objects.filter(
-        project_id=trigger.experiment.project_id,
-        capability_id=trigger.capability_id,
-        parent_span_id__isnull=True,
-        received_at__gte=scan.since,
-        received_at__lt=scan.until,
-    )
-    if scan.cursor:
-        roots = roots.filter(pk__gt=scan.cursor)
-    rows = list(
-        roots.annotate(failing=Q(status_code=2) | Q(eval_attributes__score__lt=FAIL_BELOW))
-        .only("pk", "status_code", "eval_attributes")
-        .order_by("pk")[: PAGE + 1]
+    rows = otel_collector.list_root_outcomes(
+        trigger.experiment.project_id,
+        trigger.capability_id,
+        since=scan.since,
+        until=scan.until,
+        after=scan.cursor,
+        limit=PAGE + 1,
     )
     page = rows[:PAGE]
     entries = {
-        str(row.pk): context_graph.fingerprint([row.status_code, row.eval_attributes])
+        row["spanId"]: context_graph.fingerprint([row.get("statusCode"), row.get("score")])
         for row in page
-        if row.failing
+        if row.get("statusCode") == 2 or row.get("score", 1) < FAIL_BELOW
     }
     digest = context_graph.fingerprint(entries)
     ResearchTriggerScanPage.objects.create(
@@ -44,10 +36,10 @@ def advance(trigger, *, since, until):
             [scan.measurement_fingerprint, key, value]
         )
     scan.total += len(page)
-    scan.evaluated += sum("score" in row.eval_attributes for row in page)
+    scan.evaluated += sum(bool(row.get("evaluated")) for row in page)
     scan.failing += len(entries)
     scan.pages += 1
-    scan.cursor = page[-1].pk if page else scan.cursor
+    scan.cursor = page[-1]["spanId"] if page else scan.cursor
     scan.state = "building" if len(rows) > PAGE else "completed"
     scan.save()
     return scan

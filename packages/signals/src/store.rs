@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -8,6 +7,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
+use trace_types::{Change, OpenFile};
 
 use crate::{
     custom::{CustomSignalDef, CustomSignalError, CustomSignalSpec, validate_custom_signal},
@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS custom_signals (
     created_at_ns BIGINT NOT NULL,
     updated_at_ns BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS signal_progress (
+    live_seq BIGINT NOT NULL,
+    live_key VARCHAR NOT NULL,
+    sweep_seq BIGINT,
+    sweep_key VARCHAR,
+    config VARCHAR NOT NULL
+);
 ";
 
 const EVENT_SELECT: &str = "id, signal_type, severity, service_name, message, details::VARCHAR, \
@@ -98,6 +106,8 @@ pub struct SignalStore {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<Mutex<Vec<Connection>>>,
     read_pool_size: usize,
+    /// Last, so that the connections close before it is let go.
+    _file: Option<Arc<OpenFile>>,
 }
 
 struct Reader<'a> {
@@ -133,100 +143,75 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// How far the runner has judged the project's groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    /// Every group that changed up to here was judged.
+    pub live: Change,
+    /// While set, the groups after it, up to `live`, still have to be judged by `config`.
+    pub sweep: Option<Change>,
+    /// Names the signals and thresholds in use.
+    pub config: String,
+}
+
 impl SignalStore {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        if trace_types::cleanup_stale_temp_dir(path) {
-            tracing::info!(?path, "removed stale signals duckdb temp directory");
-        }
-        Self::init(Connection::open(path)?, Some(path))
+    pub fn in_memory() -> Result<Self> {
+        Self::init_schema(Connection::open_in_memory()?, READ_POOL_SIZE)
     }
 
-    pub fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?, None)
+    /// Keeps `file` until the last clone of this store is gone.
+    pub fn holding(mut self, file: Arc<OpenFile>) -> Self {
+        self._file = Some(file);
+        self
+    }
+
+    pub fn progress(&self) -> Result<Option<Progress>> {
+        let conn = self.reader()?;
+        let progress = conn
+            .query_row(
+                "SELECT live_seq, live_key, sweep_seq, sweep_key, config FROM signal_progress",
+                [],
+                |row| {
+                    let sweep_seq: Option<i64> = row.get(2)?;
+                    let sweep_key: Option<String> = row.get(3)?;
+                    Ok(Progress {
+                        live: Change {
+                            seq: row.get(0)?,
+                            key: row.get(1)?,
+                        },
+                        sweep: sweep_seq
+                            .zip(sweep_key)
+                            .map(|(seq, key)| Change { seq, key }),
+                        config: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(progress)
+    }
+
+    pub fn save_progress(&self, progress: &Progress) -> Result<()> {
+        let mut conn = lock(&self.writer);
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM signal_progress", [])?;
+        tx.execute(
+            "INSERT INTO signal_progress VALUES (?, ?, ?, ?, ?)",
+            params![
+                progress.live.seq,
+                progress.live.key,
+                progress.sweep.as_ref().map(|sweep| sweep.seq),
+                progress.sweep.as_ref().map(|sweep| &sweep.key),
+                progress.config
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Initializes a `SignalStore` on a sibling connection to an already-open
     /// per-project DuckDB database (sharing one `.duckdb` file with `otel` and `graph`).
     pub fn from_shared_connection(conn: Connection, read_pool_size: usize) -> Result<Self> {
         Self::init_schema(conn, read_pool_size.clamp(1, 16))
-    }
-
-    fn init(conn: Connection, db_path: Option<&Path>) -> Result<Self> {
-        let cfg = trace_types::DuckDbConfig::from_env("SIGNALS_DB_MEMORY_LIMIT", READ_POOL_SIZE);
-        conn.execute_batch("SET preserve_insertion_order = false;")
-            .context("setting signals duckdb preserve_insertion_order = false")?;
-        if let Some(path) = db_path {
-            let tmp_dir = trace_types::temp_dir_for_db(path);
-            let escaped = trace_types::escape_sql_string(&tmp_dir.to_string_lossy());
-            conn.execute_batch(&format!("SET temp_directory = '{escaped}';"))
-                .with_context(|| {
-                    format!(
-                        "setting signals duckdb temp_directory = {}",
-                        tmp_dir.display()
-                    )
-                })?;
-            tracing::info!(temp_directory = %tmp_dir.display(), "configured signals duckdb temp_directory");
-        }
-        if let Some(ref limit) = cfg.memory_limit {
-            conn.execute_batch(&format!("SET memory_limit = '{limit}';"))
-                .with_context(|| format!("setting signals duckdb memory_limit = {limit}"))?;
-            tracing::info!(memory_limit = %limit, "configured signals duckdb memory_limit");
-        }
-        if let Some(ref max_temp) = cfg.max_temp_directory_size {
-            conn.execute_batch(&format!("SET max_temp_directory_size = '{max_temp}';"))
-                .with_context(|| {
-                    format!("setting signals duckdb max_temp_directory_size = {max_temp}")
-                })?;
-            tracing::info!(
-                max_temp_directory_size = %max_temp,
-                "configured signals duckdb max_temp_directory_size"
-            );
-        }
-        if let Some(threads) = cfg.threads {
-            conn.execute_batch(&format!("SET threads = {threads};"))
-                .with_context(|| format!("setting signals duckdb threads = {threads}"))?;
-            tracing::info!(threads, "configured signals duckdb threads");
-        }
-        if let Some(ref flush_threshold) = cfg.allocator_flush_threshold {
-            if let Err(err) = conn.execute_batch(&format!(
-                "SET allocator_flush_threshold = '{flush_threshold}';"
-            )) {
-                tracing::debug!(
-                    ?err,
-                    allocator_flush_threshold = %flush_threshold,
-                    "skipping unsupported signals duckdb allocator_flush_threshold"
-                );
-            } else {
-                tracing::info!(
-                    allocator_flush_threshold = %flush_threshold,
-                    "configured signals duckdb allocator_flush_threshold"
-                );
-            }
-        }
-        if let Err(err) = conn.execute_batch("SET allocator_background_threads = true;") {
-            tracing::debug!(
-                ?err,
-                "skipping unsupported signals duckdb allocator_background_threads"
-            );
-        }
-        if let Some(ref checkpoint_threshold) = cfg.checkpoint_threshold {
-            if let Err(err) = conn.execute_batch(&format!(
-                "SET checkpoint_threshold = '{checkpoint_threshold}';"
-            )) {
-                tracing::debug!(
-                    ?err,
-                    checkpoint_threshold = %checkpoint_threshold,
-                    "skipping unsupported signals duckdb checkpoint_threshold"
-                );
-            } else {
-                tracing::info!(
-                    checkpoint_threshold = %checkpoint_threshold,
-                    "configured signals duckdb checkpoint_threshold"
-                );
-            }
-        }
-        Self::init_schema(conn, cfg.read_pool_size)
     }
 
     fn init_schema(conn: Connection, read_pool_size: usize) -> Result<Self> {
@@ -239,6 +224,7 @@ impl SignalStore {
             writer: Arc::new(Mutex::new(conn)),
             readers: Arc::new(Mutex::new(readers)),
             read_pool_size,
+            _file: None,
         })
     }
 

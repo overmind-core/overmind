@@ -96,21 +96,28 @@ impl UsageTotals {
     pub fn sum<'a>(spans: impl IntoIterator<Item = &'a SpanRecord>) -> Self {
         let mut totals = Self::default();
         for span in spans {
-            let u = &span.usage;
-            if let Some(tokens) = u.total_tokens {
-                totals.total_tokens = Some(totals.total_tokens.unwrap_or(0) + tokens);
-            }
-            if let Some(cost) = u.cost {
-                totals.total_cost = Some(totals.total_cost.unwrap_or(0.0) + cost);
-            }
-            if let Some(cache) = u.cache_read_tokens {
-                totals.cache_read_tokens = Some(totals.cache_read_tokens.unwrap_or(0) + cache);
-            }
-            if totals.model.is_none() {
-                totals.model = u.model.clone();
-            }
+            totals.add(&span.usage);
         }
-        totals.total_cost = totals.total_cost.map(|c| (c * 1e6).round() / 1e6);
-        totals
+        totals.rounded()
+    }
+
+    pub fn add(&mut self, usage: &SpanUsage) {
+        if let Some(tokens) = usage.total_tokens {
+            self.total_tokens = Some(self.total_tokens.unwrap_or(0) + tokens);
+        }
+        if let Some(cost) = usage.cost {
+            self.total_cost = Some(self.total_cost.unwrap_or(0.0) + cost);
+        }
+        if let Some(cache) = usage.cache_read_tokens {
+            self.cache_read_tokens = Some(self.cache_read_tokens.unwrap_or(0) + cache);
+        }
+        if self.model.is_none() {
+            self.model = usage.model.clone();
+        }
+    }
+
+    pub fn rounded(mut self) -> Self {
+        self.total_cost = self.total_cost.map(|c| (c * 1e6).round() / 1e6);
+        self
     }
 }

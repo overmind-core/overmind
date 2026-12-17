@@ -1,27 +1,17 @@
 """A run scores with the judges and intent pinned when it was created, also after a relaunch."""
 
-import os
-
 import pytest
 from conftest import frozen_dataset
-from factories import make_capability, make_matrix_row, make_project
+from factories import make_capability, make_matrix_row
 
+from collector import make_project
 from overbae.innermind import generation, runs
-from overbae.models import EvalRun
+from overbae.models import BillingTelemetry, EvalRun
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("metrics-math")]
 
 
-def test_relaunched_run_scores_with_the_judges_and_intent_it_was_created_with(
-    fake_llm, settings, monkeypatch
-):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "pinning-test-key")
-    settings.CACHES = {
-        "default": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"),
-        }
-    }
+def test_relaunched_run_scores_with_the_judges_and_intent_it_was_created_with(scripted, settings):
     project = make_project()
     capability = make_capability(project, description="Answer billing questions.")
     dataset = frozen_dataset(
@@ -42,7 +32,11 @@ def test_relaunched_run_scores_with_the_judges_and_intent_it_was_created_with(
     )
     capability.description = "Something else entirely."
     capability.save()
-    fake_llm.decide = lambda *_: "no"
+    settings.OTEL_URL = "http://collector.test"
+    collector = scripted(settings.OTEL_URL)
+    tone = {"name": "Tone", "type": "llm", "score": 0.0, "verdict": "no", "reason": "Rude."}
+    charge = {"generationId": "gen-1", "model": "typesafe/jev-1.14", "usd": 0.01}
+    collector.reply(json_body={"score": 0.0, "criteria": [tone], "charges": [charge]})
 
     assert runs.relaunch(run)
     assert runs.start(run.pk) == "score"
@@ -50,7 +44,13 @@ def test_relaunched_run_scores_with_the_judges_and_intent_it_was_created_with(
     generation.dispatch(lambda *_: None, lambda run_id, token: published.append(token))
     assert runs.score(run.pk, published[-1])
 
-    decision = fake_llm.decisions[-1]
-    assert decision["model"] == "typesafe/jev-1.14"
-    assert "haiku" in fake_llm.requests[-1].body["model"]
-    assert EvalRun.objects.get(pk=run.pk).judge_context["intent"] == "Answer billing questions."
+    (call,) = collector.calls
+    assert call.path == "/api.v1.EvalService/ScoreOutput"
+    assert call.json["decisionModel"] == "typesafe/jev-1.14"
+    assert "haiku" in call.json["explanationModels"][0]
+    assert call.json["intent"] == "Answer billing questions."
+    # The recorded answer is the row's reference, so it is not judged against itself.
+    assert (call.json["output"], call.json["expected"]) == ("a", "")
+    assert run.scores.get().metrics["Tone"]["reason"] == "Rude."
+    charged = BillingTelemetry.objects.get(provider_ref="gen-1")
+    assert (charged.cause_kind, charged.cause_id) == ("eval_run", str(run.pk))

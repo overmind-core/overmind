@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::Row;
@@ -11,18 +9,19 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PgProjectSummary {
-    pub project_id: Uuid,
-    pub span_count: i64,
-    pub max_received_at_ms: Option<i64>,
-    pub signal_event_count: i64,
-    pub signal_subscription_count: i64,
+pub struct PgSpanId {
+    pub span_id: String,
+    /// Compressed size of the payload.
+    pub bytes: u64,
+    pub scored: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PgSpanIdSize {
+#[derive(Debug, Clone)]
+pub struct PgEvaluation {
     pub span_id: String,
-    pub est_bytes: u64,
+    pub trace_id: String,
+    pub eval_attributes: Value,
+    pub received_at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -77,123 +76,73 @@ pub struct PgSignalSubscriptionRow {
 }
 
 impl PgControlPlaneStore {
-    /// Summarizes Postgres tracing and signal rows per project so the migrator can
-    /// stream one project at a time and skip unchanged projects on repeat runs.
-    pub async fn list_migration_projects(
-        &self,
-        project_filter: &[Uuid],
-        include_signals: bool,
-    ) -> Result<Vec<PgProjectSummary>> {
-        let mut by_project: BTreeMap<Uuid, PgProjectSummary> = BTreeMap::new();
-
-        let span_rows = if project_filter.is_empty() {
-            sqlx::query(
-                "SELECT project_id, COUNT(*)::BIGINT AS span_count, MAX(received_at) AS max_received_at
-                 FROM overbae_span
-                 GROUP BY project_id
-                 ORDER BY project_id ASC",
-            )
-            .fetch_all(self.pool())
+    /// Projects that hold traces or signals without a receipt for this many spans. None when the
+    /// backend dropped those tables.
+    pub async fn projects_to_backfill(&self) -> Result<Vec<Uuid>> {
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass('overbae_span') IS NOT NULL")
+            .fetch_one(self.pool())
             .await
-            .map_err(storage)?
-        } else {
-            sqlx::query(
-                "SELECT project_id, COUNT(*)::BIGINT AS span_count, MAX(received_at) AS max_received_at
-                 FROM overbae_span
-                 WHERE project_id = ANY($1)
-                 GROUP BY project_id
-                 ORDER BY project_id ASC",
-            )
-            .bind(project_filter)
-            .fetch_all(self.pool())
-            .await
-            .map_err(storage)?
-        };
-        for row in span_rows {
-            let project_id: Uuid = row.try_get("project_id").map_err(storage)?;
-            let span_count: i64 = row.try_get("span_count").map_err(storage)?;
-            let max_received_at: Option<DateTime<Utc>> =
-                row.try_get("max_received_at").map_err(storage)?;
-            let item = project_entry(&mut by_project, project_id);
-            item.span_count = span_count;
-            item.max_received_at_ms = max_received_at.map(|ts| ts.timestamp_millis());
+            .map_err(storage)?;
+        if !exists {
+            return Ok(Vec::new());
         }
-
-        if include_signals {
-            let event_rows = if project_filter.is_empty() {
-                sqlx::query(
-                    "SELECT project_id, COUNT(*)::BIGINT AS event_count
-                     FROM overbae_signalevent
-                     GROUP BY project_id",
-                )
-                .fetch_all(self.pool())
-                .await
-                .map_err(storage)?
-            } else {
-                sqlx::query(
-                    "SELECT project_id, COUNT(*)::BIGINT AS event_count
-                     FROM overbae_signalevent
-                     WHERE project_id = ANY($1)
-                     GROUP BY project_id",
-                )
-                .bind(project_filter)
-                .fetch_all(self.pool())
-                .await
-                .map_err(storage)?
-            };
-            for row in event_rows {
-                let project_id: Uuid = row.try_get("project_id").map_err(storage)?;
-                let count: i64 = row.try_get("event_count").map_err(storage)?;
-                project_entry(&mut by_project, project_id).signal_event_count = count;
-            }
-
-            let sub_rows = if project_filter.is_empty() {
-                sqlx::query(
-                    "SELECT project_id, COUNT(*)::BIGINT AS sub_count
-                     FROM overbae_signalsubscription
-                     WHERE capability_id IS NULL
-                     GROUP BY project_id",
-                )
-                .fetch_all(self.pool())
-                .await
-                .map_err(storage)?
-            } else {
-                sqlx::query(
-                    "SELECT project_id, COUNT(*)::BIGINT AS sub_count
-                     FROM overbae_signalsubscription
-                     WHERE capability_id IS NULL AND project_id = ANY($1)
-                     GROUP BY project_id",
-                )
-                .bind(project_filter)
-                .fetch_all(self.pool())
-                .await
-                .map_err(storage)?
-            };
-            for row in sub_rows {
-                let project_id: Uuid = row.try_get("project_id").map_err(storage)?;
-                let count: i64 = row.try_get("sub_count").map_err(storage)?;
-                project_entry(&mut by_project, project_id).signal_subscription_count = count;
-            }
-        }
-
-        Ok(by_project.into_values().collect())
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS overbae_spanbackfill (
+                 project_id UUID PRIMARY KEY,
+                 spans BIGINT NOT NULL,
+                 finished_at TIMESTAMPTZ NOT NULL
+             )",
+        )
+        .execute(self.pool())
+        .await
+        .map_err(storage)?;
+        sqlx::query_scalar(
+            "SELECT p.id FROM overbae_project p
+             LEFT JOIN overbae_spanbackfill f ON f.project_id = p.id
+             LEFT JOIN (
+                 SELECT project_id, count(*) AS spans FROM overbae_span GROUP BY project_id
+             ) s ON s.project_id = p.id
+             WHERE (s.spans IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM overbae_signalevent e WHERE e.project_id = p.id)
+                 OR EXISTS (SELECT 1 FROM overbae_signalsubscription b WHERE b.project_id = p.id))
+               AND f.spans IS DISTINCT FROM COALESCE(s.spans, 0)
+             ORDER BY p.created_at",
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(storage)
     }
 
-    /// Reads one lightweight keyset-paginated page of `(span_id, compressed_bytes)`
-    /// without detoasting JSONB payloads, so already-migrated spans can be skipped
-    /// and large spans can be packed into byte-budgeted sub-batches.
+    /// The receipt the backend needs before it drops a project's rows.
+    pub async fn record_backfill(&self, project_id: Uuid, spans: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO overbae_spanbackfill (project_id, spans, finished_at)
+             VALUES ($1, $2, NOW())
+             ON CONFLICT (project_id) DO UPDATE
+             SET spans = EXCLUDED.spans, finished_at = EXCLUDED.finished_at",
+        )
+        .bind(project_id)
+        .bind(spans)
+        .execute(self.pool())
+        .await
+        .map_err(storage)?;
+        Ok(())
+    }
+
+    /// One page of span IDs in order, with no payload read.
     pub async fn fetch_span_id_page(
         &self,
         project_id: Uuid,
         after_span_id: Option<&str>,
         limit: i64,
-    ) -> Result<Vec<PgSpanIdSize>> {
+    ) -> Result<Vec<PgSpanId>> {
         let rows = sqlx::query(
             "SELECT
                  span_id,
                  (COALESCE(pg_column_size(attributes), 0)
                   + COALESCE(pg_column_size(eval_attributes), 0)
-                  + COALESCE(pg_column_size(events), 0))::BIGINT AS est_bytes
+                  + COALESCE(pg_column_size(events), 0))::BIGINT AS bytes,
+                 COALESCE(eval_attributes ? 'score', FALSE) AS scored
              FROM overbae_span
              WHERE project_id = $1
                AND ($2::text IS NULL OR span_id > $2)
@@ -202,17 +151,41 @@ impl PgControlPlaneStore {
         )
         .bind(project_id)
         .bind(after_span_id)
-        .bind(limit.max(1))
+        .bind(limit)
         .fetch_all(self.pool())
         .await
         .map_err(storage)?;
 
         rows.into_iter()
             .map(|row| {
-                let est: i64 = row.try_get("est_bytes").map_err(storage)?;
-                Ok(PgSpanIdSize {
+                let bytes: i64 = row.try_get("bytes").map_err(storage)?;
+                Ok(PgSpanId {
                     span_id: row.try_get("span_id").map_err(storage)?,
-                    est_bytes: u64::try_from(est.max(0)).unwrap_or(0),
+                    bytes: u64::try_from(bytes).unwrap_or(0),
+                    scored: row.try_get("scored").map_err(storage)?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn fetch_evaluations(&self, span_ids: &[String]) -> Result<Vec<PgEvaluation>> {
+        let rows = sqlx::query(
+            "SELECT span_id, trace_id, eval_attributes, received_at
+             FROM overbae_span
+             WHERE span_id = ANY($1)",
+        )
+        .bind(span_ids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(storage)?;
+        rows.into_iter()
+            .map(|row| {
+                let received_at: DateTime<Utc> = row.try_get("received_at").map_err(storage)?;
+                Ok(PgEvaluation {
+                    span_id: row.try_get("span_id").map_err(storage)?,
+                    trace_id: row.try_get("trace_id").map_err(storage)?,
+                    eval_attributes: row.try_get("eval_attributes").map_err(storage)?,
+                    received_at_ms: received_at.timestamp_millis(),
                 })
             })
             .collect()
@@ -368,19 +341,6 @@ impl PgControlPlaneStore {
             })
             .collect()
     }
-}
-
-fn project_entry<'a>(
-    map: &'a mut BTreeMap<Uuid, PgProjectSummary>,
-    project_id: Uuid,
-) -> &'a mut PgProjectSummary {
-    map.entry(project_id).or_insert(PgProjectSummary {
-        project_id,
-        span_count: 0,
-        max_received_at_ms: None,
-        signal_event_count: 0,
-        signal_subscription_count: 0,
-    })
 }
 
 fn storage(err: sqlx::Error) -> ControlPlaneError {

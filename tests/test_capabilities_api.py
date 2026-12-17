@@ -14,6 +14,7 @@ from overbae.models import (
     FinetuningJob,
     Project,
     ProjectMembership,
+    Prompt,
     User,
 )
 from overbae.services.capabilities import identity
@@ -83,8 +84,6 @@ def test_a_client_cannot_point_at_a_foreign_eval_set_or_write_measured_fields():
         {
             "description": "Answers refund questions",
             "observed": True,
-            "usage_stats": {"span_count": 9},
-            "last_activity_at": "2099-01-01T00:00Z",
             "status": "deleted",
         },
         format="json",
@@ -92,12 +91,7 @@ def test_a_client_cannot_point_at_a_foreign_eval_set_or_write_measured_fields():
     assert patched.status_code == 200, patched.data
     capability.refresh_from_db()
     assert capability.description == "Answers refund questions"
-    assert (
-        capability.observed,
-        capability.usage_stats,
-        capability.last_activity_at,
-        capability.status,
-    ) == (False, {}, None, Capability.Status.CURRENT)
+    assert (capability.observed, capability.status) == (False, Capability.Status.CURRENT)
 
 
 def _project() -> Project:
@@ -148,3 +142,12 @@ def test_agent_graph_endpoint_returns_current_rows_without_a_scan_report(trace_c
     assert "last_scan" not in body
     assert "analyzed_sha" not in body and "repo_full_name" not in body
     assert client.get("/api/agent/", {"project": _project().id}).status_code == 404
+
+
+def test_a_capability_lists_its_prompts():
+    project = _project()
+    capability = _capability(project, "Support")
+    Prompt.objects.create(capability=capability, label="main", version=1, system_prompt="Be kind.")
+    response = _client(project).get(f"/api/capabilities/{capability.id}/prompts/")
+    assert response.status_code == 200, response.content
+    assert [row["system_prompt"] for row in response.json()["results"]] == ["Be kind."]

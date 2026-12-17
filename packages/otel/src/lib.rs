@@ -3,17 +3,19 @@ use std::sync::Arc;
 use axum::{Router, extract::DefaultBodyLimit, routing::post};
 use tower_http::cors::CorsLayer;
 
+pub mod activity;
 pub mod cache;
 pub mod codec;
 pub mod ingest;
 pub mod otlp;
 pub mod service;
 pub mod store;
+pub mod stream;
 
 pub use cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 
 pub use ingest::{IngestBatch, IngestConfig, IngestFlusher, IngestQueue};
-pub use store::{PgMigrationState, Store};
+pub use store::Store;
 pub use trace_types::{
     LogEntry, MetricPoint, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
     semconv, usage,

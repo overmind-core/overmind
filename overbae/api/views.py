@@ -4,13 +4,10 @@ from collections import defaultdict
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import (
-    Avg,
     CharField,
     Count,
     Exists,
-    FloatField,
     Max,
-    Min,
     OuterRef,
     Prefetch,
     Q,
@@ -18,9 +15,7 @@ from django.db.models import (
     Sum,
     Value,
 )
-from django.db.models.expressions import RawSQL
-from django.db.models.fields.json import KeyTextTransform
-from django.db.models.functions import Cast, Coalesce
+from django.db.models.functions import Cast
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
@@ -40,8 +35,6 @@ from overbae.api.filters import (
     DeployedModelFilter,
     FinetuningJobFilter,
     ProjectFilter,
-    SessionFilter,
-    SpanFilter,
 )
 from overbae.api.finetuning_runs import FinetuningRunOrderingSerializer
 from overbae.api.native_evaluation import (
@@ -89,19 +82,8 @@ from overbae.api.serializers import (
     ProjectMemberSerializer,
     ProjectMembershipCreateSerializer,
     ProjectSerializer,
-    RootSpanListSerializer,
-    SessionSerializer,
-    SpanSerializer,
     TraceDetailSerializer,
-    conversation_usage_totals,
-    trace_receipt,
     trace_status,
-    trace_usage_totals,
-)
-from overbae.api.span_ordering import (
-    annotate_sessions_for_ordering,
-    annotate_spans_for_ordering,
-    llm_model_sql,
 )
 from overbae.api.training_agent import (
     TrainingAgentSerializer,
@@ -122,7 +104,6 @@ from overbae.models import (
     BillingTelemetry,
     Cell,
     ConnectorCredential,
-    Conversation,
     Dataset,
     DedicatedDeployment,
     DeployedModel,
@@ -132,7 +113,6 @@ from overbae.models import (
     Project,
     ProjectInvite,
     ProjectMembership,
-    Span,
     TrainingControl,
     User,
 )
@@ -152,6 +132,7 @@ from overbae.services.inference_metrics import (
     model_metrics,
     recent_traffic_annotations,
 )
+from overbae.services.trace_usage import trace_receipt, trace_totals
 from overbae.services.training_cancellation import cancel as cancel_training
 from overbae.services.training_preparation import (
     live_progress_for_job,
@@ -162,6 +143,7 @@ from overbae.services.training_preparation import (
     retry_for_job as retry_training_preparation,
 )
 from overbae.tasks.assistant import remove_workspace
+from overbae.tasks.connector_sync import relabel_connector
 
 logger = logging.getLogger(__name__)
 
@@ -368,23 +350,10 @@ class ProjectInviteViewSet(
         instance.delete()
 
 
-# Mounted at ``/api/traces/`` but backed entirely by the ``Span`` table — no Trace row.
-
-
 @extend_schema_view(
-    list=extend_schema(
-        summary="List traces (root spans)",
-        description=(
-            "Returns one row per trace — the root span (``parent_span_id IS NULL``) of each trace the caller can see. "
-        ),
-        responses={200: RootSpanListSerializer(many=True)},
-    ),
     retrieve=extend_schema(
         summary="Get a trace and all its spans",
-        description=(
-            "Looked up by ``trace_id`` (the OTel 32-char hex), not by row id. "
-            "Returns the root span plus every span sharing that ``trace_id``."
-        ),
+        description="Looked up by ``trace_id``, the OTel 32-char hex.",
         parameters=[
             OpenApiParameter(
                 name="trace_id",
@@ -397,106 +366,14 @@ class ProjectInviteViewSet(
         responses={200: TraceDetailSerializer},
     ),
 )
-class SpanViewSet(
-    mixins.ListModelMixin,
-    mixins.RetrieveModelMixin,
-    viewsets.GenericViewSet,
-):
-    """The single trace-data viewset — one Span table, two read shapes."""
+class TraceViewSet(viewsets.GenericViewSet):
+    """One trace from the collector. The Console lists traces from the collector itself."""
 
-    filterset_class = SpanFilter
-    search_fields = ["name", "service_name", "trace_id", "span_id"]
-    ordering_fields = [
-        "source",
-        "start_time_ns",
-        "end_time_ns",
-        "duration_ns",
-        "received_at",
-        "service_name",
-        "name",
-        "status_code",
-        "status_message",
-        "trace_id",
-        "span_type",
-        "capability",
-        "capability__name",
-        # Annotated when requested — see ``annotate_spans_for_ordering``.
-        "total_tokens",
-        "total_cost",
-        "model",
-        "eval_score",
-    ]
-    # ``retrieve`` keys off ``trace_id`` (URL says /traces/{trace_id}/) — the
-    # row's UUID PK is never user-visible.
+    serializer_class = TraceDetailSerializer
     lookup_field = "trace_id"
-    lookup_url_kwarg = "trace_id"
     lookup_value_regex = "[0-9a-f]{1,64}"
 
-    def get_serializer_class(self):
-        if self.action == "list":
-            return RootSpanListSerializer
-        if self.action == "retrieve":
-            return TraceDetailSerializer
-        return SpanSerializer
-
-    def get_queryset(self):
-        if getattr(self, "swagger_fake_view", False):
-            return Span.objects.none()
-        project_ids = project_ids_for(self.request.user, self.request.auth)
-        queryset = Span.objects.filter(project_id__in=project_ids).select_related("capability")
-        if self.request.query_params.get("all_spans"):
-            return queryset  # if value exists, let filterset handle it
-        if self.kwargs.get("trace_id"):
-            return queryset
-        # One row per trace, streaming in as spans arrive — never gated on the
-        # root, which exports last (or not at all for a killed run).
-        return Span.trace_heads(queryset, project_ids)
-
-    def filter_queryset(self, queryset):
-        # Usage/score columns are annotated only when ordered — OrderingFilter
-        # must see the annotations, so they land before the filter backends run.
-        ordering = self.request.query_params.get("ordering") or ""
-        all_spans = str(self.request.query_params.get("all_spans", "")).strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        )
-        queryset = annotate_spans_for_ordering(queryset, ordering, all_spans=all_spans)
-        for backend in list(self.filter_backends):
-            queryset = backend().filter_queryset(self.request, queryset, self)
-        return queryset
-
-    def get_serializer_context(self):
-        context = super().get_serializer_context()
-        trace_usage = getattr(self, "_trace_usage", None)
-        if trace_usage is not None:
-            context["trace_usage"] = trace_usage
-        return context
-
-    def list(self, request, *args, **kwargs):
-        # Token/cost live on child LLM spans: per-trace totals for this page in one query.
-        queryset = self.filter_queryset(self.get_queryset())
-        page = self.paginate_queryset(queryset)
-        rows = page if page is not None else list(queryset)
-        # ``all_spans`` rows keep their own usage; the root-span list aggregates the trace.
-        # Parsed as a boolean: the client sends the string "false", which is truthy.
-        all_spans = str(request.query_params.get("all_spans", "")).strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        )
-        if not all_spans:
-            project_ids = project_ids_for(request.user, request.auth)
-            self._trace_usage = trace_usage_totals(project_ids, [span.trace_id for span in rows])
-        serializer = self.get_serializer(rows, many=True)
-        if page is not None:
-            return self.get_paginated_response(serializer.data)
-        return Response(serializer.data)
-
-    def retrieve(self, request, *args, **kwargs):
-        trace_id = kwargs[self.lookup_url_kwarg]
+    def retrieve(self, request, trace_id):
         project_ids = list(project_ids_for(request.user, request.auth))
         selected = request.query_params.get("project") or request.headers.get("X-Project-Id")
         if selected:
@@ -518,186 +395,23 @@ class SpanViewSet(
         # Any span whose parent isn't in the visible set is treated as a root —
         # tolerates broken parent links across services / partial sampling.
         local_ids = {s.span_id for s in spans}
-        root = next(
-            (s for s in spans if s.parent_span_id is None or s.parent_span_id not in local_ids),
-            None,
-        )
+        root = next((s for s in spans if s.is_root or s.parent_span_id not in local_ids), None)
         receipt = trace_receipt(spans)
-        usage = {}
-        for key in ("total_tokens", "total_cost", "cache_read_tokens"):
-            values = [call[key] for call in receipt if call[key] is not None]
-            usage[key] = sum(values) if values else None
-        usage["model"] = next((call["model"] for call in receipt if call["model"]), None)
         payload = {
             "trace_id": trace_id,
-            "root": SpanSerializer(root).data if root else None,
+            "root": root,
             "span_count": len(spans),
             # Lifecycle keys off a STRICT root — the missing-parent tolerance
             # above must not make a killed run read completed.
             "trace_status": trace_status(
-                has_root=any(s.parent_span_id is None for s in spans),
+                has_root=any(s.is_root for s in spans),
                 last_received_at=max((s.received_at for s in spans if s.received_at), default=None),
             ),
-            "usage": usage,
+            "usage": trace_totals(receipt),
             "receipt": receipt,
-            "spans": SpanSerializer(spans, many=True).data,
+            "spans": spans,
         }
-        return Response(payload)
-
-    @extend_schema(
-        summary="List distinct service names visible to the caller",
-        responses={200: drf_serializers.ListSerializer(child=drf_serializers.CharField())},
-    )
-    @action(detail=False, methods=["get"], url_path="services")
-    def services(self, request):
-        names = (
-            self.get_queryset()
-            .exclude(service_name="")
-            .values_list("service_name", flat=True)
-            .distinct()
-            .order_by("service_name")
-        )
-        return Response(list(names))
-
-    @extend_schema(
-        summary="List distinct models reported by spans visible to the caller",
-        parameters=[
-            OpenApiParameter("project", OpenApiTypes.UUID, description="Scope to one project.")
-        ],
-        # Raw schema, not a ListSerializer: spectacular wraps the latter in the
-        # viewset's pagination envelope, which this action does not return.
-        responses={200: {"type": "array", "items": {"type": "string"}}},
-    )
-    @action(detail=False, methods=["get"], url_path="models")
-    def models(self, request):
-        # Models live on child LLM spans, so search every visible span, with the same
-        # expression ``?model=`` filters on — option list and filter can never disagree.
-        spans = self.filter_queryset(
-            Span.objects.filter(project_id__in=project_ids_for(request.user, request.auth))
-        )
-        model_ids = (
-            spans.annotate(_model=RawSQL(llm_model_sql(), []))
-            .exclude(_model=None)
-            .exclude(_model="")
-            .values_list("_model", flat=True)
-            .distinct()
-            .order_by("_model")
-        )
-        return Response(list(model_ids))
-
-
-@extend_schema_view(
-    list=extend_schema(
-        summary="List sessions",
-        description=(
-            "One row per session — traces grouped by the ``conversation.id`` span "
-            "attribute. Aggregates (trace/span counts, activity window, tokens, cost) "
-            "are computed across every span of the session."
-        ),
-        responses={200: SessionSerializer(many=True)},
-    ),
-    retrieve=extend_schema(
-        summary="Get a session",
-        responses={200: SessionSerializer},
-    ),
-)
-class SessionViewSet(
-    mixins.ListModelMixin,
-    mixins.RetrieveModelMixin,
-    viewsets.GenericViewSet,
-):
-    """Read-only sessions API — list with aggregates + detail."""
-
-    serializer_class = SessionSerializer
-    filterset_class = SessionFilter
-    search_fields = ["external_id", "name"]
-    ordering_fields = [
-        "created_at",
-        "first_span_ns",
-        "last_span_ns",
-        "trace_count",
-        "span_count",
-        "name",
-        "external_id",
-        "capability",
-        "capability__name",
-        "session_score",
-        # Annotated when requested — see ``annotate_sessions_for_ordering``.
-        "total_tokens",
-        "total_cost",
-        "model",
-        "timespan",
-    ]
-    ordering = ["-created_at"]
-    lookup_field = "id"
-
-    def get_queryset(self):
-        if getattr(self, "swagger_fake_view", False):
-            return Conversation.objects.none()
-        return (
-            Conversation.objects.filter(
-                project_id__in=project_ids_for(self.request.user, self.request.auth)
-            )
-            .select_related("capability")
-            .annotate(
-                trace_count=Count("spans__trace_id", distinct=True),
-                span_count=Count("spans"),
-                first_span_ns=Min("spans__start_time_ns"),
-                last_span_ns=Max("spans__end_time_ns"),
-                session_score=Subquery(
-                    Span.objects.filter(conversation_id=OuterRef("pk"), parent_span_id__isnull=True)
-                    .order_by()
-                    .values("conversation_id")
-                    .annotate(
-                        mean=Avg(
-                            Coalesce(
-                                Cast(
-                                    KeyTextTransform("score", "eval_attributes__trajectory"),
-                                    FloatField(),
-                                ),
-                                Cast(KeyTextTransform("score", "eval_attributes"), FloatField()),
-                            )
-                        )
-                    )
-                    .values("mean")[:1]
-                ),
-            )
-        )
-
-    def filter_queryset(self, queryset):
-        ordering = self.request.query_params.get("ordering") or ""
-        queryset = annotate_sessions_for_ordering(queryset, ordering)
-        for backend in list(self.filter_backends):
-            queryset = backend().filter_queryset(self.request, queryset, self)
-        return queryset
-
-    def get_serializer_context(self):
-        context = super().get_serializer_context()
-        session_usage = getattr(self, "_session_usage", None)
-        if session_usage is not None:
-            context["session_usage"] = session_usage
-        return context
-
-    def list(self, request, *args, **kwargs):
-        # Token/cost live on span attributes — compute the page's totals in ONE
-        # query (no N+1) and hand them to the serializer, like the traces list.
-        queryset = self.filter_queryset(self.get_queryset())
-        page = self.paginate_queryset(queryset)
-        rows = page if page is not None else list(queryset)
-        self._session_usage = conversation_usage_totals(
-            project_ids_for(request.user, request.auth), [c.id for c in rows]
-        )
-        serializer = self.get_serializer(rows, many=True)
-        if page is not None:
-            return self.get_paginated_response(serializer.data)
-        return Response(serializer.data)
-
-    def retrieve(self, request, *args, **kwargs):
-        instance = self.get_object()
-        self._session_usage = conversation_usage_totals(
-            project_ids_for(request.user, request.auth), [instance.id]
-        )
-        return Response(self.get_serializer(instance).data)
+        return Response(TraceDetailSerializer(payload).data)
 
 
 # The facet actions below return a bare array, so spectacular does not read them
@@ -1949,7 +1663,6 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
     def capability_mapping(self, request, id=None):
         from overbae.services.connectors import (
             capability_source_error,
-            relabel_connector_capabilities,
         )
         from overbae.services.connectors.capabilities import resolve_mapping_targets
 
@@ -1967,18 +1680,17 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         credential.capability_mapping = mapping
         credential.pending_capability_mapping = {}
         credential.capability_mapping_confirmed = True
-        credential.save(
-            update_fields=[
-                "capability_mapping",
-                "pending_capability_mapping",
-                "capability_mapping_confirmed",
-                "updated_at",
-            ]
-        )
-        relabeled = relabel_connector_capabilities(credential)
-        return Response(
-            {"capability_mapping": credential.capability_mapping, "relabeled_span_count": relabeled}
-        )
+        with transaction.atomic():
+            credential.save(
+                update_fields=[
+                    "capability_mapping",
+                    "pending_capability_mapping",
+                    "capability_mapping_confirmed",
+                    "updated_at",
+                ]
+            )
+            enqueue(relabel_connector, str(credential.pk))
+        return Response({"capability_mapping": credential.capability_mapping})
 
     @extend_schema(
         summary="List recent sync runs for this connector",

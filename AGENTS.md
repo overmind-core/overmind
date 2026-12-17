@@ -22,13 +22,13 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 
 ## Traps you can't guess from the code
 
-- Console and MCP read traces from the Rust collector's per-project DuckDB. A trace is the spans sharing `trace_id`. The Python SDK posts OTLP to `POST /v1/traces` on the collector. Django `Span` remains for readers that have not moved.
+- Traces, sessions, signals and live scores live only in the Rust collector's per-project DuckDB; Django reads them through `services/otel_collector.py`. A trace is the spans sharing `trace_id`. SDKs post OTLP to `POST /v1/traces` on the collector. The collector is also the one scoring engine: evaluation runs send each row to its `ScoreOutput`.
 - Most status transitions use `.filter().update()`, so no Django signals fire and the in-memory object goes stale. Wire each side effect at the call site on a freshly reloaded row.
 - MCP (`/api/mcp/`, `services/mcp/`) is the first-class agent surface. REST, MCP and the Console share domain services; MCP is not a proxy of either. Every change gets an MCP-impact decision (mcp skill).
 - The frontend uses only the generated OpenAPI client in `frontend/src/openapi/`; never hand-edit it.
 - Platform model IDs (judges, generation, Jev) live in `overbae/core/model_registry.py`; the training and serving catalog lives in `overbae/modal/models.json`. Jev decisions use `overbae/core/decisions.py`.
 - Tenancy is project-scoped with no org layer. A view that accepts guest writes opts in with `guest_allowed = True`, never with a permission class or middleware.
-- OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone. Console observability, MCP traces, signals and health read the collector.
+- OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone.
 - Operator alerts come from New Relic: every `overbae.*` ERROR log becomes a New Relic error grouped by its unformatted message, so pass IDs as log args, never in an f-string. A caught failure with no log calls `telemetry.report_failure` (`overbae/core/telemetry.py`).
 - A background job is a Postgres row that commits with the work that asks for it: call `enqueue` (`overbae/jobs.py`) inside that transaction, never in `on_commit`. Each unfinished item has a job that follows it; nothing scans for lost work, so a new kind of item also goes in `seed_jobs`.
 - Agents do interpretation, code and semantic work: a customer's coding agent over MCP, and the platform's research and Workshop agents. Native agents run as Temporal workflows, execute code in isolated sandboxes and call domain services directly, never through MCP dispatch; deterministic, lineage-bound operations stay in the platform. An experiment's chat talks to its lead run, and a dataset's chat to its Workshop tasks (backend-architecture `references/experiments.md`).

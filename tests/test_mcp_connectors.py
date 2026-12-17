@@ -7,12 +7,13 @@ from datetime import timedelta
 import pytest
 from asgiref.sync import async_to_sync
 from django.utils import timezone
+from factories import make_span
 from fakes.vendors import LangfuseAPI, Step
 from job_queue import queued
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 
-from collector import seed_trace_rows, stored_spans
+from collector import store_spans, stored_spans
 from overbae.models import (
     APIToken,
     Capability,
@@ -20,7 +21,6 @@ from overbae.models import (
     ConnectorSyncConfig,
     ConnectorSyncRun,
     Project,
-    Span,
 )
 from overbae.services.connectors.schema import CONNECTOR_CREDENTIAL_ID_ATTR
 from overbae.services.connectors.sync import (
@@ -30,7 +30,7 @@ from overbae.services.connectors.sync import (
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource, resource_templates
-from overbae.tasks.connector_sync import follow_connector
+from overbae.tasks.connector_sync import follow_connector, relabel_connector
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
 
@@ -463,6 +463,7 @@ def test_empty_mapping_can_be_approved_then_synced():
 
     assert preview.structuredContent["mapping_pending"] is True
     assert confirm.structuredContent["mapping_pending"] is False
+    assert queued(relabel_connector) == [{"credential_id": str(connector.id)}]
     assert connector.capability_mapping_confirmed is True
     assert sync.structuredContent["queued"] is True
     assert queued(follow_connector) == [{"credential_id": str(connector.id)}]
@@ -600,15 +601,17 @@ def test_prepare_connector_sync_adopts_empty_key_and_wipes_on_name_change(trace_
     mapping = {"source": "observation_name", "names": ["analyze_email"]}
     connector.capability_mapping = mapping
     connector.save(update_fields=["capability_mapping", "updated_at"])
-    Span.objects.create(
-        span_id="a" * 16,
-        trace_id="b" * 32,
-        project=context.project,
-        name="analyze_email",
-        resource_attrs={CONNECTOR_CREDENTIAL_ID_ATTR: str(connector.id)},
+    store_spans(
+        context.project,
+        make_span(
+            context.project,
+            span_id="a" * 16,
+            trace_id="b" * 32,
+            name="analyze_email",
+            resource_attrs={CONNECTOR_CREDENTIAL_ID_ATTR: str(connector.id)},
+        ),
     )
 
-    seed_trace_rows(context.project)
     assert prepare_connector_sync(connector) is False
     connector.refresh_from_db()
     assert connector.imported_boundary_key == boundary_import_key(mapping)

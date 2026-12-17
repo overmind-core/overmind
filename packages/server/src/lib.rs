@@ -11,8 +11,10 @@ use axum::{
 };
 use bytes::Bytes;
 use controlplane::{
-    AuthRegistry, ControlPlaneError, PgControlPlaneStore, ProjectAccess, authorize_project,
+    AuthRegistry, ControlPlaneError, PgControlPlaneStore, ProjectAccess, SERVICE_SCHEME,
+    authorize_project,
 };
+use evals::OpenRouterJevClient;
 use graph::{GraphBuilder, GraphStore};
 use serde_json::{Value, json};
 use signals::{SignalRunner, SignalStore};
@@ -20,15 +22,19 @@ use tower::ServiceExt;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 pub mod auth;
+pub mod backfill;
+pub mod eval_service;
 pub mod eval_worker;
 pub mod graph_service;
 pub mod lease;
-pub mod migrate;
+pub mod memory;
 pub mod project_pool;
 pub mod service;
+pub mod trace_days;
 
 use auth::attach_auth_context;
 pub use auth::{AuthContext, Credential};
+use eval_service::{EvalServer, ScoringProject};
 pub use project_pool::{ProjectContext, ProjectPoolConfig, ProjectStorePool};
 
 pub mod pb {
@@ -120,6 +126,7 @@ pub fn router_with_options(
 struct MultiProjectState {
     controlplane: PgControlPlaneStore,
     pool: Arc<ProjectStorePool>,
+    scoring: Router,
     auth_required: bool,
 }
 
@@ -129,10 +136,12 @@ pub fn multi_project_router(
     controlplane: PgControlPlaneStore,
     auth: AuthRegistry,
     pool: Arc<ProjectStorePool>,
+    judges: Arc<OpenRouterJevClient>,
     auth_required: bool,
 ) -> Router {
     let state = MultiProjectState {
         controlplane,
+        scoring: EvalServer::router(judges, Arc::clone(&pool)),
         pool,
         auth_required,
     };
@@ -155,6 +164,7 @@ pub fn multi_project_router(
         .route("/api.v1.TraceService/{*method}", any(dispatch_rpc))
         .route("/api.v1.SignalService/{*method}", any(dispatch_rpc))
         .route("/api.v1.GraphService/{*method}", any(dispatch_rpc))
+        .route("/api.v1.EvalService/{*method}", any(dispatch_scoring))
         .with_state(state);
 
     let app = Router::new()
@@ -203,8 +213,7 @@ fn rpc_access(path: &str) -> ProjectAccess {
         "TestCustomSignal",
         "RebuildGraph",
         "DeleteConnectorSpans",
-        "RelabelCapabilitySpans",
-        "ImportDemoState",
+        "RelabelConnectorSpans",
     ];
     if WRITE.iter().any(|method| path.ends_with(method)) {
         ProjectAccess::Write
@@ -344,7 +353,7 @@ async fn ingest_traces(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
+    state.pool.note_change(&ctx.project_id);
     // Connector cursors advance only after the imported rows are durably queryable.
     if headers
         .get("x-overmind-ingest-sync")
@@ -372,7 +381,6 @@ async fn ingest_metrics(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::metrics_buffered(State(queue), headers, body).await,
         None => otel::ingest::metrics(State(ctx.trace_store.clone()), headers, body).await,
@@ -393,7 +401,6 @@ async fn ingest_logs(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::logs_buffered(State(queue), headers, body).await,
         None => otel::ingest::logs(State(ctx.trace_store.clone()), headers, body).await,
@@ -410,7 +417,37 @@ async fn dispatch_rpc(
         Ok(ctx) => ctx,
         Err(err) => return connect_error(err),
     };
+    if access == ProjectAccess::Write {
+        state.pool.note_change(&ctx.project_id);
+    }
     match ctx.rpc_service.clone().oneshot(req).await {
+        Ok(resp) => resp,
+        Err(infallible) => match infallible {},
+    }
+}
+
+/// Scoring spends on the platform's provider account and an import is taken as it is, so no user
+/// credential reaches either.
+async fn dispatch_scoring(
+    State(state): State<MultiProjectState>,
+    Extension(auth): Extension<AuthContext>,
+    mut req: Request<Body>,
+) -> Response {
+    match auth.principal() {
+        Ok(Some(principal)) if principal.auth_kind() == SERVICE_SCHEME => {}
+        Ok(_) => {
+            return connect_error(ControlPlaneError::Forbidden(
+                "service token required".into(),
+            ));
+        }
+        Err(err) => return connect_error(err),
+    }
+    let project_id = match resolve_project_id(&state, &auth, ProjectAccess::Read, None).await {
+        Ok(id) => id,
+        Err(err) => return connect_error(err),
+    };
+    req.extensions_mut().insert(ScoringProject(project_id));
+    match state.scoring.clone().oneshot(req).await {
         Ok(resp) => resp,
         Err(infallible) => match infallible {},
     }

@@ -1,10 +1,12 @@
-//! Unified span evidence reader, matching `overbae/innermind/evidence.py`,
-//! `overbae/services/transcripts/{chatml,envelope,span_evidence}.py`, and
-//! `overbae/api/otlp.py::_classify_span_type`.
+//! What a span asked, answered and was expected to do.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io::Write,
+};
 
-use serde_json::{Map, Value, json};
+use serde::Serialize;
+use serde_json::{Map, Value, json, ser::Formatter};
 use sha2::{Digest, Sha256};
 use trace_types::SpanRecord;
 
@@ -78,8 +80,6 @@ const COST_KEYS: &[&str] = &[
 const GENAI_SEMCONV_INPUT_KEY: &str = "gen_ai.input.messages";
 const GENAI_SEMCONV_OUTPUT_KEY: &str = "gen_ai.output.messages";
 
-const TOOL_NAME_HINTS: &[&str] = &["tool", "function_call", "function.call", "execute_tool"];
-
 fn attrs_map(span: &SpanRecord) -> Option<&Map<String, Value>> {
     span.attributes.as_object()
 }
@@ -91,56 +91,21 @@ pub fn is_root(span: &SpanRecord) -> bool {
         .is_none_or(str::is_empty)
 }
 
+/// The span's own capability, else the one its process named on the resource.
 pub fn capability_id(span: &SpanRecord) -> Option<String> {
-    attrs_map(span)
-        .and_then(|a| a.get("overmind.capability.id"))
-        .and_then(Value::as_str)
+    [&span.attributes, &span.resource_attrs]
+        .into_iter()
+        .filter_map(|attributes| attributes.get("overmind.capability.id")?.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .find(|id| !id.is_empty())
         .map(ToString::to_string)
 }
 
-/// Mirrors `overbae/api/otlp.py::_classify_span_type`.
 pub fn classify_span_type(span: &SpanRecord) -> String {
-    if let Some(attrs) = attrs_map(span) {
-        for key in ["overmind.span.type", "overmind.span_type", "type"] {
-            if let Some(s) = attrs.get(key).and_then(Value::as_str)
-                && !s.is_empty()
-            {
-                return s.to_string();
-            }
-        }
-
-        if let Some(oi_kind) = attrs.get("openinference.span.kind").and_then(Value::as_str) {
-            match oi_kind.trim().to_ascii_lowercase().as_str() {
-                "llm" | "embedding" => return "llm_call".to_string(),
-                "tool" => return "tool_call".to_string(),
-                "retriever" | "reranker" => return "retrieval".to_string(),
-                "chain" | "agent" | "guardrail" | "evaluator" => return "workflow".to_string(),
-                _ => {}
-            }
-        }
-
-        let op = attrs
-            .get("gen_ai.operation.name")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        if op == "execute_tool"
-            || attrs
-                .get("tool.name")
-                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-        {
-            return "tool_call".to_string();
-        }
+    match attrs_map(span) {
+        Some(attributes) => trace_types::classify_span_type(&span.name, attributes),
+        None => trace_types::classify_span_type(&span.name, &Map::new()),
     }
-
-    let name_lower = span.name.to_ascii_lowercase();
-    if TOOL_NAME_HINTS.iter().any(|hint| name_lower.contains(hint)) {
-        return "tool_call".to_string();
-    }
-
-    "llm_call".to_string()
 }
 
 pub fn is_tool_type(span_type: &str) -> bool {
@@ -198,6 +163,25 @@ pub fn cost(span: &SpanRecord) -> Option<f64> {
     number_from_attrs(attrs_map(span), COST_KEYS)
 }
 
+/// The usage attributes a script reads, under the names the shipped checks use.
+pub fn usage_attributes(span: &SpanRecord) -> Value {
+    let mut usage = match &span.usage.slice {
+        Some(Value::Object(slice)) => slice.clone(),
+        _ => Map::new(),
+    };
+    let measured = [
+        ("genai.cost", cost(span).map(Value::from)),
+        ("genai.total_tokens", tokens(span).map(Value::from)),
+        ("genai.model", span.usage.model.clone().map(Value::from)),
+    ];
+    for (key, value) in measured {
+        if let Some(value) = value {
+            usage.entry(key).or_insert(value);
+        }
+    }
+    Value::Object(usage)
+}
+
 pub fn seconds(span: &SpanRecord) -> f64 {
     if span.duration_ns > 0 {
         span.duration_ns as f64 / 1e9
@@ -208,7 +192,14 @@ pub fn seconds(span: &SpanRecord) -> f64 {
 
 /// SHA-256 fingerprint (first 32 hex chars) of the evidence a score was computed from.
 pub fn fingerprint(span: &SpanRecord) -> String {
-    let span_type = classify_span_type(span);
+    // A changed fingerprint sends a scored span to the judge again, so the tag stays as sent.
+    let tag = attrs_map(span).and_then(|attributes| {
+        ["overmind.span.type", "overmind.span_type", "type"]
+            .into_iter()
+            .filter_map(|key| attributes.get(key)?.as_str())
+            .find(|tag| !tag.is_empty())
+    });
+    let span_type = tag.map_or_else(|| classify_span_type(span), ToString::to_string);
     let canonical_attrs = canonicalize_json(&span.attributes);
     let payload = json!([
         span.name,
@@ -249,13 +240,42 @@ pub fn canonicalize_json(value: &Value) -> Value {
     }
 }
 
+/// JSON text as Python writes it, with the sender's key order. Users compare it with text of
+/// their own.
+fn dumps(value: &impl Serialize) -> String {
+    struct Spaced;
+    impl Formatter for Spaced {
+        fn begin_array_value<W: ?Sized + Write>(
+            &mut self,
+            writer: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            writer.write_all(if first { b"" } else { b", " })
+        }
+        fn begin_object_key<W: ?Sized + Write>(
+            &mut self,
+            writer: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            writer.write_all(if first { b"" } else { b", " })
+        }
+        fn begin_object_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+            writer.write_all(b": ")
+        }
+    }
+    let mut text = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut text, Spaced);
+    let _ = value.serialize(&mut serializer);
+    String::from_utf8(text).unwrap_or_default()
+}
+
 pub fn as_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(s) => s.trim().to_string(),
         Value::Array(arr) if arr.is_empty() => String::new(),
         Value::Object(map) if map.is_empty() => String::new(),
-        other => serde_json::to_string(other).unwrap_or_default(),
+        other => dumps(other),
     }
 }
 
@@ -513,7 +533,7 @@ fn parse_semconv_payload(value: &Value) -> Option<Vec<ChatMessage>> {
                         let s = resp
                             .as_str()
                             .map(ToString::to_string)
-                            .unwrap_or_else(|| serde_json::to_string(resp).unwrap_or_default());
+                            .unwrap_or_else(|| dumps(resp));
                         content_chunks.push(s);
                     }
                 }
@@ -550,11 +570,7 @@ fn parse_indexed_messages(attrs: &Map<String, Value>, prefix: &str) -> Option<Ve
             && parts.len() >= 4
             && let Ok(tc_idx) = parts[2].parse::<usize>()
         {
-            let entry = calls
-                .entry(index)
-                .or_default()
-                .entry(tc_idx)
-                .or_default();
+            let entry = calls.entry(index).or_default().entry(tc_idx).or_default();
             let leaf = parts[3];
             if leaf == "id" || leaf == "name" || leaf == "arguments" {
                 entry.insert(leaf.to_string(), value.clone());
@@ -609,7 +625,9 @@ fn parse_indexed_messages(attrs: &Map<String, Value>, prefix: &str) -> Option<Ve
             })
             .unwrap_or_default();
         out.push(ChatMessage {
-            role: role.filter(|r| !r.is_empty()).unwrap_or_else(|| default_role.to_string()),
+            role: role
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| default_role.to_string()),
             content: content.unwrap_or_default(),
             tool_calls,
         });
@@ -639,10 +657,10 @@ fn stringify_content(value: &Value) -> String {
             if !parts.is_empty() {
                 parts.join("\n")
             } else {
-                serde_json::to_string(value).unwrap_or_default()
+                dumps(value)
             }
         }
-        other => serde_json::to_string(other).unwrap_or_default(),
+        other => dumps(other),
     }
 }
 
@@ -653,7 +671,7 @@ fn messages_text(messages: &[ChatMessage]) -> String {
         for tc in &m.tool_calls {
             let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
             let args = tc.get("arguments").unwrap_or(&Value::Null);
-            let args_str = serde_json::to_string(args).unwrap_or_default();
+            let args_str = dumps(args);
             chunks.push(format!("  tool_call {name}({args_str})"));
         }
     }
@@ -673,7 +691,7 @@ fn messages_to_json(messages: &[ChatMessage]) -> String {
             Value::Object(obj)
         })
         .collect();
-    serde_json::to_string(&arr).unwrap_or_default()
+    dumps(&arr)
 }
 
 pub fn read_input(span: &SpanRecord) -> String {
@@ -695,7 +713,7 @@ pub fn read_input(span: &SpanRecord) -> String {
         return s.trim().to_string();
     }
     if !args.is_empty() {
-        return serde_json::to_string(&args).unwrap_or_default();
+        return dumps(&args);
     }
     let (prompt, _) = parse_genai_messages(attrs);
     prompt.map(|m| messages_text(&m)).unwrap_or_default()
@@ -754,7 +772,10 @@ fn extract_span_envelope(span: &SpanRecord) -> SpanEnvelope {
         let ts = obj
             .get("time_unix_nano")
             .or_else(|| obj.get("time_ns"))
-            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
             .unwrap_or(0);
         ordered.push((ts, obj));
     }

@@ -1,8 +1,5 @@
-"""Innermind tables: the eval matrix, its sets, runs over dataset cells, append-only
-score history and the signals a project subscribes to.
-
-A span keeps its latest result inline in ``Span.eval_attributes``; ``EvalScore``
-keeps every result ever written for a span, a trajectory or a dataset row.
+"""Innermind tables: the eval matrix, its sets, runs over dataset cells and their scores.
+Scores of live traces are in the collector.
 """
 
 from __future__ import annotations
@@ -12,6 +9,9 @@ from copy import deepcopy
 
 from django.conf import settings
 from django.db import models
+
+# A score below this fails.
+FAIL_BELOW = 0.5
 
 
 class ModelRef(models.Model):
@@ -67,9 +67,6 @@ class EvalMatrix(models.Model):
         DETERMINISTIC = "deterministic"
         LLM = "llm"
 
-    # A benchmark criterion's own answers and scores; online rows use the yes/partial/no scale.
-    judge_options: list[dict] | None = None
-
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(
         "overbae.Project", on_delete=models.CASCADE, related_name="eval_matrix"
@@ -86,7 +83,7 @@ class EvalMatrix(models.Model):
     type = models.CharField(max_length=16, choices=Type.choices)
     # deterministic: a ``def evaluate(span)`` script; llm: one sentence the output must meet.
     source = models.TextField()
-    # Blank matches every span; otherwise a ``Span.SpanType`` value or span name.
+    # Blank matches every span; otherwise a ``SpanType`` value or span name.
     span_type = models.CharField(max_length=40, blank=True, default="")
     span_name = models.CharField(max_length=255, blank=True, default="")
     enabled = models.BooleanField(default=True)
@@ -127,19 +124,6 @@ class EvalMatrix(models.Model):
             "span_type": self.span_type,
             "span_name": self.span_name,
         }
-
-    @classmethod
-    def from_snapshot(cls, data: dict) -> EvalMatrix:
-        """An unsaved row: a run grades with the matrix frozen at launch."""
-        row = cls(
-            name=data["name"],
-            type=data["type"],
-            source=data["source"],
-            span_type=data.get("span_type", ""),
-            span_name=data.get("span_name", ""),
-        )
-        row.judge_options = data.get("options")
-        return row
 
 
 class EvalSet(models.Model):
@@ -380,7 +364,8 @@ class EvalGenerationScheduler(models.Model):
 
 
 class EvalScore(models.Model):
-    """Append-only for spans and trajectories; a run scores each of its rows once."""
+    """A run scores each of its rows once. Span and trajectory rows are older than the
+    collector, which keeps the scores of live traces."""
 
     class SourceType(models.TextChoices):
         SPAN = "span"
@@ -419,103 +404,3 @@ class EvalScore(models.Model):
 
     def __str__(self) -> str:
         return f"{self.source_type}:{self.source_id} = {self.score}"
-
-
-class SignalSubscription(models.Model):
-    """Which signals a project watches; a null capability watches every capability."""
-
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    project = models.ForeignKey(
-        "overbae.Project", on_delete=models.CASCADE, related_name="signal_subscriptions"
-    )
-    capability = models.ForeignKey(
-        "overbae.Capability",
-        on_delete=models.CASCADE,
-        related_name="signal_subscriptions",
-        null=True,
-        blank=True,
-    )
-    signal_type = models.CharField(max_length=64)
-    enabled = models.BooleanField(default=True)
-    # Overrides of the signal's class attributes, e.g. {"times": 5}.
-    config = models.JSONField(default=dict, blank=True)
-    created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="+",
-    )
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        ordering = ["signal_type"]
-        constraints = [
-            models.UniqueConstraint(
-                fields=["project", "capability", "signal_type"],
-                name="uniq_signal_subscription",
-            ),
-            models.UniqueConstraint(
-                fields=["project", "signal_type"],
-                condition=models.Q(capability__isnull=True),
-                name="uniq_signal_subscription_project",
-            ),
-        ]
-
-    def __str__(self) -> str:
-        return f"{self.signal_type} @ {self.project_id}"
-
-
-class SignalEvent(models.Model):
-    """One signal occurrence. ``dedupe_key`` collapses repeats within a day."""
-
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    project = models.ForeignKey(
-        "overbae.Project", on_delete=models.CASCADE, related_name="signal_events"
-    )
-    capability = models.ForeignKey(
-        "overbae.Capability",
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="signal_events",
-    )
-    subscription = models.ForeignKey(
-        SignalSubscription,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="events",
-    )
-    signal_type = models.CharField(max_length=64)
-    conversation = models.ForeignKey(
-        "overbae.Conversation",
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="signal_events",
-    )
-    trace_id = models.CharField(max_length=32, blank=True, default="")
-    message = models.TextField()
-    details = models.JSONField(default=dict, blank=True)
-    dedupe_key = models.CharField(max_length=64)
-    occurred_at = models.DateTimeField(auto_now_add=True)
-    seen_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        ordering = ["-occurred_at"]
-        constraints = [
-            models.UniqueConstraint(fields=["project", "dedupe_key"], name="uniq_signal_event")
-        ]
-        indexes = [
-            models.Index(fields=["project", "-occurred_at"]),
-            models.Index(
-                fields=["project", "-occurred_at"],
-                condition=models.Q(seen_at__isnull=True),
-                name="signal_event_unseen",
-            ),
-        ]
-
-    def __str__(self) -> str:
-        return f"{self.signal_type}: {self.message[:60]}"

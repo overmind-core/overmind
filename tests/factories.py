@@ -22,11 +22,11 @@ from overbae.models import (
     Project,
     ProjectMembership,
     ResearchAssignment,
-    Span,
     TrainingCampaign,
     User,
 )
 from overbae.services.datasets import land
+from overbae.services.spans import Span
 
 
 def make_user(email: str | None = None, **fields: Any) -> User:
@@ -160,61 +160,6 @@ def look_at_training(job) -> None:
     follow_training(str(job.pk))
 
 
-def ingest_spans(project: Project, spans: list[dict[str, Any]], resource: dict | None = None):
-    """POST spans to the OTLP endpoint as a real exporter would. Each span is
-    ``{"name", "attributes", "trace_id"?, "span_id"?, "parent"?}``; ids are hex."""
-    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
-        ExportTraceServiceRequest,
-    )
-    from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
-    from opentelemetry.proto.resource.v1.resource_pb2 import Resource
-    from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans, ScopeSpans
-    from opentelemetry.proto.trace.v1.trace_pb2 import Span as ProtoSpan
-
-    def value(v):
-        if isinstance(v, bool):
-            return AnyValue(bool_value=v)
-        if isinstance(v, int):
-            return AnyValue(int_value=v)
-        if isinstance(v, float):
-            return AnyValue(double_value=v)
-        return AnyValue(string_value=str(v))
-
-    def attributes(mapping):
-        return [KeyValue(key=k, value=value(v)) for k, v in (mapping or {}).items()]
-
-    default_trace = uuid.uuid4().hex
-    proto = [
-        ProtoSpan(
-            trace_id=bytes.fromhex(span.get("trace_id") or default_trace),
-            span_id=bytes.fromhex(span.get("span_id") or uuid.uuid4().hex[:16]),
-            parent_span_id=bytes.fromhex(span["parent"]) if span.get("parent") else b"",
-            name=span["name"],
-            start_time_unix_nano=1_000,
-            end_time_unix_nano=9_000,
-            attributes=attributes(span.get("attributes")),
-        )
-        for span in spans
-    ]
-    request = ExportTraceServiceRequest(
-        resource_spans=[
-            ResourceSpans(
-                resource=Resource(attributes=attributes(resource)),
-                scope_spans=[ScopeSpans(spans=proto)],
-            )
-        ]
-    )
-    owner = make_user()
-    make_member(owner, project)
-    response = api_key_client(owner, project).post(
-        "/api/v1/traces",
-        data=request.SerializeToString(),
-        content_type="application/x-protobuf",
-    )
-    assert response.status_code == 200, response.content
-    return response
-
-
 def make_capability(
     project: Project, name: str = "A", *, with_set: bool = False, **fields: Any
 ) -> Capability:
@@ -232,26 +177,24 @@ def make_capability(
 def make_span(
     project: Project,
     *,
-    trace_id: str,
+    trace_id: str | None = None,
     capability: Capability | None = None,
-    parent_span_id: str | None = None,
-    span_type: str = "",
     status_code: int = 1,
     start_ns: int = 0,
-    attributes: dict[str, Any] | None = None,
     **fields: Any,
 ) -> Span:
-    return Span.objects.create(
-        span_id=uuid.uuid4().hex[:16],
-        trace_id=trace_id,
-        parent_span_id=parent_span_id,
-        project=project,
-        capability=capability,
-        span_type=span_type,
-        status_code=status_code,
-        start_time_ns=start_ns,
-        attributes=attributes or {},
-        **fields,
+    """A span as the backend reads it; ``collector.store_spans`` stores it."""
+    return Span(
+        **{
+            "span_id": uuid.uuid4().hex[:16],
+            "trace_id": trace_id or uuid.uuid4().hex,
+            "project_id": project.pk,
+            "capability": capability,
+            "span_type": "",
+            "status_code": status_code,
+            "start_time_ns": start_ns,
+            **fields,
+        }
     )
 
 

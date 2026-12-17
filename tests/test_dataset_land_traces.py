@@ -9,10 +9,10 @@ import uuid
 import pandas as pd
 import pytest
 from conftest import read_table
-from factories import make_project
+from factories import make_project, make_span
 
-from collector import seed_trace_rows
-from overbae.models import Capability, Conversation, Dataset, Span
+from collector import store_spans
+from overbae.models import Capability, Dataset
 from overbae.services.datasets import land, paths, selection
 
 pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("data-logic")]
@@ -22,19 +22,24 @@ COLUMNS = [spec["name"] for spec in land.TRACE_MANIFEST]
 
 
 def _span(project, trace_id, *, parent=None, span_type="llm_call", attrs=None, start=NS, **fields):
-    return Span.objects.create(
-        span_id=uuid.uuid4().hex[:16],
+    duration = fields.pop("duration_ns", 1_000_000_000)
+    span = make_span(
+        project,
         trace_id=trace_id,
         parent_span_id=parent,
-        project=project,
         span_type=span_type,
-        name=fields.pop("name", span_type),
-        start_time_ns=start,
-        end_time_ns=start + fields.get("duration_ns", 1_000_000_000),
-        duration_ns=fields.pop("duration_ns", 1_000_000_000),
-        attributes=attrs or {},
-        **fields,
+        start_ns=start,
+        end_time_ns=start + duration,
+        attributes=dict(attrs or {}),
+        **{"name": span_type, "status_code": 0, **fields},
     )
+    store_spans(project, span)
+    return span
+
+
+def _scored(project, span, evaluation):
+    span.eval_attributes = evaluation
+    store_spans(project, span)
 
 
 def _messages(text):
@@ -43,15 +48,17 @@ def _messages(text):
     )
 
 
-def _chat_trace(project, *, text="a", capability=None, conversation=None, error=False):
+def _chat_trace(project, *, text="a", capability=None, session=None, error=False):
     trace = uuid.uuid4().hex
     root = _span(
         project,
         trace,
         span_type="entry_point",
-        attrs={"overmind.span.type": "entry_point"},
+        attrs={
+            "overmind.span.type": "entry_point",
+            **({"conversation.id": session} if session else {}),
+        },
         capability=capability,
-        conversation=conversation,
         status_code=2 if error else 0,
         status_message="boom" if error else "",
     )
@@ -69,14 +76,12 @@ def _chat_trace(project, *, text="a", capability=None, conversation=None, error=
             "genai.cost": 0.001,
             "genai.model": "openai/gpt-5-mini",
         },
-        conversation=conversation,
     )
     return trace, root
 
 
 def _land(project, spec):
     dataset = Dataset.objects.create(project=project, name="t")
-    seed_trace_rows(project)
     land.land_traces(dataset, spec)
     dataset.refresh_from_db()
     return dataset, read_table(paths.cell_path(dataset.id, dataset.source.id))
@@ -168,11 +173,8 @@ def test_delivered_output_wins_over_the_root_output():
 
 def test_score_is_the_root_trajectory_score_and_session_id_is_the_wire_id():
     project = make_project()
-    conversation = Conversation.objects.create(project=project, external_id="conv-42")
-    trace, root = _chat_trace(project, conversation=conversation)
-    Span.objects.filter(pk=root.pk).update(
-        eval_attributes={"score": 0.2, "trajectory": {"score": 0.9}}
-    )
+    trace, root = _chat_trace(project, session="conv-42")
+    _scored(project, root, {"score": 0.2, "trajectory": {"score": 0.9}})
     _, df = _land(project, {"trace_ids": [trace]})
     row = df.iloc[0]
     assert row["score"] == pytest.approx(0.9)
@@ -206,7 +208,6 @@ def test_an_interrupted_trace_lands_from_the_span_whose_parent_is_missing():
         attrs={"gen_ai.input.messages": inn, "gen_ai.output.messages": out},
     )
     spec = {"filters": {"project": str(project.id)}, "ordering": "-start_time_ns"}
-    seed_trace_rows(project)
     assert list(selection.TraceSource.parse(spec).iter_trace_ids(project.id)) == [trace]
     _, df = _land(project, spec)
     assert df["trace_id"].tolist() == [trace]
@@ -260,7 +261,7 @@ def test_a_selected_capability_lands_its_own_invocation_and_score():
     answer = Capability.objects.create(project=project, name="Answer", slug="answer")
     trace, root, [invocation] = _agent_trace(project, router, answer)
     for unit, score in ((invocation, 0.8), (root, 0.1)):
-        Span.objects.filter(pk=unit.pk).update(eval_attributes={"trajectory": {"score": score}})
+        _scored(project, unit, {"score": score, "trajectory": {"score": score}})
 
     _, whole = _land(project, {"trace_ids": [trace]})
     assert pd.isna(whole.iloc[0]["capability_id"])
@@ -282,7 +283,6 @@ def test_a_selected_capability_absent_from_a_trace_lands_the_whole_trace():
     selected = Capability.objects.create(project=project, name="Selected", slug="selected")
     trace, _ = _chat_trace(project, text="kept", capability=matched)
     dataset = Dataset.objects.create(project=project, name="t", capability=selected)
-    seed_trace_rows(project)
     land.land_traces(dataset, {"trace_ids": [trace]})
     df = read_table(paths.cell_path(dataset.id, dataset.source.id))
     assert df["trace_id"].tolist() == [trace]
@@ -295,7 +295,6 @@ def test_repeated_invocations_of_the_selected_capability_fail_the_landing():
     answer = Capability.objects.create(project=project, name="Answer", slug="answer")
     trace, _, _ = _agent_trace(project, router, answer, answers=2)
     dataset = Dataset.objects.create(project=project, name="t", capability=answer)
-    seed_trace_rows(project)
     with pytest.raises(land.LandError, match="2 separate invocations"):
         land.land_traces(dataset, {"trace_ids": [trace]})
 
@@ -303,7 +302,6 @@ def test_repeated_invocations_of_the_selected_capability_fail_the_landing():
 def test_a_chunk_fetches_capabilities_once(django_assert_num_queries):
     project = make_project()
     ids = [_chat_trace(project)[0] for _ in range(5)]
-    seed_trace_rows(project)
     with django_assert_num_queries(2):
         rows = list(land.iter_trace_rows(project.id, ids))
     assert len(rows) == 5

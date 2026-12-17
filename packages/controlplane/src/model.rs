@@ -60,6 +60,17 @@ pub struct PgProjectEvalConfig {
     pub capability_descriptions: HashMap<Uuid, String>,
 }
 
+/// Spans of one project received on one UTC day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgTraceDay {
+    /// Days since 1970-01-01.
+    pub day: i64,
+    pub spans: i64,
+    pub traces: i64,
+    pub first_received_at_ms: i64,
+    pub last_received_at_ms: i64,
+}
+
 /// A Django `APIToken` after the hash, expiry, IP and membership checks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VerifiedApiKey {

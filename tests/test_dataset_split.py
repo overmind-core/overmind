@@ -6,14 +6,15 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from factories import make_span
 from job_queue import land_sources
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from collector import seed_trace_rows
+from collector import store_spans
 from overbae.core.errors import DatasetError
-from overbae.models import Dataset, Project, ProjectMembership, Span, User
+from overbae.models import Dataset, Project, ProjectMembership, User
 from overbae.services.datasets import dispatch, land, paths, store
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("data-logic")]
@@ -211,19 +212,20 @@ def test_mcp_create_from_traces_with_split_returns_both_datasets():
     for _ in range(4):
         trace_id = uuid.uuid4().hex
         traces.append(trace_id)
-        Span.objects.create(
-            span_id=uuid.uuid4().hex[:16],
-            trace_id=trace_id,
-            project=project,
-            span_type="entry_point",
-            name="run",
-            start_time_ns=1,
-            end_time_ns=2,
-            duration_ns=1,
-            attributes={"overmind.input.data": trace_id, "overmind.output.data": "answer"},
+        store_spans(
+            project,
+            make_span(
+                project,
+                span_id=uuid.uuid4().hex[:16],
+                trace_id=trace_id,
+                span_type="entry_point",
+                name="run",
+                start_time_ns=1,
+                end_time_ns=2,
+                duration_ns=1,
+                attributes={"overmind.input.data": trace_id, "overmind.output.data": "answer"},
+            ),
         )
-
-    seed_trace_rows(project)
 
     def call(arguments):
         return call_tool("create_dataset_from_traces", arguments, context)

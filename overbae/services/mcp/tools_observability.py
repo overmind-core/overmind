@@ -10,7 +10,6 @@ from django.http import QueryDict
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from overbae.api.otlp import classify_span_type
 from overbae.innermind import health
 from overbae.models import (
     Capability,
@@ -69,6 +68,7 @@ from overbae.services.mcp.resources import (
     safe_json,
 )
 from overbae.services.model_activation import activation_progress
+from overbae.services.spans import classify_span_type
 
 _HEALTH_METRIC_CAP = 50
 _NS_PER_SECOND = 1_000_000_000
@@ -179,10 +179,13 @@ def _trace_filter_data(payload: QueryTracesInput, context: MCPContext) -> dict[s
     if payload.capability:
         data["capability"] = str(_capability_or_error(context.project, payload.capability).id)
     if payload.session:
-        session, error = resolve_session(context.project, payload.session)
+        try:
+            session, error = resolve_session(context.project, payload.session)
+        except otel_collector.CollectorError as exc:
+            raise MCPError("collector_unavailable", "Trace collector is unavailable.") from exc
         if session is None:
             raise MCPError("invalid_filter", error or "The session filter is invalid.")
-        data["session"] = str(session.id)
+        data["session"] = session["conversationId"]
     values = payload.model_dump(exclude_none=True, mode="json")
     direct_fields = (
         "trace_id",

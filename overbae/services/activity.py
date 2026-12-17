@@ -5,7 +5,8 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, Min, OuterRef, Q, TextField, Value
+from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
 from overbae.models import (
@@ -14,6 +15,7 @@ from overbae.models import (
     ActivityRead,
     Capability,
     FinetuningJob,
+    TraceDay,
 )
 from overbae.services import slack
 from overbae.services.datasets import events
@@ -204,6 +206,25 @@ def record(
     if created or relabelled:
         changed(project_id, user_id)
     return event
+
+
+def record_first_traces():
+    """The collector receives every trace and tells the backend about it only by counting days."""
+    key = Concat(Value("first-trace:"), Cast("project_id", TextField()), output_field=TextField())
+    days = (
+        TraceDay.objects.annotate(key=key)
+        .filter(~Exists(Activity.objects.filter(key=OuterRef("key"))))
+        .values("project_id", "key")
+        .annotate(at=Min("first_received_at"))
+    )
+    for day in days:
+        event = record(
+            key=day["key"],
+            project_id=day["project_id"],
+            kind="first_trace",
+            action="Received first trace",
+        )
+        Activity.objects.filter(pk=event.pk).update(created_at=day["at"], updated_at=day["at"])
 
 
 @transaction.atomic

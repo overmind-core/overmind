@@ -1,18 +1,30 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context;
 use axum::{Router, routing::get};
 use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
+use evals::{JevClientConfig, OpenRouterJevClient};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
+    backfill::Backfill,
     eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
     lease::WriterLease,
-    migrate::{self, CliAction},
+    memory,
+    trace_days,
 };
 
-const LEASE_PING: Duration = Duration::from_secs(30);
+/// How long one project may hold up the others in one round of signals or graph work.
+const PROJECT_SLICE: Duration = Duration::from_secs(10);
+const FILL_INTERVAL: Duration = Duration::from_secs(5);
 /// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
 const WORKER_STOP: Duration = Duration::from_secs(20);
+const FILE_CLOSE: Duration = Duration::from_secs(10);
+/// A process that lost the lease has to be gone before another takes over from it, which happens
+/// 30 seconds after its last ping. It notices the loss within 15.
+const LOST_LEASE_STOP: Duration = Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -21,15 +33,6 @@ async fn main() -> anyhow::Result<()> {
     let mut cli_args = std::env::args().skip(1);
     if let Some(first) = cli_args.next() {
         match first.as_str() {
-            "migrate-from-postgres" => {
-                match migrate::parse_cli_args(cli_args)? {
-                    CliAction::Help => print!("{}", migrate::CLI_USAGE),
-                    CliAction::Run(config) => {
-                        migrate::run(config).await?;
-                    }
-                }
-                return Ok(());
-            }
             "run-evals" => {
                 match eval_worker::parse_cli_args(cli_args)? {
                     eval_worker::CliAction::Help => print!("{}", eval_worker::CLI_USAGE),
@@ -40,21 +43,17 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "-h" | "--help" => {
-                println!("Usage: server [migrate-from-postgres | run-evals [OPTIONS]]");
+                println!("Usage: server [run-evals [OPTIONS]]");
                 println!();
                 println!("Run without arguments to start the HTTP/ConnectRPC collector server.");
-                println!(
-                    "Set MIGRATE_FROM_POSTGRES=1 to run the idempotent Postgres -> DuckDB migration on startup."
-                );
                 return Ok(());
             }
-            other => anyhow::bail!(
-                "unknown subcommand `{other}` (expected `migrate-from-postgres` or `run-evals`)"
-            ),
+            other => anyhow::bail!("unknown subcommand `{other}` (expected `run-evals`)"),
         }
     }
 
-    let pool_config = ProjectPoolConfig::from_env();
+    let memory_bytes = memory::process_limit().await?;
+    let pool_config = ProjectPoolConfig::from_env().within(memory_bytes);
     let database_url = database_url_from_env()?;
     // /live is healthy while this process waits for the writer lease, so ECS can
     // start the waiter before stopping the holder. The data port stays closed
@@ -72,10 +71,6 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("waiting for the collector writer lease");
     let mut lease = WriterLease::acquire(&database_url).await?;
     tracing::info!("collector writer lease acquired");
-
-    if let Some(migrate_cfg) = migrate::MigrateConfig::from_env_if_enabled()? {
-        migrate::run(migrate_cfg).await?;
-    }
 
     let auth_required = std::env::var("AUTH_REQUIRED")
         .ok()
@@ -102,14 +97,33 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = Arc::new(ProjectStorePool::new(pool_config));
 
+    let judges = Arc::new(OpenRouterJevClient::new(JevClientConfig::from_env())?);
+
     let (stop_worker, worker_stopped) = tokio::sync::oneshot::channel();
     let mut worker_handle = spawn_unified_worker(
         Arc::clone(&pool),
         controlplane.clone(),
+        Arc::clone(&judges),
         Duration::from_secs(signals_interval_secs),
         Duration::from_secs(graph_interval_secs),
         worker_stopped,
     );
+
+    let (stop_tasks, tasks_stopped) = tokio::sync::watch::channel(false);
+    let backfill = tokio::spawn(
+        Backfill {
+            pg: controlplane.clone(),
+            pool: Arc::clone(&pool),
+            stop: tasks_stopped.clone(),
+        }
+        .run(),
+    );
+    let days = tokio::spawn(trace_days::keep(
+        controlplane.clone(),
+        Arc::clone(&pool),
+        tasks_stopped.clone(),
+    ));
+    let filling = tokio::spawn(fill_projects(Arc::clone(&pool), tasks_stopped));
 
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
         .ok()
@@ -143,7 +157,8 @@ async fn main() -> anyhow::Result<()> {
     let auth = AuthRegistry::new(controlplane.clone(), django_secret.into_bytes(), clerk)
         .context("building auth registry")?;
 
-    let app = server::multi_project_router(controlplane, auth, Arc::clone(&pool), auth_required);
+    let app =
+        server::multi_project_router(controlplane, auth, Arc::clone(&pool), judges, auth_required);
 
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -155,14 +170,14 @@ async fn main() -> anyhow::Result<()> {
         %addr,
         data_dir = %cfg.data_dir.display(),
         auth_required,
+        memory_mib = memory_bytes / (1024 * 1024),
         max_open_projects = cfg.max_open,
+        project_mib = cfg.project_bytes.map(|bytes| bytes / (1024 * 1024)),
         ingest_buffered = cfg.ingest_buffered,
         signals_interval_secs,
         signals_window_days = cfg.signals_window_days,
-        signals_span_limit = cfg.signals_span_limit,
         graph_interval_secs,
         graph_window_days = cfg.graph_window_days,
-        graph_span_limit = cfg.graph_span_limit,
         "unified multi-project otel + signals + graph server listening"
     );
 
@@ -171,8 +186,15 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(async move {
             let lost = tokio::select! {
                 _ = shutdown_signal() => None,
-                err = lease.lost(LEASE_PING) => Some(err),
+                err = lease.lost() => Some(err),
             };
+            if let Some(error) = &lost {
+                tracing::error!(?error, "writer lease lost");
+                std::thread::spawn(|| {
+                    std::thread::sleep(LOST_LEASE_STOP);
+                    std::process::exit(1);
+                });
+            }
             let _ = stopped.send((lease, lost));
         })
         .await?;
@@ -182,9 +204,13 @@ async fn main() -> anyhow::Result<()> {
     // A tick that already started holds project files on a blocking thread, which
     // abort() cannot stop.
     let _ = stop_worker.send(());
-    if tokio::time::timeout(WORKER_STOP, &mut worker_handle)
-        .await
-        .is_err()
+    let _ = stop_tasks.send(true);
+    if tokio::time::timeout(WORKER_STOP, async {
+        let _ = (&mut worker_handle).await;
+        let _ = tokio::join!(backfill, days, filling);
+    })
+    .await
+    .is_err()
     {
         worker_handle.abort();
     }
@@ -192,7 +218,12 @@ async fn main() -> anyhow::Result<()> {
     if let Some(err) = lost {
         return Err(err.context("writer lease lost"));
     }
-    // Unlock only after the project files are closed so the waiter cannot open them early.
+    // Unlock only after the project files are closed so the waiter cannot open them early. Without
+    // the unlock it takes over once this process is silent.
+    anyhow::ensure!(
+        pool.all_closed(FILE_CLOSE).await,
+        "a project file is still in use"
+    );
     lease.release().await
 }
 
@@ -202,29 +233,24 @@ async fn main() -> anyhow::Result<()> {
 fn spawn_unified_worker(
     pool: Arc<ProjectStorePool>,
     controlplane: PgControlPlaneStore,
+    judges: Arc<OpenRouterJevClient>,
     signals_interval: Duration,
     graph_interval: Duration,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
-    let eval_state =
-        EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_backend(&cfg) {
-            Ok((backend, spend)) => {
-                let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
-                    Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
-                tracing::info!(
-                    decision_model = %cfg.jev.decision_model,
-                    jev_configured = cfg.jev.is_configured(),
-                    interval_secs = cfg.interval.as_secs(),
-                    max_spans_per_tick = cfg.max_spans_per_tick,
-                    "starting unified multi-project rust eval worker"
-                );
-                Some((matrix_provider, backend, cfg, spend))
-            }
-            Err(error) => {
-                tracing::error!(?error, "failed to build eval backend");
-                None
-            }
-        });
+    let eval_state = EvalWorkerConfig::from_env().map(|cfg| {
+        let (backend, spend) = eval_worker::live_backend(&judges);
+        let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
+            Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
+        tracing::info!(
+            decision_model = %cfg.jev.decision_model,
+            jev_configured = cfg.jev.is_configured(),
+            interval_secs = cfg.interval.as_secs(),
+            max_spans_per_tick = cfg.max_spans_per_tick,
+            "starting unified multi-project rust eval worker"
+        );
+        (matrix_provider, backend, cfg, spend)
+    });
     if eval_state.is_none() {
         tracing::info!("async rust eval worker disabled (EVALS_ENABLED=0)");
     }
@@ -249,21 +275,25 @@ fn spawn_unified_worker(
             tokio::select! {
                 _ = &mut stop => break,
                 _ = signals_tick.tick() => {
-                    for ctx in pool.open_projects() {
-                        if ctx.trace_store.is_invalidated() {
+                    pool.close_surplus();
+                    for pid in pool.open_project_ids() {
+                        if !stop.is_empty() {
+                            break;
+                        }
+                        let Some(ctx) = pool.peek(&pid) else { continue };
+                        if ctx.trace_store.is_invalidated()
+                            || !ctx.trace_store.is_filled()
+                            || !ctx.signal_pace.is_due()
+                        {
                             continue;
                         }
-                        let Some(seq) = ctx.signals_needs_run() else {
-                            continue;
-                        };
+                        let started = Instant::now();
+                        let latest = ctx.trace_store.last_change();
                         let runner = Arc::clone(&ctx.signal_runner);
-                        let pid = ctx.project_id.clone();
-                        match tokio::task::spawn_blocking(move || runner.run_once()).await {
+                        match tokio::task::spawn_blocking(move || runner.run_for(PROJECT_SLICE)).await {
+                            Ok(Ok(0)) => {}
                             Ok(Ok(created)) => {
-                                ctx.mark_signals_ran(seq);
-                                if created > 0 {
-                                    tracing::info!(project_id = %pid, created, "background signals tick completed");
-                                }
+                                tracing::info!(project_id = %pid, created, "background signals tick completed");
                             }
                             Ok(Err(error)) => {
                                 tracing::warn!(project_id = %pid, ?error, "background signals tick failed");
@@ -272,21 +302,27 @@ fn spawn_unified_worker(
                                 tracing::warn!(project_id = %pid, ?error, "background signals tick panicked");
                             }
                         }
+                        let took = started.elapsed();
+                        ctx.signal_pace.ran(took, (took < PROJECT_SLICE).then_some(latest));
                     }
                 }
                 _ = graph_tick.tick() => {
-                    for ctx in pool.open_projects() {
-                        if ctx.trace_store.is_invalidated() {
+                    for pid in pool.open_project_ids() {
+                        if !stop.is_empty() {
+                            break;
+                        }
+                        let Some(ctx) = pool.peek(&pid) else { continue };
+                        if ctx.trace_store.is_invalidated()
+                            || !ctx.trace_store.is_filled()
+                            || !ctx.graph_pace.is_due()
+                        {
                             continue;
                         }
-                        let Some(seq) = ctx.graph_needs_run() else {
-                            continue;
-                        };
+                        let started = Instant::now();
+                        let latest = ctx.trace_store.last_change();
                         let builder = Arc::clone(&ctx.graph_builder);
-                        let pid = ctx.project_id.clone();
-                        match tokio::task::spawn_blocking(move || builder.amend_once()).await {
+                        match tokio::task::spawn_blocking(move || builder.amend_for(PROJECT_SLICE)).await {
                             Ok(Ok(report)) => {
-                                ctx.mark_graph_ran(seq);
                                 if report.amended_traces > 0 {
                                     tracing::info!(
                                         project_id = %pid,
@@ -304,12 +340,18 @@ fn spawn_unified_worker(
                                 tracing::warn!(project_id = %pid, ?error, "background graph tick panicked");
                             }
                         }
+                        let took = started.elapsed();
+                        ctx.graph_pace.ran(took, (took < PROJECT_SLICE).then_some(latest));
                     }
                 }
                 _ = eval_tick.tick(), if eval_state.is_some() => {
                     if let Some((ref matrix_provider, ref backend, ref cfg, ref spend)) = eval_state {
-                        for ctx in pool.open_projects() {
-                            if ctx.trace_store.is_invalidated() {
+                        for pid in pool.open_project_ids() {
+                            if !stop.is_empty() {
+                                break;
+                            }
+                            let Some(ctx) = pool.peek(&pid) else { continue };
+                            if ctx.trace_store.is_invalidated() || !ctx.trace_store.is_filled() {
                                 continue;
                             }
                             eval_worker::tick_project(
@@ -327,6 +369,35 @@ fn spawn_unified_worker(
             }
         }
     })
+}
+
+/// Fills the stored columns of older projects, one project after the other. The signals, graph and
+/// scores of a project wait for its columns; nothing else does.
+async fn fill_projects(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        for pid in pool.open_project_ids() {
+            // Taken again for every slice, so that a deleted project does not wait for its fill.
+            while !*stop.borrow()
+                && let Some(ctx) = pool.peek(&pid)
+                && !ctx.trace_store.is_filled()
+                && !ctx.trace_store.is_invalidated()
+            {
+                let pool = Arc::clone(&pool);
+                let work = move || ctx.fill(pool.config(), PROJECT_SLICE);
+                let error = match tokio::task::spawn_blocking(work).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => error,
+                    Err(error) => error.into(),
+                };
+                tracing::warn!(project_id = %pid, ?error, "filling stored columns failed");
+                break;
+            }
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            () = tokio::time::sleep(FILL_INTERVAL) => {}
+        }
+    }
 }
 
 fn env_trimmed(key: &str) -> Option<String> {

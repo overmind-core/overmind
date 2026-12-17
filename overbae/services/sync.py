@@ -8,6 +8,7 @@ otherwise slug. Deleted rows are invisible to identity.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
@@ -17,10 +18,12 @@ from django.utils import timezone
 from overbae.core.errors import InputValidationError
 from overbae.innermind import default_set
 from overbae.models import Capability, Project
+from overbae.services import otel_collector
 from overbae.services.activity import repository_synced
-from overbae.services.capabilities import identity
 from overbae.services.capability_card import decision_logic_from_card, tools_summary_from_card
 from overbae.services.codebase.artifacts import normalize_capability_card
+
+logger = logging.getLogger(__name__)
 
 _CAP_COLUMNS = (
     "slug",
@@ -143,16 +146,17 @@ def _project_settings_update(project: Project, snapshot: dict) -> None:
     project.save(update_fields=["settings", "updated_at"])
 
 
-def _after_write(cap: Capability, *, created: bool, remounted: bool) -> None:
-    if cap.status != Capability.Status.CURRENT:
-        return
-    default_set.upsert(cap)
-    if created or remounted:
-        identity.enqueue_rebind(cap.project_id)
+def apply_snapshot(project: Project, snapshot: dict) -> list[Capability]:
+    try:
+        activity = otel_collector.capability_activity(project.pk)
+    except otel_collector.CollectorError:
+        logger.warning("Span types are unavailable for the sync of project %s", project.pk)
+        activity = None
+    return _apply(project, snapshot, activity)
 
 
 @transaction.atomic
-def apply_snapshot(project: Project, snapshot: dict) -> list[Capability]:
+def _apply(project: Project, snapshot: dict, activity: dict | None) -> list[Capability]:
     _project_settings_update(project, snapshot)
 
     incoming = list(snapshot.get("capabilities") or [])
@@ -163,12 +167,6 @@ def apply_snapshot(project: Project, snapshot: dict) -> list[Capability]:
         # One block by slug and another by id can name the same row: the last would win.
         if existing is not None and existing.pk in seen:
             raise InputValidationError("Two capability blocks name the same capability.")
-        created = existing is None
-        remounted = (
-            existing is not None
-            and existing.status == Capability.Status.LEFTOVER
-            and not data.get("archived")
-        )
         cap = existing or Capability(
             project=project,
             id=_unclaimed_id(data.get("id")),
@@ -180,7 +178,11 @@ def apply_snapshot(project: Project, snapshot: dict) -> list[Capability]:
             Capability.Status.LEFTOVER if data.get("archived") else Capability.Status.CURRENT
         )
         cap.save()
-        _after_write(cap, created=created, remounted=remounted)
+        if cap.status == Capability.Status.CURRENT:
+            span_types = None
+            if activity is not None:
+                span_types = set(activity.get(str(cap.pk), {}).get("spanTypes", []))
+            default_set.upsert(cap, span_types)
         seen.add(cap.id)
         applied.append(cap)
 

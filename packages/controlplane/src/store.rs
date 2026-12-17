@@ -13,7 +13,7 @@ use crate::{
     auth::verified_key_from_scope,
     crypto::sha256_hex,
     model::{
-        ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, Project, Result, User,
+        ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, PgTraceDay, Project, Result, User,
         VerifiedApiKey,
     },
 };
@@ -328,13 +328,70 @@ impl PgControlPlaneStore {
         .bind(cause_id)
         .bind(resource)
         .bind(quantity as f64)
-        .bind(if quantity > 0 { usd / quantity as f64 } else { usd })
+        .bind(if quantity > 0 {
+            usd / quantity as f64
+        } else {
+            usd
+        })
         .bind(provider_ref)
         .bind(key)
         .execute(&self.pool)
         .await
         .map_err(storage)?;
         Ok(())
+    }
+
+    /// Replaces a project's trace counts per day, which the backend's usage reports read.
+    pub async fn record_trace_days(&self, project_id: Uuid, days: &[PgTraceDay]) -> Result<()> {
+        let column = |read: fn(&PgTraceDay) -> i64| days.iter().map(read).collect::<Vec<i64>>();
+        let numbers = column(|day| day.day);
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        sqlx::query(
+            "DELETE FROM overbae_traceday
+             WHERE project_id = $1 AND NOT (day - DATE '1970-01-01')::bigint = ANY($2)",
+        )
+        .bind(project_id)
+        .bind(&numbers)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+        sqlx::query(
+            "INSERT INTO overbae_traceday (
+                 project_id, day, spans, traces, first_received_at, last_received_at
+             )
+             SELECT $1, DATE '1970-01-01' + day::int, spans, traces,
+                    to_timestamp(first_ms / 1000.0), to_timestamp(last_ms / 1000.0)
+             FROM UNNEST($2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[], $6::bigint[])
+                 AS counted(day, spans, traces, first_ms, last_ms)
+             ON CONFLICT (project_id, day) DO UPDATE SET
+                 spans = EXCLUDED.spans,
+                 traces = EXCLUDED.traces,
+                 first_received_at = EXCLUDED.first_received_at,
+                 last_received_at = EXCLUDED.last_received_at
+             WHERE (overbae_traceday.spans, overbae_traceday.traces)
+                 IS DISTINCT FROM (EXCLUDED.spans, EXCLUDED.traces)",
+        )
+        .bind(project_id)
+        .bind(&numbers)
+        .bind(column(|day| day.spans))
+        .bind(column(|day| day.traces))
+        .bind(column(|day| day.first_received_at_ms))
+        .bind(column(|day| day.last_received_at_ms))
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)
+    }
+
+    pub async fn projects_without_trace_days(&self) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT p.id FROM overbae_project p
+             WHERE NOT EXISTS (SELECT 1 FROM overbae_traceday d WHERE d.project_id = p.id)
+             ORDER BY p.created_at",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)
     }
 
     /// Lists all active project IDs (used by CLI batch runners).

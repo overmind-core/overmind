@@ -20,11 +20,12 @@ def _attrs(**values) -> list[KeyValue]:
 class Trace:
     """One OTLP trace: a workflow root that answers a ticket and its tool calls."""
 
-    def __init__(self, capability_id: str, reply: str, tools: list[bool]):
+    def __init__(self, capability_id: str, reply: str, tools: list[bool], session: str = ""):
         self.trace_id = uuid.uuid4().bytes
         self.root_id = uuid.uuid4().bytes[:8]
         self.capability_id = capability_id
         self.reply = reply
+        self.session = {"conversation__id": session} if session else {}
         self.started = time.time_ns()
         self.tools = []
         for ok in tools:
@@ -50,6 +51,7 @@ class Trace:
                 overmind__input="Refund order 42 please",
                 overmind__output=self.reply,
                 overmind__expectations=json.dumps([EXPECTATION]),
+                **self.session,
             ),
         )
         tool_spans = [

@@ -17,11 +17,12 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae import jobs
-from overbae.core import async_loop, telemetry
-from overbae.innermind import classes, comparison, dataset, evals, generation
-from overbae.innermind.metrics import FAIL_BELOW
+from overbae.core import telemetry
+from overbae.core.model_registry import TaskType, decision_model, model_chain
+from overbae.innermind import classes, comparison, dataset, generation
 from overbae.jobs import enqueue
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalSet, FinetuningJob
+from overbae.models.innermind import FAIL_BELOW
 from overbae.services.activity import update_task
 from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
@@ -57,6 +58,15 @@ def freeze_matrix(*, eval_set: EvalSet | None = None, capability=None, project=N
     return [row.snapshot() for row in rows.order_by("name")]
 
 
+def default_judges(judge_model: str = "") -> dict:
+    """The models a score is made with. A run pins them when it is created."""
+    chain = model_chain(TaskType.EVAL_EXPLANATION)
+    return {
+        "decision_model": decision_model().slug,
+        "explanation_models": list(dict.fromkeys([judge_model, *chain] if judge_model else chain)),
+    }
+
+
 def create_run(
     *, cell, mode: str, matrix: list[dict], judges: dict | None = None, **fields: Any
 ) -> EvalRun:
@@ -75,7 +85,7 @@ def create_run(
     params = dict(fields.pop("params", None) or {})
     capability = fields["dataset"].capability if fields["dataset"] else None
     fields["judge_context"] = {
-        **(judges or evals.judges(fields.get("judge_model", ""))),
+        **(judges or default_judges(fields.get("judge_model", ""))),
         "intent": capability.description if capability else "",
     }
     if mode == EvalRun.Mode.GENERATE and "system_prompt" not in params and capability:
@@ -202,7 +212,7 @@ def score(run_id, task_id) -> bool:
         owner=f"scoring {run_id}",
     )
     try:
-        async_loop.run(dataset.score_rows(run, task_id))
+        dataset.score_rows(run, task_id)
         # Aggregation runs under the heartbeat too.
         finish(run, where=held)
     except dataset.ScoringLostError:

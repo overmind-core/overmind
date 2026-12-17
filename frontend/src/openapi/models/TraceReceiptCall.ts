@@ -14,7 +14,7 @@
 
 import { mapValues } from '../runtime';
 /**
- * One :func:`trace_receipt` row.
+ * One ``trace_receipt`` row.
  * @export
  * @interface TraceReceiptCall
  */

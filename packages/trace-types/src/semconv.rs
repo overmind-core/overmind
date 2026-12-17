@@ -655,7 +655,10 @@ mod tests {
             "langfuse.observation.type": "generation",
             "langfuse.session.id": "sess-1"
         }));
-        assert_eq!(langfuse.get(GEN_AI_REQUEST_MODEL), Some(&json!("openai/gpt-5-mini")));
+        assert_eq!(
+            langfuse.get(GEN_AI_REQUEST_MODEL),
+            Some(&json!("openai/gpt-5-mini"))
+        );
         assert_eq!(langfuse.get(GEN_AI_USAGE_TOTAL_TOKENS), Some(&json!(20)));
         assert_eq!(langfuse.get(OVERMIND_COST), Some(&json!(0.004)));
         assert_eq!(langfuse.get(OVERMIND_SPAN_TYPE), Some(&json!("llm")));
@@ -669,7 +672,10 @@ mod tests {
             "$ai_total_cost_usd": "0.001",
             "$ai_session_id": "ph-sess"
         }));
-        assert_eq!(posthog.get(GEN_AI_PROVIDER_NAME), Some(&json!("openrouter")));
+        assert_eq!(
+            posthog.get(GEN_AI_PROVIDER_NAME),
+            Some(&json!("openrouter"))
+        );
         assert_eq!(posthog.get(GEN_AI_USAGE_TOTAL_TOKENS), Some(&json!(15)));
         assert_eq!(posthog.get(OVERMIND_COST), Some(&json!(0.001)));
         assert_eq!(posthog.get(GEN_AI_CONVERSATION_ID), Some(&json!("ph-sess")));
@@ -681,12 +687,15 @@ mod tests {
             "llm.input_messages.0.message.role": "user",
             "llm.input_messages.0.message.content": "hi"
         }));
-        assert_eq!(openinference.get(OVERMIND_SPAN_TYPE), Some(&json!("retrieval")));
+        assert_eq!(
+            openinference.get(OVERMIND_SPAN_TYPE),
+            Some(&json!("retrieval"))
+        );
         assert_eq!(openinference.get(OVERMIND_INPUT), Some(&json!("query")));
         assert_eq!(openinference.get(OVERMIND_OUTPUT), Some(&json!("docs")));
         assert_eq!(
             openinference.get(GEN_AI_INPUT_MESSAGES),
-            Some(&json!("[{\"content\":\"hi\",\"role\":\"user\"}]"))
+            Some(&json!("[{\"role\":\"user\",\"content\":\"hi\"}]"))
         );
     }
 

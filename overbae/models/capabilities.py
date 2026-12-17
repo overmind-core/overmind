@@ -35,7 +35,6 @@ class Capability(models.Model):
     source_path = models.CharField(max_length=512, blank=True, default="")
     entrypoint_fn = models.CharField(max_length=255, blank=True, default="")
     model = models.CharField(max_length=128, blank=True, default="")
-    cli_version = models.CharField(max_length=20, blank=True, default="unknown")
 
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.CURRENT, db_index=True
@@ -91,10 +90,6 @@ class Capability(models.Model):
     # Scan payload (capability card, modes, eval matrix, repo stamp) plus keys
     # other subsystems write; scans merge into it, never replace it.
     improvement_metadata = models.JSONField(default=dict, blank=True)
-
-    # Rewritten by overbae.api.otlp.process_span on every ingest.
-    usage_stats = models.JSONField(default=dict, blank=True)
-    last_activity_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

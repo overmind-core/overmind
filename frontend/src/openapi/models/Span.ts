@@ -22,8 +22,7 @@ import {
 } from './TraceErrorDetails';
 
 /**
- * Full span — used both for ``/api/traces/{trace_id}/`` (one span row in
- * the per-trace list) and as the per-row representation for any span query.
+ * One span of a trace, as ``span_from_record`` builds it.
  * @export
  * @interface Span
  */
@@ -33,85 +32,85 @@ export interface Span {
      * @type {string}
      * @memberof Span
      */
-    readonly spanId: string;
+    spanId: string;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly traceId: string;
+    traceId: string;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly parentSpanId: string | null;
+    parentSpanId: string | null;
     /**
      *
      * @type {boolean}
      * @memberof Span
      */
-    readonly isRoot: boolean;
+    isRoot: boolean;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly project: string;
+    project: string;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly spanType: string;
+    spanType: string;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly operation: string;
+    operation: string;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly name: string;
+    name: string;
     /**
      *
      * @type {number}
      * @memberof Span
      */
-    readonly kind: number;
+    kind: number;
     /**
      *
      * @type {number}
      * @memberof Span
      */
-    readonly startTimeNs: number;
+    startTimeNs: number;
     /**
      *
      * @type {number}
      * @memberof Span
      */
-    readonly endTimeNs: number;
+    endTimeNs: number;
     /**
      *
      * @type {number}
      * @memberof Span
      */
-    readonly durationNs: number;
+    durationNs: number;
     /**
      *
      * @type {number}
      * @memberof Span
      */
-    readonly statusCode: number;
+    statusCode: number;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly statusMessage: string;
+    statusMessage: string;
     /**
      *
      * @type {TraceErrorDetails}
@@ -123,31 +122,31 @@ export interface Span {
      * @type {string}
      * @memberof Span
      */
-    readonly serviceName: string;
+    serviceName: string;
     /**
      *
      * @type {any}
      * @memberof Span
      */
-    readonly resourceAttrs: any | null;
+    resourceAttrs: any | null;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly scopeName: string;
+    scopeName: string;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly scopeVersion: string;
+    scopeVersion: string;
     /**
      *
      * @type {any}
      * @memberof Span
      */
-    readonly attributes: any | null;
+    attributes: any | null;
     /**
      *
      * @type {string}
@@ -165,43 +164,31 @@ export interface Span {
      * @type {any}
      * @memberof Span
      */
-    readonly events: any | null;
+    events: any | null;
     /**
      *
      * @type {any}
      * @memberof Span
      */
-    readonly links: any | null;
+    links: any | null;
     /**
      *
      * @type {string}
      * @memberof Span
      */
-    readonly capability: string | null;
-    /**
-     *
-     * @type {string}
-     * @memberof Span
-     */
-    readonly conversation: string | null;
+    capability: string | null;
     /**
      *
      * @type {any}
      * @memberof Span
      */
-    readonly feedbackScore: any | null;
-    /**
-     *
-     * @type {any}
-     * @memberof Span
-     */
-    readonly evalAttributes: any | null;
+    evalAttributes: any | null;
     /**
      *
      * @type {Date}
      * @memberof Span
      */
-    readonly receivedAt: Date;
+    receivedAt: Date | null;
 }
 
 /**
@@ -233,8 +220,6 @@ export function instanceOfSpan(value: object): value is Span {
     if (!('events' in value) || value['events'] === undefined) return false;
     if (!('links' in value) || value['links'] === undefined) return false;
     if (!('capability' in value) || value['capability'] === undefined) return false;
-    if (!('conversation' in value) || value['conversation'] === undefined) return false;
-    if (!('feedbackScore' in value) || value['feedbackScore'] === undefined) return false;
     if (!('evalAttributes' in value) || value['evalAttributes'] === undefined) return false;
     if (!('receivedAt' in value) || value['receivedAt'] === undefined) return false;
     return true;
@@ -275,10 +260,8 @@ export function SpanFromJSONTyped(json: any, ignoreDiscriminator: boolean): Span
         'events': json['events'],
         'links': json['links'],
         'capability': json['capability'],
-        'conversation': json['conversation'],
-        'feedbackScore': json['feedback_score'],
         'evalAttributes': json['eval_attributes'],
-        'receivedAt': (new Date(json['received_at'])),
+        'receivedAt': (json['received_at'] == null ? null : new Date(json['received_at'])),
     };
 }
 
@@ -286,12 +269,36 @@ export function SpanToJSON(json: any): Span {
     return SpanToJSONTyped(json, false);
 }
 
-export function SpanToJSONTyped(value?: Omit<Span, 'span_id'|'trace_id'|'parent_span_id'|'is_root'|'project'|'span_type'|'operation'|'name'|'kind'|'start_time_ns'|'end_time_ns'|'duration_ns'|'status_code'|'status_message'|'error_details'|'service_name'|'resource_attrs'|'scope_name'|'scope_version'|'attributes'|'input_attribute'|'output_attribute'|'events'|'links'|'capability'|'conversation'|'feedback_score'|'eval_attributes'|'received_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function SpanToJSONTyped(value?: Omit<Span, 'error_details'|'input_attribute'|'output_attribute'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
 
     return {
 
+        'span_id': value['spanId'],
+        'trace_id': value['traceId'],
+        'parent_span_id': value['parentSpanId'],
+        'is_root': value['isRoot'],
+        'project': value['project'],
+        'span_type': value['spanType'],
+        'operation': value['operation'],
+        'name': value['name'],
+        'kind': value['kind'],
+        'start_time_ns': value['startTimeNs'],
+        'end_time_ns': value['endTimeNs'],
+        'duration_ns': value['durationNs'],
+        'status_code': value['statusCode'],
+        'status_message': value['statusMessage'],
+        'service_name': value['serviceName'],
+        'resource_attrs': value['resourceAttrs'],
+        'scope_name': value['scopeName'],
+        'scope_version': value['scopeVersion'],
+        'attributes': value['attributes'],
+        'events': value['events'],
+        'links': value['links'],
+        'capability': value['capability'],
+        'eval_attributes': value['evalAttributes'],
+        'received_at': value['receivedAt'] == null ? value['receivedAt'] : value['receivedAt'].toISOString(),
     };
 }

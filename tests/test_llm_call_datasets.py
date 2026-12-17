@@ -11,10 +11,11 @@ from types import SimpleNamespace
 import pytest
 from conftest import read_table
 from django.utils import timezone
+from factories import make_span
 from job_queue import land_sources
 
-from collector import seed_trace_rows
-from overbae.models import Capability, Dataset, Project, Span
+from collector import store_spans
+from overbae.models import Capability, Dataset, Project
 from overbae.services.datasets import dispatch, paths, use
 from overbae.services.datasets.land import LandError
 from overbae.services.datasets.llm_calls import call_record, hash_split, shape
@@ -51,7 +52,9 @@ def _project():
     return Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
 
 
-def _call_span(project, capability, span_id, *, model="openai/gpt-5-mini", error=False, tool=False):
+def _call_span(
+    project, capability, trace_id, *, model="openai/gpt-5-mini", error=False, tool=False
+):
     if tool:
         request = {"messages": [{"role": "user", "content": "weather?"}], "tools": _TOOLS}
         completion = [
@@ -69,10 +72,10 @@ def _call_span(project, capability, span_id, *, model="openai/gpt-5-mini", error
     else:
         request = [{"role": "user", "content": "question"}]
         completion = [{"role": "assistant", "content": "recorded"}]
-    return Span.objects.create(
-        span_id=span_id,
-        trace_id=uuid.uuid4().hex,
-        project=project,
+    span = make_span(
+        project,
+        span_id=trace_id[:16],
+        trace_id=trace_id,
         capability=capability,
         span_type="llm_call",
         name="llm_call",
@@ -87,15 +90,18 @@ def _call_span(project, capability, span_id, *, model="openai/gpt-5-mini", error
         },
         usage={"genai.model": model},
     )
+    store_spans(project, span)
+    return span
 
 
-def _ids_for_split(percent=20):
+def _traces_for_split(percent=20):
     train, evaluation = [], []
     index = 0
     while len(train) < 2 or len(evaluation) < 2:
-        span_id = f"{index:016x}"
-        bucket = int(hashlib.sha256(span_id.encode()).hexdigest()[:8], 16) % 100
-        (evaluation if bucket < percent else train).append(span_id)
+        # The span ID is the trace ID's first half.
+        trace_id = f"{index + 1:016x}{0:016x}"
+        bucket = int(hashlib.sha256(trace_id.encode()).hexdigest()[:8], 16) % 100
+        (evaluation if bucket < percent else train).append(trace_id)
         index += 1
     return train[:2], evaluation[:2]
 
@@ -208,8 +214,7 @@ def test_a_final_tool_call_trains_and_a_gap_does_not():
 def test_landing_settles_idle_without_a_workshop_turn(monkeypatch):
     project = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
-    _call_span(project, capability, uuid.uuid4().hex[:16])
-    seed_trace_rows(project)
+    _call_span(project, capability, uuid.uuid4().hex)
     dataset = dispatch.create_dataset(
         project=project,
         user=None,
@@ -244,8 +249,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
             "since": (timezone.now() - timedelta(hours=1)).isoformat(),
         }
     }
-    _call_span(project, capability, uuid.uuid4().hex[:16])
-    seed_trace_rows(project)
+    _call_span(project, capability, uuid.uuid4().hex)
     dataset = dispatch.create_dataset(
         project=project,
         user=None,
@@ -260,8 +264,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
     used = use.use(dataset, "eval")
     pinned = (used.fingerprint, used.rows)
 
-    _call_span(project, capability, uuid.uuid4().hex[:16])
-    seed_trace_rows(project)
+    _call_span(project, capability, uuid.uuid4().hex)
     dispatch.attach_source(dataset, None, source)
     land_sources()
 
@@ -274,8 +277,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
 def test_error_spans_leave_the_dataset_in_error():
     project = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
-    _call_span(project, capability, uuid.uuid4().hex[:16], error=True)
-    seed_trace_rows(project)
+    _call_span(project, capability, uuid.uuid4().hex, error=True)
     dataset = dispatch.create_dataset(
         project=project,
         user=None,
@@ -299,12 +301,9 @@ def test_error_spans_leave_the_dataset_in_error():
 def test_hash_split_lands_train_and_eval():
     project = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
-    train_ids, eval_ids = _ids_for_split()
-    for span_id in [*train_ids, *eval_ids]:
-        span = _call_span(project, capability, span_id, tool=True)
-        span.trace_id = span_id
-        span.save(update_fields=["trace_id"])
-    seed_trace_rows(project)
+    train_traces, eval_traces = _traces_for_split()
+    for trace_id in [*train_traces, *eval_traces]:
+        _call_span(project, capability, trace_id, tool=True)
     train, evaluation = dispatch.create_split(
         project=project,
         user=None,

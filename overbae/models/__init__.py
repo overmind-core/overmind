@@ -84,8 +84,6 @@ from .innermind import (
     EvalScore,
     EvalSet,
     ModelRef,
-    SignalEvent,
-    SignalSubscription,
 )
 from .mcp_oauth import MCPOAuthClient, MCPOAuthGrant, MCPOAuthToken
 from .mcp_operations import EvalMatrixRevision, MCPMutation
@@ -109,7 +107,7 @@ from .research import (
     ResearchTriggerScan,
     ResearchTriggerScanPage,
 )
-from .traces import Conversation, Span
+from .trace_days import TraceDay
 from .training_monitoring import (
     TrainingCampaign,
     TrainingCheckpoint,
@@ -192,8 +190,7 @@ __all__ = [
     "DecisionJob",
     "Cell",
     "DatasetContext",
-    "Conversation",
-    "Span",
+    "TraceDay",
     "Prompt",
     "Feedback",
     "FinetuningJob",
@@ -215,8 +212,6 @@ __all__ = [
     "EvalRunRow",
     "EvalMatrix",
     "EvalScore",
-    "SignalSubscription",
-    "SignalEvent",
     "ContextEdge",
     "ContextGraph",
     "ContextNode",

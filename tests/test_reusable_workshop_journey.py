@@ -8,13 +8,14 @@ import zipfile
 
 import pytest
 from asgiref.sync import async_to_sync
+from factories import make_span
 from job_queue import land_sources, run_jobs
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
-from collector import seed_trace_rows
+from collector import store_spans
 from overbae.core.errors import DatasetError
-from overbae.models import APIToken, Dataset, Project, ProjectMembership, Span, User
+from overbae.models import APIToken, Dataset, Project, ProjectMembership, User
 from overbae.services.datasets import (
     lineage,
     paths,
@@ -896,8 +897,8 @@ def test_revisions_conflicts_tenancy_and_resources():
 def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
     project, client, context = workspace()
     destination = source(client, project, "Trace output", [{"trace_id": "seed"}])
-    span = Span.objects.create(
-        project=project,
+    span = make_span(
+        project,
         span_id=uuid.uuid4().hex[:16],
         trace_id=uuid.uuid4().hex,
         name="run",
@@ -925,13 +926,13 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
         trace_source={"filters": {"service_name": "incoming"}},
         request_key="traces",
     )["binding"]
-    seed_trace_rows(project)
+    store_spans(project, span)
     first = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(first.pk, script_executor=execute_fixture)
     first.refresh_from_db()
     assert first.state == "completed", first.error
-    Span.objects.filter(pk=span.pk).update(duration_ns=9000000, end_time_ns=9000001)
-    seed_trace_rows(project)
+    span.end_time_ns = 9_000_001
+    store_spans(project, span)
     second = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(second.pk, script_executor=execute_fixture)
     second.refresh_from_db()
@@ -940,8 +941,8 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
     assert (
         next(store.iter_rows(paths.cell_path(destination.pk, second.output_id)))["duration_ms"] == 9
     )
-    Span.objects.filter(pk=span.pk).update(service_name="removed")
-    seed_trace_rows(project)
+    span.service_name = "removed"
+    store_spans(project, span)
     third = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(third.pk, script_executor=execute_fixture)
     third.refresh_from_db()

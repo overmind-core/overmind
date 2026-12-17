@@ -1,6 +1,5 @@
-"""Innermind: one scoring pipeline for live spans, trajectories, dataset rows and signals.
+"""Evaluation runs over datasets, and the eval matrix that scores them and live traces.
 
-A span, a dataset row and a generated output are all scored by the same
-``SpanProcessor`` against the rows of the eval matrix plus the span's own
-``overmind.expectations``.
+Every score is made in the collector (``packages/evals``). The backend prepares the rows, keeps
+the results and compares runs.
 """

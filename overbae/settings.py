@@ -301,9 +301,7 @@ STRIPE_CREDIT_PRICE_ID = os.environ.get("STRIPE_CREDIT_PRICE_ID")
 
 # Existing bearer token for /api/internal/overwatch/* (legacy name); blank disables endpoints.
 SALES_DASHBOARD_TOKEN = os.environ.get("SALES_DASHBOARD_TOKEN", "")
-# Bearer token for the collector's span projection. Blank disables the route.
-OTEL_PROJECTION_TOKEN = os.environ.get("OTEL_PROJECTION_TOKEN", "")
-# Base URL of the OTel collector ConnectRPC server. Blank uses Postgres Span rows only.
+# Base URL of the collector, which stores and scores every trace.
 OTEL_URL = os.environ.get("OTEL_URL", "").strip().rstrip("/")
 
 AUTH_USER_MODEL = "overbae.User"
@@ -365,7 +363,7 @@ SPECTACULAR_SETTINGS = {
             ("capability_card", "capability_card"),
         ],
         "CapabilityStatusEnum": "overbae.models.capabilities.Capability.Status",
-        "SpanTypeEnum": "overbae.models.traces.Span.SpanType",
+        "SpanTypeEnum": "overbae.services.spans.SpanType",
         "FinetuningJobStatusEnum": "overbae.models.finetuning.FinetuningJob.Status",
         "SignOnMethodEnum": "overbae.models.iam.SignOnMethod",
         "FeedbackKindEnum": "overbae.models.feedback.Feedback.Kind",

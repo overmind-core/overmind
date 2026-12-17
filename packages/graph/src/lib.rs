@@ -3,30 +3,29 @@ pub mod extract;
 pub mod model;
 pub mod store;
 
-pub use builder::{DEFAULT_SPAN_LIMIT, GraphBuilder, spawn_worker, spawn_worker_with_delay};
+pub use builder::GraphBuilder;
 pub use extract::{
     ExtractedEdgeObs, ExtractedEval, ExtractedLlmCall, ExtractedNodeObs, ExtractedToolCall,
     ExtractedTrace, build_collapsed_signature, build_signature, canonicalize_span, compute_path_id,
     extract_trace,
 };
 pub use model::{
-    AmendReport, AmendStatus, CodebaseContext, EdgeKind, EvalKind, ExecutionGraph, GraphEdge,
+    AmendReport, CodebaseContext, EdgeKind, EvalKind, ExecutionGraph, GraphEdge,
     GraphNode, GraphPath, NodeCodeContext, NodeKind, PathCodeContext, PathDetail, PathEvalSummary,
     PathLlmCallSummary, PathStep, PathToolCallSummary, PathTraceEvalSummary, PathTraceRef,
-    TraceAmendOutcome, make_edge_id,
+    make_edge_id,
 };
 pub use store::GraphStore;
 
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{Arc, Mutex},
-        time::{Duration, SystemTime, UNIX_EPOCH},
+        sync::Arc,
+        time::{SystemTime, UNIX_EPOCH},
     };
 
-    use anyhow::Result;
     use serde_json::{Value, json};
-    use trace_types::{SpanRecord, SpanSource, SpanUsage};
+    use trace_types::{Change, SpanRecord, SpanUsage};
 
     use super::*;
 
@@ -35,6 +34,15 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or_default()
+    }
+
+    /// Adds one trace; returns the path it took and whether it was new or different.
+    fn amend(store: &GraphStore, spans: &[SpanRecord]) -> (String, bool) {
+        let trace = extract_trace(spans).unwrap();
+        let path_id = trace.path_id.clone();
+        let stored = store.store_traces(&[trace], &Change::default()).unwrap();
+        store.refresh().unwrap();
+        (path_id, stored == 1)
     }
 
     struct SpanSpec<'a> {
@@ -142,16 +150,12 @@ mod tests {
     #[test]
     fn merges_three_motivating_traces_with_loops_and_multiple_outputs() {
         let base = now_ms() - 60_000;
-        let store = GraphStore::open_in_memory().unwrap();
+        let store = GraphStore::in_memory().unwrap();
 
-        let r1 = store.amend_trace(&build_t1(base)).unwrap();
-        let r2 = store.amend_trace(&build_t2(base + 1_000)).unwrap();
-        let r3 = store.amend_trace(&build_t3(base + 2_000)).unwrap();
-
-        assert_eq!(r1.status, AmendStatus::Inserted);
-        assert_eq!(r2.status, AmendStatus::Inserted);
-        assert_eq!(r3.status, AmendStatus::Inserted);
-        assert_eq!(r3.revision, 3);
+        let (path_1, _) = amend(&store, &build_t1(base));
+        let (path_2, _) = amend(&store, &build_t2(base + 1_000));
+        let (path_3, _) = amend(&store, &build_t3(base + 2_000));
+        assert_eq!(store.revision().unwrap(), 3);
 
         let graph = store.get_graph(None, 50).unwrap();
 
@@ -225,7 +229,7 @@ mod tests {
         ));
 
         // Verify path details for each of the 3 paths
-        let d1 = store.get_path_detail(&r1.path_id, 10).unwrap().unwrap();
+        let d1 = store.get_path_detail(&path_1, 10).unwrap().unwrap();
         assert!(!d1.path.has_loops);
         assert_eq!(d1.path.loop_count, 0);
         assert_eq!(
@@ -238,7 +242,7 @@ mod tests {
         assert_eq!(d1.traces[0].output_label.as_deref(), Some("output1"));
         assert!((d1.share_of_traces - (1.0 / 3.0)).abs() < 1e-9);
 
-        let d2 = store.get_path_detail(&r2.path_id, 10).unwrap().unwrap();
+        let d2 = store.get_path_detail(&path_2, 10).unwrap().unwrap();
         assert!(d2.path.has_loops);
         assert_eq!(d2.path.loop_count, 2); // span 1 self-loop + span 2 loop-back
         assert_eq!(
@@ -252,7 +256,7 @@ mod tests {
                 .contains(&make_edge_id("span:span 1", "span:span 1", EdgeKind::Loop))
         );
 
-        let d3 = store.get_path_detail(&r3.path_id, 10).unwrap().unwrap();
+        let d3 = store.get_path_detail(&path_3, 10).unwrap().unwrap();
         assert!(d3.path.has_loops);
         assert_eq!(d3.path.loop_count, 4); // span 2 (step 2), span 2 (step 3), span 2 (step 10), output2 (step 11)
         assert_eq!(
@@ -265,7 +269,7 @@ mod tests {
         // Node filter in list_paths returns only matching paths
         let paths_with_s12 = store.list_paths(None, Some("span:span 12"), 10).unwrap();
         assert_eq!(paths_with_s12.len(), 1);
-        assert_eq!(paths_with_s12[0].path_id, r2.path_id);
+        assert_eq!(paths_with_s12[0].path_id, path_2);
     }
 
     #[test]
@@ -421,42 +425,39 @@ mod tests {
     #[test]
     fn incremental_amendment_is_idempotent_and_replaces_late_arriving_spans_cleanly() {
         let base = now_ms() - 30_000;
-        let store = GraphStore::open_in_memory().unwrap();
+        let store = GraphStore::in_memory().unwrap();
 
         let t1 = build_t1(base);
-        let o1 = store.amend_trace(&t1).unwrap();
-        assert_eq!(o1.status, AmendStatus::Inserted);
-        assert_eq!(o1.revision, 1);
+        let (first_path, stored) = amend(&store, &t1);
+        assert!(stored);
 
         // Re-amending identical trace is a strict no-op (no revision bump, no double counting)
-        let o1_dup = store.amend_trace(&t1).unwrap();
-        assert_eq!(o1_dup.status, AmendStatus::Unchanged);
-        assert_eq!(o1_dup.revision, 1);
+        assert!(!amend(&store, &t1).1);
+        assert_eq!(store.revision().unwrap(), 1);
         let g1 = store.get_graph(None, 50).unwrap();
         assert_eq!(g1.context.total_traces, 1);
         assert_eq!(g1.paths[0].trace_count, 1);
 
         // Amend T2 -> revision 2
         let t2 = build_t2(base + 1_000);
-        let o2 = store.amend_trace(&t2).unwrap();
-        assert_eq!(o2.status, AmendStatus::Inserted);
-        assert_eq!(o2.revision, 2);
+        assert!(amend(&store, &t2).1);
+        assert_eq!(store.revision().unwrap(), 2);
 
         // Add a late-arriving span to T1 -> cleanly replaces old T1 path and bumps revision to 3
         let mut t1_extended = t1;
         t1_extended.push(flat_span("T1", 4, "span 99", base, Some("output_late")));
-        let o1_updated = store.amend_trace(&t1_extended).unwrap();
-        assert_eq!(o1_updated.status, AmendStatus::Updated);
-        assert_eq!(o1_updated.revision, 3);
-        assert_ne!(o1_updated.path_id, o1.path_id);
+        let (new_path, stored) = amend(&store, &t1_extended);
+        assert!(stored);
+        assert_eq!(store.revision().unwrap(), 3);
+        assert_ne!(new_path, first_path);
 
         let g3 = store.get_graph(None, 50).unwrap();
         assert_eq!(g3.context.total_traces, 2);
         assert_eq!(g3.paths.len(), 2);
         // Old T1 path must be gone (zero stale drift)
-        assert!(store.get_path_detail(&o1.path_id, 10).unwrap().is_none());
+        assert!(store.get_path_detail(&first_path, 10).unwrap().is_none());
         let new_detail = store
-            .get_path_detail(&o1_updated.path_id, 10)
+            .get_path_detail(&new_path, 10)
             .unwrap()
             .unwrap();
         assert_eq!(new_detail.path.trace_count, 1);
@@ -471,7 +472,7 @@ mod tests {
     #[test]
     fn extracts_codebase_context_evals_llm_tool_summaries_and_never_zero_fills_missing_scores() {
         let base = now_ms() - 20_000;
-        let store = GraphStore::open_in_memory().unwrap();
+        let store = GraphStore::in_memory().unwrap();
 
         // Trace A (service: support-agent): full code context + LLM + tool + scores + expectations + feedback
         let trace_a = vec![
@@ -574,8 +575,8 @@ mod tests {
             events: json!([]),
         })];
 
-        let oa = store.amend_trace(&trace_a).unwrap();
-        let ob = store.amend_trace(&trace_b).unwrap();
+        let (path_a, _) = amend(&store, &trace_a);
+        let (path_b, _) = amend(&store, &trace_b);
 
         // Full graph context
         let graph = store.get_graph(None, 50).unwrap();
@@ -621,7 +622,7 @@ mod tests {
         );
 
         // PathDetail for trace-a
-        let detail_a = store.get_path_detail(&oa.path_id, 10).unwrap().unwrap();
+        let detail_a = store.get_path_detail(&path_a, 10).unwrap().unwrap();
         assert_eq!(detail_a.llm_calls.len(), 1);
         assert_eq!(
             detail_a.llm_calls[0].model.as_deref(),
@@ -661,7 +662,7 @@ mod tests {
         );
 
         // PathDetail for trace-b: has a boolean expectation only, NO numeric score -> avg_eval_score MUST be None!
-        let detail_b = store.get_path_detail(&ob.path_id, 10).unwrap().unwrap();
+        let detail_b = store.get_path_detail(&path_b, 10).unwrap().unwrap();
         assert_eq!(detail_b.path.eval_count, 1);
         assert_eq!(detail_b.path.avg_eval_score, None);
         assert_eq!(
@@ -674,61 +675,27 @@ mod tests {
         );
     }
 
-    struct DynamicSource(Arc<Mutex<Vec<SpanRecord>>>);
-
-    impl SpanSource for DynamicSource {
-        fn recent_spans(&self, since_received_ms: i64, limit: usize) -> Result<Vec<SpanRecord>> {
-            let guard = self.0.lock().unwrap();
-            Ok(guard
-                .iter()
-                .filter(|s| s.received_at_ms >= since_received_ms)
-                .take(limit)
-                .cloned()
-                .collect())
-        }
-    }
-
-    #[tokio::test]
-    async fn builder_and_spawn_worker_amend_incrementally() {
+    #[test]
+    fn builder_reads_only_traces_that_changed() {
         let base = now_ms() - 5_000;
-        let backing = Arc::new(Mutex::new(build_t1(base)));
-        let source = Arc::new(DynamicSource(Arc::clone(&backing)));
-        let store = GraphStore::open_in_memory().unwrap();
-        let builder = Arc::new(GraphBuilder::new(source, store.clone(), 7));
+        let spans = otel::Store::in_memory().unwrap();
+        spans.insert_spans(build_t1(base)).unwrap();
+        let store = GraphStore::in_memory().unwrap();
+        let builder = GraphBuilder::new(Arc::new(spans.clone()), store.clone(), 7);
 
-        // First pass amends T1
-        let rep1 = builder.amend_once().unwrap();
-        assert_eq!(rep1.scanned_traces, 1);
-        assert_eq!(rep1.amended_traces, 1);
-        assert_eq!(rep1.skipped_traces, 0);
-        assert_eq!(rep1.revision, 1);
+        let first = builder.amend_once().unwrap();
+        assert_eq!((first.scanned_traces, first.amended_traces), (1, 1));
+        assert_eq!(first.revision, 1);
 
-        // Second pass with no new spans is a no-op
-        let rep2 = builder.amend_once().unwrap();
-        assert_eq!(rep2.scanned_traces, 1);
-        assert_eq!(rep2.amended_traces, 0);
-        assert_eq!(rep2.skipped_traces, 1);
-        assert_eq!(rep2.revision, 1);
+        let quiet = builder.amend_once().unwrap();
+        assert_eq!((quiet.scanned_traces, quiet.revision), (0, 1));
 
-        // Add T2 and spawn worker; immediate startup tick should pick up T2
-        backing.lock().unwrap().extend(build_t2(base + 1_000));
-        let handle = spawn_worker(Arc::clone(&builder), Duration::from_secs(60));
-
-        // Poll briefly for the immediate startup pass to complete
-        let mut converged = false;
-        for _ in 0..50 {
-            if store.revision().unwrap() >= 2 {
-                converged = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        handle.abort();
-
-        assert!(converged, "spawn_worker did not run immediate startup pass");
-        let g = store.get_graph(None, 20).unwrap();
-        assert_eq!(g.context.total_traces, 2);
-        assert_eq!(g.paths.len(), 2);
+        spans.insert_spans(build_t2(base + 1_000)).unwrap();
+        let second = builder.amend_once().unwrap();
+        assert_eq!((second.scanned_traces, second.amended_traces), (1, 1));
+        let graph = store.get_graph(None, 20).unwrap();
+        assert_eq!(graph.context.total_traces, 2);
+        assert_eq!(graph.paths.len(), 2);
     }
 
     #[test]
@@ -744,8 +711,8 @@ mod tests {
 
         {
             let store = GraphStore::open(&db_path).unwrap();
-            store.amend_trace(&build_t1(base)).unwrap();
-            store.amend_trace(&build_t2(base + 1_000)).unwrap();
+            amend(&store, &build_t1(base));
+            amend(&store, &build_t2(base + 1_000));
         }
 
         {
@@ -755,9 +722,8 @@ mod tests {
             assert_eq!(graph.context.revision, 2);
             assert_eq!(graph.paths.len(), 2);
             // Re-amending T1 after reopen is still idempotent
-            let outcome = reopened.amend_trace(&build_t1(base)).unwrap();
-            assert_eq!(outcome.status, AmendStatus::Unchanged);
-            assert_eq!(outcome.revision, 2);
+            assert!(!amend(&reopened, &build_t1(base)).1);
+            assert_eq!(reopened.revision().unwrap(), 2);
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

@@ -1,3 +1,4 @@
+import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import timedelta
@@ -7,10 +8,10 @@ from threading import Barrier, Event
 
 import modal
 import pytest
+import time_machine
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 from factories import (
-    ingest_spans,
     make_capability,
     make_connector,
     make_span,
@@ -22,6 +23,7 @@ from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
 from test_research_questions import question_run
 
+from collector import store_spans, stored_spans
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     BillingService,
@@ -44,6 +46,7 @@ from overbae.models import (
 )
 from overbae.services import (
     execution_mandates,
+    otel_collector,
     research,
     research_agent,
     research_experiments,
@@ -468,6 +471,7 @@ def test_trigger_api_is_scoped_and_delete_retains_history():
     assert event.status_code == 202, event.data
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_failure_window_expiry_does_not_create_a_second_investigation():
     experiment, user, _ = setup_experiment()
     capability = make_capability(experiment.project, "Triage")
@@ -478,13 +482,19 @@ def test_failure_window_expiry_does_not_create_a_second_investigation():
     }
     record = research_triggers.create(experiment, user, request_key="failures", **settings)
     trigger = ResearchExperimentTrigger.objects.get(pk=record["id"])
-    a = make_span(experiment.project, trace_id="a" * 32, capability=capability, status_code=2)
-    make_span(experiment.project, trace_id="b" * 32, capability=capability, status_code=2)
+    expiring, recent = (
+        make_span(experiment.project, capability=capability, status_code=2) for _ in range(2)
+    )
+    store_spans(experiment.project, expiring)
+    time.sleep(0.01)
+    store_spans(experiment.project, recent)
     first = occurrence(trigger)
-    type(a).objects.filter(pk=a.pk).update(received_at=timezone.now() - timedelta(hours=7))
-    second = occurrence(trigger)
-    research_triggers.admit(first.pk)
-    assert research_triggers.admit(second.pk).reason_code == "unchanged_evidence"
+    received = {span.span_id: span.received_at for span in stored_spans(experiment.project)}
+    with time_machine.travel(received[recent.span_id] + timedelta(hours=6), tick=False):
+        second = occurrence(trigger)
+        research_triggers.admit(first.pk)
+        assert research_triggers.admit(second.pk).reason_code == "unchanged_evidence"
+    assert (first.evidence["failing"], second.evidence["failing"]) == (2, 1)
 
 
 @pytest.mark.covers("http-api")
@@ -594,10 +604,13 @@ def test_a_finished_run_settles_its_fire_without_waiting_for_the_periodic_pass()
     assert fire.state == "completed"
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_failure_subscription_starts_at_activation_and_reenable_boundaries():
     experiment, user, _ = setup_experiment()
     capability = make_capability(experiment.project, "Failures")
-    make_span(experiment.project, trace_id="c" * 32, capability=capability, status_code=2)
+    store_spans(
+        experiment.project, make_span(experiment.project, capability=capability, status_code=2)
+    )
     settings = {
         **settings_for(experiment, kind="failing_traces"),
         "capability": str(capability.pk),
@@ -606,7 +619,9 @@ def test_failure_subscription_starts_at_activation_and_reenable_boundaries():
     created = research_triggers.create(experiment, user, request_key="new", **settings)
     trigger = ResearchExperimentTrigger.objects.get(pk=created["id"])
     assert occurrence(trigger) is None
-    make_span(experiment.project, trace_id="d" * 32, capability=capability, status_code=2)
+    store_spans(
+        experiment.project, make_span(experiment.project, capability=capability, status_code=2)
+    )
     assert occurrence(trigger).evidence["failing"] == 1
     research_triggers.update(
         experiment, user, trigger.pk, request_key="renew", expected_version=1, **settings
@@ -1159,9 +1174,9 @@ def test_recoverable_outage_keeps_trigger_slot_until_recovery_or_terminal_settle
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("trace_collector")
 @pytest.mark.covers("measured-facts")
-def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring(time_machine):
-    time_machine.move_to(timezone.now(), tick=False)
+def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring():
     experiment, user, _ = setup_experiment()
     capability = make_capability(experiment.project, "Observed capability")
     other_capability = make_capability(experiment.project, "Unsubscribed capability")
@@ -1180,48 +1195,39 @@ def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring(t
     trigger = ResearchExperimentTrigger.objects.get(pk=response["id"])
 
     def root(index, **values):
-        return make_span(
+        span = make_span(
             experiment.project,
             trace_id=f"{index:032x}",
             capability=capability,
             status_code=values.pop("status_code", 1),
             **values,
         )
+        store_spans(experiment.project, span)
+        return span
 
     errored = root(1, status_code=2)
     low = root(2, eval_attributes={"score": 0.1, "metrics": {}})
     root(3, eval_attributes={"score": 0.9, "metrics": {}})
     late = root(4)
     unknown = root(5)
-    make_span(
+    store_spans(
         experiment.project,
-        trace_id=errored.trace_id,
-        capability=capability,
-        parent_span_id=errored.pk,
-        status_code=2,
-        eval_attributes={"score": 0.1, "metrics": {}},
+        make_span(
+            experiment.project,
+            trace_id=errored.trace_id,
+            capability=capability,
+            parent_span_id=errored.span_id,
+            status_code=2,
+            eval_attributes={"score": 0.1, "metrics": {}},
+        ),
+        make_span(experiment.project, capability=other_capability, status_code=2),
+        make_span(experiment.project, status_code=2),
     )
-    make_span(
-        experiment.project,
-        trace_id=f"{6:032x}",
-        capability=other_capability,
-        status_code=2,
-    )
-    make_span(
-        experiment.project,
-        trace_id=f"{7:032x}",
-        capability=None,
-        status_code=2,
-    )
-    make_span(
-        foreign.project,
-        trace_id=f"{8:032x}",
-        capability=foreign_capability,
-        status_code=2,
+    store_spans(
+        foreign.project, make_span(foreign.project, capability=foreign_capability, status_code=2)
     )
 
     def scan():
-        time_machine.shift(1)
         occurrence(trigger)
         result = trigger.scans.order_by("-until", "-pk").first()
         assert result.state == "completed"
@@ -1229,11 +1235,11 @@ def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring(t
 
     initial = scan()
     assert (initial.total, initial.evaluated, initial.failing) == (5, 2, 2)
-    assert set(initial.chunks.get().entries) == {errored.pk, low.pk}
+    assert set(initial.chunks.get().entries) == {errored.span_id, low.span_id}
     assert not trigger.fires.exists()
 
     late.eval_attributes = {"score": 0.2, "metrics": {}}
-    late.save(update_fields=["eval_attributes"])
+    store_spans(experiment.project, late)
     measured = scan()
     assert (measured.total, measured.evaluated, measured.failing) == (5, 3, 3)
     assert measured.measurement_fingerprint != initial.measurement_fingerprint
@@ -1244,7 +1250,11 @@ def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring(t
         "failing": 3,
     }
     page = research_triggers.inspect(experiment, evidence_fire=fire.pk)["evidence_page"]
-    assert {item["span"] for item in page["entries"]} == {errored.pk, low.pk, late.pk}
+    assert {item["span"] for item in page["entries"]} == {
+        errored.span_id,
+        low.span_id,
+        late.span_id,
+    }
     assert research_triggers.admit(fire.pk).state == "admitted"
     admitted = research_triggers.admit(fire.pk)
     assert admitted.assignment_id is not None
@@ -1255,31 +1265,18 @@ def test_failure_trigger_counts_only_eligible_roots_and_reacts_to_late_scoring(t
     assert repeated.measurement_fingerprint == measured.measurement_fingerprint
     assert trigger.fires.count() == 1
 
-    # Re-delivery of corrected source evidence uses the public OTLP upsert path.
-    ingest_spans(
-        experiment.project,
-        [
-            {
-                "name": "Recovered root",
-                "span_id": errored.pk,
-                "trace_id": errored.trace_id,
-                "attributes": {"overmind.capability.id": str(capability.pk)},
-            }
-        ],
-    )
-    errored.refresh_from_db()
-    assert errored.status_code != 2
-    errored.eval_attributes = {"score": 0.95, "metrics": {}}
-    errored.save(update_fields=["eval_attributes"])
+    # A sender that exports a span again corrects it.
+    errored.status_code, errored.eval_attributes = 1, {"score": 0.95, "metrics": {}}
+    store_spans(experiment.project, errored)
     recovered = scan()
     assert (recovered.total, recovered.evaluated, recovered.failing) == (5, 4, 2)
     assert recovered.measurement_fingerprint != measured.measurement_fingerprint
-    assert set(recovered.chunks.get().entries) == {low.pk, late.pk}
+    assert set(recovered.chunks.get().entries) == {low.span_id, late.span_id}
     assert trigger.fires.count() == 1
     fire.refresh_from_db()
     assert fire.evidence["failing"] == 3
-    unknown.refresh_from_db()
-    assert "score" not in unknown.eval_attributes
+    stored = otel_collector.fetch_traces(experiment.project.pk, [unknown.trace_id])
+    assert "score" not in stored[unknown.trace_id][0].eval_attributes
     trigger.refresh_from_db()
     assert trigger.sends == 1
 

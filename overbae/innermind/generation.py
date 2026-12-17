@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -18,12 +19,13 @@ from django.utils import timezone
 
 from overbae.core.llms import ModelSpec, call_llm
 from overbae.innermind import replay
-from overbae.models import BillingService, EvalGenerationScheduler, EvalRun, EvalRunRow, Span
-from overbae.services import billing_ledger, model_meter
+from overbae.models import BillingService, EvalGenerationScheduler, EvalRun, EvalRunRow
+from overbae.services import billing_ledger, model_meter, otel_collector
 from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets.examples import matches_reference
 from overbae.services.datasets.profiler import bind_eval_reference
+from overbae.services.spans import Span
 from overbae.services.transcripts import chatml, normalizer
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,8 @@ QUEUED_LEASE = timedelta(minutes=30)
 # more at the cost of one duplicate model call; a second loss is recorded unknown.
 GENERATION_ATTEMPTS = 2
 SCHEDULER_HEALTHY = timedelta(minutes=2)
+# Half of the row job's deadline.
+TRACE_SECONDS = 600
 
 
 class GenerationStoppedError(Exception):
@@ -423,8 +427,21 @@ def row_seed(row: row_store.DatasetRow) -> Seed:
     return Seed(wire_messages(prefix), tool_defs, provider)
 
 
+def _traced_spans(run: EvalRun, trace_id: str) -> list[Span]:
+    """A row that fails here is final, so a collector that a deploy replaces is waited out."""
+    deadline = time.monotonic() + TRACE_SECONDS
+    while True:
+        try:
+            return otel_collector.fetch_traces(run.project_id, [trace_id]).get(trace_id, [])
+        except otel_collector.CollectorError:
+            if time.monotonic() >= deadline:
+                raise
+        ensure_run_active(run.pk)
+        time.sleep(5)
+
+
 def trace_seed(run: EvalRun, trace_id: str) -> Seed:
-    spans = list(Span.objects.filter(trace_id=trace_id, project_id=run.project_id))
+    spans = _traced_spans(run, trace_id)
     source = normalizer.reconstruct_spans(spans, promote_harness=not grades_model_surface(run))
     tool_defs = source.get("tool_definitions", [])
     provider = replay.ReplayToolProvider.from_structured(

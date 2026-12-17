@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from collector import store_spans
 from overbae.api.scoping import project_ids_for
 from overbae.models import APIToken, Project, ProjectMembership, User
 
@@ -267,11 +268,10 @@ def test_project_key_cannot_read_sibling_trace(trace_collector):
     user = make_user()
     own, sibling = make_project(member=user), make_project(member=user)
     span = make_span(sibling, trace_id="1" * 32)
+    store_spans(sibling, span)
     client, _ = _api_key_client(user, project=own)
-    assert client.get(f"/api/traces/{span.trace_id}/").status_code == 404
-    response = client.get("/api/traces/", {"project": str(sibling.pk)})
-    assert response.status_code == 200
-    assert response.data["results"] == []
+    for named in ({}, {"project": str(sibling.pk)}):
+        assert client.get(f"/api/traces/{span.trace_id}/", named).status_code == 404
 
 
 def test_create_refuses_an_empty_permission_and_a_project_beside_a_scope():

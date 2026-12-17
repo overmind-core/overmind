@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
-import type { TraceRow, TraceStatus, TracesListParams } from "@/hooks/use-traces";
-import { buildTracesListRequest, pickModel, spanRowFromCollector } from "@/hooks/use-traces";
+import type { TraceRow, TracesListParams, TracesListRequest } from "@/hooks/use-traces";
+import { buildTracesListRequest, pickModel } from "@/hooks/use-traces";
 import { signalClient, traceClient } from "@/lib/otel-rpc/connect";
 import { structJson } from "@/lib/otel-rpc/format";
 import {
@@ -9,7 +9,6 @@ import {
   type ListTracesRequest,
   OrderField,
 } from "@/lib/otel-rpc/gen/v1/trace_pb";
-import type { TracesListRequest, TraceUsage } from "@/openapi";
 
 const ORDER_FIELDS: Record<string, OrderField> = {
   duration_ns: OrderField.DURATION,
@@ -118,16 +117,6 @@ export function traceRowFromCollector(row: CollectorSpanRow, projectId: string):
   };
 }
 
-function collectorUsage(usage: CollectorSpanRow["usage"]): TraceUsage | undefined {
-  if (!usage) return undefined;
-  return {
-    cacheReadTokens: asNumber(usage.cacheReadTokens),
-    model: usage.model ?? null,
-    totalCost: usage.totalCost ?? null,
-    totalTokens: asNumber(usage.totalTokens),
-  };
-}
-
 export function useCollectorTracesList(params: TracesListParams) {
   const { project_id, page = 1, pageSize, search, ordering, filters, enabled = true } = params;
   const request = buildTracesListRequest({
@@ -135,7 +124,6 @@ export function useCollectorTracesList(params: TracesListParams) {
     ordering,
     page,
     pageSize,
-    projectId: project_id,
     search,
   });
 
@@ -167,30 +155,6 @@ export function useCollectorTracesList(params: TracesListParams) {
     },
     queryKey: ["collector-traces", project_id, page, search, ordering, request, pageSize],
     refetchInterval: 10_000,
-  });
-}
-
-export function useCollectorTraceDetail(
-  traceId: string | undefined,
-  projectId: string | undefined
-) {
-  return useQuery({
-    enabled: !!traceId && !!projectId,
-    queryFn: async (): Promise<{
-      transformedSpans: ReturnType<typeof spanRowFromCollector>[];
-      usage?: TraceUsage;
-      traceStatus?: TraceStatus;
-    }> => {
-      const data = await traceClient.getTrace(
-        { traceId: traceId! },
-        { headers: { "X-Project-Id": projectId! } }
-      );
-      return {
-        transformedSpans: data.spans.map(spanRowFromCollector),
-        usage: collectorUsage(data.usage),
-      };
-    },
-    queryKey: ["collector-trace", traceId, projectId],
   });
 }
 

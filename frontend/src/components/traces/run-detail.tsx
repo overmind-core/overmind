@@ -6,8 +6,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { LoadingState } from "@/components/ui/spinner";
 import { useSessionDetail } from "@/hooks/use-sessions";
-import { useTracesList } from "@/hooks/use-traces";
 import { formatCost, formatDuration, formatNumber } from "@/lib/formatters";
+import { useCollectorTracesList } from "@/lib/otel-rpc/observability-traces";
 
 export function RunDetail({
   sessionId,
@@ -21,8 +21,8 @@ export function RunDetail({
   onOpenTrace: (traceId: string) => void;
 }) {
   const [page, setPage] = useState(1);
-  const run = useSessionDetail(sessionId);
-  const traces = useTracesList({
+  const run = useSessionDetail(sessionId, projectId);
+  const traces = useCollectorTracesList({
     filters: { session: sessionId },
     ordering: "start_time_ns",
     page,
@@ -30,12 +30,9 @@ export function RunDetail({
     project_id: projectId,
   });
   const summary = run.data;
-  const duration =
-    summary?.firstSpanNs != null &&
-    summary.lastSpanNs != null &&
-    summary.lastSpanNs >= summary.firstSpanNs
-      ? formatDuration((summary.lastSpanNs - summary.firstSpanNs) / 1_000_000)
-      : null;
+  const duration = summary
+    ? formatDuration((summary.lastSpanNs - summary.firstSpanNs) / 1_000_000)
+    : null;
 
   return (
     <>
@@ -44,9 +41,7 @@ export function RunDetail({
           <Icon.close />
         </Button>
         <div className="min-w-0 space-y-1 pt-1">
-          <h2 className="break-words text-sm font-medium">
-            {summary?.name || summary?.externalId || "Run"}
-          </h2>
+          <h2 className="break-words text-sm font-medium">{sessionId}</h2>
           {summary && (
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span>
@@ -102,7 +97,7 @@ export function RunDetail({
                     )}
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">
-                        {trace.operation || trace.serviceName || trace.traceId}
+                        {trace.applicationName || trace.serviceName || trace.traceId}
                       </span>
                       {(trace.error || trace.model) && (
                         <span className="block truncate text-muted-foreground">

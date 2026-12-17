@@ -19,7 +19,6 @@ from overbae.core.model_registry import (
     pricing_slug,
     resolve_model,
 )
-from overbae.innermind.evals import EXPLAIN_MAX_TOKENS, EXPLAIN_PROMPT_TOKENS
 from overbae.models import EvalMatrix, EvalRun, ModelRef
 from overbae.services.datasets.alignment import system_prompt
 from overbae.services.datasets.rows import RowStoreError, iter_rows
@@ -33,6 +32,9 @@ from overbae.services.model_catalog import fetch_model_catalog
 
 logger = logging.getLogger(__name__)
 CACHE_SECONDS = 300
+# An explanation's answer, and its instructions beside the evidence (packages/evals/src/jev.rs).
+EXPLAIN_MAX_TOKENS = 1_000
+EXPLAIN_PROMPT_TOKENS = 100
 
 
 def budget_cost(entry: dict, inputs: list[int], output_tokens: int) -> float | None:

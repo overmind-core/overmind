@@ -3,7 +3,6 @@
 from . import (
     assistant,
     billing,
-    capability_rebind,
     clock,
     connector_sync,
     data_exploration,
@@ -28,7 +27,6 @@ from . import (
 __all__ = [
     "assistant",
     "billing",
-    "capability_rebind",
     "clock",
     "connector_sync",
     "data_exploration",

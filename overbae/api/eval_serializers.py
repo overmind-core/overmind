@@ -11,7 +11,8 @@ from overbae.api.scoping import project_ids_for
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import judge_picker_models
 from overbae.core.utils import fingerprint
-from overbae.innermind import context, deterministic, generation, runs
+from overbae.innermind import context, generation, runs
+from overbae.innermind.checks.runner import audit
 from overbae.innermind.definitions import DefinitionSource, definition_source
 from overbae.models import (
     Cell,
@@ -101,7 +102,7 @@ class EvalMatrixSerializer(serializers.ModelSerializer):
         if not source:
             raise serializers.ValidationError({"source": "Required."})
         if attrs["type"] == EvalMatrix.Type.DETERMINISTIC:
-            problem = deterministic.audit(source)
+            problem = audit(source)
             if problem:
                 raise serializers.ValidationError({"source": problem})
         elif len(source) > EXPECTATION_MAX_CHARS:

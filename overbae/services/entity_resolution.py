@@ -13,10 +13,10 @@ import uuid
 from overbae.models import (
     Capability,
     ConnectorCredential,
-    Conversation,
     Dataset,
     EvalRun,
 )
+from overbae.services import otel_collector
 from overbae.services.capabilities import identity
 
 
@@ -95,23 +95,14 @@ def resolve_eval_run(project, ref: str) -> tuple[EvalRun | None, str | None]:
     return None, f"no eval run named {ref!r} in this project"
 
 
-def resolve_session(project, ref: str) -> tuple[Conversation | None, str | None]:
-    """Resolve a session (Conversation) by external_id, name, or id."""
+def resolve_session(project, ref: str) -> tuple[dict | None, str | None]:
+    """The traces that share one conversation ID, as the collector groups them."""
     ref = str(ref or "").strip()
     if not ref:
-        return None, "provide a session external_id or name (from list_sessions)"
-    qs = Conversation.objects.filter(project=project).select_related("capability")
-    if is_uuid(ref):
-        session = qs.filter(id=ref).first()
-        if session is not None:
-            return session, None
-    for field in ("external_id", "name"):
-        matches = list(qs.filter(**{f"{field}__iexact": ref}).order_by("-created_at"))
-        if len(matches) == 1:
-            return matches[0], None
-        if len(matches) > 1:
-            options = ", ".join(f"{s.external_id or s.name} ({str(s.id)[:8]})" for s in matches[:5])
-            return None, f"multiple sessions match {ref!r} — pass the id: {options}"
+        return None, "provide a session's conversation ID"
+    sessions = otel_collector.list_sessions(project.id, conversation_id=ref, page_size=1)
+    if sessions:
+        return sessions[0], None
     return None, f"no session {ref!r} in this project"
 
 

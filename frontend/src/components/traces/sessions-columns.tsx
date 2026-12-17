@@ -9,15 +9,12 @@ import { formatCost, formatDuration, formatNumber } from "@/lib/formatters";
 
 export const sessionsColumns: ColumnDef<SessionRow>[] = [
   {
-    accessorFn: (row) => row.name || row.externalId,
-    cell: ({ row }) => {
-      const label = row.original.name || row.original.externalId;
-      return (
-        <span className="block truncate font-mono text-sm" title={label}>
-          {label}
-        </span>
-      );
-    },
+    accessorKey: "id",
+    cell: ({ row }) => (
+      <span className="block truncate font-mono text-sm" title={row.original.id}>
+        {row.original.id}
+      </span>
+    ),
     header: "Run",
     id: "session",
     meta: { label: "Run", orderingField: "name" },
@@ -34,13 +31,13 @@ export const sessionsColumns: ColumnDef<SessionRow>[] = [
     },
     header: "Capability",
     id: "capability",
-    meta: { label: "Capability", orderingField: "capability__name" },
+    meta: { label: "Capability" },
     size: 180,
   },
   {
-    accessorFn: (row) => row.sessionScore ?? null,
+    accessorKey: "sessionScore",
     cell: ({ row }) => (
-      <TraceExecutionScore score={row.original.sessionScore ?? null} tooltip="Run score" />
+      <TraceExecutionScore score={row.original.sessionScore} tooltip="Run score" />
     ),
     header: "Score",
     id: "session_score",
@@ -123,12 +120,10 @@ export const sessionsColumns: ColumnDef<SessionRow>[] = [
     size: 180,
   },
   {
-    accessorFn: (row) =>
-      row.firstSpanNs != null && row.lastSpanNs != null ? row.lastSpanNs - row.firstSpanNs : null,
+    accessorFn: (row) => row.lastSpanNs - row.firstSpanNs,
     cell: ({ row }) => {
       const { firstSpanNs, lastSpanNs } = row.original;
-      if (firstSpanNs == null || lastSpanNs == null || lastSpanNs <= firstSpanNs)
-        return <span className="text-muted-foreground">—</span>;
+      if (lastSpanNs <= firstSpanNs) return <span className="text-muted-foreground">—</span>;
       return (
         <span className="block whitespace-nowrap text-sm tabular-nums text-muted-foreground">
           {formatDuration((lastSpanNs - firstSpanNs) / 1_000_000)}

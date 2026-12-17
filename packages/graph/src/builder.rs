@@ -1,21 +1,29 @@
 use std::{
+    collections::HashMap,
+    ops::ControlFlow,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
-use trace_types::SpanSource;
+use trace_types::{Change, SpanKey, SpanRecord, SpanSource};
 
-use crate::{model::AmendReport, store::GraphStore};
+use crate::{
+    extract::{extract_trace, forget_payload},
+    model::AmendReport,
+    store::{GraphStore, now_ns},
+};
 
-pub const DEFAULT_SPAN_LIMIT: usize = 50_000;
-const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
+const MS_PER_DAY: i64 = 24 * 60 * 60 * 1_000;
+/// Traces read together. Their spans stay in memory without prompts and outputs.
+const TRACES_PER_PASS: usize = 64;
+/// Finding the traces that changed reads a few columns of every recent span.
+const TRACES_PER_LOOKUP: usize = 4_096;
 
 pub struct GraphBuilder {
     source: Arc<dyn SpanSource>,
     store: GraphStore,
-    window_days: u32,
-    span_limit: usize,
+    window_ms: i64,
 }
 
 impl GraphBuilder {
@@ -23,79 +31,75 @@ impl GraphBuilder {
         Self {
             source,
             store,
-            window_days: window_days.max(1),
-            span_limit: DEFAULT_SPAN_LIMIT,
+            window_ms: i64::from(window_days.max(1)) * MS_PER_DAY,
         }
-    }
-
-    pub fn with_span_limit(mut self, limit: usize) -> Self {
-        self.span_limit = limit.max(1);
-        self
     }
 
     pub fn store(&self) -> &GraphStore {
         &self.store
     }
 
+    /// Adds every trace that changed since the last run.
     pub fn amend_once(&self) -> Result<AmendReport> {
-        let since_ms = now_ms().saturating_sub(i64::from(self.window_days) * MS_PER_DAY);
-        let spans = self.source.recent_spans(since_ms, self.span_limit)?;
-        self.store.amend_spans(&spans)
+        self.amend_for(Duration::MAX)
     }
-}
 
-/// Spawns a background worker that runs an immediate startup amendment pass, then
-/// periodically amends the execution graph as new traces arrive.
-pub fn spawn_worker(builder: Arc<GraphBuilder>, interval: Duration) -> tokio::task::JoinHandle<()> {
-    spawn_worker_with_delay(builder, Duration::ZERO, interval)
-}
-
-/// Spawns a background worker that waits `initial_delay` before its first pass,
-/// then periodically amends the execution graph on `interval`.
-pub fn spawn_worker_with_delay(
-    builder: Arc<GraphBuilder>,
-    initial_delay: Duration,
-    interval: Duration,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        if !initial_delay.is_zero() {
-            tokio::time::sleep(initial_delay).await;
-        }
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            let b = Arc::clone(&builder);
-            match tokio::task::spawn_blocking(move || b.amend_once()).await {
-                Ok(Ok(report)) => {
-                    if report.amended_traces > 0 {
-                        tracing::info!(
-                            scanned_traces = report.scanned_traces,
-                            amended_traces = report.amended_traces,
-                            total_nodes = report.total_nodes,
-                            total_edges = report.total_edges,
-                            total_paths = report.total_paths,
-                            revision = report.revision,
-                            "execution graph amended"
-                        );
-                    } else {
-                        tracing::debug!(
-                            scanned_traces = report.scanned_traces,
-                            revision = report.revision,
-                            "execution graph sweep complete (no changes)"
-                        );
+    /// As `amend_once`, but starts no further traces after `budget`. The next run goes on from
+    /// there.
+    pub fn amend_for(&self, budget: Duration) -> Result<AmendReport> {
+        let started = Instant::now();
+        let mut report = AmendReport::default();
+        if let Some(latest) = self.source.latest_change()? {
+            let until = Change::end_of(latest);
+            let mut read_to = self.store.progress()?;
+            'reading: while read_to < until {
+                let since_ms = (now_ns() / 1_000_000).saturating_sub(self.window_ms);
+                let changed = self.source.changed(
+                    SpanKey::Trace,
+                    &read_to,
+                    &until,
+                    since_ms,
+                    TRACES_PER_LOOKUP,
+                )?;
+                for traces in changed.chunks(TRACES_PER_PASS) {
+                    read_to = traces[traces.len() - 1].clone();
+                    report.scanned_traces += traces.len();
+                    report.amended_traces += self.store_traces(traces, &read_to)?;
+                    // Not before the first pass: finding the traces can take the whole budget.
+                    if started.elapsed() >= budget {
+                        break 'reading;
                     }
                 }
-                Ok(Err(error)) => tracing::error!(?error, "execution graph sweep failed"),
-                Err(error) => tracing::error!(?error, "execution graph sweep task panicked"),
+                if changed.len() < TRACES_PER_LOOKUP {
+                    read_to = until.clone();
+                    self.store.store_traces(&[], &read_to)?;
+                }
             }
         }
-    })
-}
+        report.skipped_traces = report.scanned_traces - report.amended_traces;
+        (
+            report.total_nodes,
+            report.total_edges,
+            report.total_paths,
+            report.revision,
+        ) = self.store.refresh()?;
+        Ok(report)
+    }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_default()
+    fn store_traces(&self, changes: &[Change], read_to: &Change) -> Result<usize> {
+        let ids: Vec<String> = changes.iter().map(|change| change.key.clone()).collect();
+        let mut spans: HashMap<String, Vec<SpanRecord>> = HashMap::new();
+        self.source
+            .for_each_span(SpanKey::Trace, &ids, 0, &mut |mut span| {
+                forget_payload(&mut span);
+                spans.entry(span.trace_id.clone()).or_default().push(span);
+                ControlFlow::Continue(())
+            })?;
+        let traces: Vec<_> = ids
+            .iter()
+            .filter(|id| !id.trim().is_empty())
+            .filter_map(|id| extract_trace(&spans.remove(id)?))
+            .collect();
+        self.store.store_traces(&traces, read_to)
+    }
 }

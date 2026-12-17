@@ -13,19 +13,10 @@ from uuid import UUID
 from overbae.services import otel_collector
 
 MAX_TRACE_IDS = 10_000
-# Not selection predicates: paging, the span-level toggle, and ids that name one span.
-_NOT_SELECTION = frozenset({"all_spans", "page", "page_size", "span_id", "project_id"})
 
 
 class TraceSourceError(ValueError):
     pass
-
-
-def allowed_filters() -> tuple[str, ...]:
-    """The traces-list filters a selection may carry, in schema order."""
-    from overbae.api.filters import SpanFilter  # noqa: PLC0415 — avoids an app-loading cycle
-
-    return tuple(k for k in SpanFilter.base_filters if k not in _NOT_SELECTION)
 
 
 def _clean_ids(values: Any, *, what: str) -> tuple[str, ...]:
@@ -70,7 +61,7 @@ class TraceSource:
                 raise TraceSourceError(
                     "preferred_capability_id must be a capability UUID."
                 ) from exc
-        allowed = allowed_filters()
+        allowed = otel_collector.SELECTION_FILTERS
         unknown = sorted(k for k in filters if k not in allowed)
         if unknown:
             raise TraceSourceError(

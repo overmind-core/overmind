@@ -110,6 +110,7 @@ def suite(work, source="def evaluate(span):\n    return 1.0\n", key="suite"):
     )
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_prediction_without_scorers_and_two_suite_revisions_rescore_retained_outputs(fake_llm):
     fake_llm.on(lambda _: True, "retained prediction")
     work, cell, candidate = inputs()
@@ -214,6 +215,7 @@ def test_assets_reject_unsupported_model_or_hidden_parameter_noops():
         )
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_saved_flow_runs_two_candidates_and_compares_with_no_planning_calls(fake_llm):
     fake_llm.on(lambda _: True, "prediction")
     work, cell, first = inputs()
@@ -723,6 +725,7 @@ def test_agent_can_plan_component_ports_before_authoring_without_executing_a_dra
 
 
 @pytest.mark.covers("recovery")
+@pytest.mark.usefixtures("trace_collector")
 def test_model_call_exhaustion_preserves_only_the_admitted_prediction_scoring(fake_llm):
     from overbae.services import research_agent
 

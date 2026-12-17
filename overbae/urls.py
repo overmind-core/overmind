@@ -58,8 +58,6 @@ from overbae.api.inference_requests import (
 from overbae.api.mcp_connections import McpCallbackView, McpConnectionViewSet
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
-from overbae.api.otel_projection import ProjectSpansView
-from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.project_setup import ProjectSetupView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
@@ -89,8 +87,7 @@ from overbae.api.views import (
     ProjectInviteViewSet,
     ProjectMembershipViewSet,
     ProjectViewSet,
-    SessionViewSet,
-    SpanViewSet,
+    TraceViewSet,
 )
 from overbae.api.workbench import (
     DatasetPipelineBindingViewSet,
@@ -146,11 +143,7 @@ router.register(
     r"training-preparations", TrainingPreparationViewSet, basename="training-preparation"
 )
 router.register(r"uploads", UploadViewSet, basename="upload")
-# Backed by the Span table: list returns root spans, retrieve returns every span
-# sharing the trace_id. There is no separate /spans/.
-router.register(r"traces", SpanViewSet, basename="trace")
-# Traces grouped by the ``conversation.id`` span attribute.
-router.register(r"sessions", SessionViewSet, basename="session")
+router.register(r"traces", TraceViewSet, basename="trace")
 router.register(r"feedback", FeedbackViewSet, basename="feedback")
 router.register(
     r"connector-credentials", ConnectorCredentialViewSet, basename="connectorcredential"
@@ -258,11 +251,6 @@ urlpatterns += [
     path(settings.ADMIN_URL_PATH, admin.site.urls),
     path("health", health_check, name="health"),
     path("robots.txt", robots_txt, name="robots-txt"),
-    # Public OTLP stays until the Fly collector is the Postgres build. The
-    # collector projects into Span through the internal route below.
-    path("api/v1/traces", otlp_traces, name="otlp-traces"),
-    path("v1/traces", otlp_traces, name="otlp-traces-compat"),
-    path("api/internal/otel/spans", ProjectSpansView.as_view(), name="otel-project-spans"),
     # OpenAI-compatible inference API
     path("api/v1/systemone", SystemOneView.as_view(), name="v1-systemone"),
     path("api/v1/chat/completions", chat_completions, name="v1-chat-completions"),

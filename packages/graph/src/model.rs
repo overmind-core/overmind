@@ -269,23 +269,6 @@ pub struct PathDetail {
     pub traces: Vec<PathTraceRef>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AmendStatus {
-    Inserted,
-    Updated,
-    Unchanged,
-    Skipped,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TraceAmendOutcome {
-    pub trace_id: String,
-    pub path_id: String,
-    pub status: AmendStatus,
-    pub revision: u64,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AmendReport {
     pub scanned_traces: usize,

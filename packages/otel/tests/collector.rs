@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::{io::Write, ops::ControlFlow};
 
 use axum::{
     Router,
@@ -17,6 +17,7 @@ use otel::{Store, pb, router};
 use prost::Message as _;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use trace_types::{Change, SpanKey, SpanSource};
 
 const TRACE_A: &str = "0af7651916cd43dd8448eb211c80319c";
 const TRACE_B: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -1338,41 +1339,199 @@ fn telemetry_tables_have_no_art_indexes_and_drop_legacy_secondary_indexes() {
     let _ = std::fs::remove_dir_all(trace_types::temp_dir_for_db(&legacy_path));
 }
 
-#[test]
-fn recent_spans_returns_newest_spans_in_chronological_order_when_exceeding_limit() {
-    use otel::{SpanRecord, SpanSource, SpanUsage};
+fn stored_span(trace: &str, id: i64, attributes: Value) -> otel::SpanRecord {
+    otel::SpanRecord {
+        span_id: format!("{id:016x}"),
+        trace_id: trace.into(),
+        parent_span_id: None,
+        name: format!("span-{id}"),
+        kind: 1,
+        start_time_ns: id * 1_000,
+        end_time_ns: id * 1_000 + 500,
+        duration_ns: 500,
+        status_code: 1,
+        status_message: String::new(),
+        service_name: "svc".into(),
+        resource_attrs: json!({ "overmind.capability.id": "from-resource" }),
+        scope_name: "agent".into(),
+        scope_version: "1.0".into(),
+        attributes,
+        events: json!([]),
+        links: json!([]),
+        usage: otel::SpanUsage::default(),
+        received_at_ms: 1_000 + id,
+    }
+}
 
+#[test]
+fn a_group_is_read_whole_and_in_order_whatever_its_size() {
     let store = Store::in_memory().unwrap();
-    let spans: Vec<SpanRecord> = (1..=10)
-        .map(|i| SpanRecord {
-            span_id: format!("{i:016x}"),
-            trace_id: format!("{i:032x}"),
-            parent_span_id: None,
-            name: format!("span-{i}"),
-            kind: 1,
-            start_time_ns: i * 1_000,
-            end_time_ns: i * 1_000 + 500,
-            duration_ns: 500,
-            status_code: 1,
-            status_message: String::new(),
-            service_name: "bench-svc".into(),
-            resource_attrs: json!({}),
-            scope_name: "agent".into(),
-            scope_version: "1.0".into(),
-            attributes: json!({}),
-            events: json!([]),
-            links: json!([]),
-            usage: SpanUsage::default(),
-            received_at_ms: 1_000 + i,
-        })
-        .collect();
+    let conversation = |id: i64| {
+        stored_span(
+            if id % 2 == 0 { TRACE_A } else { TRACE_B },
+            id,
+            json!({ "gen_ai.conversation.id": "c1", "overmind.input": "x".repeat(20_000) }),
+        )
+    };
+    let mut spans: Vec<_> = (1..=1_500).rev().map(conversation).collect();
+    spans.push(stored_span(TRACE_A, 2_000, json!({})));
     store.insert_spans(spans).unwrap();
 
-    let recent = store.recent_spans(0, 3).unwrap();
-    let start_times: Vec<i64> = recent.iter().map(|s| s.start_time_ns).collect();
-    assert_eq!(
-        start_times,
-        vec![8_000, 9_000, 10_000],
-        "recent_spans must return the newest N spans in ascending chronological order"
+    let mut seen = Vec::new();
+    store
+        .for_each_span(SpanKey::Group, &["conversation:c1".into()], 0, &mut |span| {
+            seen.push(span.start_time_ns / 1_000);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!(seen, (1..=1_500).collect::<Vec<i64>>());
+}
+
+#[test]
+fn readers_find_what_changed_since_their_last_run_also_after_a_restart() {
+    let path = std::env::temp_dir().join(format!("otel-changes-{}.duckdb", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let changed = |store: &Store, after: &Change| -> Vec<Change> {
+        let until = Change::end_of(store.latest_change().unwrap().unwrap());
+        store.changed(SpanKey::Trace, after, &until, 0, 10).unwrap()
+    };
+    let last = {
+        let store = Store::open(&path).unwrap();
+        store
+            .insert_spans(vec![
+                stored_span(TRACE_A, 1, json!({})),
+                stored_span(TRACE_B, 2, json!({})),
+            ])
+            .unwrap();
+        let first = changed(&store, &Change::default());
+        assert_eq!(first.len(), 2);
+        assert_eq!(changed(&store, &first[0]), first[1..]);
+        assert!(changed(&store, &first[1]).is_empty());
+        first[1].clone()
+    };
+
+    let store = Store::open(&path).unwrap();
+    assert!(changed(&store, &last).is_empty());
+    store
+        .insert_spans(vec![stored_span(TRACE_A, 3, json!({}))])
+        .unwrap();
+    let keys: Vec<String> = changed(&store, &last).into_iter().map(|c| c.key).collect();
+    assert_eq!(keys, [TRACE_A]);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The number must not be out before the spans are: a reader would take them as read.
+#[test]
+fn a_reader_beside_a_writer_misses_no_change() {
+    const WRITES: i64 = 300;
+    let store = Store::in_memory().unwrap();
+    let writer = store.clone();
+    let writing = std::thread::spawn(move || {
+        for id in 1..=WRITES {
+            let span = stored_span(&format!("{id:032x}"), id, json!({}));
+            writer.insert_spans(vec![span]).unwrap();
+        }
+    });
+    let mut seen = std::collections::HashSet::new();
+    let mut after = Change::default();
+    loop {
+        let done = writing.is_finished();
+        let until = Change::end_of(store.latest_change().unwrap().unwrap());
+        let found = store.changed(SpanKey::Trace, &after, &until, 0, 10_000);
+        seen.extend(found.unwrap().into_iter().map(|change| change.key));
+        after = until;
+        if done {
+            break;
+        }
+    }
+    writing.join().unwrap();
+    assert_eq!(seen.len() as i64, WRITES);
+}
+
+#[test]
+fn an_older_database_gets_the_columns_that_new_spans_have() {
+    const COLUMNS: &str = "SELECT span_id, group_key, capability_id, conversation_id,
+        labels::VARCHAR, payload_bytes FROM spans ORDER BY span_id";
+    type Row = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        i64,
     );
+    let path = std::env::temp_dir().join(format!("otel-fill-{}.duckdb", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let rows = |store: &Store| -> Vec<Row> {
+        let conn = store.try_clone_connection().unwrap();
+        conn.prepare(COLUMNS)
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let by_capability = |store: &Store, id: &str| {
+        let request = pb::ListTracesRequest {
+            capability_id: id.into(),
+            all_spans: true,
+            ..Default::default()
+        };
+        store.list_spans(&request, 0, 10).unwrap().total_count
+    };
+    let written = {
+        let store = Store::open(&path).unwrap();
+        let attributes = [
+            json!({ "overmind.capability.id": "own", "gen_ai.conversation.id": " c 1 " }),
+            json!({ "overmind.capability.id": "", "conversation.id": "older" }),
+            json!({ "gen_ai.conversation.id": 7, "overmind.output": "é".repeat(4_000) }),
+            json!({}),
+        ];
+        let spans = (1..).zip(attributes);
+        store
+            .insert_spans(
+                spans
+                    .map(|(id, attributes)| stored_span(TRACE_A, id, attributes))
+                    .collect(),
+            )
+            .unwrap();
+        let written = rows(&store);
+        let conn = store.try_clone_connection().unwrap();
+        conn.execute_batch(
+            "ALTER TABLE spans DROP COLUMN group_key;
+             ALTER TABLE spans DROP COLUMN capability_id;
+             ALTER TABLE spans DROP COLUMN conversation_id;
+             ALTER TABLE spans DROP COLUMN labels;
+             ALTER TABLE spans DROP COLUMN payload_bytes;
+             ALTER TABLE spans DROP COLUMN change_seq;",
+        )
+        .unwrap();
+        written
+    };
+    assert_eq!(written[0].1, "conversation:c 1");
+    assert_eq!(written[2].1, format!("trace:{TRACE_A}"));
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.latest_change().unwrap(), None, "nothing reads it yet");
+    assert_eq!(by_capability(&store, "own"), 1);
+    assert_eq!(by_capability(&store, "from-resource"), 3);
+    while store.fill_columns().unwrap() {}
+    assert_eq!(rows(&store), written);
+    assert_eq!(by_capability(&store, "own"), 1);
+    assert_eq!(by_capability(&store, "from-resource"), 3);
+    let until = Change::end_of(store.latest_change().unwrap().unwrap());
+    let waiting = store.changed(SpanKey::Trace, &Change::default(), &until, 0, 10);
+    assert_eq!(waiting.unwrap().len(), 1, "old spans count as changed once");
+    drop(store);
+    let _ = std::fs::remove_file(&path);
 }

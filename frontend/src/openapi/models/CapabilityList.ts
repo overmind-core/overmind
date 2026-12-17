@@ -130,23 +130,11 @@ export interface CapabilityList {
      */
     readonly toolNames: Array<string>;
     /**
-     *
-     * @type {string}
-     * @memberof CapabilityList
-     */
-    cliVersion?: string;
-    /**
      * Capability-card modality (text/code/tabular/multimodal…), "" when unanalyzed.
      * @type {string}
      * @memberof CapabilityList
      */
     readonly modality: string;
-    /**
-     *
-     * @type {Date}
-     * @memberof CapabilityList
-     */
-    lastActivityAt?: Date | null;
     /**
      * Distinct-trace count annotated by CapabilityViewSet; null elsewhere.
      * @type {number}
@@ -216,9 +204,7 @@ export function CapabilityListFromJSONTyped(json: any, ignoreDiscriminator: bool
         'datasetHasExpectedOutput': json['dataset_has_expected_output'],
         'datasetInputKeys': json['dataset_input_keys'],
         'toolNames': json['tool_names'],
-        'cliVersion': json['cli_version'] == null ? undefined : json['cli_version'],
         'modality': json['modality'],
-        'lastActivityAt': json['last_activity_at'] == null ? undefined : (new Date(json['last_activity_at'])),
         'traceCount': json['trace_count'],
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
@@ -247,7 +233,5 @@ export function CapabilityListToJSONTyped(value?: Omit<CapabilityList, 'id'|'sug
         'status': CapabilityStatusEnumToJSON(value['status']),
         'observed': value['observed'],
         'entrypoint_fn': value['entrypointFn'],
-        'cli_version': value['cliVersion'],
-        'last_activity_at': value['lastActivityAt'] == null ? value['lastActivityAt'] : value['lastActivityAt'].toISOString(),
     };
 }

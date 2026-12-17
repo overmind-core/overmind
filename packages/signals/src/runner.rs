@@ -1,34 +1,55 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
+    ops::ControlFlow,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Result;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use trace_types::{SpanRecord, SpanSource, group_key};
+use trace_types::{Change, SpanKey, SpanSource, group_key};
 
 use crate::{
     custom::{
         CompiledCustomSignal, CustomSignalDef, CustomSignalSampleMatch, CustomSignalTestResult,
     },
     model::{SignalCatalogItem, SignalEvent, SignalSubscription},
-    rules::{RuleContext, SignalRule, builtin_rules},
-    store::{SignalStore, utc_date_from_ms},
+    rules::{Detector, GroupFacts, RuleHit, SignalRule, builtin_rules},
+    store::{Progress, SignalStore, utc_date_from_ms},
 };
 
 pub const DEFAULT_WINDOW_DAYS: i64 = 30;
-pub const DEFAULT_SPAN_LIMIT: usize = 20_000;
 const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 const MAX_TEST_SAMPLES: usize = 10;
+/// A preview answers while its author waits, so it reads the latest groups, up to this many spans.
+const TEST_SPANS: usize = 20_000;
+/// Groups judged together. Each holds a few excerpts for each signal it shows.
+const GROUPS_PER_PASS: usize = 128;
+/// Finding the groups that changed reads a few columns of every recent span.
+const GROUPS_PER_LOOKUP: usize = 4_096;
+
+type Subscriptions = HashMap<(String, String), SignalSubscription>;
 
 pub struct SignalRunner {
     source: Arc<dyn SpanSource>,
     store: SignalStore,
-    rules: Vec<Box<dyn SignalRule>>,
+    rules: Vec<SignalRule>,
     window_ms: i64,
-    span_limit: usize,
+}
+
+/// The signals that are on, as one run knows them.
+struct Config {
+    subscriptions: Subscriptions,
+    custom: Vec<Arc<CompiledCustomSignal>>,
+    /// Changes when a signal, a threshold or a switch does.
+    digest: String,
+}
+
+/// One group of spans with the detectors that watch it.
+struct Watched {
+    facts: GroupFacts,
+    detectors: Vec<(SignalCatalogItem, Box<dyn Detector>)>,
 }
 
 impl SignalRunner {
@@ -38,7 +59,6 @@ impl SignalRunner {
             store,
             rules: builtin_rules(),
             window_ms: DEFAULT_WINDOW_DAYS * MS_PER_DAY,
-            span_limit: DEFAULT_SPAN_LIMIT,
         }
     }
 
@@ -47,214 +67,269 @@ impl SignalRunner {
         self
     }
 
-    pub fn with_span_limit(mut self, limit: usize) -> Self {
-        self.span_limit = limit.max(1);
-        self
+    /// Judges every group that changed since the last run, and returns how many signals it added.
+    pub fn run_once(&self) -> Result<usize> {
+        self.run_for(Duration::MAX)
     }
 
-    pub fn run_once(&self) -> Result<usize> {
-        let since_ms = now_ms().saturating_sub(self.window_ms);
-        let spans = self.source.recent_spans(since_ms, self.span_limit)?;
-        if spans.is_empty() {
+    /// As `run_once`, but starts no further groups after `budget`. The next run goes on from there.
+    ///
+    /// Groups with new spans come first. A new or changed signal also applies to the groups of the
+    /// window that did not change, and those follow.
+    pub fn run_for(&self, budget: Duration) -> Result<usize> {
+        let Some(latest) = self.source.latest_change()? else {
             return Ok(0);
+        };
+        let newest = Change::end_of(latest);
+        let started = Instant::now();
+        let config = self.config()?;
+        let mut progress = match self.store.progress()? {
+            Some(progress) => progress,
+            None => Progress {
+                live: newest.clone(),
+                sweep: Some(Change::default()),
+                config: config.digest.clone(),
+            },
+        };
+        if progress.config != config.digest {
+            progress.sweep = Some(Change::default());
+            progress.config = config.digest.clone();
         }
+        self.store.save_progress(&progress)?;
 
-        let subs = self.store.list_subscriptions(None)?;
-        let sub_map: HashMap<(String, String), SignalSubscription> = subs
+        let mut created = 0;
+        loop {
+            let live = progress.live.clone();
+            let sweeping = progress.live >= newest;
+            let (after, until) = match &progress.sweep {
+                Some(sweep) if sweeping => (sweep.clone(), live),
+                None if sweeping => return Ok(created),
+                _ => (live, newest.clone()),
+            };
+            let changed = self.source.changed(
+                SpanKey::Group,
+                &after,
+                &until,
+                self.since_ms(),
+                GROUPS_PER_LOOKUP,
+            )?;
+            for groups in changed.chunks(GROUPS_PER_PASS) {
+                let keys: Vec<String> = groups.iter().map(|group| group.key.clone()).collect();
+                created += self.judge(&keys, &config)?;
+                let reached = groups.last().cloned();
+                if sweeping {
+                    progress.sweep = reached;
+                } else if let Some(reached) = reached {
+                    progress.live = reached;
+                }
+                self.store.save_progress(&progress)?;
+                // Not before the first pass: finding the groups can take the whole budget.
+                if started.elapsed() >= budget {
+                    return Ok(created);
+                }
+            }
+            if changed.len() < GROUPS_PER_LOOKUP {
+                if sweeping {
+                    progress.sweep = None;
+                } else {
+                    progress.live = until;
+                }
+                self.store.save_progress(&progress)?;
+            }
+        }
+    }
+
+    fn since_ms(&self) -> i64 {
+        now_ms().saturating_sub(self.window_ms)
+    }
+
+    fn config(&self) -> Result<Config> {
+        let subscriptions: Subscriptions = self
+            .store
+            .list_subscriptions(None)?
             .into_iter()
             .map(|s| ((s.service_name.clone(), s.signal_type.clone()), s))
             .collect();
-
-        let custom_defs = self.store.list_custom_signals()?;
-        let mut compiled_custom = Vec::with_capacity(custom_defs.len());
-        for def in custom_defs {
+        let mut custom = Vec::new();
+        for def in self.store.list_custom_signals()? {
             match CompiledCustomSignal::compile(def) {
-                Ok(c) => compiled_custom.push(c),
-                Err(err) => {
-                    tracing::warn!(?err, "skipping invalid stored custom signal");
-                }
+                Ok(signal) => custom.push(Arc::new(signal)),
+                Err(err) => tracing::warn!(?err, "skipping invalid stored custom signal"),
             }
         }
+        let mut switches: Vec<_> = subscriptions
+            .values()
+            .map(|s| (&s.service_name, &s.signal_type, s.enabled, &s.config))
+            .collect();
+        switches.sort_by_key(|(service, signal, ..)| (*service, *signal));
+        let builtin: Vec<_> = self
+            .rules
+            .iter()
+            .map(|rule| (&rule.item.signal_type, &rule.item.default_params))
+            .collect();
+        let own: Vec<_> = custom
+            .iter()
+            .map(|signal| {
+                // A spec that is changed and changed back has lost its events on the way.
+                let def = &signal.def;
+                (&def.signal_type, def.enabled, &def.spec, def.created_at_ns, def.updated_at_ns)
+            })
+            .collect();
+        let digest = sha256_hex(&json!([switches, builtin, own]).to_string());
+        Ok(Config {
+            subscriptions,
+            custom,
+            digest,
+        })
+    }
 
-        let mut groups: BTreeMap<(String, String), Vec<&SpanRecord>> = BTreeMap::new();
-        for span in &spans {
-            let key = (span.service_name.clone(), group_key(span));
-            groups.entry(key).or_default().push(span);
-        }
-
+    /// Reads the spans of `groups` once and stores the signals they show.
+    fn judge(&self, groups: &[String], config: &Config) -> Result<usize> {
+        let mut watched = self.watch(groups, self.since_ms(), &|service| {
+            self.detectors(service, config)
+        })?;
+        watched.sort_by(|(a, ..), (b, ..)| a.cmp(b));
         let mut created = 0;
-        for ((service_name, gkey), group_spans) in &groups {
-            let occurred_at_ms = latest_occurred_ms(group_spans);
-            let date = utc_date_from_ms(occurred_at_ms);
-            let conversation_id = gkey.strip_prefix("conversation:").map(ToString::to_string);
-
-            // Built-in rules
-            for rule in &self.rules {
-                let item = rule.catalog_item();
-                let (enabled, params) = resolve_config(&item, service_name, &sub_map);
-                if !enabled {
-                    continue;
-                }
-
-                let ctx = RuleContext {
-                    service_name,
-                    group_key: gkey,
-                    spans: group_spans,
-                    params: &params,
-                };
-                let Some(hit) = rule.evaluate(&ctx) else {
-                    continue;
-                };
-
-                if self.persist_hit(
-                    &item,
-                    service_name,
-                    gkey,
-                    &date,
-                    occurred_at_ms,
-                    &conversation_id,
-                    group_spans,
-                    hit,
-                )? {
-                    created += 1;
-                }
-            }
-
-            // Custom signals
-            for custom in &compiled_custom {
-                let item = custom.def.to_catalog_item();
-                let (enabled, params) = resolve_config(&item, service_name, &sub_map);
-                if !enabled {
-                    continue;
-                }
-
-                let ctx = RuleContext {
-                    service_name,
-                    group_key: gkey,
-                    spans: group_spans,
-                    params: &params,
-                };
-                let Some(hit) = custom.evaluate(&ctx) else {
-                    continue;
-                };
-
-                if self.persist_hit(
-                    &item,
-                    service_name,
-                    gkey,
-                    &date,
-                    occurred_at_ms,
-                    &conversation_id,
-                    group_spans,
-                    hit,
-                )? {
+        for ((service, _), group) in watched {
+            for (item, detector) in group.detectors {
+                if let Some(hit) = detector.finish(&group.facts)
+                    && self.persist_hit(&item, &service, &group.facts, hit)?
+                {
                     created += 1;
                 }
             }
         }
-
         Ok(created)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn detectors(
+        &self,
+        service: &str,
+        config: &Config,
+    ) -> Vec<(SignalCatalogItem, Box<dyn Detector>)> {
+        let mut detectors = Vec::new();
+        for rule in &self.rules {
+            let (enabled, params) = resolve_config(&rule.item, service, &config.subscriptions);
+            if enabled {
+                detectors.push((rule.item.clone(), (rule.start)(&params)));
+            }
+        }
+        for signal in &config.custom {
+            let item = signal.def.to_catalog_item();
+            if resolve_config(&item, service, &config.subscriptions).0 {
+                detectors.push((item, signal.start()));
+            }
+        }
+        detectors
+    }
+
+    /// Shows each span of `groups` to the detectors of its service and group.
+    fn watch(
+        &self,
+        groups: &[String],
+        since_ms: i64,
+        detectors: &dyn Fn(&str) -> Vec<(SignalCatalogItem, Box<dyn Detector>)>,
+    ) -> Result<Vec<((String, String), Watched)>> {
+        let mut watched: HashMap<(String, String), Watched> = HashMap::new();
+        self.source
+            .for_each_span(SpanKey::Group, groups, since_ms, &mut |span| {
+                let key = group_key(&span.attributes, &span.trace_id);
+                let group = watched
+                    .entry((span.service_name.clone(), key))
+                    .or_insert_with_key(|(service, key)| Watched {
+                        facts: GroupFacts::new(key.clone()),
+                        detectors: detectors(service),
+                    });
+                group.facts.see(&span);
+                for (_, detector) in &mut group.detectors {
+                    detector.see(&span);
+                }
+                ControlFlow::Continue(())
+            })?;
+        Ok(watched.into_iter().collect())
+    }
+
     fn persist_hit(
         &self,
         item: &SignalCatalogItem,
         service_name: &str,
-        gkey: &str,
-        date: &str,
-        occurred_at_ms: i64,
-        conversation_id: &Option<String>,
-        group_spans: &[&SpanRecord],
-        hit: crate::rules::RuleHit,
+        group: &GroupFacts,
+        hit: RuleHit,
     ) -> Result<bool> {
+        let occurred_at_ms = group.occurred_at_ms();
         let dedupe_key = sha256_hex(&format!(
-            "{service_name}:{}:{gkey}:{date}",
-            item.signal_type
+            "{service_name}:{}:{}:{}",
+            item.signal_type,
+            group.key,
+            utc_date_from_ms(occurred_at_ms)
         ));
-        let id = format!("sig_{}", &dedupe_key[..24]);
-        let trace_id = hit
-            .details
-            .trace_ids
-            .first()
-            .or_else(|| group_spans.first().map(|s| &s.trace_id))
-            .cloned()
-            .unwrap_or_default();
-
-        let event = SignalEvent {
-            id,
+        self.store.insert_event(&SignalEvent {
+            id: format!("sig_{}", &dedupe_key[..24]),
             signal_type: item.signal_type.clone(),
             severity: item.severity,
             service_name: service_name.to_string(),
+            trace_id: first_trace(&hit, group),
             message: hit.message,
             details: hit.details,
-            trace_id,
-            conversation_id: conversation_id.clone(),
+            conversation_id: group
+                .key
+                .strip_prefix("conversation:")
+                .map(ToString::to_string),
             dedupe_key,
             occurred_at_ms,
             seen_at_ms: None,
-        };
-
-        self.store.insert_event(&event)
+        })
     }
 
-    /// Dry-run evaluates a custom signal definition against recent traces without persisting.
+    /// Tries a custom signal on the latest groups and keeps nothing.
     pub fn test_custom_signal(
         &self,
         def: &CustomSignalDef,
         window_days: u32,
     ) -> Result<CustomSignalTestResult> {
-        let compiled = CompiledCustomSignal::compile(def.clone())?;
+        let signal = Arc::new(CompiledCustomSignal::compile(def.clone())?);
         let days = if window_days == 0 {
             DEFAULT_WINDOW_DAYS
         } else {
             i64::from(window_days).clamp(1, 365)
         };
         let since_ms = now_ms().saturating_sub(days * MS_PER_DAY);
-        let spans = self.source.recent_spans(since_ms, self.span_limit)?;
+        let groups = self.source.latest_groups(since_ms, TEST_SPANS)?;
 
-        let mut groups: BTreeMap<(String, String), Vec<&SpanRecord>> = BTreeMap::new();
-        for span in &spans {
-            let key = (span.service_name.clone(), group_key(span));
-            groups.entry(key).or_default().push(span);
-        }
-
-        let scanned_groups = groups.len();
+        let mut scanned_groups = 0;
         let mut matches = Vec::new();
-        let empty_params = Value::Object(Map::new());
-
-        for ((service_name, gkey), group_spans) in &groups {
-            let ctx = RuleContext {
-                service_name,
-                group_key: gkey,
-                spans: group_spans,
-                params: &empty_params,
-            };
-            let Some(hit) = compiled.evaluate(&ctx) else {
-                continue;
-            };
-            let occurred_at_ms = latest_occurred_ms(group_spans);
-            let trace_id = hit
-                .details
-                .trace_ids
-                .first()
-                .or_else(|| group_spans.first().map(|s| &s.trace_id))
-                .cloned()
-                .unwrap_or_default();
-            matches.push(CustomSignalSampleMatch {
-                trace_id,
-                service_name: service_name.clone(),
-                summary: hit.message,
-                why: hit.details.why,
-                evidence_count: hit.details.span_ids.len(),
-                occurred_at_ns: occurred_at_ms * 1_000_000,
-            });
+        for keys in groups.chunks(GROUPS_PER_PASS) {
+            let watched = self.watch(keys, since_ms, &|_| {
+                vec![(signal.def.to_catalog_item(), signal.start())]
+            })?;
+            scanned_groups += watched.len();
+            for ((service_name, _), group) in watched {
+                let occurred_at_ms = group.facts.occurred_at_ms();
+                for (_, detector) in group.detectors {
+                    let Some(hit) = detector.finish(&group.facts) else {
+                        continue;
+                    };
+                    matches.push(CustomSignalSampleMatch {
+                        trace_id: first_trace(&hit, &group.facts),
+                        service_name: service_name.clone(),
+                        summary: hit.message,
+                        why: hit.details.why,
+                        evidence_count: hit.details.span_ids.len(),
+                        occurred_at_ns: occurred_at_ms * 1_000_000,
+                    });
+                }
+            }
         }
 
-        matches.sort_by_key(|m| std::cmp::Reverse(m.occurred_at_ns));
+        matches.sort_by(|a, b| {
+            (b.occurred_at_ns, &a.service_name, &a.trace_id).cmp(&(
+                a.occurred_at_ns,
+                &b.service_name,
+                &b.trace_id,
+            ))
+        });
         let matched_groups = matches.len();
         matches.truncate(MAX_TEST_SAMPLES);
-
         Ok(CustomSignalTestResult {
             matched_groups,
             scanned_groups,
@@ -263,37 +338,13 @@ impl SignalRunner {
     }
 }
 
-pub fn spawn_worker(runner: Arc<SignalRunner>, interval: Duration) -> tokio::task::JoinHandle<()> {
-    spawn_worker_with_delay(runner, Duration::ZERO, interval)
-}
-
-pub fn spawn_worker_with_delay(
-    runner: Arc<SignalRunner>,
-    initial_delay: Duration,
-    interval: Duration,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        if !initial_delay.is_zero() {
-            tokio::time::sleep(initial_delay).await;
-        }
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            let r = Arc::clone(&runner);
-            match tokio::task::spawn_blocking(move || r.run_once()).await {
-                Ok(Ok(created)) => {
-                    if created > 0 {
-                        tracing::info!(created, "signals sweep created events");
-                    } else {
-                        tracing::debug!("signals sweep complete (0 new events)");
-                    }
-                }
-                Ok(Err(error)) => tracing::error!(?error, "signals sweep failed"),
-                Err(error) => tracing::error!(?error, "signals sweep task panicked"),
-            }
-        }
-    })
+fn first_trace(hit: &RuleHit, group: &GroupFacts) -> String {
+    hit.details
+        .trace_ids
+        .first()
+        .or(group.trace_ids.first())
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub fn resolve_config(
@@ -324,21 +375,6 @@ fn merge_objects(defaults: &Value, overrides: &Value) -> Value {
     Value::Object(merged)
 }
 
-fn latest_occurred_ms(spans: &[&SpanRecord]) -> i64 {
-    let max_start_ms = spans
-        .iter()
-        .map(|s| s.start_time_ns / 1_000_000)
-        .filter(|ms| *ms > 0)
-        .max();
-    max_start_ms.unwrap_or_else(|| {
-        spans
-            .iter()
-            .map(|s| s.received_at_ms)
-            .max()
-            .unwrap_or_else(now_ms)
-    })
-}
-
 fn sha256_hex(input: &str) -> String {
     let digest = Sha256::digest(input.as_bytes());
     let mut out = String::with_capacity(64);
@@ -363,7 +399,7 @@ pub fn now_ns() -> i64 {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use trace_types::SpanUsage;
+    use trace_types::{SpanRecord, SpanUsage};
 
     use super::*;
     use crate::{
@@ -375,18 +411,10 @@ mod tests {
         store::ListEventsFilter,
     };
 
-    struct VecSource(Vec<SpanRecord>);
-
-    impl SpanSource for VecSource {
-        fn recent_spans(&self, since_received_ms: i64, limit: usize) -> Result<Vec<SpanRecord>> {
-            Ok(self
-                .0
-                .iter()
-                .filter(|s| s.received_at_ms >= since_received_ms)
-                .take(limit)
-                .cloned()
-                .collect())
-        }
+    fn source(spans: Vec<SpanRecord>) -> Arc<otel::Store> {
+        let store = otel::Store::in_memory().unwrap();
+        store.insert_spans(spans).unwrap();
+        Arc::new(store)
     }
 
     struct SpanSpec<'a> {
@@ -569,7 +597,7 @@ mod tests {
         }
 
         let store = SignalStore::in_memory().unwrap();
-        let runner = SignalRunner::new(Arc::new(VecSource(spans)), store.clone());
+        let runner = SignalRunner::new(source(spans), store.clone());
 
         let created = runner.run_once().unwrap();
         assert!(created >= 16);
@@ -646,7 +674,7 @@ mod tests {
         })];
 
         let store = SignalStore::in_memory().unwrap();
-        let runner = SignalRunner::new(Arc::new(VecSource(spans)), store);
+        let runner = SignalRunner::new(source(spans), store);
         assert_eq!(runner.run_once().unwrap(), 0);
     }
 
@@ -677,7 +705,7 @@ mod tests {
                 updated_at_ms: now,
             })
             .unwrap();
-        let runner = SignalRunner::new(Arc::new(VecSource(spans.clone())), store.clone());
+        let runner = SignalRunner::new(source(spans.clone()), store.clone());
         assert_eq!(runner.run_once().unwrap(), 1);
 
         // Disable slow_trace for svc-b and verify it does not fire on svc-b.
@@ -702,7 +730,7 @@ mod tests {
                 updated_at_ms: now,
             })
             .unwrap();
-        let runner_b = SignalRunner::new(Arc::new(VecSource(spans_b)), store.clone());
+        let runner_b = SignalRunner::new(source(spans_b), store.clone());
         assert_eq!(runner_b.run_once().unwrap(), 0);
     }
 
@@ -736,7 +764,7 @@ mod tests {
             }),
         ];
         let store = SignalStore::in_memory().unwrap();
-        let runner = SignalRunner::new(Arc::new(VecSource(spans)), store.clone());
+        let runner = SignalRunner::new(source(spans), store.clone());
         assert_eq!(runner.run_once().unwrap(), 2);
 
         let summary = store.insights(14, None).unwrap();
@@ -925,7 +953,7 @@ mod tests {
         ];
 
         let store = SignalStore::in_memory().unwrap();
-        let runner = SignalRunner::new(Arc::new(VecSource(spans)), store.clone());
+        let runner = SignalRunner::new(source(spans), store.clone());
 
         // 1. Span scope with filters + regex + attr:* (AND)
         let span_rule = sample_custom_def(
@@ -1028,6 +1056,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(events_after_update.total_count, 0);
+        // Changed back before a run, it has its event again.
+        let mut back = span_rule.clone();
+        back.updated_at_ns += 1;
+        store.update_custom_signal(&back).unwrap();
+        assert_eq!(runner.run_once().unwrap(), 1);
+        store.update_custom_signal(&stricter).unwrap();
         assert_eq!(runner.run_once().unwrap(), 0);
 
         // Deleting custom signal cleans up custom_signals, subscriptions, and signal_events.
@@ -1044,5 +1078,79 @@ mod tests {
             .unwrap();
         assert_eq!(events_after_delete.total_count, 0);
         assert!(store.get_custom_signal("trace_cost_or_slow").unwrap().is_none());
+    }
+
+    fn step(id: usize, trace: usize, attrs: Value) -> SpanRecord {
+        mk_span(SpanSpec {
+            trace_id: &format!("trace-{trace}"),
+            span_id: &format!("{id:016x}"),
+            name: "llm.chat",
+            service: "bot",
+            start_ms: now_ms() - 60_000 + id as i64,
+            dur_ms: 1,
+            status_code: 1,
+            status_message: "",
+            attrs,
+            events: json!([]),
+        })
+    }
+
+    #[test]
+    fn a_long_conversation_counts_in_full() {
+        const SPANS: usize = 20_500;
+        let spans = (0..SPANS)
+            .map(|id| {
+                step(
+                    id,
+                    id / 50,
+                    json!({ "gen_ai.conversation.id": "long", "gen_ai.usage.total_tokens": 1 }),
+                )
+            })
+            .collect();
+        let store = SignalStore::in_memory().unwrap();
+        let runner = SignalRunner::new(source(spans), store.clone());
+        runner.run_once().unwrap();
+
+        let filter = ListEventsFilter {
+            signal_type: Some("high_tokens".into()),
+            ..Default::default()
+        };
+        let page = store.list_events(&filter, 0, 10).unwrap();
+        let details = &page.events[0].details;
+        assert_eq!(details.measurements["total_tokens"], json!(SPANS));
+        assert_eq!(details.spans, SPANS);
+        assert_eq!(details.evidence.len(), 10);
+    }
+
+    #[test]
+    fn a_new_threshold_applies_to_groups_that_did_not_change() {
+        let spans = (0..3)
+            .map(|id| step(id, id, json!({ "gen_ai.usage.total_tokens": 100 })))
+            .collect();
+        let trace_store = source(spans);
+        let store = SignalStore::in_memory().unwrap();
+        let runner = SignalRunner::new(trace_store.clone(), store.clone());
+        assert_eq!(runner.run_once().unwrap(), 0);
+
+        store
+            .upsert_subscription(&SignalSubscription {
+                service_name: "bot".into(),
+                signal_type: "high_tokens".into(),
+                enabled: true,
+                config: json!({ "threshold_tokens": 50 }),
+                updated_at_ms: now_ms(),
+            })
+            .unwrap();
+        trace_store
+            .insert_spans(vec![step(
+                9,
+                9,
+                json!({ "gen_ai.usage.total_tokens": 100 }),
+            )])
+            .unwrap();
+        // A run without time still judges the new group, and leaves the old ones to the next.
+        assert_eq!(runner.run_for(Duration::ZERO).unwrap(), 1);
+        assert_eq!(runner.run_once().unwrap(), 3);
+        assert_eq!(runner.run_once().unwrap(), 0);
     }
 }

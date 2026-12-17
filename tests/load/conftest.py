@@ -61,6 +61,7 @@ def process_api(transactional_db, settings, tmp_path):
 
 @pytest.fixture
 def scoring_collector(transactional_db, settings, fake_llm):
+    """A collector whose judges are the fake's."""
     from collector import collector_server
 
     with fake_llm.serve() as llm_url, collector_server(llm_url=llm_url) as url:

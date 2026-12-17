@@ -76,7 +76,7 @@ def test_classifies_the_recorded_task_and_prompt(capability, llm):
 
 def test_reuses_classification_until_codebase_context_changes(capability, llm):
     assert task_type.classify_capability_task(capability) == TaskType.CLASSIFICATION
-    capability.usage_stats = {"tool_calls": 1_000}
+    capability.observed = True
     assert task_type.classify_capability_task(capability) == TaskType.CLASSIFICATION
     assert len(llm.calls) == 1
 

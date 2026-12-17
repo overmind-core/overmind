@@ -9,34 +9,32 @@ import warnings
 from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import httpx
 import jwt
 from django.conf import settings
+from django.db import connections
 from django.utils.dateparse import parse_datetime
 
 from overbae.api import overmind_attrs as oc_attrs
-from overbae.api.otlp import span_from_record
-from overbae.models import Capability, Conversation, Project, ProjectMembership, Span
+from overbae.models import Capability, Project, ProjectMembership
 from overbae.services.span_pricing import stamp_span_cost
+from overbae.services.spans import Span, span_from_record
 
 logger = logging.getLogger(__name__)
 
 _RPC_LIST_TRACES = "/api.v1.TraceService/ListTraces"
 _RPC_GET_TRACE = "/api.v1.TraceService/GetTrace"
 _TIMEOUT_SECONDS = 15.0
+# A collector deployment and a slow judge both fit.
+_SCORE_SECONDS = 900
+_SCORE_RETRY_SECONDS = 2
 _LIST_PAGE_SIZE = 500
 _FETCH_WORKERS = 8
 _EXACT_EXCLUDE_CAP = 50
-_CONVERSATION_KEYS = (
-    oc_attrs.CONVERSATION_ID,
-    oc_attrs.CONVERSATION_ID_LEGACY,
-    "gen_ai.conversation.id",
-)
-
 _ORDER_FIELDS = {
     "duration_ns": "ORDER_FIELD_DURATION",
     "model": "ORDER_FIELD_MODEL",
@@ -61,7 +59,7 @@ def _base_url() -> str:
     return str(getattr(settings, "OTEL_URL", "")).strip().rstrip("/")
 
 
-def _token_for_project(project_id: Any) -> str | None:
+def _token_for_project(project_id: Any, token_type: str = "access") -> str | None:
     user_id = (
         ProjectMembership.objects.filter(project_id=project_id, user__is_active=True)
         .order_by("created_at")
@@ -78,7 +76,7 @@ def _token_for_project(project_id: Any) -> str | None:
         return None
     payload = {
         "user_id": int(user_id),
-        "token_type": "access",
+        "token_type": token_type,
         "exp": int(time.time()) + 120,
     }
     with warnings.catch_warnings():
@@ -96,12 +94,14 @@ def _headers(project_id: Any, token: str | None) -> dict[str, str]:
     return headers
 
 
-def _client(project_id: Any) -> httpx.Client:
-    token = _token_for_project(project_id)
+def _client(
+    project_id: Any, token_type: str = "access", timeout: float = _TIMEOUT_SECONDS
+) -> httpx.Client:
+    token = _token_for_project(project_id, token_type)
     return httpx.Client(
         base_url=_base_url(),
         headers=_headers(project_id, token),
-        timeout=_TIMEOUT_SECONDS,
+        timeout=timeout,
         limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
     )
 
@@ -138,7 +138,7 @@ def _rpc(
 
 
 def _span_from_collector(
-    project: Project,
+    project_id: Any,
     raw: Mapping[str, Any],
     capabilities: Mapping[str, Capability],
 ) -> Span:
@@ -162,7 +162,7 @@ def _span_from_collector(
     }
     if raw.get("durationNs") is not None:
         record["duration_ns"] = int(raw["durationNs"])
-    span = span_from_record(project, record)
+    span = span_from_record(project_id, record)
     if raw.get("receivedAt"):
         span.received_at = parse_datetime(raw["receivedAt"])
     cap_id = span.attributes.get(oc_attrs.CAPABILITY_ID) or span.resource_attrs.get(
@@ -206,7 +206,6 @@ def fetch_traces(project_id: Any, trace_ids: Iterable[str]) -> dict[str, list[Sp
     ids = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
     if not ids:
         return {}
-    project = Project(id=project_id)
     capabilities = {
         str(cap.id): cap for cap in Capability.objects.filter(project_id=project_id).current()
     }
@@ -238,7 +237,7 @@ def fetch_traces(project_id: Any, trace_ids: Iterable[str]) -> dict[str, list[Sp
     for tid, raw_spans, scores in raw_by_trace:
         if not raw_spans:
             continue
-        spans = [_span_from_collector(project, item, capabilities) for item in raw_spans]
+        spans = [_span_from_collector(project_id, item, capabilities) for item in raw_spans]
         by_id = {span.span_id: span for span in spans}
         for score in scores:
             span = by_id.get(score.get("sourceId"))
@@ -313,7 +312,6 @@ class _TranslatedQuery:
     empty: bool = False
     capability_id: str | None = None
     unbound: bool | None = None
-    conversation_external_id: str | None = None
     signal_trace_ids: tuple[str, ...] | None = None
     kind: int | None = None
 
@@ -324,10 +322,43 @@ class _TranslatedQuery:
             for v in (
                 self.capability_id,
                 self.unbound,
-                self.conversation_external_id,
                 self.kind,
             )
         )
+
+
+# What ``_translate_selection`` reads.
+SELECTION_FILTERS = (
+    "project",
+    "capability",
+    "conversation",
+    "trace_id",
+    "kind",
+    "span_type",
+    "status_code",
+    "service_name",
+    "name",
+    "operation",
+    "signal_event",
+    "service_name__in",
+    "duration_ns__gte",
+    "duration_ns__lte",
+    "min_duration_ms",
+    "max_duration_ms",
+    "start_time_ns__gte",
+    "start_time_ns__lte",
+    "received_at__gte",
+    "received_at__lte",
+    "has_error",
+    "total_tokens__gte",
+    "total_tokens__lte",
+    "total_cost__gte",
+    "total_cost__lte",
+    "session",
+    "model",
+    "has_model",
+    "unbound",
+)
 
 
 def _translate_selection(
@@ -439,18 +470,8 @@ def _translate_selection(
     if "has_failure" in clean:
         req["hasFailure"] = _parse_bool(clean["has_failure"], "has_failure")
 
-    conversation_external_id = None
-    session_key = clean.get("session") or clean.get("conversation")
-    if session_key:
-        session_uuid = _parse_uuid(session_key, "session")
-        ext = (
-            Conversation.objects.filter(pk=session_uuid, project_id=project_id)
-            .values_list("external_id", flat=True)
-            .first()
-        )
-        if not ext:
-            return _TranslatedQuery(request=req, empty=True)
-        conversation_external_id = ext
+    if session := clean.get("session") or clean.get("conversation"):
+        req["conversationId"] = str(session)
 
     signal_trace_ids: tuple[str, ...] | None = None
     if "signal_event" in clean:
@@ -473,7 +494,6 @@ def _translate_selection(
         request=req,
         capability_id=capability_id,
         unbound=unbound,
-        conversation_external_id=conversation_external_id,
         signal_trace_ids=signal_trace_ids,
         kind=kind,
     )
@@ -488,20 +508,7 @@ def _row_matches(row: Mapping[str, Any], query: _TranslatedQuery) -> bool:
         return False
     if query.unbound is not None and bool(cap) == query.unbound:
         return False
-    if query.kind is not None and int(span.get("kind") or 0) != query.kind:
-        return False
-    if query.conversation_external_id is not None:
-        conv = next(
-            (
-                attrs.get(k) or res_attrs.get(k)
-                for k in _CONVERSATION_KEYS
-                if attrs.get(k) or res_attrs.get(k)
-            ),
-            None,
-        )
-        if str(conv or "") != query.conversation_external_id:
-            return False
-    return True
+    return query.kind is None or int(span.get("kind") or 0) == query.kind
 
 
 def count_selection(
@@ -625,11 +632,15 @@ def iter_selection_trace_ids(
 _RPC_LIST_SCORES = "/api.v1.TraceService/ListTraceScores"
 _RPC_HEALTH = "/api.v1.TraceService/GetCapabilityHealth"
 _RPC_FAILURES = "/api.v1.TraceService/ListFailures"
-_RPC_STATS = "/api.v1.TraceService/GetProjectTraceStats"
-_RPC_SESSION = "/api.v1.TraceService/GetSession"
+_RPC_SESSIONS = "/api.v1.TraceService/ListSessions"
+_RPC_CAPABILITY_ACTIVITY = "/api.v1.TraceService/ListCapabilityActivity"
+_RPC_CAPABILITY_USAGE = "/api.v1.TraceService/GetCapabilityUsage"
+_RPC_ROOT_OUTCOMES = "/api.v1.TraceService/ListRootOutcomes"
+_RPC_CONNECTOR_GROUPS = "/api.v1.TraceService/ListConnectorSpanGroups"
+_RPC_RELABEL_CONNECTOR = "/api.v1.TraceService/RelabelConnectorSpans"
+_RPC_SCORE_OUTPUT = "/api.v1.EvalService/ScoreOutput"
 _RPC_DELETE_CONNECTOR = "/api.v1.TraceService/DeleteConnectorSpans"
-_RPC_RELABEL = "/api.v1.TraceService/RelabelCapabilitySpans"
-_RPC_IMPORT_DEMO = "/api.v1.TraceService/ImportDemoState"
+_RPC_IMPORT_HISTORY = "/api.v1.EvalService/ImportHistory"
 _RPC_SIGNALS_CATALOG = "/api.v1.SignalService/ListSignalCatalog"
 _RPC_SIGNALS_SET = "/api.v1.SignalService/SetSignalSubscription"
 _RPC_SIGNALS_EVENTS = "/api.v1.SignalService/ListSignalEvents"
@@ -640,10 +651,16 @@ _RPC_LIST_SERVICES = "/api.v1.TraceService/ListServices"
 _RPC_REBUILD_GRAPH = "/api.v1.GraphService/RebuildGraph"
 
 
-def _call(project_id: Any, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+def _call(
+    project_id: Any,
+    path: str,
+    body: dict[str, Any] | None = None,
+    token_type: str = "access",
+    timeout: float = _TIMEOUT_SECONDS,
+) -> dict[str, Any]:
     if not enabled():
         raise CollectorError("Trace collector is not configured.")
-    with _client(project_id) as client:
+    with _client(project_id, token_type, timeout) as client:
         return _rpc(client, path, body or {}, project_id=project_id) or {}
 
 
@@ -666,7 +683,6 @@ def list_trace_page(
 
 
 def iter_spans(project_id: Any) -> Iterator[Span]:
-    project = Project(id=project_id)
     token = ""
     with _client(project_id) as client:
         while True:
@@ -680,7 +696,7 @@ def iter_spans(project_id: Any) -> Iterator[Span]:
                 or {}
             )
             for row in data.get("rows", []):
-                yield _span_from_collector(project, row["span"], {})
+                yield _span_from_collector(project_id, row["span"], {})
             token = data.get("nextPageToken") or ""
             if not token:
                 return
@@ -724,35 +740,101 @@ def list_failures(
     return list(data.get("failures") or [])
 
 
-def project_trace_stats(project_id: Any) -> dict[str, Any]:
-    return _call(project_id, _RPC_STATS)
+def list_sessions(
+    project_id: Any, conversation_id: str = "", page_size: int = 50
+) -> list[dict[str, Any]]:
+    data = _call(
+        project_id, _RPC_SESSIONS, {"conversationId": conversation_id, "pageSize": page_size}
+    )
+    return list(data.get("sessions") or [])
 
 
-def get_session(project_id: Any, conversation_id: str) -> dict[str, Any] | None:
+def capability_activity(project_id: Any) -> dict[str, dict[str, Any]]:
+    """``traceCount`` and ``spanTypes`` per capability ID that a span names."""
+    data = _call(project_id, _RPC_CAPABILITY_ACTIVITY)
+    return {row["capabilityId"]: row for row in data.get("capabilities", [])}
+
+
+def capability_usage(project_id: Any, capability_id: Any, since_ns: int = 0) -> dict[str, Any]:
+    return _call(
+        project_id,
+        _RPC_CAPABILITY_USAGE,
+        {"capabilityId": str(capability_id), "startTimeNsGte": str(since_ns)},
+    )
+
+
+def list_root_outcomes(
+    project_id: Any, capability_id: Any, *, since: datetime, until: datetime, after: str, limit: int
+) -> list[dict[str, Any]]:
+    """Root spans a capability received from ``since`` up to ``until``, in span ID order."""
+    data = _call(
+        project_id,
+        _RPC_ROOT_OUTCOMES,
+        {
+            "capabilityId": str(capability_id),
+            "receivedAtMsGte": str(int(since.timestamp() * 1000)),
+            "receivedAtMsLt": str(int(until.timestamp() * 1000)),
+            "afterSpanId": after,
+            "limit": limit,
+        },
+    )
+    return list(data.get("outcomes") or [])
+
+
+def connector_span_groups(project_id: Any, credential_id: str) -> list[dict[str, Any]]:
+    data = _call(project_id, _RPC_CONNECTOR_GROUPS, {"credentialId": credential_id})
+    return list(data.get("groups") or [])
+
+
+def relabel_connector_spans(
+    project_id: Any, credential_id: str, groups: list[dict[str, Any]]
+) -> int:
+    # One update over every span of the project. The load balancer waits 60 seconds.
+    data = _call(
+        project_id,
+        _RPC_RELABEL_CONNECTOR,
+        {"credentialId": credential_id, "groups": groups},
+        timeout=55,
+    )
+    return int(data.get("updated") or 0)
+
+
+def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
+    """One output's score. The collector goes on scoring when a connection drops, and gives an
+    identical request the same result, so asking again costs nothing. It waits on a thread of
+    its own, whose database connections it closes: the proxy drops one that is idle this long."""
     if not enabled():
-        return None
-    with _client(project_id) as client:
-        return _rpc(
-            client,
-            _RPC_SESSION,
-            {"conversationId": conversation_id},
-            project_id=project_id,
-            allow_not_found=True,
-        )
+        raise CollectorError("Trace collector is not configured.")
+    deadline = time.monotonic() + _SCORE_SECONDS
+    while True:
+        headers = _headers(project_id, _token_for_project(project_id, "service"))
+        connections.close_all()
+        try:
+            response = httpx.post(
+                _base_url() + _RPC_SCORE_OUTPUT, headers=headers, json=request, timeout=60
+            )
+        except httpx.HTTPError:
+            reason = "Trace collector is unreachable."
+        else:
+            if response.status_code == 200:
+                return response.json()
+            reason = f"Trace collector returned HTTP {response.status_code}."
+            # 404 is the collector of the release before this one, while a deploy replaces it.
+            if response.status_code < 500 and response.status_code != 404:
+                logger.error(
+                    "Collector refused to score for project %s: HTTP %s",
+                    project_id,
+                    response.status_code,
+                )
+                raise CollectorError(reason)
+        if time.monotonic() >= deadline:
+            raise CollectorError(reason)
+        time.sleep(_SCORE_RETRY_SECONDS)
 
 
 def delete_connector_spans(project_id: Any, credential_id: str) -> int:
     data = _call(project_id, _RPC_DELETE_CONNECTOR, {"credentialId": credential_id})
     return int(data.get("deleted") or 0)
-
-
-def relabel_capability_spans(project_id: Any, credential_id: str, capability_id: str) -> int:
-    data = _call(
-        project_id,
-        _RPC_RELABEL,
-        {"credentialId": credential_id, "capabilityId": capability_id},
-    )
-    return int(data.get("updated") or 0)
 
 
 def list_signal_catalog(project_id: Any, service_name: str = "") -> dict[str, Any]:
@@ -799,28 +881,23 @@ def rebuild_graph(project_id: Any) -> dict[str, Any]:
     return _call(project_id, _RPC_REBUILD_GRAPH, {})
 
 
-def import_demo_state(
+def import_history(
     project_id: Any,
-    scores: list[dict[str, Any]],
-    signal_events: list[dict[str, Any]],
-) -> dict[str, Any]:
-    return _call(
+    *,
+    evaluations: list[dict[str, Any]] | None = None,
+    signal_events: list[dict[str, Any]] | None = None,
+) -> None:
+    """Keep scores and signal events made elsewhere. A span scored before it arrives is final."""
+    _call(
         project_id,
-        _RPC_IMPORT_DEMO,
-        {"scores": scores, "signalEvents": signal_events},
+        _RPC_IMPORT_HISTORY,
+        {"evaluations": evaluations or [], "signalEvents": signal_events or []},
+        token_type="service",
     )
-
-
-def json_config(config: dict[str, Any]) -> str:
-    import json
-
-    return json.dumps(config)
 
 
 def ingest_otlp_json(project_id: Any, body: dict[str, Any]) -> None:
     """Push an OTLP/JSON export to the collector. The collector is the trace store."""
-    import json
-
     if not enabled():
         raise CollectorError("Trace collector is not configured.")
     token = _token_for_project(project_id)

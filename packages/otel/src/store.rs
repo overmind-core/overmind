@@ -3,8 +3,9 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
@@ -15,8 +16,9 @@ use crate::pb::{
     GetTelemetryMetricsRequest, ListEventsRequest, ListLogsRequest, ListMetricsRequest,
     ListTracesRequest, OrderField, QueryMetricsRequest,
 };
+use trace_types::{group_key, span_capability, span_labels, span_session};
 pub use trace_types::{
-    LogEntry, MetricPoint, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
+    LogEntry, MetricPoint, OpenFile, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
 };
 
 const SCHEMA: &str = "
@@ -43,7 +45,13 @@ CREATE TABLE IF NOT EXISTS spans (
     cost DOUBLE,
     cache_read_tokens BIGINT,
     model VARCHAR,
-    received_at_ms BIGINT NOT NULL
+    received_at_ms BIGINT NOT NULL,
+    group_key VARCHAR,
+    capability_id VARCHAR,
+    conversation_id VARCHAR,
+    labels JSON,
+    payload_bytes BIGINT,
+    change_seq BIGINT DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS span_events (
@@ -108,10 +116,13 @@ const RECENT_SPAN_IDS_CAP: usize = 16_384;
 const DELETE_CHUNK_SIZE: usize = 500;
 
 // JSON columns come back as text so the row reader parses them uniformly.
-const SPAN_SELECT: &str = "span_id, trace_id, parent_span_id, name, kind, start_time_ns, \
+pub(crate) const SPAN_SELECT: &str = "span_id, trace_id, parent_span_id, name, kind, start_time_ns, \
     end_time_ns, duration_ns, status_code, status_message, service_name, \
     resource_attrs::VARCHAR, scope_name, scope_version, attributes::VARCHAR, events::VARCHAR, \
     links::VARCHAR, usage::VARCHAR, total_tokens, cost, cache_read_tokens, model, received_at_ms";
+
+/// How many columns `SPAN_SELECT` has.
+pub(crate) const SPAN_COLUMNS: usize = 23;
 
 const SPAN_SELECT_S: &str = "s.span_id, s.trace_id, s.parent_span_id, s.name, s.kind, \
     s.start_time_ns, s.end_time_ns, s.duration_ns, s.status_code, s.status_message, \
@@ -139,15 +150,6 @@ const READ_POOL_SIZE: usize = 8;
 pub struct SpanPage {
     pub rows: Vec<(SpanRecord, UsageTotals)>,
     pub total_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PgMigrationState {
-    pub pg_span_count: i64,
-    pub max_received_at_ms: Option<i64>,
-    pub pg_signal_event_count: i64,
-    pub pg_signal_subscription_count: i64,
-    pub migrated_at_ms: i64,
 }
 
 pub struct MetricPage {
@@ -339,9 +341,14 @@ pub struct Store {
     /// Set to true when DuckDB reports a fatal database invalidation so callers and
     /// `/healthz` stop hitting a permanently poisoned instance.
     invalidated: Arc<AtomicBool>,
+    /// Whether every span has the columns that came after the first releases.
+    pub(crate) filled: Arc<AtomicBool>,
+    pub(crate) last_change: Arc<AtomicI64>,
+    /// Last, so that the connections close before it is let go.
+    _file: Option<Arc<OpenFile>>,
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     conn: Option<Connection>,
     pool: &'a Mutex<Vec<Connection>>,
     max_size: usize,
@@ -408,33 +415,60 @@ pub struct FailureRowData {
     pub failed_scores_json: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct ProjectTraceStats {
-    pub span_count: i64,
-    pub trace_count: i64,
-    pub error_traces: i64,
-    pub last_start_time_ns: i64,
+const CONNECTOR_CREDENTIAL: &str =
+    "json_extract_string(resource_attrs, '$.\"connector.credential_id\"')";
+/// How a query reads what a span names. The text of a span can be megabytes long, so a scan over
+/// many spans reads these columns and not its attributes.
+pub(crate) struct SpanColumns {
+    pub capability: &'static str,
+    pub conversation: &'static str,
+    /// The attributes without their long values.
+    pub labels: &'static str,
 }
 
-#[derive(Debug, Clone)]
-pub struct SessionSummary {
-    pub span_count: i64,
-    pub trace_count: i64,
-    pub start_time_ns: i64,
-    pub end_time_ns: i64,
+const FILLED: SpanColumns = SpanColumns {
+    capability: "capability_id",
+    conversation: "conversation_id",
+    labels: "labels",
+};
+
+/// For a database from before these columns, until `fill_columns` is through with it.
+const UNFILLED: SpanColumns = SpanColumns {
+    capability: "COALESCE(\
+        NULLIF(json_extract_string(attributes, '$.\"overmind.capability.id\"'), ''), \
+        NULLIF(json_extract_string(resource_attrs, '$.\"overmind.capability.id\"'), ''))",
+    conversation: "COALESCE(\
+        NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
+        NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''), \
+        NULLIF(json_extract_string(attributes, '$.\"overmind.conversation.id\"'), ''), \
+        NULLIF(json_extract_string(resource_attrs, '$.\"gen_ai.conversation.id\"'), ''), \
+        NULLIF(json_extract_string(resource_attrs, '$.\"conversation.id\"'), ''))",
+    labels: "attributes",
+};
+
+impl SpanColumns {
+    /// A label as text, or SQL NULL.
+    pub fn label(&self, key: &str) -> String {
+        format!("json_extract_string({}, '$.\"{key}\"')", self.labels)
+    }
+
+    fn connector_agent(&self) -> String {
+        format!("COALESCE({}, '')", self.label("connector.agent_key"))
+    }
+
+    /// The capability on the span itself.
+    fn connector_capability(&self) -> String {
+        format!("COALESCE({}, '')", self.label("overmind.capability.id"))
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct DemoSignalRow {
-    pub id: String,
-    pub signal_type: String,
-    pub severity: String,
-    pub service_name: String,
-    pub message: String,
-    pub trace_id: String,
-    pub conversation_id: String,
-    pub dedupe_key: String,
-    pub occurred_at_ms: i64,
+/// Imported spans that share an agent, a name and a capability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorSpanGroup {
+    pub agent_key: String,
+    pub span_name: String,
+    pub capability_id: String,
+    pub spans: i64,
 }
 
 fn read_health_counts(row: &Row<'_>) -> duckdb::Result<CapabilityHealth> {
@@ -460,15 +494,29 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_within(path, None)
+    }
+
+    /// Opens a database whose queries may use `memory_bytes` and spill the rest to disk.
+    pub fn open_within(path: impl AsRef<Path>, memory_bytes: Option<u64>) -> Result<Self> {
         let path = path.as_ref();
         if trace_types::cleanup_stale_temp_dir(path) {
-            tracing::info!(?path, "removed stale otel duckdb temp directory");
+            tracing::info!(?path, "removed stale duckdb temp directory");
         }
-        Self::init(Connection::open(path)?, Some(path))
+        let conn = Connection::open(path)?;
+        conn.execute_batch(&trace_types::settings_sql(path, memory_bytes))
+            .context("configuring duckdb")?;
+        Self::init_schema(conn, READ_POOL_SIZE)
     }
 
     pub fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?, None)
+        Self::init_schema(Connection::open_in_memory()?, READ_POOL_SIZE)
+    }
+
+    /// Keeps `file` until the last clone of this store is gone.
+    pub fn holding(mut self, file: Arc<OpenFile>) -> Self {
+        self._file = Some(file);
+        self
     }
 
     /// Initializes a `Store` on an already-configured shared DuckDB connection
@@ -527,85 +575,6 @@ impl Store {
         Ok(())
     }
 
-    fn init(conn: Connection, db_path: Option<&Path>) -> Result<Self> {
-        let cfg = trace_types::DuckDbConfig::from_env("PROJECT_DB_MEMORY_LIMIT", READ_POOL_SIZE);
-        let cfg = if cfg.memory_limit.is_none() {
-            trace_types::DuckDbConfig::from_env("OTEL_DB_MEMORY_LIMIT", READ_POOL_SIZE)
-        } else {
-            cfg
-        };
-        conn.execute_batch("SET preserve_insertion_order = false;")
-            .context("setting otel duckdb preserve_insertion_order = false")?;
-        if let Some(path) = db_path {
-            let tmp_dir = trace_types::temp_dir_for_db(path);
-            let escaped = trace_types::escape_sql_string(&tmp_dir.to_string_lossy());
-            conn.execute_batch(&format!("SET temp_directory = '{escaped}';"))
-                .with_context(|| {
-                    format!("setting otel duckdb temp_directory = {}", tmp_dir.display())
-                })?;
-            tracing::info!(temp_directory = %tmp_dir.display(), "configured otel duckdb temp_directory");
-        }
-        if let Some(ref limit) = cfg.memory_limit {
-            conn.execute_batch(&format!("SET memory_limit = '{limit}';"))
-                .with_context(|| format!("setting otel duckdb memory_limit = {limit}"))?;
-            tracing::info!(memory_limit = %limit, "configured otel duckdb memory_limit");
-        }
-        if let Some(ref max_temp) = cfg.max_temp_directory_size {
-            conn.execute_batch(&format!("SET max_temp_directory_size = '{max_temp}';"))
-                .with_context(|| {
-                    format!("setting otel duckdb max_temp_directory_size = {max_temp}")
-                })?;
-            tracing::info!(
-                max_temp_directory_size = %max_temp,
-                "configured otel duckdb max_temp_directory_size"
-            );
-        }
-        if let Some(threads) = cfg.threads {
-            conn.execute_batch(&format!("SET threads = {threads};"))
-                .with_context(|| format!("setting otel duckdb threads = {threads}"))?;
-            tracing::info!(threads, "configured otel duckdb threads");
-        }
-        if let Some(ref flush_threshold) = cfg.allocator_flush_threshold {
-            if let Err(err) = conn.execute_batch(&format!(
-                "SET allocator_flush_threshold = '{flush_threshold}';"
-            )) {
-                tracing::debug!(
-                    ?err,
-                    allocator_flush_threshold = %flush_threshold,
-                    "skipping unsupported otel duckdb allocator_flush_threshold"
-                );
-            } else {
-                tracing::info!(
-                    allocator_flush_threshold = %flush_threshold,
-                    "configured otel duckdb allocator_flush_threshold"
-                );
-            }
-        }
-        if let Err(err) = conn.execute_batch("SET allocator_background_threads = true;") {
-            tracing::debug!(
-                ?err,
-                "skipping unsupported otel duckdb allocator_background_threads"
-            );
-        }
-        if let Some(ref checkpoint_threshold) = cfg.checkpoint_threshold {
-            if let Err(err) = conn.execute_batch(&format!(
-                "SET checkpoint_threshold = '{checkpoint_threshold}';"
-            )) {
-                tracing::debug!(
-                    ?err,
-                    checkpoint_threshold = %checkpoint_threshold,
-                    "skipping unsupported otel duckdb checkpoint_threshold"
-                );
-            } else {
-                tracing::info!(
-                    checkpoint_threshold = %checkpoint_threshold,
-                    "configured otel duckdb checkpoint_threshold"
-                );
-            }
-        }
-        Self::init_schema(conn, cfg.read_pool_size)
-    }
-
     fn init_schema(conn: Connection, read_pool_size: usize) -> Result<Self> {
         conn.execute_batch(SCHEMA).context("creating schema")?;
         // Drop legacy secondary ART indexes on existing databases so append-only
@@ -613,6 +582,12 @@ impl Store {
         conn.execute_batch(
             "ALTER TABLE metric_points ADD COLUMN IF NOT EXISTS trace_id VARCHAR;
              ALTER TABLE metric_points ADD COLUMN IF NOT EXISTS span_id VARCHAR;
+             ALTER TABLE spans ADD COLUMN IF NOT EXISTS group_key VARCHAR;
+             ALTER TABLE spans ADD COLUMN IF NOT EXISTS capability_id VARCHAR;
+             ALTER TABLE spans ADD COLUMN IF NOT EXISTS conversation_id VARCHAR;
+             ALTER TABLE spans ADD COLUMN IF NOT EXISTS labels JSON;
+             ALTER TABLE spans ADD COLUMN IF NOT EXISTS payload_bytes BIGINT;
+             ALTER TABLE spans ADD COLUMN IF NOT EXISTS change_seq BIGINT DEFAULT 0;
              DROP INDEX IF EXISTS spans_trace_idx;
              DROP INDEX IF EXISTS span_events_trace_idx;
              DROP INDEX IF EXISTS logs_trace_idx;
@@ -633,7 +608,13 @@ impl Store {
         } else {
             SIMPLE_ROOTS_TRUE
         };
-        tracing::info!(has_spans, "initialized otel duckdb store");
+        let (unfilled, last_change): (bool, i64) = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM spans WHERE payload_bytes IS NULL),
+                    (SELECT COALESCE(max(change_seq), 0) FROM spans)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        tracing::info!(has_spans, unfilled, "initialized otel duckdb store");
         let readers = (0..read_pool_size)
             .map(|_| conn.try_clone())
             .collect::<duckdb::Result<Vec<_>>>()?;
@@ -644,6 +625,9 @@ impl Store {
             simple_roots: Arc::new(AtomicU8::new(initial_simple_roots)),
             recent_span_ids: Arc::new(Mutex::new(RecentSpanIds::new(RECENT_SPAN_IDS_CAP))),
             invalidated: Arc::new(AtomicBool::new(false)),
+            filled: Arc::new(AtomicBool::new(!unfilled)),
+            last_change: Arc::new(AtomicI64::new(last_change)),
+            _file: None,
         })
     }
 
@@ -683,7 +667,31 @@ impl Store {
         }
     }
 
-    fn reader(&self) -> Result<Reader<'_>> {
+    /// The number of the next write to spans. Hold the writer until `publish_change`. It starts
+    /// from the clock, so it stays ahead when the newest spans are deleted.
+    fn next_change(&self) -> i64 {
+        (self.last_change.load(Ordering::Acquire) + 1).max(now_ms())
+    }
+
+    /// Call it after the commit: a reader that knows the number takes the spans as readable, and
+    /// never comes back for them.
+    fn publish_change(&self, change: i64) {
+        self.last_change.store(change, Ordering::Release);
+    }
+
+    pub(crate) fn columns(&self) -> &'static SpanColumns {
+        if self.filled.load(Ordering::Acquire) {
+            &FILLED
+        } else {
+            &UNFILLED
+        }
+    }
+
+    pub(crate) fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+        lock(&self.writer)
+    }
+
+    pub(crate) fn reader(&self) -> Result<Reader<'_>> {
         let pooled = lock(&self.readers).pop();
         let conn = match pooled {
             Some(conn) => conn,
@@ -740,55 +748,6 @@ impl Store {
         let conn = lock(&self.writer);
         conn.execute_batch("CHECKPOINT;")
             .context("checkpointing otel duckdb")?;
-        Ok(())
-    }
-
-    pub fn pg_migration_state(&self) -> Result<Option<PgMigrationState>> {
-        let conn = lock(&self.writer);
-        ensure_pg_migration_table(&conn)?;
-        let row = conn
-            .query_row(
-                "SELECT pg_span_count, max_received_at_ms, pg_signal_event_count,
-                        pg_signal_subscription_count, migrated_at_ms
-                 FROM pg_migration_state
-                 WHERE id = 1",
-                [],
-                |row| {
-                    Ok(PgMigrationState {
-                        pg_span_count: row.get(0)?,
-                        max_received_at_ms: row.get(1)?,
-                        pg_signal_event_count: row.get(2)?,
-                        pg_signal_subscription_count: row.get(3)?,
-                        migrated_at_ms: row.get(4)?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row)
-    }
-
-    pub fn record_pg_migration_state(&self, state: &PgMigrationState) -> Result<()> {
-        let conn = lock(&self.writer);
-        ensure_pg_migration_table(&conn)?;
-        conn.execute(
-            "INSERT INTO pg_migration_state (
-                 id, pg_span_count, max_received_at_ms, pg_signal_event_count,
-                 pg_signal_subscription_count, migrated_at_ms
-             ) VALUES (1, ?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO UPDATE SET
-                 pg_span_count = EXCLUDED.pg_span_count,
-                 max_received_at_ms = EXCLUDED.max_received_at_ms,
-                 pg_signal_event_count = EXCLUDED.pg_signal_event_count,
-                 pg_signal_subscription_count = EXCLUDED.pg_signal_subscription_count,
-                 migrated_at_ms = EXCLUDED.migrated_at_ms",
-            params![
-                state.pg_span_count,
-                state.max_received_at_ms,
-                state.pg_signal_event_count,
-                state.pg_signal_subscription_count,
-                state.migrated_at_ms,
-            ],
-        )?;
         Ok(())
     }
 
@@ -873,9 +832,10 @@ impl Store {
                 .collect()
         };
 
+        let change = self.next_change();
         let result = if colliding_ids.is_empty() {
             let fast_result =
-                insert_batch_direct(&mut conn, &latest, &metrics, &logs, &extra_events);
+                insert_batch_direct(&mut conn, &latest, &metrics, &logs, &extra_events, change);
             match fast_result {
                 Ok(counts) => Ok(counts),
                 Err(err) if !latest.is_empty() && is_constraint_error(&err) => {
@@ -891,6 +851,7 @@ impl Store {
                         &metrics,
                         &logs,
                         &extra_events,
+                        change,
                     )
                 }
                 Err(err) => Err(err),
@@ -903,6 +864,7 @@ impl Store {
                 &metrics,
                 &logs,
                 &extra_events,
+                change,
             )
         };
 
@@ -919,6 +881,7 @@ impl Store {
         }
         if result.is_ok() {
             if !latest.is_empty() {
+                self.publish_change(change);
                 let mut recent = lock(&self.recent_span_ids);
                 for span_id in latest.keys() {
                     recent.record(span_id);
@@ -930,60 +893,6 @@ impl Store {
             }
         }
         result
-    }
-
-    /// Queries up to `limit` recent root/LLM spans that have both input and output
-    /// attributes and do not yet have an `overmind.score` event for `auto_quality`.
-    pub fn recent_eval_candidates(&self, limit: usize) -> Result<Vec<SpanRecord>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let scan_window = (limit.saturating_mul(200)).max(2000) as i64;
-        let conn = self.reader()?;
-        let mut stmt = conn.prepare(&format!(
-            "WITH recent_ids AS (
-                 SELECT span_id
-                 FROM spans
-                 ORDER BY received_at_ms DESC, start_time_ns DESC
-                 LIMIT ?
-             ),
-             recent AS (
-                 SELECT s.*
-                 FROM spans s
-                 JOIN recent_ids r ON s.span_id = r.span_id
-             )
-             SELECT {SPAN_SELECT_S}
-             FROM recent s
-             WHERE (
-                 s.parent_span_id IS NULL
-                 OR s.model IS NOT NULL
-                 OR json_extract_string(s.attributes, '$.\"gen_ai.operation.name\"') IS NOT NULL
-             )
-             AND (
-                 NULLIF(json_extract_string(s.attributes, '$.\"overmind.input\"'), '') IS NOT NULL
-                 OR NULLIF(json_extract_string(s.attributes, '$.\"gen_ai.input.messages\"'), '') IS NOT NULL
-             )
-             AND (
-                 NULLIF(json_extract_string(s.attributes, '$.\"overmind.output\"'), '') IS NOT NULL
-                 OR NULLIF(json_extract_string(s.attributes, '$.\"gen_ai.output.messages\"'), '') IS NOT NULL
-             )
-             AND NOT EXISTS (
-                 SELECT 1 FROM span_events e
-                 WHERE e.trace_id = s.trace_id
-                   AND e.name = 'overmind.score'
-                   AND json_extract_string(e.attributes, '$.\"score.name\"') = 'auto_quality'
-             )
-             QUALIFY row_number() OVER (
-                 PARTITION BY s.trace_id
-                 ORDER BY (s.model IS NOT NULL) DESC, (s.parent_span_id IS NULL) DESC, s.start_time_ns DESC
-             ) = 1
-             ORDER BY s.received_at_ms DESC, s.start_time_ns DESC
-             LIMIT ?"
-        ))?;
-        let spans = stmt
-            .query_map(params![scan_window, limit as i64], read_span)?
-            .collect::<duckdb::Result<Vec<_>>>()?;
-        Ok(spans)
     }
 
     pub fn list_trace_scores(&self, trace_id: &str, span_id: &str) -> Result<Vec<TraceScoreRow>> {
@@ -1027,10 +936,11 @@ impl Store {
         since_ns: i64,
     ) -> Result<CapabilityHealth> {
         let conn = self.reader()?;
+        let capability = self.columns().capability;
         let cap_clause = if capability_id.is_empty() {
             "TRUE"
         } else {
-            "json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?"
+            &format!("{capability} = ?")
         };
         let sql = format!(
             "SELECT
@@ -1070,7 +980,7 @@ impl Store {
                  WHERE source_type = 'span' AND created_at_ms >= ?
                    AND (? = '' OR source_id IN (
                        SELECT span_id FROM spans
-                       WHERE json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?
+                       WHERE {capability} = ?
                    ))
                  QUALIFY row_number() OVER (
                      PARTITION BY source_type, source_id ORDER BY created_at_ms DESC
@@ -1134,7 +1044,7 @@ impl Store {
         let cap = if capability_id.is_empty() {
             "TRUE"
         } else {
-            "json_extract_string(s.attributes, '$.\"overmind.capability.id\"') = ?"
+            &format!("{} = ?", self.columns().capability)
         };
         let (join, metrics, failed) = if has_evals {
             (
@@ -1190,49 +1100,6 @@ impl Store {
         Ok(rows)
     }
 
-    pub fn project_trace_stats(&self) -> Result<ProjectTraceStats> {
-        let conn = self.reader()?;
-        let mut stmt = conn.prepare(
-            "SELECT
-                COUNT(*),
-                COUNT(*) FILTER (WHERE parent_span_id IS NULL),
-                COUNT(*) FILTER (WHERE parent_span_id IS NULL AND status_code = 2),
-                COALESCE(MAX(start_time_ns), 0)
-             FROM spans",
-        )?;
-        Ok(stmt.query_row([], |row| {
-            Ok(ProjectTraceStats {
-                span_count: row.get(0)?,
-                trace_count: row.get(1)?,
-                error_traces: row.get(2)?,
-                last_start_time_ns: row.get(3)?,
-            })
-        })?)
-    }
-
-    pub fn session_summary(&self, conversation_id: &str) -> Result<Option<SessionSummary>> {
-        let conn = self.reader()?;
-        let mut stmt = conn.prepare(
-            "SELECT COUNT(*), COUNT(DISTINCT trace_id), COALESCE(MIN(start_time_ns), 0), COALESCE(MAX(end_time_ns), 0)
-             FROM spans
-             WHERE json_extract_string(attributes, '$.\"conversation.id\"') = ?
-                OR json_extract_string(attributes, '$.\"gen_ai.conversation.id\"') = ?",
-        )?;
-        let summary = stmt.query_row(params![conversation_id, conversation_id], |row| {
-            let spans: i64 = row.get(0)?;
-            Ok(SessionSummary {
-                span_count: spans,
-                trace_count: row.get(1)?,
-                start_time_ns: row.get(2)?,
-                end_time_ns: row.get(3)?,
-            })
-        })?;
-        if summary.span_count == 0 {
-            return Ok(None);
-        }
-        Ok(Some(summary))
-    }
-
     pub fn delete_connector_spans(&self, credential_id: &str) -> Result<i64> {
         let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
         let changed = conn.execute(
@@ -1243,153 +1110,83 @@ impl Store {
         Ok(changed as i64)
     }
 
-    pub fn relabel_capability_spans(
+    pub fn connector_span_groups(&self, credential_id: &str) -> Result<Vec<ConnectorSpanGroup>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {agent}, name, {capability}, count(*)
+             FROM spans
+             WHERE {CONNECTOR_CREDENTIAL} = ?
+             GROUP BY ALL
+             ORDER BY ALL",
+            agent = self.columns().connector_agent(),
+            capability = self.columns().connector_capability(),
+        ))?;
+        let groups = stmt
+            .query_map([credential_id], |row| {
+                Ok(ConnectorSpanGroup {
+                    agent_key: row.get(0)?,
+                    span_name: row.get(1)?,
+                    capability_id: row.get(2)?,
+                    spans: row.get(3)?,
+                })
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        Ok(groups)
+    }
+
+    /// Returns how many spans changed capability.
+    pub fn relabel_connector_spans(
         &self,
         credential_id: &str,
-        capability_id: &str,
+        groups: &[ConnectorSpanGroup],
     ) -> Result<i64> {
-        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
-        let patch = serde_json::json!({"overmind.capability.id": capability_id}).to_string();
-        let changed = conn.execute(
-            "UPDATE spans
-             SET attributes = json_merge_patch(attributes, ?::JSON)
-             WHERE json_extract_string(resource_attrs, '$.\"connector.credential_id\"') = ?",
-            params![patch, credential_id],
+        if groups.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
+        let change = self.next_change();
+        let tx = conn.transaction()?;
+        let mut args: Vec<SqlValue> = Vec::with_capacity(groups.len() * 4 + 1);
+        for group in groups {
+            // A null removes the key.
+            let capability = Some(&group.capability_id).filter(|id| !id.is_empty());
+            let patch = serde_json::json!({ "overmind.capability.id": capability }).to_string();
+            for value in [
+                &group.span_name,
+                &group.agent_key,
+                &group.capability_id,
+                &patch,
+            ] {
+                args.push(SqlValue::Text(value.clone()));
+            }
+        }
+        args.push(SqlValue::Text(credential_id.to_string()));
+        let rows =
+            vec!["(?::VARCHAR, ?::VARCHAR, ?::VARCHAR, ?::VARCHAR)"; groups.len()].join(", ");
+        let changed = tx.execute(
+            &format!(
+                "UPDATE spans
+                 SET attributes = json_merge_patch(attributes, wanted.patch::JSON),
+                     labels = json_merge_patch(labels, wanted.patch::JSON),
+                     capability_id = COALESCE(
+                         NULLIF(wanted.capability, ''),
+                         NULLIF(json_extract_string(resource_attrs, '$.\"overmind.capability.id\"'), '')
+                     ),
+                     change_seq = {change}
+                 FROM (VALUES {rows}) AS wanted(span_name, agent, capability, patch)
+                 WHERE {CONNECTOR_CREDENTIAL} = ? AND name = wanted.span_name
+                   AND {agent} = wanted.agent AND {capability} <> wanted.capability",
+                agent = self.columns().connector_agent(),
+                capability = self.columns().connector_capability(),
+            ),
+            params_from_iter(args),
         )?;
+        tx.commit()?;
+        self.publish_change(change);
         Ok(changed as i64)
     }
 
-    pub fn import_demo_state(
-        &self,
-        scores: &[TraceScoreRow],
-        events: &[DemoSignalRow],
-    ) -> Result<(i64, i64)> {
-        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS span_evals (
-                span_id VARCHAR PRIMARY KEY,
-                trace_id VARCHAR NOT NULL,
-                version INTEGER NOT NULL DEFAULT 0,
-                intent VARCHAR NOT NULL DEFAULT '',
-                fingerprint VARCHAR NOT NULL DEFAULT '',
-                has_score BOOLEAN NOT NULL DEFAULT FALSE,
-                score DOUBLE,
-                metrics JSON NOT NULL,
-                partial JSON NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                error VARCHAR NOT NULL DEFAULT '',
-                claimed_at_ms BIGINT,
-                updated_at_ms BIGINT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS trajectory_evals (
-                trace_id VARCHAR PRIMARY KEY,
-                root_span_id VARCHAR NOT NULL,
-                span_count INTEGER NOT NULL DEFAULT 0,
-                has_trajectory BOOLEAN NOT NULL DEFAULT FALSE,
-                score DOUBLE,
-                passed BOOLEAN,
-                metrics JSON NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms BIGINT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS eval_scores (
-                source_type VARCHAR NOT NULL,
-                source_id VARCHAR NOT NULL,
-                trace_id VARCHAR NOT NULL,
-                score DOUBLE,
-                metrics JSON NOT NULL,
-                created_at_ms BIGINT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS signal_events (
-                id VARCHAR PRIMARY KEY,
-                signal_type VARCHAR NOT NULL,
-                severity VARCHAR NOT NULL,
-                service_name VARCHAR NOT NULL,
-                message VARCHAR NOT NULL,
-                details JSON NOT NULL,
-                trace_id VARCHAR NOT NULL,
-                conversation_id VARCHAR,
-                dedupe_key VARCHAR NOT NULL UNIQUE,
-                occurred_at_ms BIGINT NOT NULL,
-                seen_at_ms BIGINT
-            );",
-        )?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let mut n_scores = 0i64;
-        for score in scores {
-            let metrics = if score.metrics_json.is_empty() {
-                "{}".to_string()
-            } else {
-                score.metrics_json.clone()
-            };
-            conn.execute(
-                "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
-                 VALUES (?, ?, ?, ?, ?::JSON, ?)",
-                params![
-                    score.source_type,
-                    score.source_id,
-                    score.trace_id,
-                    score.score,
-                    metrics,
-                    score.created_at_ms.max(now)
-                ],
-            )?;
-            if score.source_type == "span" {
-                conn.execute(
-                    "INSERT INTO span_evals (
-                        span_id, trace_id, version, has_score, score, metrics, partial, updated_at_ms
-                     ) VALUES (?, ?, 1, TRUE, ?, ?::JSON, '{}'::JSON, ?)
-                     ON CONFLICT (span_id) DO UPDATE SET has_score = TRUE, score = excluded.score",
-                    params![score.source_id, score.trace_id, score.score, metrics, now],
-                )?;
-            }
-            if score.source_type == "trajectory" {
-                conn.execute(
-                    "INSERT INTO trajectory_evals (
-                        trace_id, root_span_id, has_trajectory, score, passed, metrics, updated_at_ms
-                     ) VALUES (?, ?, TRUE, ?, ?, ?::JSON, ?)
-                     ON CONFLICT (trace_id) DO UPDATE SET has_trajectory = TRUE, score = excluded.score",
-                    params![
-                        score.trace_id,
-                        score.source_id,
-                        score.score,
-                        score.score.unwrap_or(0.0) >= 0.5,
-                        metrics,
-                        now
-                    ],
-                )?;
-            }
-            n_scores += 1;
-        }
-        let mut n_events = 0i64;
-        for event in events {
-            conn.execute(
-                "INSERT INTO signal_events (
-                    id, signal_type, severity, service_name, message, details, trace_id,
-                    conversation_id, dedupe_key, occurred_at_ms
-                 ) VALUES (?, ?, ?, ?, ?, '{}'::JSON, ?, ?, ?, ?)
-                 ON CONFLICT (id) DO NOTHING",
-                params![
-                    event.id,
-                    event.signal_type,
-                    event.severity,
-                    event.service_name,
-                    event.message,
-                    event.trace_id,
-                    event.conversation_id,
-                    event.dedupe_key,
-                    event.occurred_at_ms
-                ],
-            )?;
-            n_events += 1;
-        }
-        Ok((n_scores, n_events))
-    }
-
-    fn table_exists(&self, name: &str) -> Result<bool> {
+    pub(crate) fn table_exists(&self, name: &str) -> Result<bool> {
         let conn = self.reader()?;
         let found: Option<String> = conn
             .query_row(
@@ -1402,7 +1199,7 @@ impl Store {
     }
 
     pub fn list_spans(&self, req: &ListTracesRequest, offset: i64, limit: i64) -> Result<SpanPage> {
-        let filters = ListFilters::new(req);
+        let filters = ListFilters::new(req, self.columns());
         let row_where = filters.span.join(" AND ");
         let conn = self.reader()?;
 
@@ -1873,12 +1670,17 @@ impl Store {
 
     /// Every span of one trace, ordered by start time.
     pub fn trace_spans(&self, trace_id: &str) -> Result<Vec<SpanRecord>> {
+        self.first_trace_spans(trace_id, i64::MAX)
+    }
+
+    pub fn first_trace_spans(&self, trace_id: &str, limit: i64) -> Result<Vec<SpanRecord>> {
         let conn = self.reader()?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT {SPAN_SELECT} FROM spans WHERE trace_id = ? ORDER BY start_time_ns, span_id"
+            "SELECT {SPAN_SELECT} FROM spans WHERE trace_id = ? ORDER BY start_time_ns, span_id
+             LIMIT ?"
         ))?;
         let spans = stmt
-            .query_map([trace_id], read_span)?
+            .query_map(params![trace_id, limit], read_span)?
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(spans)
     }
@@ -2502,44 +2304,11 @@ impl Store {
     }
 }
 
-impl SpanSource for Store {
-    fn recent_spans(&self, since_received_ms: i64, limit: usize) -> Result<Vec<SpanRecord>> {
-        let conn = self.reader()?;
-        // Select the newest `limit` spans via TopN descending, then return them in
-        // chronological ascending order for signal rules and graph path extraction.
-        let mut stmt = conn.prepare(&format!(
-            "WITH top_ids AS (
-                 SELECT span_id
-                 FROM spans
-                 WHERE received_at_ms >= ?
-                 ORDER BY start_time_ns DESC, span_id DESC
-                 LIMIT ?
-             )
-             SELECT {SPAN_SELECT}
-             FROM spans
-             WHERE span_id IN (SELECT span_id FROM top_ids)
-             ORDER BY start_time_ns ASC, span_id ASC"
-        ))?;
-        let spans = stmt
-            .query_map(params![since_received_ms, limit as i64], read_span)?
-            .collect::<duckdb::Result<Vec<_>>>()?;
-        Ok(spans)
-    }
-}
-
-fn ensure_pg_migration_table(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pg_migration_state (
-             id INTEGER PRIMARY KEY,
-             pg_span_count BIGINT NOT NULL,
-             max_received_at_ms BIGINT,
-             pg_signal_event_count BIGINT NOT NULL,
-             pg_signal_subscription_count BIGINT NOT NULL,
-             migrated_at_ms BIGINT NOT NULL
-         );",
-    )
-    .context("creating pg_migration_state table")?;
-    Ok(())
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default()
 }
 
 /// Detects DuckDB fatal errors that permanently invalidate the database instance.
@@ -2558,11 +2327,14 @@ fn is_constraint_error(err: &anyhow::Error) -> bool {
 
 fn append_spans_to_table(
     tx: &duckdb::Transaction<'_>,
-    table: &str,
     latest: &HashMap<String, SpanRecord>,
+    change_seq: i64,
 ) -> Result<()> {
-    let mut appender = tx.appender(table)?;
+    let mut appender = tx.appender("spans")?;
     for s in latest.values() {
+        let [resource, attributes, events, links] =
+            [&s.resource_attrs, &s.attributes, &s.events, &s.links].map(Value::to_string);
+        let payload_bytes = resource.len() + attributes.len() + events.len() + links.len();
         appender.append_row(params![
             s.span_id,
             s.trace_id,
@@ -2575,18 +2347,24 @@ fn append_spans_to_table(
             s.status_code,
             s.status_message,
             s.service_name,
-            s.resource_attrs.to_string(),
+            resource,
             s.scope_name,
             s.scope_version,
-            s.attributes.to_string(),
-            s.events.to_string(),
-            s.links.to_string(),
+            attributes,
+            events,
+            links,
             s.usage.slice.as_ref().map(Value::to_string),
             s.usage.total_tokens,
             s.usage.cost,
             s.usage.cache_read_tokens,
             s.usage.model,
             s.received_at_ms,
+            group_key(&s.attributes, &s.trace_id),
+            span_capability(&s.attributes, &s.resource_attrs),
+            span_session(&s.attributes, &s.resource_attrs),
+            span_labels(&s.attributes).to_string(),
+            payload_bytes as i64,
+            change_seq,
         ])?;
     }
     appender.flush()?;
@@ -2726,10 +2504,11 @@ fn insert_batch_direct(
     metrics: &[MetricPoint],
     logs: &[LogEntry],
     extra_events: &[SpanEventRecord],
+    change_seq: i64,
 ) -> Result<(usize, usize, usize, usize)> {
     let tx = conn.transaction()?;
     if !latest.is_empty() {
-        append_spans_to_table(&tx, "spans", latest)?;
+        append_spans_to_table(&tx, latest, change_seq)?;
         append_span_inline_events(&tx, latest)?;
     }
     append_non_span_batches(&tx, metrics, logs, extra_events)?;
@@ -2746,6 +2525,7 @@ fn insert_batch_replace(
     metrics: &[MetricPoint],
     logs: &[LogEntry],
     extra_events: &[SpanEventRecord],
+    change_seq: i64,
 ) -> Result<(usize, usize, usize, usize)> {
     let tx = conn.transaction()?;
     if !latest.is_empty() {
@@ -2787,7 +2567,7 @@ fn insert_batch_replace(
                 params_from_iter(args.iter()),
             )?;
         }
-        append_spans_to_table(&tx, "spans", latest)?;
+        append_spans_to_table(&tx, latest, change_seq)?;
         append_span_inline_events(&tx, latest)?;
     }
     append_non_span_batches(&tx, metrics, logs, extra_events)?;
@@ -3003,7 +2783,8 @@ struct ListFilters {
 }
 
 impl ListFilters {
-    fn new(req: &ListTracesRequest) -> Self {
+    fn new(req: &ListTracesRequest, columns: &SpanColumns) -> Self {
+        let (capability, conversation) = (columns.capability, columns.conversation);
         let mut f = Self {
             span: vec!["TRUE".into()],
             span_args: Vec::new(),
@@ -3063,36 +2844,42 @@ impl ListFilters {
             f.span_args
                 .extend(req.service_names.iter().map(|s| text(s)));
         }
-        let cap = "json_extract_string(attributes, '$.\"overmind.capability.id\"')";
         if !req.capability_id.is_empty() {
             if req.all_spans {
-                f.span(&format!("{cap} = ?"), Some(text(&req.capability_id)));
+                f.span(&format!("{capability} = ?"), Some(text(&req.capability_id)));
             } else {
                 f.trace.push(format!(
-                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {cap} = ?)"
+                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {capability} = ?)"
                 ));
                 f.trace_args.push(text(&req.capability_id));
             }
         }
         if req.unbound_only {
-            f.span(&format!("COALESCE({cap}, '') = ''"), None);
+            f.span(&format!("{capability} IS NULL"), None);
         }
         if !req.conversation_id.is_empty() {
-            f.span(
-                "(json_extract_string(attributes, '$.\"conversation.id\"') = ? \
-                 OR json_extract_string(attributes, '$.\"gen_ai.conversation.id\"') = ?)",
-                None,
-            );
-            f.span_args.push(text(&req.conversation_id));
-            f.span_args.push(text(&req.conversation_id));
+            if req.all_spans {
+                f.span(
+                    &format!("{conversation} = ?"),
+                    Some(text(&req.conversation_id)),
+                );
+            } else {
+                f.trace.push(format!(
+                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {conversation} = ?)"
+                ));
+                f.trace_args.push(text(&req.conversation_id));
+            }
         }
         if let Some(kind) = req.span_kind {
             f.span("kind = ?", Some(SqlValue::Int(kind)));
         }
         if !req.span_type.is_empty() {
             f.span(
-                "(json_extract_string(attributes, '$.\"overmind.span.type\"') = ? \
-                 OR json_extract_string(attributes, '$.\"overmind.span_type\"') = ?)",
+                &format!(
+                    "({} = ? OR {} = ?)",
+                    columns.label("overmind.span.type"),
+                    columns.label("overmind.span_type")
+                ),
                 None,
             );
             f.span_args.push(text(&req.span_type));
@@ -3195,7 +2982,7 @@ fn parse_json(row: &Row<'_>, idx: usize) -> duckdb::Result<Value> {
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
-fn read_span(row: &Row<'_>) -> duckdb::Result<SpanRecord> {
+pub(crate) fn read_span(row: &Row<'_>) -> duckdb::Result<SpanRecord> {
     let usage_slice: Option<String> = row.get(17)?;
     Ok(SpanRecord {
         span_id: row.get(0)?,

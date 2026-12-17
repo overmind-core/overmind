@@ -2,7 +2,7 @@
 //! project's DuckDB file via `from_shared_connection` just like `SignalStore` and `GraphStore`.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -10,10 +10,17 @@ use std::{
 
 use anyhow::{Context, Result};
 use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
+use serde_json::Value;
+use trace_types::OpenFile;
 
-use crate::model::{
-    CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState,
-};
+use crate::model::{CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState};
+
+/// A span as it was compared with its score.
+pub struct Checked {
+    pub span_id: String,
+    pub fingerprint: String,
+    pub change: i64,
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS span_evals (
@@ -31,6 +38,8 @@ CREATE TABLE IF NOT EXISTS span_evals (
     claimed_at_ms BIGINT,
     updated_at_ms BIGINT NOT NULL
 );
+-- The change of the span that its fingerprint was last compared with.
+ALTER TABLE span_evals ADD COLUMN IF NOT EXISTS checked_change BIGINT DEFAULT 0;
 CREATE INDEX IF NOT EXISTS span_evals_trace_idx ON span_evals (trace_id);
 CREATE INDEX IF NOT EXISTS span_evals_updated_idx ON span_evals (updated_at_ms);
 
@@ -77,11 +86,22 @@ pub struct EvalScoreRecord {
     pub created_at_ms: i64,
 }
 
+/// One span's evaluation as the backend kept it: `{score, metrics, intent, version, trajectory}`.
+#[derive(Debug, Clone)]
+pub struct PastEval {
+    pub span_id: String,
+    pub trace_id: String,
+    pub evaluation: Value,
+    pub at_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct EvalStore {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<Mutex<Vec<Connection>>>,
     read_pool_size: usize,
+    /// Last, so that the connections close before it is let go.
+    _file: Option<Arc<OpenFile>>,
 }
 
 struct Reader<'a> {
@@ -140,15 +160,18 @@ impl EvalStore {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(Mutex::new(readers)),
             read_pool_size: pool_size,
+            _file: None,
         })
     }
 
+    /// Keeps `file` until the last clone of this store is gone.
+    pub fn holding(mut self, file: Arc<OpenFile>) -> Self {
+        self._file = Some(file);
+        self
+    }
+
     fn reader(&self) -> Result<Reader<'_>> {
-        let pooled = self
-            .readers
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pop();
+        let pooled = self.readers.lock().unwrap_or_else(|p| p.into_inner()).pop();
         let conn = match pooled {
             Some(c) => c,
             None => {
@@ -174,7 +197,10 @@ impl EvalStore {
         .map_err(Into::into)
     }
 
-    pub fn get_span_evals_for_ids(&self, span_ids: &[String]) -> Result<HashMap<String, SpanEvalState>> {
+    pub fn get_span_evals_for_ids(
+        &self,
+        span_ids: &[String],
+    ) -> Result<HashMap<String, SpanEvalState>> {
         if span_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -196,7 +222,37 @@ impl EvalStore {
         Ok(out)
     }
 
-    pub fn get_span_evals_for_trace(&self, trace_id: &str) -> Result<HashMap<String, SpanEvalState>> {
+    /// Records which change of its span a finished score belongs to. A score of other evidence is
+    /// left out, so that its span is scored again.
+    pub fn note_checked(&self, checked: &[Checked]) -> Result<()> {
+        if checked.is_empty() {
+            return Ok(());
+        }
+        let rows = vec!["(?::VARCHAR, ?::VARCHAR, ?::BIGINT)"; checked.len()].join(", ");
+        let args = checked.iter().flat_map(|span| {
+            [
+                SqlValue::Text(span.span_id.clone()),
+                SqlValue::Text(span.fingerprint.clone()),
+                SqlValue::BigInt(span.change),
+            ]
+        });
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute(
+            &format!(
+                "UPDATE span_evals SET checked_change = v.change
+                 FROM (VALUES {rows}) AS v(id, fingerprint, change)
+                 WHERE span_evals.span_id = v.id AND has_score
+                   AND span_evals.fingerprint = v.fingerprint"
+            ),
+            params_from_iter(args),
+        )?;
+        Ok(())
+    }
+
+    pub fn get_span_evals_for_trace(
+        &self,
+        trace_id: &str,
+    ) -> Result<HashMap<String, SpanEvalState>> {
         let conn = self.reader()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE trace_id = ?"
@@ -245,7 +301,8 @@ impl EvalStore {
 
         match existing {
             Some((state, claimed_at)) => {
-                if state.has_score && (state.fingerprint.is_empty() || state.fingerprint == fingerprint)
+                if state.has_score
+                    && (state.fingerprint.is_empty() || state.fingerprint == fingerprint)
                 {
                     return Ok(None);
                 }
@@ -423,6 +480,179 @@ impl EvalStore {
         Ok(stored)
     }
 
+    pub fn scored_span_ids(&self) -> Result<HashSet<String>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare("SELECT span_id FROM span_evals WHERE has_score")?;
+        let ids = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<duckdb::Result<HashSet<String>>>()?;
+        Ok(ids)
+    }
+
+    /// Keeps finished scores from before this store. A score given here since then stays.
+    pub fn import_past(&self, evals: &[PastEval]) -> Result<usize> {
+        let mut conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        // A live scoring that never finished gives way to the past score.
+        drop_unfinished(
+            &conn,
+            "span_evals",
+            "span_id",
+            "has_score",
+            evals.iter().map(|e| &e.span_id),
+        )?;
+        drop_unfinished(
+            &conn,
+            "trajectory_evals",
+            "trace_id",
+            "has_trajectory",
+            evals
+                .iter()
+                .filter(|e| e.evaluation.get("trajectory").is_some())
+                .map(|e| &e.trace_id),
+        )?;
+        let tx = conn.transaction()?;
+        let mut spans = held(
+            &tx,
+            "span_evals",
+            "span_id",
+            evals.iter().map(|e| &e.span_id),
+        )?;
+        let mut traces = held(
+            &tx,
+            "trajectory_evals",
+            "trace_id",
+            evals.iter().map(|e| &e.trace_id),
+        )?;
+        let mut added = Vec::new();
+        for past in evals {
+            if past.evaluation.get("score").is_some() && spans.insert(past.span_id.clone()) {
+                let trajectory = past.evaluation.get("trajectory").filter(|t| t.is_object());
+                added.push((
+                    past,
+                    trajectory.filter(|_| traces.insert(past.trace_id.clone())),
+                ));
+            }
+        }
+
+        let mut rows = tx.appender_with_columns(
+            "span_evals",
+            &[
+                "span_id",
+                "trace_id",
+                "version",
+                "intent",
+                "fingerprint",
+                "has_score",
+                "score",
+                "metrics",
+                "partial",
+                "attempts",
+                "error",
+                "claimed_at_ms",
+                "updated_at_ms",
+            ],
+        )?;
+        for (past, _) in &added {
+            let evaluation = &past.evaluation;
+            rows.append_row(params![
+                past.span_id,
+                past.trace_id,
+                evaluation
+                    .get("version")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(1) as i32,
+                evaluation
+                    .get("intent")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                // The fingerprint belongs to the attributes as the backend named them. An empty
+                // one keeps the score final.
+                "",
+                true,
+                evaluation.get("score").and_then(Value::as_f64),
+                object_text(evaluation.get("metrics")),
+                "{}",
+                1,
+                "",
+                None::<i64>,
+                past.at_ms,
+            ])?;
+        }
+        rows.flush()?;
+        drop(rows);
+
+        let mut rows = tx.appender_with_columns(
+            "trajectory_evals",
+            &[
+                "trace_id",
+                "root_span_id",
+                "span_count",
+                "has_trajectory",
+                "score",
+                "passed",
+                "metrics",
+                "attempts",
+                "updated_at_ms",
+            ],
+        )?;
+        for (past, trajectory) in &added {
+            let Some(trajectory) = trajectory else {
+                continue;
+            };
+            rows.append_row(params![
+                past.trace_id,
+                past.span_id,
+                trajectory
+                    .get("span_count")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0) as i32,
+                true,
+                trajectory.get("score").and_then(Value::as_f64),
+                trajectory.get("passed").and_then(Value::as_bool),
+                object_text(trajectory.get("metrics")),
+                1,
+                past.at_ms,
+            ])?;
+        }
+        rows.flush()?;
+        drop(rows);
+
+        let mut history = tx.appender_with_columns(
+            "eval_scores",
+            &[
+                "source_type",
+                "source_id",
+                "trace_id",
+                "score",
+                "metrics",
+                "created_at_ms",
+            ],
+        )?;
+        for (past, trajectory) in &added {
+            let sources = [
+                ("span", &past.span_id, Some(&past.evaluation)),
+                ("trajectory", &past.trace_id, *trajectory),
+            ];
+            for (kind, id, evaluation) in sources {
+                let Some(evaluation) = evaluation else {
+                    continue;
+                };
+                history.append_row(params![
+                    kind,
+                    id,
+                    past.trace_id,
+                    evaluation.get("score").and_then(Value::as_f64),
+                    object_text(evaluation.get("metrics")),
+                    past.at_ms
+                ])?;
+            }
+        }
+        history.flush()?;
+        drop(history);
+        tx.commit()?;
+        Ok(added.len())
+    }
+
     /// Returns trace IDs that have at least one final `span_evals` row updated since
     /// `since_ms` and do not yet have a final `trajectory_evals` row.
     pub fn pending_trajectory_trace_ids(&self, since_ms: i64, limit: usize) -> Result<Vec<String>> {
@@ -441,7 +671,9 @@ impl EvalStore {
              LIMIT ?",
         )?;
         let rows = stmt
-            .query_map(params![since_ms, limit as i64], |row| row.get::<_, String>(0))?
+            .query_map(params![since_ms, limit as i64], |row| {
+                row.get::<_, String>(0)
+            })?
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -470,6 +702,51 @@ impl EvalStore {
     }
 }
 
+fn drop_unfinished<'a>(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    finished: &str,
+    ids: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let ids: Vec<&String> = ids.collect();
+    if !ids.is_empty() {
+        let marks = vec!["?"; ids.len()].join(", ");
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE NOT {finished} AND {column} IN ({marks})"),
+            params_from_iter(ids),
+        )?;
+    }
+    Ok(())
+}
+
+/// Those of `ids` that the table has.
+fn held<'a>(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    ids: impl ExactSizeIterator<Item = &'a String>,
+) -> Result<HashSet<String>> {
+    if ids.len() == 0 {
+        return Ok(HashSet::new());
+    }
+    let marks = vec!["?"; ids.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {column} FROM {table} WHERE {column} IN ({marks})"
+    ))?;
+    let found = stmt
+        .query_map(params_from_iter(ids), |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    Ok(found)
+}
+
+fn object_text(value: Option<&Value>) -> String {
+    match value {
+        Some(value @ Value::Object(_)) => value.to_string(),
+        _ => "{}".to_string(),
+    }
+}
+
 fn read_span_eval(row: &Row<'_>) -> duckdb::Result<SpanEvalState> {
     let metrics_raw: String = row.get(7)?;
     let partial_raw: String = row.get(8)?;
@@ -494,8 +771,7 @@ fn read_span_eval(row: &Row<'_>) -> duckdb::Result<SpanEvalState> {
 
 fn read_trajectory_eval(row: &Row<'_>) -> duckdb::Result<TrajectoryEvalState> {
     let metrics_raw: String = row.get(6)?;
-    let metrics: BTreeMap<String, Metric> =
-        serde_json::from_str(&metrics_raw).unwrap_or_default();
+    let metrics: BTreeMap<String, Metric> = serde_json::from_str(&metrics_raw).unwrap_or_default();
     Ok(TrajectoryEvalState {
         trace_id: row.get(0)?,
         root_span_id: row.get(1)?,
@@ -513,4 +789,40 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_past_score_replaces_an_unfinished_one_and_never_a_final_one() {
+        let store = EvalStore::open_in_memory().unwrap();
+        let past = |span: &str, trace: &str, score: f64| PastEval {
+            span_id: span.into(),
+            trace_id: trace.into(),
+            evaluation: json!({
+                "score": score,
+                "metrics": {},
+                "trajectory": { "score": score, "span_count": 1, "metrics": {} },
+            }),
+            at_ms: 1,
+        };
+        store.claim_span("claimed", "trace-1", "").unwrap();
+
+        let first = [past("claimed", "trace-1", 0.7), past("new", "trace-2", 0.4)];
+        assert_eq!(store.import_past(&first).unwrap(), 2);
+        assert_eq!(
+            store.import_past(&[past("new", "trace-2", 0.9)]).unwrap(),
+            0
+        );
+
+        let score = |span: &str| store.get_span_eval(span).unwrap().unwrap().score;
+        assert_eq!((score("claimed"), score("new")), (Some(0.7), Some(0.4)));
+        assert_eq!(store.scored_span_ids().unwrap().len(), 2);
+        let trajectory = store.get_trajectory_eval("trace-1").unwrap().unwrap();
+        assert_eq!(trajectory.score, Some(0.7));
+    }
 }

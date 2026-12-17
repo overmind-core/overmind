@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import pytest
-from asgiref.sync import async_to_sync
 from factories import make_project
 
-from overbae.innermind import comparison, deterministic, evidence
-from overbae.models import EvalRun, EvalScore, Span
+from overbae.innermind import comparison, evidence
+from overbae.innermind.checks.runner import audit
+from overbae.models import EvalRun, EvalScore
 
 pytestmark = pytest.mark.covers("metrics-math")
 
@@ -33,23 +33,6 @@ def test_comparison_uses_the_same_nonnull_pairs_for_both_means():
     assert result["coverage"] == {"observed_rows": 2, "baseline_scored": 2, "candidate_scored": 1}
 
 
-@pytest.mark.parametrize("value", ['float("nan")', '(float("nan"), "reason")', 'float("inf")'])
-def test_deterministic_nonfinite_scores_are_errors(value):
-    span = Span(span_id="span", trace_id="trace", attributes={}, usage={})
-    result = async_to_sync(deterministic.run)(
-        f"def evaluate(span):\n    return {value}\n", span, [span]
-    )
-    assert result["outcome"] == "error"
-    assert result["score"] is None
-
-
-@pytest.mark.covers("capacity")
-def test_cyclic_ancestry_terminates_without_inventing_intent():
-    a = Span(span_id="a", parent_span_id="b", attributes={})
-    b = Span(span_id="b", parent_span_id="a", attributes={})
-    assert evidence.read_intent(a, {"a": a, "b": b}) == ""
-
-
 def test_one_span_declares_at_most_the_envelope_cap_of_expectations():
     from overbae.services.transcripts.envelope import MAX_EXPECTATIONS
 
@@ -69,7 +52,7 @@ def test_one_span_declares_at_most_the_envelope_cap_of_expectations():
     ids=["match-keyword", "traceback-frame", "generator-frame"],
 )
 def test_evaluator_code_cannot_reach_the_runners_frames(body):
-    assert deterministic.audit(f"def evaluate(span):\n{body}") is not None
+    assert audit(f"def evaluate(span):\n{body}") is not None
 
 
 @pytest.mark.django_db

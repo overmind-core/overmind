@@ -18,11 +18,13 @@ service TraceService {
   rpc ListTraceScores(ListTraceScoresRequest) returns (ListTraceScoresResponse);
   rpc GetCapabilityHealth(GetCapabilityHealthRequest) returns (GetCapabilityHealthResponse);
   rpc ListFailures(ListFailuresRequest) returns (ListFailuresResponse);
-  rpc GetProjectTraceStats(GetProjectTraceStatsRequest) returns (GetProjectTraceStatsResponse);
-  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  rpc ListCapabilityActivity(ListCapabilityActivityRequest) returns (ListCapabilityActivityResponse);
+  rpc GetCapabilityUsage(GetCapabilityUsageRequest) returns (GetCapabilityUsageResponse);
+  rpc ListRootOutcomes(ListRootOutcomesRequest) returns (ListRootOutcomesResponse);
   rpc DeleteConnectorSpans(DeleteConnectorSpansRequest) returns (DeleteConnectorSpansResponse);
-  rpc RelabelCapabilitySpans(RelabelCapabilitySpansRequest) returns (RelabelCapabilitySpansResponse);
-  rpc ImportDemoState(ImportDemoStateRequest) returns (ImportDemoStateResponse);
+  rpc ListConnectorSpanGroups(ListConnectorSpanGroupsRequest) returns (ListConnectorSpanGroupsResponse);
+  rpc RelabelConnectorSpans(RelabelConnectorSpansRequest) returns (RelabelConnectorSpansResponse);
 }
 
 message Span {
@@ -447,25 +449,115 @@ message ListFailuresResponse {
   repeated FailureRow failures = 1;
 }
 
-message GetProjectTraceStatsRequest {}
-
-message GetProjectTraceStatsResponse {
-  int64 span_count = 1;
-  int64 trace_count = 2;
-  int64 error_traces = 3;
-  int64 last_start_time_ns = 4;
+enum SessionOrder {
+  SESSION_ORDER_UNSPECIFIED = 0;
+  SESSION_ORDER_LAST_ACTIVITY = 1;
+  SESSION_ORDER_STARTED = 2;
+  SESSION_ORDER_CONVERSATION_ID = 3;
+  SESSION_ORDER_TRACES = 4;
+  SESSION_ORDER_SPANS = 5;
+  SESSION_ORDER_SCORE = 6;
+  SESSION_ORDER_TOTAL_TOKENS = 7;
+  SESSION_ORDER_TOTAL_COST = 8;
+  SESSION_ORDER_MODEL = 9;
+  SESSION_ORDER_DURATION = 10;
 }
 
-message GetSessionRequest {
-  string conversation_id = 1;
+message ListSessionsRequest {
+  // Default 50, max 500.
+  int32 page_size = 1;
+  string page_token = 2;
+  // Exactly this session.
+  string conversation_id = 3;
+  string conversation_id_contains = 4;
+  // Sessions with at least one span of this capability.
+  string capability_id = 5;
+  // Defaults to last activity; descending unless ascending is set.
+  SessionOrder order_by = 6;
+  bool ascending = 7;
 }
 
-message GetSessionResponse {
+// The spans that carry one conversation ID.
+message Session {
   string conversation_id = 1;
-  int64 span_count = 2;
+  // The first capability seen. Empty when no span named one.
+  string capability_id = 2;
   int64 trace_count = 3;
-  int64 start_time_ns = 4;
-  int64 end_time_ns = 5;
+  int64 span_count = 4;
+  int64 start_time_ns = 5;
+  int64 end_time_ns = 6;
+  // The mean of its traces' scores.
+  optional double score = 7;
+  Usage usage = 8;
+}
+
+message ListSessionsResponse {
+  repeated Session sessions = 1;
+  string next_page_token = 2;
+  int64 total_count = 3;
+}
+
+message ListCapabilityActivityRequest {}
+
+message CapabilityActivity {
+  string capability_id = 1;
+  int64 trace_count = 2;
+  repeated string span_types = 3;
+}
+
+message ListCapabilityActivityResponse {
+  repeated CapabilityActivity capabilities = 1;
+}
+
+message GetCapabilityUsageRequest {
+  string capability_id = 1;
+  // Zero counts every span.
+  int64 start_time_ns_gte = 2;
+}
+
+message NamedCount {
+  string name = 1;
+  int64 calls = 2;
+  int64 errors = 3;
+}
+
+message GetCapabilityUsageResponse {
+  // Root spans of this capability.
+  int64 runs = 1;
+  int64 error_runs = 2;
+  optional double avg_duration_ms = 3;
+  optional double p95_duration_ms = 4;
+  int64 llm_calls = 5;
+  int64 tool_calls = 6;
+  int64 input_tokens = 7;
+  int64 output_tokens = 8;
+  // Most used first.
+  repeated NamedCount models = 9;
+  repeated NamedCount tools = 10;
+}
+
+message ListRootOutcomesRequest {
+  string capability_id = 1;
+  int64 received_at_ms_gte = 2;
+  int64 received_at_ms_lt = 3;
+  // The last span ID of the page before.
+  string after_span_id = 4;
+  // Max 1000.
+  int32 limit = 5;
+}
+
+message RootOutcome {
+  string span_id = 1;
+  string trace_id = 2;
+  int32 status_code = 3;
+  // True once the span has a final evaluation, even one without a score.
+  bool evaluated = 4;
+  optional double score = 5;
+}
+
+// In span ID order.
+message ListRootOutcomesResponse {
+  repeated RootOutcome outcomes = 1;
 }
 
 message DeleteConnectorSpansRequest {
@@ -476,42 +568,29 @@ message DeleteConnectorSpansResponse {
   int64 deleted = 1;
 }
 
-message RelabelCapabilitySpansRequest {
+// The imported spans of one connector that share an agent, a name and a capability.
+message ConnectorSpanGroup {
+  string agent_key = 1;
+  string span_name = 2;
+  // Empty for spans without one.
+  string capability_id = 3;
+  int64 spans = 4;
+}
+
+message ListConnectorSpanGroupsRequest {
   string credential_id = 1;
-  string capability_id = 2;
 }
 
-message RelabelCapabilitySpansResponse {
+message ListConnectorSpanGroupsResponse {
+  repeated ConnectorSpanGroup groups = 1;
+}
+
+message RelabelConnectorSpansRequest {
+  string credential_id = 1;
+  // Gives every span of an agent and a name the group's capability. Its span count is ignored.
+  repeated ConnectorSpanGroup groups = 2;
+}
+
+message RelabelConnectorSpansResponse {
   int64 updated = 1;
-}
-
-message DemoScore {
-  string source_type = 1;
-  string source_id = 2;
-  string trace_id = 3;
-  optional double score = 4;
-  string metrics_json = 5;
-  string root_span_id = 6;
-}
-
-message DemoSignalEvent {
-  string id = 1;
-  string signal_type = 2;
-  string severity = 3;
-  string service_name = 4;
-  string message = 5;
-  string trace_id = 6;
-  string conversation_id = 7;
-  string dedupe_key = 8;
-  int64 occurred_at_ms = 9;
-}
-
-message ImportDemoStateRequest {
-  repeated DemoScore scores = 1;
-  repeated DemoSignalEvent signal_events = 2;
-}
-
-message ImportDemoStateResponse {
-  int64 scores = 1;
-  int64 signal_events = 2;
 }

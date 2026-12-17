@@ -127,14 +127,6 @@ SOURCES = (
         "capability__project",
         "label version system_prompt tools_json model full_capability_code",
     ),
-    Source("Conversation", "conversation", "project", "name external_id"),
-    Source(
-        "Span",
-        "span",
-        "project",
-        "name span_type operation trace_id parent_span_id start_time_ns end_time_ns duration_ns status_code service_name usage eval_attributes",
-    ),
-    Source("SignalEvent", "signal", "project", "signal_type trace_id occurred_at"),
     Source("Dataset", "dataset", "project", "name brief source_kind intent state"),
     Source(
         "Cell",
@@ -309,7 +301,7 @@ SOURCES = (
 BY_KIND = {source.kind: source for source in SOURCES}
 BY_MODEL = {source.model.lower(): source for source in SOURCES}
 # Recorded telemetry: too many records to follow from an agent's view of the project.
-TELEMETRY = frozenset({"span", "conversation", "signal", "inference", "evaluation_score"})
+TELEMETRY = frozenset({"inference", "evaluation_score"})
 PRIVATE_KEY = re.compile(
     r"(^|[_\-.])(password|secret|credential|authorization|cookie|api_key|access_token|refresh_token|private_key)([_\-.]|$)",
     re.I,
@@ -673,12 +665,8 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
         if object_ids is not None:
             query = query.filter(pk__in=object_ids.get(source.kind, ()))
         fields = [model._meta.pk.attname, *(field.attname for field in relations)]
-        if source.kind == "span":
-            fields.append("parent_span_id")
-        elif source.kind == "training_run":
+        if source.kind == "training_run":
             fields.append("group_id")
-        elif source.kind == "evaluation_score":
-            fields.extend(["source_type", "source_id"])
         fields.extend(JSON_RELATION_FIELDS.get(source.kind, ()))
         query = query.values(*fields)
         for batch in chunks(query):
@@ -691,14 +679,10 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
                         requests.append(
                             (origin, (target.kind, str(row[field.attname])), field.name)
                         )
-                if source.kind == "span" and row["parent_span_id"]:
-                    requests.append((origin, ("span", row["parent_span_id"]), "parent"))
                 if source.kind == "training_run" and row["group_id"]:
                     requests.append(
                         (origin, ("training_experiment", str(row["group_id"])), "experiment")
                     )
-                if source.kind == "evaluation_score" and row["source_type"] == "span":
-                    requests.append((origin, ("span", row["source_id"]), "scored"))
                 for binding in record_links(source.kind, row):
                     kind, identity = binding["reference"].split(":", 1)
                     requests.append((origin, (kind, identity), binding["relationship"]))

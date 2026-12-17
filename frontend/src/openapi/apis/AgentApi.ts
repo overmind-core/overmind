@@ -32,7 +32,7 @@ export interface AgentRetrieveRequest {
 export class AgentApi extends runtime.BaseAPI {
 
     /**
-     * One request draws the agent page: current capabilities, evidence edges weighted by observed runtime transitions, and the latest scan.
+     * One request draws the agent page: current capabilities and the latest scan.
      * Get the project\'s agent graph
      */
     async agentRetrieveRaw(requestParameters: AgentRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<AgentGraph>> {
@@ -85,7 +85,7 @@ export class AgentApi extends runtime.BaseAPI {
     }
 
     /**
-     * One request draws the agent page: current capabilities, evidence edges weighted by observed runtime transitions, and the latest scan.
+     * One request draws the agent page: current capabilities and the latest scan.
      * Get the project\'s agent graph
      */
     async agentRetrieve(requestParameters: AgentRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<AgentGraph> {

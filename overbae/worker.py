@@ -79,7 +79,7 @@ class Interrupts:
 
 def throw_in_thread(thread, exception):
     # The thread raises at its next bytecode, so code that blocks in C must wait in steps
-    # (core/async_loop.run) or bound its own wait, as every outside call does.
+    # (innermind/dataset.score_rows) or bound its own wait, as every outside call does.
     ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread), ctypes.py_object(exception))
 
 

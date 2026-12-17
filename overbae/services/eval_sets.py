@@ -1,7 +1,7 @@
 """The rules a benchmark's own criteria follow, for REST, MCP and the assistant's draft."""
 
 from overbae.core.errors import InputValidationError
-from overbae.innermind import deterministic
+from overbae.innermind.checks.runner import audit
 from overbae.models import EvalMatrix
 
 EXPECTATION_MAX_CHARS = 1_000
@@ -11,7 +11,7 @@ def clean_criterion(criterion: dict) -> dict:
     """The criterion as stored; Python criteria keep no judge fields. The caller checks
     each field's type and length."""
     if criterion["type"] == EvalMatrix.Type.DETERMINISTIC:
-        if problem := deterministic.audit(criterion["source"]):
+        if problem := audit(criterion["source"]):
             raise InputValidationError(problem)
         return {k: v for k, v in criterion.items() if k not in ("options", "output")}
     if len(criterion["source"]) > EXPECTATION_MAX_CHARS:

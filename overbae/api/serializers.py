@@ -1,12 +1,11 @@
 import logging
-import math
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Manager, Max, Prefetch, Q
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
@@ -29,7 +28,6 @@ from overbae.models import (
     Cell,
     ConnectorCredential,
     ConnectorSyncRun,
-    Conversation,
     Dataset,
     DecisionJob,
     DeployedModel,
@@ -41,7 +39,6 @@ from overbae.models import (
     ProjectInvite,
     ProjectMembership,
     Prompt,
-    Span,
     User,
     UserOnboarding,
 )
@@ -56,7 +53,6 @@ from overbae.services.datasets import use as dataset_use
 from overbae.services.deployment import deployment_progress
 from overbae.services.model_activation import start_activation
 from overbae.services.serving_context import evaluation_budget, serving_plan
-from overbae.services.span_pricing import COMPLETION_TOKEN_KEYS, PROMPT_TOKEN_KEYS
 from overbae.services.trace_errors import captured_errors
 from overbae.services.training_contract import (
     baseline_evaluation_enabled,
@@ -71,318 +67,6 @@ from overbae.services.training_preparation import setup_job_for_launch
 from overbae.services.training_record import requested_configuration, run_record
 
 logger = logging.getLogger(__name__)
-
-
-def _first_float(attrs: dict, *keys: str) -> float | None:
-    """The first finite number among ``keys``; exporters send text such as "n/a" or "1e999"."""
-    for key in keys:
-        raw = attrs.get(key)
-        if raw in (None, ""):
-            continue
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(value):
-            return value
-    return None
-
-
-def _total_tokens_from_span_attributes(attrs: dict | None) -> int | None:
-    """Key precedence mirrors the frontend ``transformSpan`` and ``overmind_attrs.py``
-    so a list row and the trace-detail view agree; ``gen_ai.*`` / ``llm.usage.*``
-    are connector fallbacks."""
-    if not attrs:
-        return None
-
-    reported = _first_float(
-        attrs,
-        "genai.total_tokens",
-        "genai.usage.total_tokens",
-        "llm.usage.total_tokens",
-        "gen_ai.usage.total_tokens",
-    )
-    if reported is not None:
-        return int(round(reported))
-
-    prompt = _first_float(
-        attrs, "genai.prompt_tokens", "genai.usage.prompt_tokens", "gen_ai.usage.input_tokens"
-    )
-    completion = _first_float(
-        attrs,
-        "genai.completion_tokens",
-        "genai.usage.completion_tokens",
-        "gen_ai.usage.output_tokens",
-    )
-    total = (prompt or 0.0) + (completion or 0.0)
-    return int(round(total)) if total > 0 else None
-
-
-def _model_from_span_attributes(attrs: dict | None) -> str | None:
-    """Precedence mirrors ``eval.chatml.MODEL_KEYS``; ``None``, never a fabricated
-    value, when absent."""
-    if not attrs:
-        return None
-    for key in (
-        "genai.model",
-        "gen_ai.request.model",
-        "gen_ai.response.model",
-        "genai.response.model",
-        "llm.model",
-        "model",
-    ):
-        raw = attrs.get(key)
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-    return None
-
-
-def _cache_read_tokens_from_span_attributes(attrs: dict | None) -> int | None:
-    """Never folded into ``total_tokens`` (docs/tracing-attributes.md §3);
-    ``None``, never a fabricated ``0``, when unreported."""
-    if not attrs:
-        return None
-    value = _first_float(attrs, "genai.cache_read_tokens")
-    return int(round(value)) if value is not None else None
-
-
-def _total_cost_from_span_attributes(attrs: dict | None) -> float | None:
-    """Keys mirror ``TraceFilter._numeric_expr_llm_cost`` so a row's value matches
-    what cost filters threshold against."""
-    if not attrs:
-        return None
-    return _first_float(
-        attrs, "cost", "response_cost", "gen_ai.usage.cost", "genai.cost", "overmind.cost"
-    )
-
-
-def _spans_with_usage(*, project_ids, **field_in):
-    return Span.objects.filter(project_id__in=project_ids, usage__isnull=False, **field_in)
-
-
-def _usage_values(queryset, group_field: str):
-    return queryset.order_by("start_time_ns").values_list(
-        group_field,
-        "span_id",
-        "parent_span_id",
-        "trace_id",
-        "scope_name",
-        "start_time_ns",
-        "end_time_ns",
-        "usage",
-    )
-
-
-def _response_id(attrs: dict | None) -> str | None:
-    value = (attrs or {}).get("gen_ai.response.id")
-    return value if isinstance(value, str) and value else None
-
-
-def _leaf_usage_rows(rows) -> list[tuple]:
-    """Double instrumentation (a framework instrumentor beside a provider one)
-    reports the same call twice: as parent and child, or — because each
-    instrumentor keeps its own context chain — as two spans anywhere in the
-    tree. Two spans that both carry a provider response ID are one call exactly
-    when the IDs match. Otherwise twins come from different scopes, with the same
-    token total and overlapping windows; rows without a scope name never
-    twin-merge on that evidence. Count each call once, preferring the row that
-    carries cost and model."""
-    entries = list(rows)
-    # A child that carries only a response ID measures nothing, so its parent's report stays.
-    child_parents = {
-        (e[0], e[2])
-        for e in entries
-        if e[2]
-        and (
-            _total_tokens_from_span_attributes(e[7]) is not None
-            or _total_cost_from_span_attributes(e[7]) is not None
-        )
-    }
-    kept = [e for e in entries if (e[0], e[1]) not in child_parents]
-
-    def _richness(entry) -> tuple:
-        attrs = entry[7]
-        start, end = entry[5] or 0, entry[6] or 0
-        return (
-            _total_cost_from_span_attributes(attrs) is None,
-            _model_from_span_attributes(attrs) is None,
-            end - start,
-        )
-
-    calls: dict[tuple, tuple[int, tuple]] = {}
-    candidates: list[tuple[int, tuple]] = []
-    for idx, entry in enumerate(kept):
-        response = _response_id(entry[7])
-        if response is None:
-            candidates.append((idx, entry))
-            continue
-        key = (entry[0], entry[3], response)
-        if key not in calls:
-            calls[key] = (idx, entry)
-            continue
-        first, prior = calls[key]
-        best, other = (entry, prior) if _richness(entry) < _richness(prior) else (prior, entry)
-        # A duplicate may report the tokens and the other the cost: keep both facts.
-        calls[key] = (min(idx, first), (*best[:7], {**(other[7] or {}), **(best[7] or {})}))
-    candidates.extend(calls.values())
-
-    twins: dict[tuple, list[tuple[int, tuple]]] = {}
-    surviving: list[tuple[int, tuple]] = []
-    for idx, entry in candidates:
-        group, _sid, _parent, trace, scope, _start, _end, attrs = entry
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None and scope:
-            twins.setdefault((group, trace, tokens), []).append((idx, entry))
-        else:
-            surviving.append((idx, entry))
-
-    for bucket in twins.values():
-        keep: list[tuple[int, tuple]] = []
-        # An ID-less span stands for one call, so it absorbs at most one response ID.
-        absorbed: dict[int, str] = {}
-        for idx, entry in sorted(bucket, key=lambda pair: _richness(pair[1])):
-            scope, start, end = entry[4], entry[5] or 0, entry[6] or 0
-            response = _response_id(entry[7])
-            twin = next(
-                (
-                    i
-                    for i, k in keep
-                    if k[4] != scope
-                    and start < (k[6] or 0)
-                    and (k[5] or 0) < end
-                    and not (response and _response_id(k[7]))
-                    and not (response and i in absorbed)
-                ),
-                None,
-            )
-            if twin is None:
-                keep.append((idx, entry))
-            elif response:
-                absorbed[twin] = response
-        surviving.extend(keep)
-
-    surviving.sort(key=lambda pair: pair[0])
-    return [(entry[0], entry[1], entry[7]) for _idx, entry in surviving]
-
-
-def span_usage(attrs: dict | None) -> dict:
-    """One span's own usage, by the same keys :func:`trace_usage_totals` sums."""
-    return {
-        "total_tokens": _total_tokens_from_span_attributes(attrs),
-        "total_cost": _total_cost_from_span_attributes(attrs),
-        "model": _model_from_span_attributes(attrs),
-    }
-
-
-def trace_usage_totals(project_ids, trace_ids: list[str]) -> dict[str, dict]:
-    """Summed across ALL spans in one query: usage lives on child LLM spans, not
-    the root. ``None`` (never a fabricated ``0``) when no span reported a metric;
-    ``cache_read_tokens`` is never folded into ``total_tokens``."""
-    totals: dict[str, dict] = {}
-    if not trace_ids:
-        return totals
-
-    # Ordered so the picked ``model`` is the earliest span's, not DB row order.
-    rows = _leaf_usage_rows(
-        _usage_values(
-            _spans_with_usage(project_ids=project_ids, trace_id__in=trace_ids),
-            "trace_id",
-        )
-    )
-    for trace_id, _span_id, attrs in rows:
-        bucket = totals.setdefault(
-            trace_id,
-            {"total_tokens": None, "total_cost": None, "cache_read_tokens": None, "model": None},
-        )
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None:
-            bucket["total_tokens"] = (bucket["total_tokens"] or 0) + tokens
-        cost = _total_cost_from_span_attributes(attrs)
-        if cost is not None:
-            bucket["total_cost"] = round((bucket["total_cost"] or 0.0) + cost, 6)
-        cache_read = _cache_read_tokens_from_span_attributes(attrs)
-        if cache_read is not None:
-            bucket["cache_read_tokens"] = (bucket["cache_read_tokens"] or 0) + cache_read
-        if bucket["model"] is None:
-            bucket["model"] = _model_from_span_attributes(attrs)
-    return totals
-
-
-CACHE_WRITE_TOKEN_KEYS = (
-    "genai.cache_write_tokens",
-    "gen_ai.usage.cache_creation.input_tokens",
-    "gen_ai.usage.cache_write.input_tokens",
-)
-REASONING_TOKEN_KEYS = (
-    "genai.reasoning_tokens",
-    "gen_ai.usage.reasoning_tokens",
-    "gen_ai.usage.output_tokens.reasoning",
-    "llm.token_count.completion_details.reasoning",
-)
-
-
-def _first_int(attrs: dict, keys: tuple[str, ...]) -> int | None:
-    value = _first_float(attrs, *keys)
-    return int(round(value)) if value is not None else None
-
-
-def trace_receipt(spans) -> list[dict]:
-    """One row per call that :func:`trace_usage_totals` counts, so the receipt sums to
-    the totals. Every unreported field stays ``None``."""
-    by_id = {span.span_id: span for span in spans}
-    # Full attributes, so twins of one response merge the token detail the usage slice omits.
-    rows = _leaf_usage_rows(
-        (s.trace_id, s.span_id, s.parent_span_id, s.trace_id, s.scope_name)
-        + (s.start_time_ns, s.end_time_ns, {**(s.attributes or {}), **s.usage})
-        for s in sorted(spans, key=lambda span: span.start_time_ns or 0)
-        if s.usage is not None
-    )
-    receipt = []
-    for _trace_id, span_id, facts in rows:
-        receipt.append(
-            {
-                "span_id": span_id,
-                "name": by_id[span_id].name,
-                "model": _model_from_span_attributes(facts),
-                "total_tokens": _total_tokens_from_span_attributes(facts),
-                "total_cost": _total_cost_from_span_attributes(facts),
-                "input_tokens": _first_int(facts, PROMPT_TOKEN_KEYS),
-                "output_tokens": _first_int(facts, COMPLETION_TOKEN_KEYS),
-                "cache_read_tokens": _cache_read_tokens_from_span_attributes(facts),
-                "cache_write_tokens": _first_int(facts, CACHE_WRITE_TOKEN_KEYS),
-                "reasoning_tokens": _first_int(facts, REASONING_TOKEN_KEYS),
-            }
-        )
-    return receipt
-
-
-def conversation_usage_totals(project_ids, conversation_ids: list) -> dict:
-    """Same rules as :func:`trace_usage_totals`, keyed by ``conversation_id`` —
-    one query per page."""
-    totals: dict = {}
-    if not conversation_ids:
-        return totals
-
-    rows = _leaf_usage_rows(
-        _usage_values(
-            _spans_with_usage(project_ids=project_ids, conversation_id__in=conversation_ids),
-            "conversation_id",
-        )
-    )
-    for conversation_id, _span_id, attrs in rows:
-        bucket = totals.setdefault(
-            conversation_id,
-            {"total_tokens": None, "total_cost": None, "model": None},
-        )
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None:
-            bucket["total_tokens"] = (bucket["total_tokens"] or 0) + tokens
-        cost = _total_cost_from_span_attributes(attrs)
-        if cost is not None:
-            bucket["total_cost"] = round((bucket["total_cost"] or 0.0) + cost, 6)
-        if bucket["model"] is None:
-            bucket["model"] = _model_from_span_attributes(attrs)
-    return totals
 
 
 def _unique_project_slug(slug: str, *, exclude_pk=None) -> str:
@@ -576,9 +260,7 @@ class CapabilityListSerializer(serializers.ModelSerializer):
             "dataset_has_expected_output",
             "dataset_input_keys",
             "tool_names",
-            "cli_version",
             "modality",
-            "last_activity_at",
             "trace_count",
             "created_at",
             "updated_at",
@@ -792,9 +474,7 @@ class CapabilitySerializer(serializers.ModelSerializer):
             "updated_at",
             # Scans, sync and DELETE own the lifecycle.
             "status",
-            # Measured by ingest; ``observed`` decides whether a scan may retire the row.
-            "usage_stats",
-            "last_activity_at",
+            # Decides whether a scan may retire the row.
             "observed",
             "previous_active_model",
             "active_model_activated_at",
@@ -901,14 +581,36 @@ class TraceErrorDetailsSerializer(serializers.Serializer):
     context = serializers.DictField(child=serializers.CharField())
 
 
-class SpanSerializer(serializers.ModelSerializer):
-    """Full span — used both for ``/api/traces/{trace_id}/`` (one span row in
-    the per-trace list) and as the per-row representation for any span query."""
+class SpanSerializer(serializers.Serializer):
+    """One span of a trace, as ``span_from_record`` builds it."""
 
-    is_root = serializers.BooleanField(read_only=True)
+    span_id = serializers.CharField()
+    trace_id = serializers.CharField()
+    parent_span_id = serializers.CharField(allow_null=True)
+    is_root = serializers.BooleanField()
+    project = serializers.UUIDField(source="project_id")
+    span_type = serializers.CharField()
+    operation = serializers.CharField()
+    name = serializers.CharField()
+    kind = serializers.IntegerField()
+    start_time_ns = serializers.IntegerField()
+    end_time_ns = serializers.IntegerField()
+    duration_ns = serializers.IntegerField()
+    status_code = serializers.IntegerField()
+    status_message = serializers.CharField()
+    error_details = serializers.SerializerMethodField()
+    service_name = serializers.CharField()
+    resource_attrs = serializers.JSONField()
+    scope_name = serializers.CharField()
+    scope_version = serializers.CharField()
+    attributes = serializers.JSONField()
     input_attribute = serializers.SerializerMethodField()
     output_attribute = serializers.SerializerMethodField()
-    error_details = serializers.SerializerMethodField()
+    events = serializers.JSONField()
+    links = serializers.JSONField()
+    capability = serializers.UUIDField(source="capability_id", allow_null=True)
+    eval_attributes = serializers.JSONField()
+    received_at = serializers.DateTimeField(allow_null=True)
 
     @extend_schema_field(TraceErrorDetailsSerializer(allow_null=True))
     def get_error_details(self, obj):
@@ -921,41 +623,6 @@ class SpanSerializer(serializers.ModelSerializer):
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_output_attribute(self, obj):
         return evidence.output_attribute(obj)
-
-    class Meta:
-        model = Span
-        fields = [
-            "span_id",
-            "trace_id",
-            "parent_span_id",
-            "is_root",
-            "project",
-            "span_type",
-            "operation",
-            "name",
-            "kind",
-            "start_time_ns",
-            "end_time_ns",
-            "duration_ns",
-            "status_code",
-            "status_message",
-            "error_details",
-            "service_name",
-            "resource_attrs",
-            "scope_name",
-            "scope_version",
-            "attributes",
-            "input_attribute",
-            "output_attribute",
-            "events",
-            "links",
-            "capability",
-            "conversation",
-            "feedback_score",
-            "eval_attributes",
-            "received_at",
-        ]
-        read_only_fields = fields
 
 
 TRACE_STATUS_CHOICES = ("completed", "live", "interrupted")
@@ -972,192 +639,8 @@ def trace_status(*, has_root: bool, last_received_at) -> str:
     return "live" if timezone.now() - last_received_at < settle else "interrupted"
 
 
-def trace_status_map(project_ids, trace_ids: list[str]) -> dict[str, str]:
-    """One aggregate query for the whole page."""
-    if not trace_ids:
-        return {}
-    rows = (
-        Span.objects.filter(project_id__in=project_ids, trace_id__in=trace_ids)
-        .values("trace_id")
-        .annotate(
-            root_count=Count("span_id", filter=Q(parent_span_id__isnull=True)),
-            last_received_at=Max("received_at"),
-        )
-    )
-    return {
-        row["trace_id"]: trace_status(
-            has_root=row["root_count"] > 0, last_received_at=row["last_received_at"]
-        )
-        for row in rows
-    }
-
-
-class TraceStatusListSerializer(serializers.ListSerializer):
-    """Batches the page's trace-status query — no view-provided context to forget."""
-
-    def to_representation(self, data):
-        spans = list(data.all() if isinstance(data, Manager) else data)
-        self.child._trace_status_map = trace_status_map(
-            {span.project_id for span in spans}, list({span.trace_id for span in spans})
-        )
-        return [self.child.to_representation(span) for span in spans]
-
-
-class RootSpanListSerializer(serializers.ModelSerializer):
-    """``GET /api/traces/`` row — one span per trace, its head: the root when it
-    has arrived, else the earliest span."""
-
-    total_tokens = serializers.SerializerMethodField()
-    total_cost = serializers.SerializerMethodField()
-    cache_read_tokens = serializers.SerializerMethodField()
-    model = serializers.SerializerMethodField()
-    # Human-readable capability name for the list chip; `capability` (UUID) still links.
-    capability_name = serializers.CharField(
-        source="capability.name", allow_null=True, read_only=True
-    )
-    source = serializers.SerializerMethodField()
-    trace_status = serializers.SerializerMethodField()
-    error_summary = serializers.SerializerMethodField()
-
-    @extend_schema_field(serializers.CharField(allow_null=True))
-    def get_error_summary(self, obj):
-        details = captured_errors(obj)
-        return details["summary"] if details else None
-
-    class Meta:
-        model = Span
-        fields = [
-            "trace_id",
-            "span_id",
-            "project",
-            "capability",
-            "capability_name",
-            "span_type",
-            "operation",
-            "name",
-            "service_name",
-            "kind",
-            "status_code",
-            "status_message",
-            "error_summary",
-            "start_time_ns",
-            "end_time_ns",
-            "duration_ns",
-            "total_tokens",
-            "total_cost",
-            "cache_read_tokens",
-            "model",
-            "conversation",
-            "feedback_score",
-            "received_at",
-            "source",
-            "eval_attributes",
-            "trace_status",
-        ]
-        read_only_fields = fields
-        list_serializer_class = TraceStatusListSerializer
-
-    # Usage lives on child LLM spans, not the root: ``SpanViewSet.list`` injects
-    # per-trace totals as ``trace_usage`` context; without it, the root's own.
-    def _trace_totals(self, obj: Span) -> dict | None:
-        trace_usage = self.context.get("trace_usage")
-        if trace_usage is None:
-            return None
-        return trace_usage.get(obj.trace_id) or {}
-
-    def get_total_tokens(self, obj: Span) -> int | None:
-        totals = self._trace_totals(obj)
-        if totals is not None:
-            return totals.get("total_tokens")
-        return _total_tokens_from_span_attributes(obj.attributes)
-
-    def get_total_cost(self, obj: Span) -> float | None:
-        totals = self._trace_totals(obj)
-        if totals is not None:
-            return totals.get("total_cost")
-        return _total_cost_from_span_attributes(obj.attributes)
-
-    def get_cache_read_tokens(self, obj: Span) -> int | None:
-        totals = self._trace_totals(obj)
-        if totals is not None:
-            return totals.get("cache_read_tokens")
-        return _cache_read_tokens_from_span_attributes(obj.attributes)
-
-    def get_model(self, obj: Span) -> str | None:
-        totals = self._trace_totals(obj)
-        if totals is not None:
-            return totals.get("model")
-        return _model_from_span_attributes(obj.attributes)
-
-    # Absence means native; connector polling is the only writer of this key.
-    def get_source(self, obj: Span) -> str:
-        return (obj.resource_attrs or {}).get("connector.source") or "overmind"
-
-    # Derived from the trace's spans, never the single row; indexing (not
-    # ``.get``) fails loudly if the list serializer didn't batch.
-    @extend_schema_field(serializers.ChoiceField(choices=list(TRACE_STATUS_CHOICES)))
-    def get_trace_status(self, obj: Span) -> str:
-        statuses = getattr(self, "_trace_status_map", None)
-        if statuses is None:
-            statuses = trace_status_map([obj.project_id], [obj.trace_id])
-        return statuses[obj.trace_id]
-
-
-class SessionSerializer(serializers.ModelSerializer):
-    """``GET /api/sessions/`` row. Counts come from ``SessionViewSet`` annotations;
-    token/cost totals from the per-page ``session_usage`` context map."""
-
-    capability_name = serializers.CharField(
-        source="capability.name", allow_null=True, read_only=True
-    )
-    trace_count = serializers.IntegerField(read_only=True)
-    span_count = serializers.IntegerField(read_only=True)
-    first_span_ns = serializers.IntegerField(read_only=True, allow_null=True)
-    last_span_ns = serializers.IntegerField(read_only=True, allow_null=True)
-    session_score = serializers.FloatField(read_only=True, allow_null=True)
-    total_tokens = serializers.SerializerMethodField()
-    total_cost = serializers.SerializerMethodField()
-    model = serializers.SerializerMethodField()
-
-    class Meta:
-        model = Conversation
-        fields = [
-            "id",
-            "external_id",
-            "name",
-            "project",
-            "capability",
-            "capability_name",
-            "trace_count",
-            "span_count",
-            "first_span_ns",
-            "last_span_ns",
-            "session_score",
-            "total_tokens",
-            "total_cost",
-            "model",
-            "created_at",
-        ]
-        read_only_fields = fields
-
-    def _totals(self, obj: Conversation) -> dict:
-        usage = self.context.get("session_usage")
-        if usage is None:
-            return {}
-        return usage.get(obj.id) or {}
-
-    def get_total_tokens(self, obj: Conversation) -> int | None:
-        return self._totals(obj).get("total_tokens")
-
-    def get_total_cost(self, obj: Conversation) -> float | None:
-        return self._totals(obj).get("total_cost")
-
-    def get_model(self, obj: Conversation) -> str | None:
-        return self._totals(obj).get("model")
-
-
 class TraceUsageSerializer(serializers.Serializer):
-    """One :func:`trace_usage_totals` bucket — the only usage rollup clients read."""
+    """What ``trace_totals`` sums."""
 
     total_tokens = serializers.IntegerField(allow_null=True)
     total_cost = serializers.FloatField(allow_null=True)
@@ -1166,7 +649,7 @@ class TraceUsageSerializer(serializers.Serializer):
 
 
 class TraceReceiptCallSerializer(serializers.Serializer):
-    """One :func:`trace_receipt` row."""
+    """One ``trace_receipt`` row."""
 
     span_id = serializers.CharField()
     name = serializers.CharField()
@@ -2391,7 +1874,6 @@ class ConnectorCapabilityMappingWriteSerializer(serializers.Serializer):
 
 class ConnectorCapabilityMappingResponseSerializer(serializers.Serializer):
     capability_mapping = serializers.JSONField()
-    relabeled_span_count = serializers.IntegerField()
 
 
 class ConnectorSyncProgressSerializer(serializers.Serializer):

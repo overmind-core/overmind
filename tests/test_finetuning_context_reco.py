@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import time
 import uuid
 from unittest.mock import patch
 
 import pytest
 from conftest import frozen_dataset
 from django.urls import reverse
-from factories import auth_client, make_matrix_row, make_user
+from factories import auth_client, make_matrix_row, make_span, make_user
 from job_queue import queued
 
+from collector import store_spans
 from overbae.models import (
     Capability,
     Dataset,
@@ -193,7 +195,7 @@ def test_recommended_hyperparams_scale_with_dataset_size():
         assert "large dataset" in reasons["n_epochs"]
 
 
-def test_analysis_embeds_capability_context():
+def test_analysis_embeds_capability_context(trace_collector):
     _, _, capability = _setup()[0:3]
     ctx = collect_capability_context(capability)
     analysis = _analysis(capability_context=ctx)
@@ -201,20 +203,75 @@ def test_analysis_embeds_capability_context():
     assert analysis["capability_context"]["traces"]["n"] == 0
 
 
-def test_collect_capability_context_reads_usage_stats():
-    _, _, capability = _setup()
-    capability.usage_stats = {
-        "llm_calls": 42,
-        "tool_calls": 7,
-        "prompt_tokens": 1000,
-        "completion_tokens": 200,
-        "models": {"gpt-4o": 42},
+def test_capability_context_reads_what_its_traces_show(trace_collector):
+    _, project, capability = _setup()
+    now = time.time_ns()
+    old = now - 40 * 24 * 3600 * 10**9
+    spans = []
+    for start, failed in ((old, False), (now, False), (now, True)):
+        root = make_span(
+            project,
+            capability=capability,
+            span_type="workflow",
+            status_code=2 if failed else 1,
+            start_ns=start,
+            end_time_ns=start + 2_000_000,
+        )
+        tool = make_span(
+            project,
+            trace_id=root.trace_id,
+            parent_span_id=root.span_id,
+            capability=capability,
+            name="lookup",
+            span_type="tool_call",
+            status_code=root.status_code,
+            start_ns=start,
+            end_time_ns=start,
+        )
+        call = make_span(
+            project,
+            trace_id=root.trace_id,
+            parent_span_id=root.span_id,
+            capability=capability,
+            span_type="llm_call",
+            start_ns=start,
+            end_time_ns=start,
+            attributes={
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": 100,
+                "gen_ai.usage.output_tokens": 20,
+            },
+        )
+        spans += [root, tool, call]
+    store_spans(project, *spans)
+
+    context = collect_capability_context(capability)
+
+    assert context["usage"] == {
+        "llm_calls": 3,
+        "tool_calls": 3,
+        "prompt_tokens": 300,
+        "completion_tokens": 60,
+        "models_used": {"gpt-4o": 3},
     }
-    capability.save(update_fields=["usage_stats"])
-    ctx = collect_capability_context(capability)
-    assert ctx["usage"]["llm_calls"] == 42
-    assert ctx["usage"]["tool_calls"] == 7
-    assert ctx["usage"]["models_used"] == {"gpt-4o": 42}
+    # Runs and tools cover the last thirty days.
+    assert context["traces"] == {
+        "window_days": 30,
+        "n": 2,
+        "errors": 1,
+        "error_rate": 0.5,
+        "avg_duration_ms": 2.0,
+        "p95_duration_ms": 2.0,
+    }
+    assert context["graph_tools"] == [{"name": "lookup", "calls": 2, "error_calls": 1}]
+
+
+def test_capability_context_without_a_collector_leaves_the_traces_unknown(settings):
+    _, _, capability = _setup()
+    settings.OTEL_URL = ""
+    context = collect_capability_context(capability)
+    assert (context["usage"], context["traces"], context["graph_tools"]) == (None, None, None)
+    assert context["name"] == capability.name
 
 
 def test_overlapping_trace_ids_intersects_on_source_trace():
