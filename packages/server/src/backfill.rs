@@ -5,7 +5,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -27,6 +27,8 @@ const BATCH_SPANS: usize = 500;
 /// Compressed JSONB per batch. Spans can carry snapshots of several megabytes.
 const BATCH_BYTES: u64 = 1024 * 1024;
 const OLD_ROWS_WAIT: Duration = Duration::from_secs(1);
+/// Then the other projects get their turn, and this one is tried again later.
+const OLD_ROWS_PATIENCE: Duration = Duration::from_secs(10 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -218,6 +220,7 @@ impl Backfill {
 
     /// Called for each batch: the pool may close an idle project between two of them.
     async fn open(&self, project: Uuid) -> Result<Arc<ProjectContext>> {
+        let started = Instant::now();
         loop {
             if *self.stop.borrow() {
                 bail!("the server is stopping");
@@ -228,6 +231,9 @@ impl Backfill {
                 return Ok(ctx);
             }
             drop(ctx);
+            if started.elapsed() > OLD_ROWS_PATIENCE {
+                bail!("its older rows are still being moved");
+            }
             tokio::time::sleep(OLD_ROWS_WAIT).await;
         }
     }

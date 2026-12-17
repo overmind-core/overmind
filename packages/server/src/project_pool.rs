@@ -22,8 +22,6 @@ pub const DEFAULT_GRAPH_WINDOW_DAYS: u32 = 30;
 const MAX_OPEN: usize = 16;
 /// The least memory with which every query of a large project finishes.
 const MIN_PROJECT_BYTES: u64 = 256 * 1024 * 1024;
-/// Lets waiting ingest write between two steps of a move. The writer's lock is not fair.
-const INGEST_GAP: Duration = Duration::from_millis(50);
 /// How long an open waits for the last reader of the project's previous instance.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
@@ -162,13 +160,11 @@ impl ProjectContext {
         };
         let move_rows = || -> anyhow::Result<bool> {
             let started = Instant::now();
-            let mut rows = 64;
-            while let Some(next) = self.trace_store.move_old_rows(rows)? {
+            let mut steps = otel::Steps::default();
+            while self.trace_store.move_old_rows(&mut steps)? {
                 if started.elapsed() >= slice {
                     return Ok(false);
                 }
-                rows = next;
-                std::thread::sleep(INGEST_GAP);
             }
             Ok(true)
         };

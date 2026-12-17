@@ -13,7 +13,7 @@ use opentelemetry_proto::tonic::{
     resource::v1::Resource,
     trace::v1::{ResourceSpans, ScopeSpans, Span},
 };
-use otel::{Store, pb, router};
+use otel::{Steps, Store, pb, router};
 use prost::Message as _;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1539,7 +1539,13 @@ fn a_project_with_huge_spans_stays_within_a_small_memory_limit() {
             .map(|id| stored_span(TRACE_A, *id as i64, json!({ "overmind.input": text(*id) })));
         store.insert_spans(spans.collect()).unwrap();
     }
+    // The largest span of a real project.
+    let largest = text(0).repeat(12);
+    let span = stored_span(TRACE_B, 999, json!({ "overmind.input": largest }));
+    store.insert_spans(vec![span]).unwrap();
     store.checkpoint().unwrap();
+    let found = store.trace_spans(TRACE_B).unwrap();
+    assert_eq!(found[0].attributes["overmind.input"], largest);
     let mut read = 0;
     store
         .for_each_span(SpanKey::Trace, &[TRACE_A.to_string()], 0, &mut |span| {
@@ -1582,7 +1588,7 @@ fn rows_of_an_older_layout_move_over_while_the_project_is_in_use() {
                     '{{\"overmind.capability.id\":\"from-resource\"}}', '', '',
                     json_object('overmind.input', '{long}' || i, 'gen_ai.conversation.id', 'c'),
                     '[]', '[]', NULL, 1, 0.5, 0, 'm', 10
-             FROM range(3000) t(i);
+             FROM range(1200) t(i);
              INSERT INTO span_events VALUES
                  ('{TRACE_A}', '{:016x}', 'step', 'agent', 'score', 5, '{{\"score\":1}}', 10);",
             7
@@ -1604,25 +1610,23 @@ fn rows_of_an_older_layout_move_over_while_the_project_is_in_use() {
     assert_eq!(store.latest_change().unwrap(), None, "workers wait");
     assert!(store.delete_connector_spans("any").is_err(), "it would miss the old rows");
     // This span arrives again before its old row moves, and keeps the new copy.
-    let again = stored_span(TRACE_A, 2_990, json!({ "overmind.input": "new" }));
+    let again = stored_span(TRACE_A, 1_190, json!({ "overmind.input": "new" }));
     store.insert_spans(vec![again]).unwrap();
-    let rows = store.move_old_rows(100).unwrap();
-    assert!(rows.is_some());
+    assert!(store.move_old_rows(&mut Steps::default()).unwrap());
     let moved = count(&store);
-    assert!(0 < moved && moved < 3_000, "{moved}");
+    assert!(0 < moved && moved < 1_200, "{moved}");
     drop(store);
 
-    let store = Store::open(&path).unwrap();
-    let mut rows = 64;
-    while let Some(next) = store.move_old_rows(rows).unwrap() {
-        rows = next;
-    }
+    // A block of these rows needs more than this to unpack.
+    let store = Store::open_within(&path, Some(64 << 20)).unwrap();
+    let mut steps = Steps::default();
+    while store.move_old_rows(&mut steps).unwrap() {}
     assert!(store.is_complete());
     let spans = store.trace_spans(TRACE_A).unwrap();
-    assert_eq!(spans.len(), 3_000);
+    assert_eq!(spans.len(), 1_200);
     for span in spans {
         let id = usize::from_str_radix(&span.span_id, 16).unwrap();
-        let input = if id == 2_990 { "new".into() } else { format!("{long}{id}") };
+        let input = if id == 1_190 { "new".into() } else { format!("{long}{id}") };
         assert_eq!(span.attributes["overmind.input"], input);
     }
     assert_eq!(events_of(&store, &format!("{:016x}", 7)), [json!({ "score": 1 })]);

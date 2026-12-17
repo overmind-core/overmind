@@ -4,10 +4,16 @@
 //! once. So nothing writes to them any more: they get another name when the database opens, new
 //! tables take their place, and the rows move over while the project is in use, newest first.
 
-use std::{collections::HashSet, sync::atomic::Ordering};
+use std::{
+    collections::HashSet,
+    ops::Range,
+    sync::{MutexGuard, atomic::Ordering},
+};
 
 use anyhow::Result;
-use duckdb::{Connection, OptionalExt, Row, Transaction, params, params_from_iter};
+use duckdb::{
+    Connection, OptionalExt, Row, Transaction, params, params_from_iter, types::Value as SqlValue,
+};
 use serde_json::Value;
 
 use crate::{
@@ -92,18 +98,33 @@ impl Rows {
     }
 }
 
-fn read_rows(conn: &Connection, table: &str, filter: &str) -> Result<Rows> {
-    fn all<T>(
+/// Reads the rows that `filter` finds and that are in `wanted`.
+fn read_rows(
+    conn: &Connection,
+    table: &str,
+    filter: &str,
+    value: Option<SqlValue>,
+    wanted: Range<i64>,
+) -> Result<Rows> {
+    let all = |columns: &str| format!("SELECT {columns}, rowid FROM {} WHERE {filter}", old(table));
+    fn rows<T>(
         conn: &Connection,
-        sql: String,
-        read: impl FnMut(&Row<'_>) -> duckdb::Result<T>,
+        sql: &str,
+        value: Option<SqlValue>,
+        wanted: Range<i64>,
+        id_column: usize,
+        mut read: impl FnMut(&Row<'_>) -> duckdb::Result<T>,
     ) -> Result<Vec<T>> {
-        Ok(conn
-            .prepare(&sql)?
-            .query_map([], read)?
-            .collect::<duckdb::Result<_>>()?)
+        let mut stmt = conn.prepare(sql)?;
+        let mut found = stmt.query(params_from_iter(value))?;
+        let mut out = Vec::new();
+        while let Some(row) = found.next()? {
+            if wanted.contains(&row.get(id_column)?) {
+                out.push(read(row)?);
+            }
+        }
+        Ok(out)
     }
-    let from = format!("FROM {} WHERE {filter}", old(table));
     Ok(match table {
         "spans" => {
             let numbered: bool = conn.query_row(
@@ -118,14 +139,13 @@ fn read_rows(conn: &Connection, table: &str, filter: &str) -> Result<Rows> {
             } else {
                 "rowid + 1"
             };
-            Rows::Spans(all(
-                conn,
-                format!("SELECT {SPAN_SELECT}, {change} {from}"),
-                |row| Ok((read_span(row)?, row.get(SPAN_COLUMNS)?)),
-            )?)
+            let sql = all(&format!("{SPAN_SELECT}, {change}"));
+            Rows::Spans(rows(conn, &sql, value, wanted, SPAN_COLUMNS + 1, |row| {
+                Ok((read_span(row)?, row.get(SPAN_COLUMNS)?))
+            })?)
         }
-        "span_events" => Rows::Events(all(conn, format!("SELECT {EVENT_SELECT} {from}"), read_event)?),
-        _ => Rows::Logs(all(conn, format!("SELECT {LOG_SELECT} {from}"), read_log)?),
+        "span_events" => Rows::Events(rows(conn, &all(EVENT_SELECT), value, wanted, 8, read_event)?),
+        _ => Rows::Logs(rows(conn, &all(LOG_SELECT), value, wanted, 13, read_log)?),
     })
 }
 
@@ -151,23 +171,54 @@ fn without_known(
     Ok(spans)
 }
 
+/// The column by which a single row of an old table is found.
+fn key(table: &str) -> &'static str {
+    if table == "logs" { "time_ns" } else { "span_id" }
+}
+
+/// Reads one row through an index. A row number makes DuckDB unpack the 2,048 rows around it, and
+/// their texts together can be larger than any memory limit. An index makes it fetch the row alone.
+fn read_one(conn: &Connection, table: &str, row: i64) -> Result<Rows> {
+    let (name, key) = (old(table), key(table));
+    let value: SqlValue = conn.query_row(
+        &format!("SELECT {key} FROM {name} WHERE rowid = {row}"),
+        [],
+        |found| found.get(0),
+    )?;
+    read_rows(conn, table, &format!("{key} = ?"), Some(value), row..row + 1)
+}
+
+/// How a mover goes on from one step to the next.
+pub struct Steps {
+    rows: i64,
+    /// From this row on, rows are read one by one, until the mover is past it.
+    single_from: Option<i64>,
+}
+
+impl Default for Steps {
+    fn default() -> Self {
+        Self {
+            rows: 64,
+            single_from: None,
+        }
+    }
+}
+
 impl Store {
-    /// Moves the next old rows, about `rows` of them. Returns how many to ask for next, or `None`
-    /// once all are moved. Ingest goes on between two calls.
-    pub fn move_old_rows(&self, rows: i64) -> Result<Option<i64>> {
-        let mut conn = self.writer();
+    /// Moves the next old rows. Returns whether more are left. Only one mover may work on a
+    /// database at a time; ingest goes on meanwhile.
+    pub fn move_old_rows(&self, steps: &mut Steps) -> Result<bool> {
         if self.is_complete() {
-            return Ok(None);
+            return Ok(false);
         }
-        if !conn.is_autocommit() {
-            conn.execute_batch("ROLLBACK;")?;
-        }
+        // Nothing else writes to the old tables, so reading them needs no lock.
+        let reader = self.reader()?;
         for table in TABLES {
             let name = old(table);
-            if !exists(&conn, &name)? {
+            if !exists(&reader, &name)? {
                 continue;
             }
-            let moved_from: Option<i64> = conn
+            let moved_from: Option<i64> = reader
                 .query_row(
                     "SELECT moved_from FROM old_rows WHERE name = ?",
                     [table],
@@ -176,41 +227,77 @@ impl Store {
                 .optional()?;
             let until = match moved_from {
                 Some(row) => row,
-                None => conn.query_row(
+                None => reader.query_row(
                     &format!("SELECT COALESCE(max(rowid) + 1, 0) FROM {name}"),
                     [],
                     |row| row.get(0),
                 )?,
             };
-            if until == 0 {
-                conn.execute_batch(&format!(
-                    "BEGIN; DROP TABLE {name}; DELETE FROM old_rows WHERE name = '{table}'; COMMIT;"
-                ))?;
-                continue;
+            if until > 0 {
+                self.move_step(&reader, table, until, steps)?;
+                return Ok(true);
             }
-            return self.move_step(&mut conn, table, until, rows).map(Some);
+            *steps = Steps::default();
+            self.idle_writer()?.execute_batch(&format!(
+                "BEGIN; DROP TABLE {name}; DELETE FROM old_rows WHERE name = '{table}'; COMMIT;"
+            ))?;
         }
+        let conn = self.idle_writer()?;
         conn.execute_batch("CHECKPOINT;")?;
         self.simple_roots
             .store(SIMPLE_ROOTS_UNKNOWN, Ordering::Release);
         self.complete.store(true, Ordering::Release);
-        Ok(None)
+        Ok(false)
     }
 
-    fn move_step(&self, conn: &mut Connection, table: &str, until: i64, rows: i64) -> Result<i64> {
+    /// The writer, without the transaction that a failure may have left open.
+    fn idle_writer(&self) -> Result<MutexGuard<'_, Connection>> {
+        let conn = self.writer();
+        if !conn.is_autocommit() {
+            conn.execute_batch("ROLLBACK;")?;
+        }
+        Ok(conn)
+    }
+
+    fn move_step(
+        &self,
+        reader: &Connection,
+        table: &str,
+        until: i64,
+        steps: &mut Steps,
+    ) -> Result<()> {
         // DuckDB unpacks whole blocks, so a step stays within one.
         let block = (until - 1) / STEP_ROWS * STEP_ROWS;
-        let mut from = (until - rows.clamp(1, STEP_ROWS)).max(block);
-        let found = match read_rows(conn, table, &format!("rowid >= {from} AND rowid < {until}")) {
-            // It reads a single row without the rest of its block.
-            Err(error) if is_out_of_memory(&error) => {
-                from = until - 1;
-                read_rows(conn, table, &format!("rowid = {from}"))?
+        if steps.single_from.is_some_and(|from| until <= from) {
+            steps.single_from = None;
+        }
+        let mut from = (until - steps.rows).max(block);
+        let mut found = None;
+        if steps.single_from.is_none() {
+            let range = format!("rowid >= {from} AND rowid < {until}");
+            match read_rows(reader, table, &range, None, from..until) {
+                Err(error) if is_out_of_memory(&error) => {
+                    tracing::info!(table, block, "reading large old rows one by one");
+                    self.idle_writer()?.execute_batch(&format!(
+                        "CREATE INDEX IF NOT EXISTS old_{table}_key ON {} ({});",
+                        old(table),
+                        key(table)
+                    ))?;
+                    steps.single_from = Some(block);
+                }
+                rows => found = Some(rows?),
             }
-            found => found?,
+        }
+        let found = match found {
+            Some(found) => found,
+            None => {
+                from = until - 1;
+                read_one(reader, table, from)?
+            }
         };
-        let moved = until - from;
-        let per_row = found.bytes() / moved as usize + 1;
+        let per_row = found.bytes() / (until - from) as usize + 1;
+
+        let mut conn = self.idle_writer()?;
         let tx = conn.transaction()?;
         let mut texts = TextWriter::new(&tx, &self.next_text)?;
         let mut latest = 0;
@@ -229,6 +316,7 @@ impl Store {
         tx.execute("INSERT INTO old_rows VALUES (?, ?)", params![table, from])?;
         tx.commit()?;
         self.last_change.fetch_max(latest, Ordering::AcqRel);
-        Ok(((STEP_BYTES / per_row) as i64).clamp(1, STEP_ROWS))
+        steps.rows = ((STEP_BYTES / per_row) as i64).clamp(1, STEP_ROWS);
+        Ok(())
     }
 }

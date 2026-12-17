@@ -6,8 +6,7 @@ use anyhow::Result;
 use duckdb::{Connection, params, params_from_iter, types::Value as SqlValue};
 
 use trace_types::{
-    Change, ScoreCandidate, SpanKey, SpanRecord, SpanRef, SpanSource, group_key, span_capability,
-    span_labels, span_session,
+    Change, ScoreCandidate, SpanKey, SpanRecord, SpanRef, SpanSource,
 };
 
 use crate::{
