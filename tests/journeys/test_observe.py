@@ -13,6 +13,7 @@ from .stack import drain, drain_scoring, settle
 
 pytestmark = pytest.mark.covers("observe")
 
+SESSION = "ticket-42"
 TICKETS = ("Refund order 42 please", "Where is order 42?", "Is order 42 refunded?")
 
 
@@ -67,6 +68,7 @@ def test_observe(
     console.sees("handle_ticket")
 
     score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker)
+    group_a_sessions_traces(console, mcp, project)
     raise_deduplicated_signals(mcp, rest, project, key, live_api, worker, beat)
     score_spans_before_their_root(mcp, rest, project, key, live_api, worker)
     import_a_vendor_trace(mcp, cli, sample_agent, fake_llm, worker, monkeypatch)
@@ -250,8 +252,8 @@ def every_surface_reads_the_same_scores(mcp, rest, project):
 
 def score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker):
     answer = mcp.capability("answer")
-    good = Trace(answer["id"], GOOD_REPLY, tools=[True])
-    bad = Trace(answer["id"], "Your refund is on its way.", tools=[True])
+    good = Trace(answer["id"], GOOD_REPLY, tools=[True], session=SESSION)
+    bad = Trace(answer["id"], "Your refund is on its way.", tools=[True], session=SESSION)
     good.send(live_api.url, key)
     bad.send(live_api.url, key)
     drain_scoring(worker)
@@ -286,6 +288,16 @@ def score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker)
     health = mcp.call("inspect_capability_health", {"capability": "answer"})
     assert health["scoring"]["scored"] >= 2
     assert any(m["metric"] == EXPECTATION for m in health["scoring"]["metrics"])
+
+
+def group_a_sessions_traces(console, mcp, project):
+    session = mcp.read(f"overmind://sessions/{SESSION}")
+    assert (session["capability"], session["trace_count"]) == ("answer", 2)
+    console.goto(f"/observability?projectId={project}&view=sessions")
+    console.sees(SESSION)
+    console.click(SESSION)
+    console.sees("2 traces")
+    console.save_evidence("session-detail")
 
 
 def raise_deduplicated_signals(mcp, rest, project, key, live_api, worker, beat):
