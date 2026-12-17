@@ -1,4 +1,3 @@
-import json
 from datetime import timedelta
 
 import pytest
@@ -38,7 +37,7 @@ def test_authority_recheck_does_not_adopt_another_workers_observation_claim(fake
     assert "stale" not in action.result
 
 
-def admitted_partition(fake_llm, *, assigned=False):
+def admitted_partition(fake_llm, *, assigned=False, direct=False):
     ctx = mcp_context(["read", "write"])
     role = next(a for a in managed_agents.install_specialists(ctx.project) if a.specialty == "data")
     dataset = Dataset.objects.create(project=ctx.project, name="Cases")
@@ -52,7 +51,8 @@ def admitted_partition(fake_llm, *, assigned=False):
         source="api",
         event_key="partition",
         objective="Split the source",
-        agent=None if assigned else role,
+        agent=None if assigned or direct else role,
+        operations=["partition_dataset", "read_project_records"] if direct else None,
         payload={},
     )
     if assigned:
@@ -82,24 +82,32 @@ def admitted_partition(fake_llm, *, assigned=False):
         )
     select_operation(fake_llm, task, "partition_dataset")
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                **{
-                    "operation": "partition_dataset",
-                    "parameters": {
-                        "source_cell": str(dataset.active_cell.pk),
-                        "name": "Training split",
-                        "recipe": {"seed": 42, "fractions": {"train": 0.75, "development": 0.25}},
-                    },
-                }
-            )
+        lambda request: request.is_agent_turn,
+        decision_response(
+            **{
+                "operation": "partition_dataset",
+                "parameters": {
+                    "source_cell": str(dataset.active_cell.pk),
+                    "name": "Training split",
+                    "recipe": {"seed": 42, "fractions": {"train": 0.75, "development": 0.25}},
+                },
+            }
         ),
     )
     runtime.advance(task.pk)
     action = task.runs.latest("step").action
     assert action.native_state == "running", action.result
     return task, action, DataPartitionPlan.objects.get(pk=action.result["partition"])
+
+
+def test_explicit_operation_grant_allows_direct_work_without_a_synthetic_delegation(fake_llm):
+    task, action, plan = admitted_partition(fake_llm, direct=True)
+    partition_plans.build(plan.pk)
+    lifecycle.reconcile(action.pk)
+    action.refresh_from_db()
+    assert action.native_state == "succeeded", action.result
+    assert sum(item["rows"] for item in action.result["members"]) == 8
+    assert task.objective_record.tasks.count() == 1
 
 
 @pytest.mark.parametrize(
@@ -382,7 +390,7 @@ def test_staged_package_survives_retry_and_revocation_cannot_publish_it(fake_llm
     assert runtime.accept(run, decision, {})
     run.refresh_from_db()
     action = AgentAction.objects.create(
-        run=run, operation="prepare_dataset", arguments=run.response
+        run=run, operation="prepare_dataset", arguments=run.response["calls"][0]
     )
     operation = platform_operations.OPERATIONS["prepare_dataset"]
     caller = Caller(ctx.project, task.event.created_at, action=action, task=task)

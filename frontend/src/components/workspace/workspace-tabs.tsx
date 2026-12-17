@@ -1,10 +1,12 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { useSidebar } from "@/components/ui/sidebar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { sessionStore } from "@/lib/storage";
 import { workspaceTabDestination, workspaceTabId } from "@/lib/workspace-navigation";
 
 export { workspaceTabId } from "@/lib/workspace-navigation";
@@ -14,34 +16,6 @@ import { useRenameDatasetMutation } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { acknowledgeLaunchedTab, useLaunchedTabs, withLaunchedTabs } from "@/lib/launched-tabs";
 import { nextSessionTab, orderSessionTabs, type SessionTab, SessionTabs } from "./session-tabs";
-
-function workspaceIcon(href: string) {
-  const pathname = href.split("?")[0];
-  const section = pathname.split("/")[1];
-  const marks: Record<string, typeof Icon.finetuning> = {
-    evaluations: Icon.evaluations,
-    inference: Icon.inferenceTitle,
-    observability: Icon.observabilityTitle,
-    training: Icon.finetuning,
-  };
-  const glyphs: Record<string, typeof Icon.home> = {
-    agent: Icon.agent,
-    capabilities: Icon.capability,
-    datasets: Icon.dataset,
-    experiments: Icon.ai,
-    integrations: Icon.integrations,
-    projects: Icon.project,
-    settings: Icon.settings,
-    telemetry: Icon.chartBar,
-  };
-  const Mark = marks[section];
-  const Glyph = glyphs[section] ?? Icon.home;
-  return Mark ? (
-    <Mark aria-hidden className="size-4 shrink-0 [image-rendering:pixelated] invert" />
-  ) : (
-    <Glyph aria-hidden className="size-4 shrink-0" />
-  );
-}
 
 export interface WorkspaceTab extends SessionTab {
   href: string;
@@ -86,17 +60,19 @@ export function readWorkspaceTabs(raw: string | null, home: WorkspaceTab): Works
     return [home];
   }
 }
+export type WorkspaceSession = Pick<SessionTab, "title" | "running">;
+
 export function WorkspaceTabs({
   title,
-  actions,
   onClosed,
+  sessions,
 }: {
   title: string;
-  actions?: ReactNode;
   onClosed: (id: string) => void;
+  sessions: Record<string, WorkspaceSession>;
 }) {
   const { location } = useRouterState();
-  const { user } = useAuthContext();
+  const { user, isGuest } = useAuthContext();
   const navigate = useNavigate();
   const { toggleSidebar } = useSidebar();
   const guard = useGuestGate();
@@ -106,32 +82,24 @@ export function WorkspaceTabs({
   const homeHref = projectId ? `/?projectId=${encodeURIComponent(projectId)}` : "/";
   const home: WorkspaceTab = { href: homeHref, id: "home", pinned: true, title: "Home" };
   const active = workspaceTabId(location.pathname, search);
+  const tabTitle = active.startsWith("chat:")
+    ? (sessions[`${projectId}:${active}`]?.title ?? "New chat")
+    : title;
   const current = useMemo<WorkspaceTab>(
     () => ({
       href: location.href,
       id: active,
       pinned: active === "home",
-      title: active === "home" ? "Home" : active.startsWith("chat:") ? "New chat" : title,
+      title: active === "home" ? "Home" : tabTitle,
     }),
-    [active, location.href, title]
+    [active, location.href, tabTitle]
   );
   const storageKey = `workspace-tabs:${user?.id ?? "guest"}:${projectId ?? "none"}`;
-  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => {
-    try {
-      return visitWorkspaceTab(
-        readWorkspaceTabs(sessionStorage.getItem(storageKey), home),
-        current
-      );
-    } catch {
-      return visitWorkspaceTab([home], current);
-    }
-  });
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(() =>
+    visitWorkspaceTab(readWorkspaceTabs(sessionStore.get(storageKey), home), current)
+  );
   useEffect(() => {
-    try {
-      sessionStorage.setItem(storageKey, JSON.stringify(tabs));
-    } catch {
-      /* Browsers can disable session storage. */
-    }
+    sessionStore.set(storageKey, JSON.stringify(tabs));
   }, [storageKey, tabs]);
   const launched = useLaunchedTabs(user?.id, projectId);
   const visible = withLaunchedTabs(visitWorkspaceTab(tabs, current), launched);
@@ -141,22 +109,26 @@ export function WorkspaceTabs({
   useEffect(() => {
     if (launched.some((tab) => tab.id === active)) acknowledgeLaunchedTab(active);
   }, [active, launched]);
+  const newChat =
+    !isGuest && projectId
+      ? () => void navigate({ search: { projectId, workspace: crypto.randomUUID() }, to: "/" })
+      : undefined;
   const select = (id: string) => {
     const target = visible.find((t) => t.id === id);
     if (target) void navigate(workspaceTabDestination(target.href));
   };
   return (
-    <div className="flex min-w-0 items-end gap-2">
+    <div className="flex min-w-0 flex-1 items-center gap-1 rounded-md bg-foreground/[0.06] p-1">
       <Button
         aria-label="Open sidebar"
-        className="mb-2 size-[34px] shrink-0 md:hidden"
+        className="shrink-0 md:hidden"
         onClick={toggleSidebar}
-        size="icon"
-        variant="secondary"
+        size="icon-sm"
+        variant="ghost"
       >
         <Icon.sidebar />
       </Button>
-      <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 items-center gap-1">
         <SessionTabs
           activeId={active}
           onClose={(id) => {
@@ -166,13 +138,14 @@ export function WorkspaceTabs({
             if (id === active) select(nextSessionTab(visible, id) ?? "home");
             setTabs(visible.filter((t) => t.id !== id));
           }}
+          onNew={newChat}
           onReorder={(ids) => setTabs(orderSessionTabs(visible, ids))}
           onSelect={select}
           sessions={visible.map((tab) => {
             const datasetId = /^\/datasets\/([^/?#]+)/.exec(tab.href)?.[1];
+            const session = sessions[`${projectId}:${tab.id}`];
             return {
               ...tab,
-              icon: workspaceIcon(tab.href),
               onRename: datasetId
                 ? guard((name: string) =>
                     renameDataset.mutate(
@@ -189,13 +162,30 @@ export function WorkspaceTabs({
                     )
                   )
                 : undefined,
+              running: session?.running,
+              title: tab.pinned ? tab.title : (session?.title ?? tab.title),
               unseen:
                 launched.some((item) => item.id === tab.id && item.unseen) && tab.id !== active,
             } satisfies SessionTab;
           })}
         />
+        {newChat ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                aria-label="New chat"
+                className="text-muted-foreground active:scale-[0.96]"
+                onClick={newChat}
+                size="icon"
+                variant="ghost"
+              >
+                <Icon.add className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>New chat</TooltipContent>
+          </Tooltip>
+        ) : null}
       </div>
-      {actions}
     </div>
   );
 }

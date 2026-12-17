@@ -35,7 +35,7 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
     <thead
       // Bottom rule on the cells, not the row: with border-collapse a row border
       // under a sticky thead drops out while scrolling.
-      className={cn("sticky top-0 z-10 bg-card [&_th]:border-b", className)}
+      className={cn("sticky top-0 z-10 bg-card [&_th]:border-b [&_th]:border-border/70", className)}
       data-slot="table-header"
       {...props}
     />
@@ -56,7 +56,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   return (
     <tr
       className={cn(
-        "hover:bg-wash-raised data-[state=selected]:bg-muted border-b transition-colors",
+        "hover:bg-wash-raised data-[state=selected]:bg-muted border-b border-border/60 transition-colors",
         className
       )}
       data-slot="table-row"

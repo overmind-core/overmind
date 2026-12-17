@@ -1,11 +1,50 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
+from time import perf_counter
 from uuid import UUID
 
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from pydantic import ValidationError
 
 from overbae.core.errors import InputValidationError
 from overbae.models import AgentAction
+from overbae.services import context_graph
 from overbae.services.agents import findings, tasks
+
+current_projection = ContextVar("receipt_projection", default=None)
+
+
+@contextmanager
+def stage(metrics, name):
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        key = name + "_ms"
+        metrics[key] = metrics.get(key, 0) + (perf_counter() - start) * 1000
+
+
+@contextmanager
+def receipt_projection(*, metrics=None):
+    # Multiple artifacts can share the same transitive inputs. Read each pin once per
+    # projection. Never carry that observation across a decision or into a write.
+    token = current_projection.set(
+        {"metrics": metrics, "sources": set()} if metrics is not None else {}
+    )
+    try:
+        yield
+    finally:
+        current_projection.reset(token)
+
+
+def bound_outputs(task, identifier):
+    return task.grant.get("bound_outputs", {}).get(str(identifier)) if task else None
+
+
+def require_output(task, identifier, reference):
+    allowed = bound_outputs(task, identifier)
+    if allowed is not None and reference not in allowed:
+        raise InputValidationError("This output is outside the assigned inputs")
 
 
 def accessible(task, identifier, *, operation=None):
@@ -16,10 +55,16 @@ def accessible(task, identifier, *, operation=None):
 def readable(caller, identifier):
     if caller.task:
         tasks.require_active(caller.task)
-        failed = AgentAction.objects.filter(
-            pk=identifier, run__task=caller.task, run__task__project=caller.project, state="failed"
-        ).first()
-        return failed or reachable(caller.task, identifier)
+        action = (
+            reachable_actions(caller.task, include_failed=True)
+            .filter(pk=identifier, run__task__project=caller.project)
+            .first()
+        )
+        if action is None:
+            raise InputValidationError("This receipt is unavailable to the task")
+        if action.state == "failed":
+            require_diagnostic_access(caller.task, action)
+        return action
     action = AgentAction.objects.filter(
         Q(state="succeeded") | Q(native_state__isnull=False),
         pk=identifier,
@@ -30,7 +75,84 @@ def readable(caller, identifier):
     return action
 
 
-def reachable_actions(task):
+def diagnostics(action):
+    saved = action.result
+    details = {
+        key: saved[key]
+        for key in (
+            "state",
+            "error",
+            "error_type",
+            "reason",
+            "code",
+            "field",
+            "summary",
+            "workshop",
+            "workshop_state",
+        )
+        if key in saved
+    }
+    if action.operation == "execute_workspace":
+        terminal = action.retained.get("workspace", {}).get("terminal_reply")
+        execution = terminal or saved.get("execution")
+        if not execution and action.native_state in {"prepared", "running", "submission_unknown"}:
+            execution = saved.get("progress")
+        if isinstance(execution, dict):
+            details["execution"] = {
+                key: value for key, value in execution.items() if key != "output"
+            }
+    return details
+
+
+def require_file_access(task, artifact):
+    reference = f"agent_artifact:{artifact.pk}"
+    try:
+        require_output(task, artifact.owner_action_id, reference)
+        reachable(task, artifact.owner_action_id)
+    except InputValidationError:
+        # A file attachment grants only these bytes to one recipient, never the producing receipt.
+        if (
+            task.assignment_key is None
+            or not task.objective_record.events.filter(
+                kind="feedback_received",
+                recipient_key=task.assignment_key,
+                payload__input__recipient__revision=task.assignment_revision,
+                payload__input__receiver_task=str(task.pk),
+                payload__input__attachments__contains=[
+                    {
+                        "reference": reference,
+                        "fingerprint": artifact.sha256,
+                        "file": {"owner_action": str(artifact.owner_action_id)},
+                    }
+                ],
+            ).exists()
+        ):
+            raise
+        tasks.require_active(task)
+
+
+def shared_receipts(task):
+    from overbae.services.platform_operations import OPERATIONS  # Registry includes receipts.
+    from overbae.services.platform_operations.contracts import Caller
+
+    bound = Q(pk__in=task.grant.get("shared_reads", ()))
+    if task.assignment_key is None:
+        return bound
+    addressed = task.objective_record.events.filter(
+        kind="feedback_received",
+        recipient_key=task.assignment_key,
+        payload__input__recipient__revision=task.assignment_revision,
+    ).values_list("payload__input__actions", flat=True)
+    shared = {identifier for group in addressed for identifier in group or ()}
+    if not shared:
+        return bound
+    caller = Caller(task.project, task.event.created_at, task=task)
+    reads = [name for name, op in OPERATIONS.items() if op.effect == "read" and op.allowed(caller)]
+    # A diagnostic link alone must never grant access to an execution's artifacts.
+    return bound | Q(pk__in=shared, operation__in=reads)
+
+
+def reachable_actions(task, *, include_failed=False):
     from overbae.services.agents import plans  # Plan admission uses receipt visibility.
 
     objective_scope = Q(run__task__objective_record_id=task.objective_record_id)
@@ -54,13 +176,13 @@ def reachable_actions(task):
             Q(run__task__assignment_key=task.assignment_key)
             | Q(run__task__in=children)
             | Q(pk__in=assignment.scope.receipt_bindings)
-            | Q(pk__in=task.grant.get("shared_reads", ()))
+            | shared_receipts(task)
             | (Q(pk__in=relayed) & Q(run__task__in=plans.related_tasks(task, descendants=True)))
         )
     return AgentAction.objects.filter(
         permitted,
         run__task__project_id=task.project_id,
-        state="succeeded",
+        state__in=["succeeded", "failed"] if include_failed else ["succeeded"],
     )
 
 
@@ -74,6 +196,29 @@ def reachable(task, identifier, *, operation=None):
     return action
 
 
+def diagnostic_action(task, identifier):
+    tasks.require_active(task)
+    action = (
+        reachable_actions(task, include_failed=True)
+        .select_related("run__task")
+        .filter(pk=identifier)
+        .first()
+    )
+    if action is None:
+        raise InputValidationError("The diagnostic action is unavailable to the task")
+    require_diagnostic_access(task, action)
+    return action
+
+
+def require_diagnostic_access(task, action):
+    from overbae.services import platform_operations  # Registry includes receipt readers.
+    from overbae.services.platform_operations.contracts import Caller
+
+    operation = platform_operations.OPERATIONS.get(action.operation)
+    if operation and not operation.allowed(Caller(task.project, task.event.created_at, task=task)):
+        raise InputValidationError("The diagnostic operation is outside the current scope")
+
+
 def confirms_observation(current, observed):
     """A projection may gain named metadata while every previously observed fact still holds."""
     if isinstance(observed, dict):
@@ -81,10 +226,25 @@ def confirms_observation(current, observed):
             key in current and confirms_observation(current[key], value)
             for key, value in observed.items()
         )
+    if isinstance(observed, list):
+        return (
+            isinstance(current, list)
+            and len(current) == len(observed)
+            and all(
+                confirms_observation(item, saved)
+                for item, saved in zip(current, observed, strict=True)
+            )
+        )
     return type(current) is type(observed) and current == observed
 
 
 def evidence_source(task, action, *, allow_outputs=False):
+    if action.run.task_id != task.pk:
+        action = reachable(task, action.pk)
+    return _evidence_source(task, action, allow_outputs=allow_outputs)
+
+
+def _evidence_source(task, action, *, allow_outputs):
     from overbae.services.platform_operations import (
         OPERATIONS,
     )  # Registry includes receipt readers.
@@ -135,6 +295,21 @@ def authorized_read(task, identifier):
 
 
 def shareable_result(producer, consumer):
+    snapshot = current_projection.get()
+    if snapshot is None:
+        return _shareable_result(producer, consumer)
+    key = (
+        producer.pk,
+        consumer.pk,
+        consumer.version,
+        context_graph.fingerprint([producer.result, consumer.grant]),
+    )
+    if key not in snapshot:
+        snapshot[key] = _shareable_result(producer, consumer)
+    return snapshot[key]
+
+
+def _shareable_result(producer, consumer):
     from overbae.services.platform_operations import (
         OPERATIONS,
     )  # Registry includes receipts.
@@ -156,27 +331,67 @@ def shareable_result(producer, consumer):
         run__task__project_id=consumer.project_id,
         state="succeeded",
     )
+    permitted = reachable_actions(consumer).filter(pk=OuterRef("pk"))
     found = set()
-    for source in sources:
-        try:
-            reachable(consumer, source.pk)
-        except InputValidationError:
+    for source in sources.annotate(permitted=Exists(permitted)):
+        if not source.permitted or bound_outputs(consumer, source.pk) is not None:
             return False
         found.add(source.pk)
         op = OPERATIONS.get(source.operation)
         if not op:
             return False
-        if (
-            source.operation == "inspect_receipt"
-            and source.result.get("operation") in {"describe_operation", "search_tools"}
-            and source.pk not in ids
-        ):
-            continue
         try:
-            evidence_source(consumer, source, allow_outputs=True)
+            if source.pk not in ids and diagnostic_read(consumer, source):
+                continue
+            _evidence_source(consumer, source, allow_outputs=True)
         except InputValidationError:
             return False
     return ids.issubset(found)
+
+
+def diagnostic_read(task, action):
+    if (
+        action.operation != "inspect_receipt"
+        or action.retained.get("output_inspection")
+        or not action.result.get("id")
+    ):
+        return False
+    # A pending operation can fail after inspection. Recheck its current disposition.
+    origin = (
+        reachable_actions(task, include_failed=True)
+        .filter(pk=action.result["id"])
+        .filter(Q(state="failed") | Q(operation__in=["describe_operation", "search_tools"]))
+        .first()
+    )
+    if origin is None:
+        return False
+    require_diagnostic_access(task, action)
+    require_diagnostic_access(task, origin)
+    return True
+
+
+def check_feedback_action(task, identifier):
+    from overbae.services.platform_operations import OPERATIONS  # Registry includes receipts.
+
+    action = AgentAction.objects.filter(
+        pk=identifier,
+        run__task__objective_record_id=task.objective_record_id,
+        run__task__project_id=task.project_id,
+        state__in=["succeeded", "failed"],
+    ).first()
+    if not action:
+        raise InputValidationError("The referenced action is unavailable")
+    require_diagnostic_access(task, action)
+    operation = OPERATIONS.get(action.operation)
+    if (
+        action.state == "succeeded"
+        and operation
+        and operation.effect == "read"
+        and operation.source_evidence
+        and operation.audience != "catalogue"
+        and not diagnostic_read(task, action)
+    ):
+        evidence_source(task, action, allow_outputs=True)
 
 
 def feedback_projection(task, event, *, visited=frozenset()):
@@ -187,7 +402,6 @@ def feedback_projection(task, event, *, visited=frozenset()):
         return {key: payload[key] for key in ("assignment", "reason", "bindings") if key in payload}
     if event.kind not in {"feedback_received", "dependency_needed"}:
         return payload
-    references = [*payload.get("evidence", []), *payload.get("actions", [])]
     try:
         if event.pk in visited or len(visited) >= 32:
             raise InputValidationError("Feedback provenance contains a cycle")
@@ -201,9 +415,14 @@ def feedback_projection(task, event, *, visited=frozenset()):
                 task, original, visited=visited | {event.pk}
             ).get("unavailable"):
                 raise InputValidationError("The originating feedback is unavailable")
-        for reference in references:
+        for reference in payload.get("evidence", []):
             identifier = UUID(str(reference).removeprefix("action:"))
             evidence_source(task, reachable(task, identifier), allow_outputs=True)
+        # Direct messages cite their own sources. A completion summarizes the whole episode.
+        if event.kind == "feedback_received" and "actions" in payload:
+            for identifier in payload["actions"]:
+                check_feedback_action(task, identifier)
+            return payload
         if shareable_result(event.task, task):
             return payload
     except (InputValidationError, ValueError):
@@ -233,9 +452,7 @@ def shared_reads(task, identifiers, *, predecessors=()):
             if any(outputs.values()) and source.run.task_id in predecessor_ids:
                 continue
             caller = Caller(task.project, task.event.created_at, task=task)
-            if not OPERATIONS["read_project_records"].allowed(
-                caller
-            ) or not records.visible_outputs(caller, outputs):
+            if not records.shared_action_outputs(caller, operation, source):
                 raise InputValidationError("Only published, accessible outputs can be delegated")
         result.append(str(source.pk))
     return result
@@ -245,7 +462,8 @@ def shared_sources(caller, available):
     from overbae.services.platform_operations import resources  # Registry includes receipts.
 
     shared = AgentAction.objects.filter(
-        pk__in=caller.task.grant.get("shared_reads", ()),
+        shared_receipts(caller.task),
+        run__task__objective_record_id=caller.task.objective_record_id,
         run__task__project=caller.project,
         state="succeeded",
     ).order_by("created_at")
@@ -282,29 +500,47 @@ def current_finding(task, result):
     }
 
 
-def display(action, task):
+def display(action, task, *, history=False):
     from overbae.services.platform_operations import (
         OPERATIONS,
+        records,
         resources,
     )  # Registry includes receipts.
     from overbae.services.platform_operations.contracts import Caller
 
     caller = Caller(task.project, task.event.created_at, task=task)
     operation = OPERATIONS.get(action.operation)
+    if action.state == "succeeded" and operation and action.run.task_id != task.pk:
+        try:
+            action = reachable(task, action.pk)
+            outputs = resources.shared_receipt_outputs(caller, action)
+            if outputs is not None:
+                return {"outputs": outputs}
+        except InputValidationError:
+            return {"unavailable": True}
     if action.state == "succeeded" and operation and not operation.allowed(caller):
         return {"unavailable": True}
     if action.state == "succeeded" and operation and operation.project_saved_read:
+        if (
+            history
+            and action.operation == "read_project_records"
+            and action.result.get("kind") is None
+            and action.result.get("selection")
+        ):
+            return records.reopen(caller, action.result, history=True)
         return operation.reopen(caller, action.result)
     if action.operation == "inspect_receipt" and action.state == "succeeded":
         try:
-            if action.retained.get("output_inspection"):
-                return resources.receipt_details(
-                    caller, resources.Receipt(action=action.pk), action
-                )
             args = resources.Receipt.model_validate(
                 action.arguments.get("validated_parameters", action.arguments.get("parameters", {}))
             )
-            origin = reachable(task, args.action)
+            if action.retained.get("output_inspection"):
+                return resources.receipt_details(
+                    caller,
+                    args.model_copy(update={"action": action.pk, "output_reference": None}),
+                    action,
+                )
+            origin = readable(caller, args.action)
             return resources.receipt_details(caller, args, origin)
         except (InputValidationError, ValidationError):
             return {"unavailable": True}

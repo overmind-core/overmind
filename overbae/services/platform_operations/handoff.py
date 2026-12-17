@@ -26,6 +26,8 @@ class Output(Result):
     reference: str
     resource: str
     reads: list[Read]
+    required_readers: list[str] | None = None
+    file: dict | None = None
 
 
 class Source(Result):
@@ -105,7 +107,7 @@ def inspect(caller, args):
                 receipts.evidence_source(caller.task, action, allow_outputs=True)
             except InputValidationError:
                 continue
-        visible = records.shared_action_outputs(caller, op, action)
+        visible, readers = records.shared_action_outputs_with_readers(caller, op, action)
         # Single-record reads can identify the subject of a finding without creating an artifact.
         if op.name == "read_project_records" and op.name in allowed:
             reopened = records.reopen(caller, action.result, limit=2)["records"]
@@ -132,7 +134,13 @@ def inspect(caller, args):
                         }
                     )
                     continue
-                reads = [read_call("read_project_records", reference=resource)]
+                reads = []
+                binding = {}
+                if op.output_reader in allowed:
+                    binding = REGISTRY[op.output_reader].bind_source(caller, resource)
+                    reads.append(binding["readback"])
+                if "read_project_records" in allowed:
+                    reads.append(read_call("read_project_records", reference=resource))
                 if "traverse_platform_graph" in allowed:
                     reads.append(read_call("traverse_platform_graph", reference=resource))
                 if "inspect_graph_memory" in allowed:
@@ -142,7 +150,18 @@ def inspect(caller, args):
                         )
                     )
                 outputs.append(
-                    {"kind": kind, "reference": ref, "resource": resource, "reads": reads}
+                    {
+                        "kind": kind,
+                        "reference": ref,
+                        "resource": resource,
+                        "reads": reads,
+                        **(
+                            {"file": {**binding["file"], "sha256": binding["fingerprint"]}}
+                            if binding.get("file")
+                            else {}
+                        ),
+                        **({"required_readers": readers} if kind == "artifact" else {}),
+                    }
                 )
         handle = None
         if "inspect_receipt" in allowed and (
@@ -167,7 +186,8 @@ def inspect(caller, args):
         "producer": producer.pk,
         "objective": producer.objective if share_context else None,
         "state": producer.state,
-        "reason": producer.result.get("reason"),
+        "reason": producer.result.get("cancellation", {}).get("reason")
+        or producer.result.get("reason"),
         "sources": sources,
         "selection": selection,
         "next_read": read_call("inspect_handoff", **{**selection, "offset": end})
@@ -180,7 +200,7 @@ def reopen(caller, result):
     try:
         current = HandoffPage.model_validate(
             inspect(caller, Handoff.model_validate(result["selection"]))
-        ).model_dump(mode="json")
+        ).model_dump(mode="json", exclude_unset=True)
     except InputValidationError:
         return {"unavailable": True}
     return current if receipts.confirms_observation(current, result) else {"unavailable": True}
@@ -189,11 +209,12 @@ def reopen(caller, result):
 OPERATIONS = (
     Operation(
         "inspect_handoff",
-        "Open a specialist's retained outputs, including accepted work published before its task completes. Follow each scoped source receipt and output read.",
+        "Open a specialist's retained outputs, including accepted work published before its task completes. For file handoffs include required_readers in the recipient's scope.",
         Handoff,
         inspect,
         HandoffPage,
         project_saved_read=reopen,
+        remote_read=True,
         receipt_fields=("producer", "objective", "state", "reason", "next_read"),
         receipt_collection="sources",
     ),

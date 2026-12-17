@@ -1,18 +1,19 @@
 .tabs {
   display: flex;
-  flex-shrink: 0;
-  gap: 8px;
-  align-items: end;
+  flex: 1 1 auto;
+  gap: 2px;
+  align-items: center;
   min-width: 0;
 }
 .strip {
   position: relative;
   display: flex;
-  flex: 1;
-  gap: 8px;
-  align-items: end;
+  flex: 1 1 auto;
+  gap: 2px;
+  align-items: center;
   min-width: 0;
-  padding: 8px 12px 0 0;
+  padding: 8px 4px;
+  margin: -8px -4px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -20,56 +21,63 @@
   display: none;
 }
 .strip[data-left="true"] {
-  mask-image: linear-gradient(to right, transparent, var(--foreground) 16px);
+  mask-image: linear-gradient(to right, transparent, var(--foreground) 24px);
 }
 .strip[data-right="true"] {
-  mask-image: linear-gradient(to left, transparent, var(--foreground) 16px);
+  mask-image: linear-gradient(to left, transparent, var(--foreground) 24px);
 }
 .strip[data-left="true"][data-right="true"] {
   mask-image: linear-gradient(
     to right,
     transparent,
-    var(--foreground) 16px,
-    var(--foreground) calc(100% - 16px),
+    var(--foreground) 24px,
+    var(--foreground) calc(100% - 24px),
     transparent
   );
 }
 .tab {
   position: relative;
   display: flex;
-  flex: 1 0 140px;
+  flex: 1 1 164px;
   align-items: center;
-  min-width: 110px;
-  max-width: 230px;
-  height: 34px;
-  margin-bottom: 8px;
+  min-width: 128px;
+  max-width: 164px;
+  height: 32px;
   color: var(--muted-foreground);
-  background: var(--control);
   border-radius: var(--radius-sm);
-  transition:
-    background-color 160ms ease,
-    color 160ms ease;
 }
-.tab[data-active="false"]:hover {
-  color: var(--foreground);
-  background: var(--control-hover);
+.tab:not([data-active="true"]) + .tab:not([data-active="true"])::before {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: -1px;
+  width: 1px;
+  content: "";
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+  transition: opacity 150ms;
 }
-.tab[data-unseen="true"] {
-  outline: 1px solid var(--foreground);
-  outline-offset: -1px;
+.strip:is([data-dragging], :hover) .tab:is(:hover, :hover + .tab)::before,
+.strip[data-dragging] .tab::before {
+  opacity: 0;
+}
+.tab[data-lifted] {
+  z-index: 1;
+  cursor: grabbing;
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
 }
 .tab[data-active="true"] {
-  color: var(--background);
-  background: var(--foreground);
+  font-weight: 500;
 }
-.tab[data-active="true"] .close:hover {
-  color: var(--background);
-  background: color-mix(in srgb, var(--background) 10%, transparent);
+.tab:where(:hover, :focus-within, [data-active="true"]) {
+  color: var(--foreground);
 }
-@media (prefers-reduced-motion: reduce) {
-  .tab {
-    transition: none;
-  }
+.selection {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  outline: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+  border-radius: var(--radius);
 }
 .select {
   position: relative;
@@ -79,19 +87,69 @@
   align-items: center;
   min-width: 0;
   height: 100%;
-  padding: 0 12px;
+  padding: 0 28px 0 10px;
   font: inherit;
   font-size: 13px;
+  line-height: 16px;
   text-align: left;
   cursor: pointer;
   background: transparent;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
+  transition: color 150ms ease-out;
 }
 .select:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -4px;
 }
+.label {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, var(--foreground) calc(100% - 16px), transparent);
+}
+.trailing {
+  position: absolute;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+}
+.status,
 .close {
-  margin-right: 6px;
+  grid-area: 1 / 1;
+  transition: opacity 150ms ease-out;
+}
+.dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  background: var(--foreground);
+  border-radius: var(--radius);
+}
+.trailing .close {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  pointer-events: auto;
+  opacity: 0;
+}
+.tab:is(:hover, :focus-within) .close,
+.tab[data-active="true"] .close:only-child {
+  opacity: 1;
+}
+.tab:where(:hover, :focus-within) .status:has(+ .close) {
+  opacity: 0;
+}
+@media (pointer: coarse) {
+  .tab .close {
+    opacity: 1;
+  }
+  .tab .status:has(+ .close) {
+    display: none;
+  }
 }

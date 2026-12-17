@@ -336,6 +336,8 @@ class Session:
             "ipykernel_launcher",
             "-f",
             "{connection_file}",
+            # The connection flags belong to IPython. Scripts in the workspace own their argument parser.
+            "--IPKernelApp.exec_lines=__import__('sys').argv[:] = ['workspace.py']",
         ]
         manager.write_connection_file()
         options = (

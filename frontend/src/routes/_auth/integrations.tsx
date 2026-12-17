@@ -58,6 +58,7 @@ export const Route = createFileRoute("/_auth/integrations")({
   search: { middlewares: [retainWorkspaceTab("/integrations")] },
   validateSearch: projectIdSearchSchema.extend({
     huggingface: z.enum(["connected", "error"]).optional(),
+    provider: z.string().optional(),
     slack: z.enum(["connected", "error"]).optional(),
   }),
 });
@@ -571,7 +572,10 @@ function IntegrationsPage() {
       to: "/onboarding",
     });
   }, [routeSearch.slack, routeSearch.huggingface, projectId, navigate]);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(routeSearch.provider ?? "");
+  useEffect(() => {
+    setQuery(routeSearch.provider ?? "");
+  }, [routeSearch.provider]);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [connectedOnly, setConnectedOnly] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);

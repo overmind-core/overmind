@@ -206,9 +206,9 @@ export function TraceFlameChart({
                   <Button
                     aria-expanded={expanded}
                     aria-label={`${expanded ? "Collapse" : "Expand"} ${name}`}
-                    className="absolute top-0.5 size-6"
+                    className="absolute top-0.5"
                     onClick={() => onToggleCollapsed(node.id)}
-                    size="icon-sm"
+                    size="icon-xs"
                     style={{ left: depth * 16 + 8 }}
                     variant="ghost"
                   >

@@ -21,6 +21,7 @@ import { Route as AuthSettingsRouteImport } from './routes/_auth/settings'
 import { Route as AuthObservabilityRouteImport } from './routes/_auth/observability'
 import { Route as AuthIntegrationsRouteImport } from './routes/_auth/integrations'
 import { Route as AuthInferenceRouteImport } from './routes/_auth/inference'
+import { Route as AuthBoardRouteImport } from './routes/_auth/board'
 import { Route as AuthAutomationsRouteImport } from './routes/_auth/automations'
 import { Route as AuthAgentRouteImport } from './routes/_auth/agent'
 import { Route as AuthTelemetryIndexRouteImport } from './routes/_auth/telemetry.index'
@@ -100,6 +101,11 @@ const AuthIntegrationsRoute = AuthIntegrationsRouteImport.update({
 const AuthInferenceRoute = AuthInferenceRouteImport.update({
   id: '/inference',
   path: '/inference',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthBoardRoute = AuthBoardRouteImport.update({
+  id: '/board',
+  path: '/board',
   getParentRoute: () => AuthRoute,
 } as any)
 const AuthAutomationsRoute = AuthAutomationsRouteImport.update({
@@ -221,6 +227,7 @@ export interface FileRoutesByFullPath {
   '/onboarding': typeof OnboardingRoute
   '/agent': typeof AuthAgentRoute
   '/automations': typeof AuthAutomationsRoute
+  '/board': typeof AuthBoardRoute
   '/inference': typeof AuthInferenceRoute
   '/integrations': typeof AuthIntegrationsRoute
   '/observability': typeof AuthObservabilityRouteWithChildren
@@ -254,6 +261,7 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/agent': typeof AuthAgentRoute
   '/automations': typeof AuthAutomationsRoute
+  '/board': typeof AuthBoardRoute
   '/inference': typeof AuthInferenceRoute
   '/integrations': typeof AuthIntegrationsRoute
   '/observability': typeof AuthObservabilityRouteWithChildren
@@ -289,6 +297,7 @@ export interface FileRoutesById {
   '/onboarding': typeof OnboardingRoute
   '/_auth/agent': typeof AuthAgentRoute
   '/_auth/automations': typeof AuthAutomationsRoute
+  '/_auth/board': typeof AuthBoardRoute
   '/_auth/inference': typeof AuthInferenceRoute
   '/_auth/integrations': typeof AuthIntegrationsRoute
   '/_auth/observability': typeof AuthObservabilityRouteWithChildren
@@ -326,6 +335,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/agent'
     | '/automations'
+    | '/board'
     | '/inference'
     | '/integrations'
     | '/observability'
@@ -359,6 +369,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/agent'
     | '/automations'
+    | '/board'
     | '/inference'
     | '/integrations'
     | '/observability'
@@ -393,6 +404,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/_auth/agent'
     | '/_auth/automations'
+    | '/_auth/board'
     | '/_auth/inference'
     | '/_auth/integrations'
     | '/_auth/observability'
@@ -514,6 +526,13 @@ declare module '@tanstack/react-router' {
       path: '/inference'
       fullPath: '/inference'
       preLoaderRoute: typeof AuthInferenceRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/board': {
+      id: '/_auth/board'
+      path: '/board'
+      fullPath: '/board'
+      preLoaderRoute: typeof AuthBoardRouteImport
       parentRoute: typeof AuthRoute
     }
     '/_auth/automations': {
@@ -702,6 +721,7 @@ const AuthTelemetryRouteWithChildren = AuthTelemetryRoute._addFileChildren(
 interface AuthRouteChildren {
   AuthAgentRoute: typeof AuthAgentRoute
   AuthAutomationsRoute: typeof AuthAutomationsRoute
+  AuthBoardRoute: typeof AuthBoardRoute
   AuthInferenceRoute: typeof AuthInferenceRoute
   AuthIntegrationsRoute: typeof AuthIntegrationsRoute
   AuthObservabilityRoute: typeof AuthObservabilityRouteWithChildren
@@ -726,6 +746,7 @@ interface AuthRouteChildren {
 const AuthRouteChildren: AuthRouteChildren = {
   AuthAgentRoute: AuthAgentRoute,
   AuthAutomationsRoute: AuthAutomationsRoute,
+  AuthBoardRoute: AuthBoardRoute,
   AuthInferenceRoute: AuthInferenceRoute,
   AuthIntegrationsRoute: AuthIntegrationsRoute,
   AuthObservabilityRoute: AuthObservabilityRouteWithChildren,

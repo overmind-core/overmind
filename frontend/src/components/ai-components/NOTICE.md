@@ -1,5 +1,9 @@
 # AI SDK Agents components
 
+- https://www.aisdkagents.com/ai-components/task-thread and https://www.aisdkagents.com/ai-components/actor-byline — the Board adapts the provided Board Screen demo and visual reference for project activity. Byline chips credit the agent creator or Overmind for built-in specialists. Tool disclosures use recorded events.
+
+- https://www.aisdkagents.com/ai-components/board-screen and https://www.aisdkagents.com/ai-components/session-tabs — owner-supplied source and authenticated previews on 2026-12-17. The workspace uses the board frame and session strip with Console controls, shared radii and a pinned Home. Demo data and board-specific actions are omitted.
+
 - https://www.aisdkagents.com/ai-components/tool-call-approval — source supplied by the project owner on 2026-11-30. Access requests adapt the mark well, title and reason, the clamped key/value preview with its disclosure, Deny with a reason, Approve, and the folded record row that reopens what was asked. Keyboard shortcuts, the countdown and the destructive variant are omitted; surfaces use Overmind tokens and a border in place of the shadow.
 
 - https://www.aisdkagents.com/ai-components/run-receipt — authenticated source inspected on 2026-11-25. Trace receipts adapt the compact total, token categories, usage meters, grouped rows, copy feedback and eased disclosures. The summary always covers the full run; rows group recorded costs by model or call. Missing metrics remain unknown, and category prices or cache savings are not inferred from current rates.

@@ -110,6 +110,7 @@ export function listRequest(search: TracesSearch, pageToken: string): ListTraces
     traceId: "",
     traceIds: [],
     unboundOnly: false,
+    workloadIdentityOnly: false,
   };
   if (range !== "all") {
     request.startTimeNsGte = BigInt(Date.now() - rangeMs[range]) * 1_000_000n;

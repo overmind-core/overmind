@@ -10,6 +10,7 @@ import { Markdown } from "@/components/ai-components/markdown";
 import { MessageActions } from "@/components/ai-components/message-actions";
 import { RunStatus } from "@/components/ai-components/run-status";
 import { AssistantComposer, type ComposerHandle } from "@/components/assistant/assistant-composer";
+import { sourceHint } from "@/components/assistant/prompt-input";
 import { ConnectionBackground } from "@/components/connection-scene";
 import { CreateProjectDialog } from "@/components/create-project";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
@@ -18,7 +19,6 @@ import { AgentIdentityIcon } from "@/components/research/agent-icon";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
-import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { LoadingState, Spinner } from "@/components/ui/spinner";
 import { AgentTaskActivity } from "@/components/workspace/agent-task-activity";
@@ -28,8 +28,8 @@ import { datasetWorkspaces } from "@/lib/dataset-workspaces";
 import type { MentionEntity } from "@/lib/entity-mentions";
 import { errorMessage } from "@/lib/notify";
 import { localStore } from "@/lib/storage";
-import { cn } from "@/lib/utils";
 import type { Chat } from "@/openapi";
+import type { WorkspaceSession } from "./workspace-tabs";
 
 interface HomeSearch {
   chat?: string;
@@ -42,19 +42,22 @@ interface HomeSearch {
 function OvermindChat({
   projectId,
   initialChat,
+  onSessionChange,
   workspace,
   active,
 }: {
   projectId: string;
   initialChat?: string;
+  onSessionChange: (id: string, session: WorkspaceSession) => void;
   workspace?: string;
   active: boolean;
 }) {
   const navigate = useNavigate();
   const client = useQueryClient();
-  const storageKey = `overmind-chat:${projectId}:${workspace ?? "home"}`;
+  const session = workspace ?? initialChat;
+  const storageKey = `overmind-chat:${projectId}:${session ?? "home"}`;
   const [chatId, setChatId] = useState<string | undefined>(
-    () => initialChat ?? localStore.get(storageKey) ?? undefined
+    () => initialChat ?? (workspace ? (localStore.get(storageKey) ?? undefined) : undefined)
   );
   const composerRef = useRef<ComposerHandle>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -77,8 +80,8 @@ function OvermindChat({
     : undefined;
 
   useEffect(() => {
-    if (initialChat) localStore.set(storageKey, initialChat);
-  }, [initialChat, storageKey]);
+    if (workspace && initialChat) localStore.set(storageKey, initialChat);
+  }, [initialChat, storageKey, workspace]);
   const pendingKey = `${storageKey}:${chatId ?? "new"}:pending`;
   const retry = useRef<{ text: string; key: string; chatKey: string } | undefined>(undefined);
   useEffect(() => {
@@ -91,7 +94,7 @@ function OvermindChat({
   }, [pendingKey]);
   const queryKey = ["agent-chat", projectId, chatId];
   const chat = useQuery({
-    enabled: !!chatId && active,
+    enabled: !!chatId,
     queryFn: () => api.agentChats.agentChatsRetrieve({ id: chatId! }),
     queryKey,
     refetchInterval: (q) =>
@@ -102,6 +105,12 @@ function OvermindChat({
   const messages = chat.data?.messages ?? [];
   const tasks = chat.data?.tasks ?? [];
   const activeTask = tasks.find((task) => ["queued", "running", "waiting"].includes(task.state));
+  const sessionTitle = chat.data?.title?.trim() || "New chat";
+  const running = !!activeTask;
+  useEffect(() => {
+    const id = session ? `chat:${session}` : "home";
+    onSessionChange(`${projectId}:${id}`, { running, title: sessionTitle });
+  }, [onSessionChange, projectId, session, sessionTitle, running]);
   const update = (value: Chat) => client.setQueryData(["agent-chat", projectId, value.id], value);
 
   const stopChat = useMutation({
@@ -171,8 +180,10 @@ function OvermindChat({
       const value = outcome.chat;
       update(value);
       void client.invalidateQueries({ queryKey: ["agent-chats", projectId] });
-      localStore.set(storageKey, value.id);
-      setChatId(value.id);
+      if (workspace) {
+        localStore.set(storageKey, value.id);
+        setChatId(value.id);
+      }
       if (initialChat !== value.id)
         void navigate({ replace: true, search: { chat: value.id, projectId, workspace }, to: "/" });
       setTargetAgent(null);
@@ -182,18 +193,6 @@ function OvermindChat({
       localStore.remove(pendingKey);
     },
   });
-
-  const fresh = () => {
-    if (initialChat) void navigate({ search: { projectId, workspace }, to: "/" });
-    localStore.remove(storageKey);
-    localStore.remove(pendingKey);
-    setChatId(undefined);
-    setSelected([]);
-    setTargetAgent(null);
-    setComposerKey((key) => key + 1);
-    retry.current = undefined;
-    send.reset();
-  };
 
   const targetState = liveTarget?.activityState ?? targetAgent?.status ?? "ready";
   const targetBusy = targetState === "running" || targetState === "queued";
@@ -272,6 +271,7 @@ function OvermindChat({
     <AssistantComposer
       banner={routingBanner}
       datasets={datasets.filter((dataset) => selected.includes(dataset.id))}
+      inventory={datasetsQuery.data}
       key={composerKey}
       onAddDataset={(dataset) =>
         setSelected((current) =>
@@ -289,7 +289,7 @@ function OvermindChat({
           ? `Ask @${targetAgent.label} to run a task…`
           : activeTask
             ? "Send a follow-up…"
-            : "Ask anything or type @ to mention an agent…"
+            : sourceHint
       }
       projectId={projectId}
       ref={composerRef}
@@ -319,45 +319,15 @@ function OvermindChat({
   const roots = new Map(tasks.filter((task) => !task.parent).map((task) => [task.id, task]));
 
   return (
-    <PageShell
-      className="workshop-stage relative isolate gap-0 overflow-hidden"
-      header={null}
-      variant="full"
-    >
+    <PageShell className="relative isolate gap-0 overflow-hidden" header={null} variant="full">
       {!chatId && <ConnectionBackground />}
-      <header className="relative z-10 flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-background/80 px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <img alt="" className="size-5" src="/favicon.png" />
-          <h1 className="truncate text-sm">{chat.data?.title ?? "Overmind"}</h1>
-          {activeTask && (
-            <span
-              className={cn(
-                "hidden items-center gap-1.5 rounded-sm border border-info/40 bg-info/10 px-2 py-0.5 text-xs text-info sm:inline-flex"
-              )}
-            >
-              <Spinner size="sm" />
-              Running
-            </span>
-          )}
-        </div>
-        <Button
-          aria-label="New chat"
-          disabled={send.isPending}
-          onClick={fresh}
-          size="sm"
-          variant="secondary"
-        >
-          <Icon.add />
-          New chat
-        </Button>
-      </header>
+      <h1 className="sr-only">{chat.data?.title || "Overmind"}</h1>
       {!chatId ? (
         <section
           aria-label="Chat with Overmind"
           className="relative flex min-h-0 flex-1 flex-col overflow-auto"
         >
           <div className="m-auto flex w-full max-w-3xl flex-col gap-5 px-5 py-8">
-            <PageHeader className="justify-center" title="Ask Overmind" />
             {composer}
             {active && (
               <HomeQuickstart
@@ -418,11 +388,19 @@ function OvermindChat({
   );
 }
 
-export function HomeWorkspace({ search, active }: { search: HomeSearch; active: boolean }) {
+export function HomeWorkspace({
+  search,
+  active,
+  onSessionChange,
+}: {
+  search: HomeSearch;
+  active: boolean;
+  onSessionChange: (id: string, session: WorkspaceSession) => void;
+}) {
   const navigate = useNavigate();
   const [whatsNewOpen, setWhatsNewOpen] = useState(true);
   return (
-    <div className="workspace-home relative isolate flex min-h-0 flex-1 flex-col overflow-hidden p-4 md:p-6">
+    <div className="workspace-home relative isolate flex min-h-0 flex-1 flex-col overflow-hidden">
       {search.projectId && (
         <WhatsNewDialog
           onOpenChange={setWhatsNewOpen}
@@ -441,6 +419,7 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
           active={active}
           initialChat={search.chat}
           key={`${search.projectId}:${search.workspace ?? "home"}:${search.chat ?? ""}`}
+          onSessionChange={onSessionChange}
           projectId={search.projectId}
           workspace={search.workspace}
         />

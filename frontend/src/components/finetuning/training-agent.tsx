@@ -10,7 +10,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SectionCard } from "@/components/ui/section-card";
 import { errorMessage } from "@/lib/notify";
-import type { TrainingAgent as Agent, OperationEnum, TrainingControl } from "@/openapi";
+import type {
+  TrainingAgent as Agent,
+  TrainingControl,
+  TrainingControlRequestOperationEnum,
+} from "@/openapi";
 
 const OPERATIONS: Record<string, string> = {
   checkpoint: "Save checkpoint",
@@ -49,7 +53,13 @@ export function TrainingAgent({ jobId, terminal }: { jobId: string; terminal: bo
     refetchInterval: terminal ? false : 5000,
   });
   const control = useMutation({
-    mutationFn: ({ operation, args }: { operation: OperationEnum; args?: object }) =>
+    mutationFn: ({
+      operation,
+      args,
+    }: {
+      operation: TrainingControlRequestOperationEnum;
+      args?: object;
+    }) =>
       api.finetuningJobs.finetuningJobsTrainingControlsCreate({
         id: jobId,
         trainingControlRequestRequest: {

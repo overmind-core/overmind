@@ -79,6 +79,10 @@ os.environ["CELERY_RESULT_BACKEND"] = CELERY_RESULT_BACKEND
 
 def _journey_cache_url(url: str) -> str:
     base, db = url.rsplit("/", 1)
+    if int(db) == 13:
+        raise ValueError(
+            "Redis broker 13 would clear load broker 12 as its cache. Use a disjoint broker/cache pair."
+        )
     return f"{base}/{int(db) - 1}"
 
 

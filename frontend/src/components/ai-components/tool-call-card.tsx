@@ -201,7 +201,7 @@ export function ToolCallCard({
           {summary ? (
             <span
               className={cn(
-                "min-w-0 flex-1 truncate text-[13px] leading-4",
+                "min-w-0 flex-1 truncate text-sm leading-4",
                 failed ? "text-destructive" : "text-muted-foreground"
               )}
               data-slot="tool-call-summary"
@@ -226,7 +226,7 @@ export function ToolCallCard({
           <div className="flex items-center gap-2.5">
             {action.result !== undefined && (
               <button
-                className="cursor-pointer rounded-xs border-0 bg-transparent p-0 text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
+                className="cursor-pointer rounded-xs border-0 bg-transparent p-0 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
                 onClick={() => setShowRaw((v) => !v)}
                 type="button"
               >
@@ -235,7 +235,7 @@ export function ToolCallCard({
             )}
             {traceId && (
               <Link
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
                 params={{ traceId }}
                 rel="noopener noreferrer"
                 search={{ projectId }}
@@ -253,7 +253,7 @@ export function ToolCallCard({
           )}
           {!showRaw && metrics.length > 0 && <ChangeImpact metrics={metrics} />}
           {!showRaw && samples.length > 0 && (
-            <ul className="m-0 list-none space-y-1 rounded-sm bg-muted px-2 py-2 text-xs dark:bg-background">
+            <ul className="m-0 list-none space-y-1 rounded-sm bg-muted px-2 py-2 text-xs">
               {samples.map((sample) => (
                 <li className="break-words" key={sample}>
                   {sample}
@@ -262,7 +262,7 @@ export function ToolCallCard({
             </ul>
           )}
           {!showRaw && facts.length > 0 && (
-            <dl className="m-0 space-y-1 rounded-sm bg-muted px-2 py-2 text-xs dark:bg-background">
+            <dl className="m-0 space-y-1 rounded-sm bg-muted px-2 py-2 text-xs">
               {facts.map((fact) => (
                 <div className="flex min-w-0 items-baseline gap-2" key={fact.label}>
                   <dt className="shrink-0 capitalize text-muted-foreground">{fact.label}</dt>
@@ -281,7 +281,7 @@ export function ToolCallCard({
           {showRaw && action.result !== undefined && (
             <pre
               aria-label="Tool result"
-              className="m-0 max-h-60 overflow-auto rounded-sm bg-muted px-2 py-2 font-mono text-xs leading-4 wrap-break-word whitespace-pre-wrap text-foreground dark:bg-background"
+              className="m-0 max-h-60 overflow-auto rounded-sm bg-muted px-2 py-2 font-mono text-xs leading-4 wrap-break-word whitespace-pre-wrap text-foreground"
               data-slot="tool-call-code"
             >
               {JSON.stringify(action.result, null, 2)}

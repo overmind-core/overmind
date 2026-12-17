@@ -205,3 +205,19 @@ export const OvermindEyeMono = (props: SvgIconProps) => (
     </g>
   </svg>
 );
+
+export function Inbox(props: SvgIconProps) {
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      viewBox="0 0 24 24"
+      {...props}
+    >
+      <rect height="18" rx="5" width="18" x="3" y="3" />
+      <path d="M3 13h5l2 3h4l2-3h5" />
+    </svg>
+  );
+}

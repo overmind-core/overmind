@@ -58,6 +58,7 @@ export function collectorListRequest(request: TracesListRequest): ListTracesRequ
     traceId: request.traceId ?? "",
     traceIds: [],
     unboundOnly: request.unbound ?? false,
+    workloadIdentityOnly: false,
   };
   if (request.hasError != null) list.hasError = request.hasError;
   if (request.hasModel != null) list.hasModel = request.hasModel;

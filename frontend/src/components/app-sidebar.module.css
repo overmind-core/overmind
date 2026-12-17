@@ -25,24 +25,36 @@
 }
 
 .header {
+  --row-top: calc(
+    var(--workspace-bar-top, 0.5rem) +
+    var(--workspace-bar-height, 3.5rem) /
+    2 -
+    1rem
+  );
   position: relative;
-  height: 58px;
+  height: calc(
+    var(--workspace-bar-top, 0.5rem) +
+    var(--workspace-bar-height, 3.5rem) +
+    1px +
+    0.5rem
+  );
+  padding-top: var(--row-top);
   transition: height var(--sidebar-duration) var(--sidebar-ease);
 }
 
 .shell[data-compact="true"] .header {
-  height: 48px;
+  height: calc(var(--row-top) + 2rem);
   padding-inline: 8px;
 }
 
 .shell[data-compact="true"] .header:has(.search) {
-  height: 84px;
+  height: calc(var(--row-top) + 4.25rem);
 }
 
 .search[data-sidebar="menu-button"] {
   position: absolute;
   inset-inline: 46px 10px;
-  top: 16px;
+  top: calc(var(--row-top) + 1px);
   width: auto;
   transition:
     inset-inline-start var(--sidebar-duration) var(--sidebar-ease),
@@ -52,7 +64,7 @@
 
 .shell[data-compact="true"] .search[data-sidebar="menu-button"] {
   inset-inline-start: 8px;
-  top: 52px;
+  top: calc(var(--row-top) + 2.25rem);
   background-color: transparent;
 }
 
@@ -92,10 +104,6 @@
   transition: background-color 150ms ease-out;
 }
 
-.selectedConnector .session[aria-current="page"]::before {
-  content: none;
-}
-
 .session:hover {
   background-color: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
@@ -104,21 +112,43 @@
   background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
-.session[aria-current="page"]::before {
-  position: absolute;
-  inset: 6px auto 6px 0;
-  width: 2px;
-  content: "";
-  background-color: var(--auth-accent);
-  border-radius: var(--radius-xs);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .header,
   .search[data-sidebar="menu-button"],
   .chevron,
   .disclosure,
   .session {
+    transition: none;
+  }
+}
+
+.header:has(.pin) .search[data-sidebar="menu-button"] {
+  inset-inline-end: 44px;
+}
+.pin {
+  position: absolute;
+  top: calc(var(--row-top) + 2px);
+  right: 10px;
+}
+.edge {
+  position: fixed;
+  inset: var(--workspace-gutter) auto var(--workspace-gutter) 0;
+  z-index: 20;
+  width: var(--workspace-gutter);
+}
+.edge:focus-visible {
+  background: var(--border);
+}
+.unpinned[data-slot="sidebar-container"] {
+  z-index: 30;
+  transition-property: translate, width, visibility;
+}
+.unpinned[inert] {
+  visibility: hidden;
+  translate: -100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .unpinned[data-slot="sidebar-container"] {
     transition: none;
   }
 }

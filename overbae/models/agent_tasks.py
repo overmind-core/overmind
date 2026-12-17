@@ -152,7 +152,17 @@ class AgentTask(models.Model):
         ]
 
 
+class AgentRunQuerySet(models.QuerySet):
+    def model_decisions(self):
+        return self.filter(
+            models.Q(call_metrics__model_call__isnull=True)
+            | ~models.Q(call_metrics__model_call=False)
+        )
+
+
 class AgentRun(models.Model):
+    objects = AgentRunQuerySet.as_manager()
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     task = models.ForeignKey(AgentTask, on_delete=models.PROTECT, related_name="runs")
     step = models.PositiveIntegerField()

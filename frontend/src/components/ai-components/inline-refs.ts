@@ -21,7 +21,7 @@ const MENTION = new RegExp(
   "gi"
 );
 
-type MentionKind = AgentRunRef["kind"] | "preparation";
+type MentionKind = AgentRunRef["kind"] | "cell" | "preparation";
 
 function linkLabel(raw: string): string {
   return raw.replace(/[[\]()]/g, "").trim() || "Record";

@@ -44,9 +44,10 @@ export function ChatHistory({
   }
   return (
     <nav aria-label="Chats" className="mt-3 space-y-1 border-t border-border/70 px-1 pt-2">
-      <h2 className="px-1 text-xs text-muted-foreground">Chats</h2>
+      <h2 className="px-1 py-1 text-sm font-medium">Chats</h2>
       <Input
         aria-label="Search chats"
+        className="border-transparent bg-wash-subtle"
         onChange={(event) => setSearch(event.target.value)}
         placeholder="Search chats"
         size="sm"
@@ -66,7 +67,7 @@ export function ChatHistory({
                 )}
                 key={chat.id}
                 onClick={onSelect}
-                search={(prev) => ({ ...prev, chat: chat.id, projectId })}
+                search={{ chat: chat.id, projectId }}
                 to="/"
               >
                 {chat.title}
@@ -81,7 +82,7 @@ export function ChatHistory({
         </Button>
       )}
       {query.data?.pages[0]?.count === 0 && term && (
-        <p className="px-1 text-xs text-muted-foreground">No matching chats</p>
+        <p className="px-1 py-1 text-sm font-medium">No matching chats</p>
       )}
       {query.hasNextPage && (
         <Button

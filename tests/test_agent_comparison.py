@@ -181,7 +181,7 @@ def test_native_comparison_freezes_observed_sessions_without_creating_an_automat
     assert not task.decisions.exists() and not bot.workflows.exists()
     action.refresh_from_db()
     fake_llm.on(
-        lambda req: req.schema_name != "AgentDecision",
+        lambda req: not req.is_agent_turn,
         lambda req: {
             "content": "answer",
             "response_model": served_challenger if req.model == "example/challenger" else req.model,
@@ -841,7 +841,7 @@ def test_sibling_evaluators_share_dispatch_under_canonical_authority(fake_llm, c
         )
         runtime.advance(child.pk)
         child.refresh_from_db()
-        assert child.state == "waiting", child.runs.latest("step").action.result
+        assert lifecycle.waiting(child), child.runs.latest("step").action.result
     job = EvalRun.objects.get(project=project)
     first, last = children if cancel_owner else reversed(children)
     tasks.stop_task(first)

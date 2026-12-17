@@ -70,8 +70,12 @@ function EvaluationsPage() {
     });
 
   const viewToggle = (
-    <Tabs className="ml-auto w-auto shrink-0" onValueChange={setView} value={activeView}>
-      <TabsList className="h-8 p-0.5 [&>button]:h-7 [&>button]:py-0">
+    <Tabs
+      className="ml-auto w-auto max-w-full shrink-0 overflow-x-auto"
+      onValueChange={setView}
+      value={activeView}
+    >
+      <TabsList className="h-8 p-0.5 max-sm:[&>button]:px-2 max-sm:[&>button]:text-xs [&>button]:h-7 [&>button]:py-0">
         <TabsTrigger value="runs">Runs</TabsTrigger>
         <TabsTrigger value="sets">Offline benchmarks</TabsTrigger>
         <TabsTrigger value="online">Online evaluations</TabsTrigger>

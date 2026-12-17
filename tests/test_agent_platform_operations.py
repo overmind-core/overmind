@@ -15,6 +15,7 @@ from agent_fixtures import (
     select_operation,
 )
 from django.db import connections, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from factories import make_matrix_row
 from mcp_fixtures import call_tool, mcp_context, training_setup
@@ -53,6 +54,7 @@ from overbae.services.agents import (
     observations,
     outcomes,
     plans,
+    provider_messages,
     runtime,
     scheduling,
     signal_data,
@@ -110,10 +112,8 @@ def test_inference_catalog_exposes_recent_models_to_project_and_agent(fake_llm):
     assert operations.isdisjoint({"run_workflow", "create_comparison", "draft_workflow"})
     select_operation(fake_llm, task, args["operation"])
     fake_llm.on(
-        lambda r: r.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(**{"operation": args["operation"], "parameters": args["parameters"]})
-        ),
+        lambda r: r.is_agent_turn,
+        decision_response(**{"operation": args["operation"], "parameters": args["parameters"]}),
     )
     runtime.advance(task.pk)
     assert task.runs.latest("step").action.result["models"] == page["models"]
@@ -156,8 +156,8 @@ def test_project_operation_reachable_by_bot_and_mcp_with_scoped_authority(fake_l
     )
     select_operation(fake_llm, task, operation)
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
-        json.dumps(decision_response(**{"operation": operation, "parameters": parameters})),
+        lambda req: req.is_agent_turn,
+        decision_response(**{"operation": operation, "parameters": parameters}),
     )
     runtime.advance(task.pk)
     first = task.runs.latest("step").action
@@ -280,6 +280,130 @@ def test_compacted_dataset_row_keeps_small_fields_and_points_to_large_values(fie
     assert observations.size(preview) <= 460
 
 
+def test_compacted_trace_keeps_receipt_and_collector_cursors_independent(trace_collector):
+    ctx = mcp_context()
+    task = tasks.submit_request(ctx.project, ctx.user, text="Inspect a trace", request_key="trace")
+    run = runtime.claim(task.pk)
+    caller = Caller(ctx.project, task.event.created_at, task=task)
+    trace_id = uuid4().hex
+    stamp = int(timezone.now().timestamp() * 1_000_000_000)
+    spans = [
+        {
+            "trace_id": trace_id,
+            "span_id": uuid4().hex[:16],
+            "name": f"request-{i}",
+            "service_name": "product",
+            "start_time_ns": stamp + i * 1000,
+            "end_time_ns": stamp + i * 1000 + 500,
+        }
+        for i in range(41)
+    ]
+    otel_collector.ingest_spans(ctx.project.pk, spans)
+    result = platform_operations.execute(
+        "inspect_trace", caller, {"trace_id": trace_id, "limit": 40}
+    )
+    action = AgentAction.objects.create(
+        run=run, operation="inspect_trace", state="succeeded", result=result
+    )
+    selected = {"action": str(action.pk), "limit": 40, "value_path": "/spans"}
+    field = platform_operations.execute("inspect_receipt", caller, selected)
+    assert json.loads(field["value_chunk"]) == result["spans"]
+    assert field["next_value_offset"] is None
+    excerpt = observations.observed(field, 1800, selected, operation="inspect_receipt")
+    assert observations.size(excerpt) <= 1800
+    assert excerpt["value_chunk"] and excerpt["value_path"] == selected["value_path"]
+    rest = platform_operations.execute("inspect_receipt", caller, excerpt["inspect_receipt"])
+    assert json.loads(excerpt["value_chunk"] + rest["value_chunk"]) == result["spans"]
+    full = runtime.packet(task)["actions"][-1]["result"]
+    assert full["spans"] == result["spans"]
+    preview = runtime.packet(task, limit=observations.size(result))["actions"][-1]["result"]
+    assert preview["next_offset"] == result["next_offset"]
+    consumed = list(preview["spans"])
+    assert 0 < len(consumed) < 40
+    handle = preview["inspect_receipt"]
+    while handle:
+        assert handle["offset"] == len(consumed)
+        page = platform_operations.execute("inspect_receipt", caller, handle)["page"]
+        consumed.extend(page["spans"])
+        handle = (
+            {**handle, "offset": page["next_receipt_offset"]}
+            if page["next_receipt_offset"]
+            else None
+        )
+    assert consumed == result["spans"]
+    assert len(consumed) == 40
+    for limit in (7200, 12000):
+        compact = runtime.packet(task, limit=limit)["actions"][-1]
+        shown = compact.get("result", {})
+        handle = shown.get("inspect_receipt") or compact["inspect_receipt"]
+        assert handle.get("offset", 0) == len(shown.get("spans", []))
+        assert shown.get("spans", []) == consumed[: handle.get("offset", 0)]
+    continuation = platform_operations.execute(
+        "inspect_trace", caller, {"trace_id": trace_id, "offset": int(preview["next_offset"])}
+    )
+    assert [s["spanId"] for s in consumed + continuation["spans"]] == [s["span_id"] for s in spans]
+
+
+def test_trace_workspace_rechecks_original_summary_examples_and_total(trace_collector):
+    ctx = mcp_context()
+    task = tasks.submit_request(
+        ctx.project, ctx.user, text="Inspect failures", request_key="failures"
+    )
+    run = runtime.claim(task.pk)
+    caller = Caller(ctx.project, task.event.created_at, task=task)
+    trace_id = uuid4().hex
+    stamp = int(timezone.now().timestamp() * 1_000_000_000)
+    spans = [
+        {
+            "trace_id": trace_id,
+            "span_id": uuid4().hex[:16],
+            "name": f"failure-{i}",
+            "service_name": "product",
+            "start_time_ns": stamp + i * 1000,
+            "end_time_ns": stamp + i * 1000 + 500,
+            "status_code": 2,
+        }
+        for i in range(10)
+    ]
+    otel_collector.ingest_spans(ctx.project.pk, spans)
+    params = {"trace_id": trace_id, "field": "summary"}
+    current = platform_operations.execute("inspect_trace_evidence", caller, params)
+    assert len(current["errors"]) == current["error_spans"] == 10
+    saved = {**current, "errors": current["errors"][:8]}
+    action = AgentAction.objects.create(
+        run=run,
+        operation="inspect_trace_evidence",
+        arguments={"validated_parameters": params},
+        state="succeeded",
+        result=saved,
+    )
+    pin = platform_operations.resources.pin_receipt(caller, action.pk)
+    reopened = platform_operations.resources.validate_pinned_receipt(caller, pin)
+    assert reopened["errors"] == saved["errors"]
+    assert reopened["error_spans"] == 10
+    otel_collector.ingest_spans(ctx.project.pk, [{**spans[-1], "status_code": 1}])
+    with pytest.raises(InputValidationError):
+        platform_operations.resources.validate_pinned_receipt(caller, pin)
+
+
+@pytest.mark.parametrize(
+    "operation,field,cursor",
+    [
+        (
+            "inspect_handoff",
+            "sources",
+            {"next_read": {"operation": "inspect_handoff", "parameters": {"offset": 30}}},
+        ),
+        ("inspect_trace_evidence", "request_outcomes", {"next_request_offset": 30}),
+    ],
+)
+def test_collection_preview_preserves_independent_continuation_handles(operation, field, cursor):
+    page = {field: [{"sequence": i, "value": "detail" * 30} for i in range(30)], **cursor}
+    preview = observations.observed(page, 1400, {"action": "saved"}, operation=operation)
+    assert cursor.items() <= preview.items()
+    assert preview["inspect_receipt"]["offset"] == len(preview[field]) < 30
+
+
 def test_large_saved_page_reopens_at_the_same_position_in_a_smaller_window():
     page = {
         "rows": [{"id": i, "value": "value " * 240} for i in range(10)],
@@ -302,8 +426,8 @@ def test_execution_outcome_requires_an_actual_execution(fake_llm):
     )
     select_operation(fake_llm, task, "finish")
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
-        json.dumps(decision_response(**{"operation": "finish", "text": "Executed"})),
+        lambda req: req.is_agent_turn,
+        decision_response(**{"operation": "finish", "text": "Executed"}),
     )
     runtime.advance(task.pk)
     task.refresh_from_db()
@@ -342,14 +466,12 @@ def test_signal_scan_and_exact_handoff_are_independent_of_source_volume(trace_co
         )
         select_operation(fake_llm, task, "inspect_signals")
         fake_llm.on(
-            lambda req: req.schema_name == "AgentDecision",
-            json.dumps(
-                decision_response(
-                    **{
-                        "operation": "inspect_signals",
-                        "parameters": {"signalType": f"source_{count}"},
-                    }
-                )
+            lambda req: req.is_agent_turn,
+            decision_response(
+                **{
+                    "operation": "inspect_signals",
+                    "parameters": {"signalType": f"source_{count}"},
+                }
             ),
         )
         runtime.advance(task.pk)
@@ -368,14 +490,12 @@ def test_signal_scan_and_exact_handoff_are_independent_of_source_volume(trace_co
         assert page.structuredContent["result"]["trace_ids"] == sorted(ids[: min(count, 9)])
     select_operation(fake_llm, task, "capture_selection")
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                **{
-                    "operation": "capture_selection",
-                    "parameters": {"selection": str(action.pk)},
-                }
-            )
+        lambda req: req.is_agent_turn,
+        decision_response(
+            **{
+                "operation": "capture_selection",
+                "parameters": {"selection": str(action.pk)},
+            }
         ),
     )
     runtime.advance(task.pk)
@@ -526,7 +646,7 @@ def test_control_and_failure_selections_capture_exact_source_traces(
         signal_data.require_owner(landing)
 
 
-def test_confirmed_context_rejection_retries_a_smaller_packet_once(fake_llm):
+def test_confirmed_context_rejection_retries_while_the_packet_can_shrink(fake_llm):
     ctx = mcp_context()
     task = tasks.submit_request(
         ctx.project,
@@ -535,7 +655,7 @@ def test_confirmed_context_rejection_retries_a_smaller_packet_once(fake_llm):
         request_key="context",
     )
     fake_llm.fail(
-        lambda req: req.schema_name == "AgentDecision",
+        lambda req: req.is_agent_turn,
         status=400,
         message={
             "message": "Request rejected",
@@ -543,18 +663,24 @@ def test_confirmed_context_rejection_retries_a_smaller_packet_once(fake_llm):
         },
     )
     runtime.advance(task.pk)
-    runtime.advance(task.pk)
-    runtime.advance(task.pk)
-    task.refresh_from_db()
+    first = runtime.claim(task.pk)
+    AgentRun.objects.filter(pk=first.pk).update(lease_until=timezone.now() - timedelta(seconds=1))
+    reclaimed = runtime.claim(task.pk)
+    assert reclaimed.pk == first.pk and reclaimed.epoch != first.epoch
+    assert not runtime.mark_calling(first)
+    assert observations.size(reclaimed.packet["context"]) == observations.size(
+        first.packet["context"]
+    )
+    AgentRun.objects.filter(pk=first.pk).update(lease_until=timezone.now() - timedelta(seconds=1))
+    for _ in range(10):
+        runtime.advance(task.pk)
+        task.refresh_from_db()
+        if task.state == "blocked":
+            break
     runs = list(task.runs.order_by("step"))
-    assert (
-        len(runs) == 2
-        and task.state == "blocked"
-        and task.result["reason"] == "context_length_exceeded"
-    )
-    assert observations.size(runs[1].packet["context"]) < observations.size(
-        runs[0].packet["context"]
-    )
+    assert task.state == "blocked" and task.result["reason"] == "context_length_exceeded"
+    sizes = [observations.size(run.packet["context"]) for run in runs]
+    assert len(sizes) >= 2 and all(a > b for a, b in zip(sizes, sizes[1:], strict=False))
 
 
 def test_zero_spend_grant_blocks_even_the_first_model_call(fake_llm):
@@ -603,8 +729,8 @@ def test_serving_registration_is_callable_from_trigger_and_mcp(fake_llm):
     )
     select_operation(fake_llm, task, operation)
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
-        json.dumps(decision_response(**{"operation": operation, "parameters": params})),
+        lambda req: req.is_agent_turn,
+        decision_response(**{"operation": operation, "parameters": params}),
     )
     runtime.advance(task.pk)
     action = task.runs.latest("step").action
@@ -645,18 +771,16 @@ def test_price_ceiling_reaches_provider_and_settles_only_measured_cost(fake_llm)
         limits={"max_spend_usd": "2.00"},
     )
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
+        lambda req: req.is_agent_turn,
         {
-            "content": json.dumps(
-                decision_response(operation="search_tools", parameters={"query": "deployments"})
-            ),
+            **decision_response(operation="search_tools", parameters={"query": "deployments"}),
             "usage": {"cost": 0.005},
         },
     )
     runtime.advance(task.pk)
     run = task.runs.get()
     assert run.action.state == "succeeded"
-    request = next(r for r in fake_llm.requests if r.schema_name == "AgentDecision")
+    request = next(r for r in fake_llm.requests if r.is_agent_turn)
     assert request.body["provider"]["max_price"] == run.packet["spend_hold"]["max_price"]
     task.refresh_from_db()
     usage = tasks.describe_task(task)["result"]["usage"]
@@ -691,14 +815,12 @@ def test_contending_decision_reuses_its_unsent_step_after_settlement(fake_llm):
         limits={"max_decision_spend_usd": "0.10", "max_concurrent": 2},
     )
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
+        lambda req: req.is_agent_turn,
         {
-            "content": json.dumps(
-                decision_response(
-                    **plan_decision(
-                        root, assignment_definition(root, bot, key="reader", brief="Check receipts")
-                    ),
-                )
+            **decision_response(
+                **plan_decision(
+                    root, assignment_definition(root, bot, key="reader", brief="Check receipts")
+                ),
             ),
             "usage": {"cost": 0.005},
         },
@@ -813,28 +935,26 @@ def test_bot_retains_validated_evaluation_design_without_starting_evaluation(fak
     }
     select_operation(fake_llm, task, "propose_evaluation")
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
-        json.dumps(decision_response(**{"operation": "propose_evaluation", "parameters": design})),
+        lambda req: req.is_agent_turn,
+        decision_response(**{"operation": "propose_evaluation", "parameters": design}),
     )
     runtime.advance(task.pk)
     proposal = task.runs.latest("step").action
     assert proposal.state == "succeeded", proposal.result
     select_operation(fake_llm, task, "finish")
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                **{
-                    "operation": "finish",
-                    "text": "Proposed the tool-recovery evaluation.",
-                    "nominations": [
-                        {
-                            "obligation": {"key": required.key, "revision": 1},
-                            "actions": [str(proposal.pk)],
-                        }
-                    ],
-                }
-            )
+        lambda req: req.is_agent_turn,
+        decision_response(
+            **{
+                "operation": "finish",
+                "text": "Proposed the tool-recovery evaluation.",
+                "nominations": [
+                    {
+                        "obligation": {"key": required.key, "revision": 1},
+                        "actions": [str(proposal.pk)],
+                    }
+                ],
+            }
         ),
     )
     runtime.advance(task.pk)
@@ -956,8 +1076,8 @@ def test_source_read_releases_project_lock_and_disposes_revoked_result(fake_llm,
     record_plan(task)
     select_operation(fake_llm, task, "search_inference_models")
     fake_llm.on(
-        lambda r: r.schema_name == "AgentDecision",
-        json.dumps(decision_response(operation="search_inference_models")),
+        lambda r: r.is_agent_turn,
+        decision_response(operation="search_inference_models"),
     )
     completed = []
 
@@ -996,8 +1116,8 @@ def test_operation_schema_lookup_respects_task_grant(fake_llm):
     for name, expected in [("inspect_evaluation_set", "succeeded"), ("inspect_signals", "failed")]:
         select_operation(fake_llm, task, "describe_operation")
         fake_llm.on(
-            lambda r: r.schema_name == "AgentDecision",
-            json.dumps(decision_response(**{"operation": "describe_operation", "text": name})),
+            lambda r: r.is_agent_turn,
+            decision_response(**{"operation": "describe_operation", "text": name}),
         )
         runtime.advance(task.pk)
         action = task.runs.latest("step").action
@@ -1062,11 +1182,16 @@ def test_preview_receipt_reads_redacted_output_until_its_source_is_sealed():
     result = platform_operations.execute("inspect_receipt", caller, args)
     assert result["page"]["preview_rows"] == [{"category": "invalid port", "api_key": "<redacted>"}]
     reader = Caller(ctx.project, timezone.now(), task=lead)
-    field = {**args, "value_path": "/preview_rows/0/category"}
-    assert (
-        json.loads(platform_operations.execute("inspect_receipt", reader, field)["value_chunk"])
-        == "invalid port"
+    for path in ("/preview_rows/0/category", "/page/preview_rows/0/category"):
+        field = {**args, "value_path": path}
+        assert (
+            json.loads(platform_operations.execute("inspect_receipt", reader, field)["value_chunk"])
+            == "invalid port"
+        )
+    envelope = platform_operations.execute(
+        "inspect_receipt", reader, {**args, "value_path": "/page"}
     )
+    assert json.loads(envelope["value_chunk"]) == result["page"]
     assignment(project=ctx.project, user=ctx.user, sealed_cells=[cell.pk])
     with pytest.raises(InputValidationError, match="source is unavailable"):
         platform_operations.execute("inspect_receipt", caller, args)
@@ -1188,11 +1313,11 @@ def test_preparation_pins_source_and_dispatches_without_intervention(fake_llm):
         },
     )
     assert result["rows"] == [{"expected_output": "label"}]
-    assert not runtime.packet(task)["available_bots"]
+    assert any(item["id"] == str(task.agent_id) for item in runtime.packet(task)["available_bots"])
     select_operation(fake_llm, task, "prepare_dataset")
     fake_llm.on(
-        lambda r: r.schema_name == "AgentDecision",
-        json.dumps(decision_response(**{"operation": "prepare_dataset", "parameters": args})),
+        lambda r: r.is_agent_turn,
+        decision_response(**{"operation": "prepare_dataset", "parameters": args}),
     )
     runtime.advance(task.pk)
     assert not task.decisions.exists()
@@ -1638,10 +1763,15 @@ def test_exhausted_child_returns_source_receipts_and_preserves_parent_decision(f
     reply(fake_llm, operation="inspect_deployments")
     runtime.advance(child.pk)
     runtime.advance(child.pk)
+    runtime.advance(child.pk)
     child.refresh_from_db()
     assert child.result["reason"] == "handoff_limit"
     source = child.runs.latest("step").action
-    (handoff,) = runtime.packet(root)["children"][0]["result"]["sources"]
+    handoff = next(
+        item
+        for item in runtime.packet(root)["children"][0]["result"]["sources"]
+        if item["action"] == str(source.pk)
+    )
     assert handoff["action"] == str(source.pk)
     assert handoff["evidence"]["total"] == 0
     select_operation(fake_llm, root, "finish")
@@ -1743,7 +1873,7 @@ def test_successor_can_use_evidence_from_a_sourced_gap_under_its_own_grant(fake_
     assert successor.runs.latest("step").action.state == "failed"
 
 
-def test_a_readiness_blocker_retargets_instead_of_ending_the_task(fake_llm):
+def test_readiness_diagnostics_do_not_override_an_unmet_prerequisite_report(fake_llm):
     ctx = mcp_context()
     task = tasks.submit_request(
         ctx.project, ctx.user, text="Train the split", request_key="retarget-blocker"
@@ -1764,16 +1894,11 @@ def test_a_readiness_blocker_retargets_instead_of_ending_the_task(fake_llm):
         },
     )
     select_operation(fake_llm, task, "report_missing_input")
-    for _ in range(2):
-        reply(fake_llm, operation="report_missing_input", text="The train cell is reserved.")
-        runtime.advance(task.pk)
-        task.refresh_from_db()
-        assert task.state == "running"
-        assert task.result.get("reason") != "unmet_prerequisite"
-    latest = task.runs.latest("step").action
-    assert latest.state == "succeeded"
-    assert latest.result["continued"] is True
-    assert "reserved evaluation data" in latest.result["retarget"]["instruction"]
+    reply(fake_llm, operation="report_missing_input", text="The train cell is reserved.")
+    runtime.advance(task.pk)
+    task.refresh_from_db()
+    assert task.state == "failed" and task.result["reason"] == "unmet_prerequisite"
+    assert task.runs.latest("step").action.state == "succeeded"
 
 
 def test_wait_requires_outstanding_work_and_a_repeat_does_not_stop_the_task(fake_llm):
@@ -1865,7 +1990,7 @@ def test_record_grant_exposes_callable_specialists_in_the_delegation_roster():
                 request_key=f"custom-{i}",
                 fingerprint="a" * 64,
             )
-            for i in range(15)
+            for i in range(32)
         ]
     )
     root = tasks.submit_request(
@@ -1886,6 +2011,19 @@ def test_record_grant_exposes_callable_specialists_in_the_delegation_roster():
             "training": ["train_model"],
             "benchmarking": [],
         }
+    narrow = tasks.submit_request(
+        ctx.project,
+        ctx.user,
+        text="Split the source",
+        request_key="route",
+        operations=["partition_dataset"],
+    )
+    roster = runtime.packet(narrow)["available_bots"]
+    assert {row["id"] for row in roster} == {str(role.pk) for role in roles}
+    assert all("name" not in row and "goal" not in row for row in roster)
+    assert next(row for row in roster if row["specialty"] == "data")["writes"] == [
+        "partition_dataset"
+    ]
 
 
 def test_immutable_version_can_be_read_with_its_catalogue_id_and_checks_any_supplied_pin():
@@ -2179,7 +2317,7 @@ def test_native_training_dispatches_automatically_and_rechecks_grant(
     training.require_submission_authority(job)
     task.grant = {**task.grant, "operations": []}
     task.save(update_fields=["grant"])
-    with pytest.raises(InputValidationError, match="authority"):
+    with pytest.raises(InputValidationError, match="train_model"):
         training.require_submission_authority(job)
 
 
@@ -2303,6 +2441,21 @@ def test_unknown_record_kind_search_pages_visible_matches_across_domains():
     Dataset.objects.create(project=ctx.project, name="Lineage pilot new dataset")
     checked = platform_operations.execute("inspect_receipt", caller, {"action": str(action.pk)})
     assert checked["page"]["records"] == next_page["records"]
+    assert checked["page"]["total"] == 3
+
+    agent = Caller(ctx.project, task.event.created_at, task=task)
+    available = {"read_project_records", "inspect_receipt"}
+    with CaptureQueriesContext(connections["default"]) as narrow:
+        history = runtime.history_result(action, task, agent, available, {})
+    with CaptureQueriesContext(connections["default"]) as live:
+        current = runtime.history_result(action, task, agent, available, {}, latest=True)
+    assert history["records"] == next_page["records"] == current["records"]
+    assert "total" not in history and history["selection"] == next_page["selection"]
+    assert current["total"] == 3 and len(narrow) < len(live)
+    dataset.name = suite.name = "Moved"
+    dataset.save(update_fields=["name"])
+    suite.save(update_fields=["name"])
+    assert runtime.history_result(action, task, agent, available, {})["records"] == []
 
 
 def test_handoff_pages_reopen_each_cited_record_without_losing_the_cursor():
@@ -2514,24 +2667,27 @@ def test_schema_rejection_requires_complete_correction_before_dispatch(fake_llm,
     )
     select_operation(fake_llm, task, "prepare_dataset")
     rejected = decision_response(operation="prepare_dataset", parameters=args)
-    rejected["decision"]["parameters"]["output_schema"]["entries"][0]["value"] = "json"
-    fake_llm.on(lambda req: req.schema_name == "AgentDecision", json.dumps(rejected))
+    rejected["tool_calls"][0]["function"]["arguments"] = json.dumps(
+        {**args, "output_schema": {"metadata": "json"}}
+    )
+    fake_llm.on(lambda req: req.is_agent_turn, rejected)
     runtime.advance(task.pk)
     rejection = task.runs.latest("step")
     assert rejection.state == "invalid_response" and not hasattr(rejection, "action")
     feedback = runtime.packet(type(task).objects.get(pk=task.pk))["decision_feedback"]
     assert feedback["validation"] == {
         "code": "enum",
-        "field": "/decision/call/parameters/output_schema/entries/0/value",
+        "field": "/output_schema/metadata",
     }
     assert not DatasetPipelineRun.objects.filter(dataset=data).exists()
     corrected = decision_response(operation="prepare_dataset", parameters=args)
-    parameters = corrected["decision"]["parameters"]
+    parameters = json.loads(corrected["tool_calls"][0]["function"]["arguments"])
     if correction == "still-invalid":
-        parameters["output_schema"]["entries"][0]["value"] = "json"
+        parameters["output_schema"]["metadata"] = "json"
     elif correction == "second-field":
         parameters["mode"] = "wrong"
-    fake_llm.on(lambda req: req.schema_name == "AgentDecision", json.dumps(corrected))
+    corrected["tool_calls"][0]["function"]["arguments"] = json.dumps(parameters)
+    fake_llm.on(lambda req: req.is_agent_turn, corrected)
     runtime.advance(task.pk)
     task.refresh_from_db()
     run = task.runs.latest("step")
@@ -2545,9 +2701,16 @@ def test_schema_rejection_requires_complete_correction_before_dispatch(fake_llm,
         }
         assert DatasetPipelineRun.objects.filter(dataset=data).count() == 1
     else:
-        assert task.state == "blocked" and task.result["reason"] == "invalid_model_response"
+        assert task.state == "queued" and task.result["reason"] == "invalid_decision"
         assert run.state == "invalid_response" and not hasattr(run, "action")
         assert not DatasetPipelineRun.objects.filter(dataset=data).exists()
+        fake_llm.on(
+            lambda req: req.is_agent_turn,
+            decision_response(operation="prepare_dataset", parameters=args),
+        )
+        runtime.advance(task.pk)
+        assert task.runs.latest("step").action.state == "succeeded"
+        assert DatasetPipelineRun.objects.filter(dataset=data).count() == 1
 
 
 def test_received_malformed_decision_can_be_corrected_without_dispatch(fake_llm, caplog):
@@ -2556,7 +2719,7 @@ def test_received_malformed_decision_can_be_corrected_without_dispatch(fake_llm,
         ctx.project, ctx.user, text="Inspect deployments", request_key="repair-format"
     )
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
+        lambda req: req.is_agent_turn,
         'Inspecting. {"operation":"inspect_deployments"}',
     )
     runtime.advance(task.pk)
@@ -2761,7 +2924,7 @@ def test_delegated_workshop_keeps_pinned_sources_and_rejects_empty_completion(fa
     runtime.advance(task.pk)
     task.refresh_from_db()
     action = task.runs.latest("step").action
-    assert task.state == "waiting", action.result
+    assert task.state == "running" and action.native_state == "running", action.result
     work = action.workshop_task
     assert work.dataset_id != source.dataset_id
     assert work.actions.get(sequence=0).receipt["source_cell"] == str(source.pk)
@@ -2937,12 +3100,8 @@ def admitted_connector(fake_llm, *, vendor=None):
     task.grant = original
     select_operation(fake_llm, task, "sync_connector")
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                operation="sync_connector", parameters={"connector": str(credential.pk)}
-            )
-        ),
+        lambda request: request.is_agent_turn,
+        decision_response(operation="sync_connector", parameters={"connector": str(credential.pk)}),
     )
     runtime.advance(task.pk)
     action = task.runs.latest("step").action
@@ -3129,3 +3288,220 @@ def test_connector_fetch_releases_locks_and_fences_late_publication(fake_llm, ch
     else:
         assert sync.status == ("cancelled" if change == "cancel" else "failed"), sync.error
     assert sync.result["pages"] == 0 and sync.spans_created == 0
+
+
+def test_compaction_preserves_full_recent_tool_results_when_they_fit():
+    action = {
+        "id": "current",
+        "operation": "read",
+        "state": "succeeded",
+        "round": "round",
+        "tool_call_id": "source",
+        "parameters": {"offset": 0},
+        "result": {
+            "content": {
+                "text": "x" * 20000,
+                "offset": 0,
+                "next_offset": None,
+                "total_chars": 20000,
+                "readback": {"operation": "read", "parameters": {"offset": 0}},
+            }
+        },
+    }
+    context = {
+        "continuation": {"task": "source"},
+        "inputs": {"offered_ids": [], "high_water": 0, "has_more": False},
+        "operations": [{"name": "read"}, {"name": "inspect_receipt"}],
+        "actions": [{**action, "id": str(i)} for i in range(8)] + [action],
+        "messages": [{"text": "older evidence" * 5000}],
+        "objective": "Read the complete result",
+    }
+    view = observations.packet(context)
+    assert observations.size(view) <= observations.PACKET_BYTES
+    assert view["actions"][-1] == action
+
+
+@pytest.mark.parametrize("latest", ["discover", "describe_operation", "inspect_receipt"])
+@pytest.mark.parametrize("limit", [7200, 56000, 500000])
+def test_history_projection_preserves_the_rendered_tool_conversation(latest, limit):
+    operations = ["inspect_receipt", "describe_operation", "discover"]
+    rows = [
+        {
+            "id": str(i),
+            "state": "failed" if i == 61 else "succeeded",
+            "operation": "inspect_receipt",
+            "parameters": {"offset": i},
+            "round": str(i // 2),
+            "tool_call_id": f"call_{i % 2}",
+            "result": {"page": "é" * 850, "next_offset": i + 1}
+            if i != 61
+            else {"error": "missing"},
+        }
+        for i in range(64)
+    ]
+    rows[-2]["result"] = {"unavailable": True}
+    rows[-1]["operation"] = latest
+    if latest == "discover":
+        rows[-1]["result"] = {"collection": "datasets", "offset": 3, "next_offset": 4}
+    if latest == "describe_operation":
+        rows[-1]["result"] = {"name": "discover", "input_schema": {"type": "object"}}
+    context = {
+        "continuation": {"task": "task"},
+        "inputs": {"offered_ids": [], "high_water": 0, "has_more": False},
+        "operations": [{"name": name} for name in operations],
+        "actions": rows,
+    }
+    expected = observations.packet(context, limit)
+    expanded = []
+
+    def expand(identifier):
+        expanded.append(identifier)
+        return rows[int(identifier)]["result"]
+
+    headers = [{k: v for k, v in item.items() if k != "result"} for item in rows]
+    actual = observations.packet({**context, "actions": headers}, limit, expand=expand)
+    assert actual == expected
+    assert provider_messages.messages({"context": actual}) == provider_messages.messages(
+        {"context": expected}
+    )
+    assert len(expanded) == len(set(expanded))
+    if limit < observations.size(context):
+        assert len(expanded) < len(rows)
+
+
+def test_unanswered_round_preserves_every_result_and_next_character():
+    rows = []
+    for index, body in enumerate(["a" * 6200, "歯" * 6000, "c" * 15000]):
+        read = {
+            "operation": "inspect_agent_artifact",
+            "parameters": {"artifact": str(uuid4()), "offset": 0, "limit": 18000},
+        }
+        rows.append(
+            {
+                "id": str(uuid4()),
+                "round": "last",
+                "tool_call_id": f"native_{index}",
+                "state": "succeeded",
+                "operation": read["operation"],
+                "parameters": read["parameters"],
+                "result": {
+                    "content": {
+                        "text": body,
+                        "total_chars": len(body),
+                        "offset": 0,
+                        "next_offset": None,
+                        "readback": read,
+                    }
+                },
+            }
+        )
+    context = {
+        "objective": "Summarize the evidence",
+        "continuation": {"readback": {"operation": "inspect_task_context", "parameters": {}}},
+        "inputs": {"offered_ids": [], "high_water": 0, "has_more": False},
+        "actions": [{**rows[0], "round": "older", "id": str(uuid4())}, *rows],
+        "operations": [{"name": "inspect_agent_artifact"}],
+    }
+    for limit in (14000, 120000):
+        view = observations.packet(context, limit)
+        assert observations.size(view) <= limit
+        wire = provider_messages.messages({"context": view})
+        messages = [m for m in wire if m["role"] == "tool"][-3:]
+        assert [m["tool_call_id"] for m in messages] == [row["tool_call_id"] for row in rows]
+        for result, row in zip(messages, rows, strict=True):
+            payload = json.loads(result["content"])["result"]
+            chunk = payload["content"]
+            original = row["result"]["content"]["text"]
+            assert chunk["text"] and original.startswith(chunk["text"])
+            if chunk["next_offset"] is not None:
+                args = payload["continue_read"]["parameters"]
+                assert args["artifact"] == row["parameters"]["artifact"]
+                assert chunk["text"] + original[args["offset"] :] == original
+            else:
+                assert chunk["text"] == original
+
+
+def test_history_does_not_request_a_second_read_when_the_text_still_fits():
+    read = {
+        "operation": "inspect_agent_artifact",
+        "parameters": {"artifact": str(uuid4()), "offset": 0, "limit": 16000},
+    }
+    body = "model, probability\n" * 500
+    page = {
+        "text": body,
+        "offset": 0,
+        "next_offset": None,
+        "total_chars": len(body),
+        "readback": read,
+    }
+    prior = {
+        "id": "page",
+        "round": "first",
+        "operation": read["operation"],
+        "state": "succeeded",
+        "parameters": read["parameters"],
+        "tool_call_id": "call1",
+        "result": {"content": page},
+    }
+    last = {
+        "id": "check",
+        "round": "second",
+        "state": "succeeded",
+        "operation": "inspect_workspace",
+        "tool_call_id": "call2",
+        "parameters": {},
+        "result": {"state": "running"},
+    }
+    context = {
+        "continuation": {"task": "source"},
+        "inputs": {"offered_ids": [], "high_water": 0, "has_more": False},
+        "operations": [{"name": read["operation"]}, {"name": "inspect_receipt"}],
+        "actions": [prior, last],
+        "messages": [{"text": "older history" * 6000}],
+    }
+    view = observations.packet(context, 24000)
+    assert observations.size(view) <= 24000
+    assert view["actions"][-1] == last
+    observed = view["actions"][0]["result"]
+    assert observed["content"] == page and "continue_read" not in observed
+
+
+def test_record_page_factors_only_identical_read_contracts():
+    records = []
+    for index in range(5):
+        identifier = str(uuid4())
+        ref = f"cell:{identifier}"
+        parent = str(uuid4())
+        records.append(
+            {
+                "reference": ref,
+                "id": identifier,
+                "resource_type": "dataset_version",
+                "manifest_read": {
+                    "operation": "traverse_platform_graph",
+                    "parameters": {
+                        "reference": ref,
+                        "kind": "schema_field",
+                        "relationship": "declares_field",
+                    },
+                },
+                "facts": {"dataset_id": parent, **({"value": None} if index else {})},
+                "related": {"dataset_id": f"dataset:{parent}"},
+            }
+        )
+    page = {"records": records, "next_offset": 5, "total": 9}
+    reduced = observations.record_page(page)
+    assert observations.size(reduced) < observations.size(page)
+    schema = reduced.pop("row_schema")
+    assert {
+        **reduced,
+        "records": [observations.expand_record(row, schema) for row in reduced["records"]],
+    } == page
+    for variation in (
+        {"related": {}},
+        {"resource_type": "another_type"},
+        {"manifest_read": None},
+        {"id": None},
+    ):
+        mixed = {**page, "records": [*records[:-1], {**records[-1], **variation}]}
+        assert observations.record_page(mixed) == mixed

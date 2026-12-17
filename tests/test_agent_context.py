@@ -66,8 +66,8 @@ def test_procedure_versions_are_discoverable_scoped_and_cannot_serve_as_evidence
     arguments = {"id": guide["id"], "fingerprint": guide["fingerprint"]}
     select_operation(fake_llm, task, "read_procedure")
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(decision_response(operation="read_procedure", parameters=arguments)),
+        lambda request: request.is_agent_turn,
+        decision_response(operation="read_procedure", parameters=arguments),
     )
     runtime.advance(task.pk)
     action = task.runs.latest("step").action
@@ -87,8 +87,8 @@ def test_stale_context_receipt_does_not_prevent_the_next_decision_packet(fake_ll
     select_operation(fake_llm, task, "inspect_task_context")
     arguments = {**context.versions(task), "section": "inputs"}
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(decision_response(operation="inspect_task_context", parameters=arguments)),
+        lambda request: request.is_agent_turn,
+        decision_response(operation="inspect_task_context", parameters=arguments),
     )
     runtime.advance(task.pk)
     action = task.runs.latest("step").action
@@ -104,6 +104,42 @@ def test_stale_context_receipt_does_not_prevent_the_next_decision_packet(fake_ll
     retained = next(item for item in packet["actions"] if item["id"] == str(action.pk))
     assert retained["result"]["unavailable"]
     assert len(packet["inputs"]["offered_ids"]) == 2
+
+
+def test_context_progress_tracks_evidence_and_pages_instead_of_read_width(fake_llm):
+    _, task, _ = task_context()
+
+    def read(**selection):
+        fake_llm.on(
+            lambda request: request.is_agent_turn,
+            decision_response(
+                operation="inspect_task_context",
+                parameters={**context.versions(task), "section": "inputs", **selection},
+            ),
+        )
+        runtime.advance(task.pk)
+        action = task.runs.latest("step").action
+        assert action.state == "succeeded", action.result
+        return action
+
+    first = read(limit=4000)
+    repeated = read(limit=8000, fingerprint=first.result["fingerprint"])
+    assert repeated.retained["observation"]["previous"] == str(first.pk)
+    objectives.record_input(
+        task.objective_record,
+        task=task,
+        key="new-context",
+        kind="input_received",
+        payload={"text": "New measured evidence"},
+    )
+    changed = read(limit=8000)
+    assert "previous" not in changed.retained["observation"]
+    page = read(limit=32)
+    assert "previous" not in page.retained["observation"]
+    next_page = read(
+        limit=32, offset=page.result["next_offset"], fingerprint=page.result["fingerprint"]
+    )
+    assert "previous" not in next_page.retained["observation"]
 
 
 def test_local_mcp_source_binding_is_scoped_and_is_part_of_request_identity():
@@ -286,8 +322,8 @@ def test_nested_receipt_binding_rechecks_the_originating_read_grant(fake_llm):
             parameters = {"action": str(task.runs.latest("step").action.pk)}
         select_operation(fake_llm, task, operation)
         fake_llm.on(
-            lambda request: request.schema_name == "AgentDecision",
-            json.dumps(decision_response(operation=operation, parameters=parameters)),
+            lambda request: request.is_agent_turn,
+            decision_response(operation=operation, parameters=parameters),
         )
         runtime.advance(task.pk)
         action = task.runs.latest("step").action
@@ -309,13 +345,11 @@ def test_long_goal_remains_readable_after_its_input_is_acknowledged(fake_llm):
     task = tasks.submit_request(ctx.project, ctx.user, text=goal, request_key="long-goal")
     caller = Caller(ctx.project, task.event.created_at, task=task)
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                operation="inspect_task_context",
-                parameters={**context.versions(task), "section": "goal"},
-                handled_inputs=objectives.offered_inputs(task)["offered_ids"],
-            )
+        lambda request: request.is_agent_turn,
+        decision_response(
+            operation="inspect_task_context",
+            parameters={**context.versions(task), "section": "goal"},
+            handled_inputs=objectives.offered_inputs(task)["offered_ids"],
         ),
     )
     runtime.advance(task.pk)
@@ -458,3 +492,124 @@ def test_exact_artifact_read_does_not_inspect_unrelated_artifact_storage():
         )
     assert [record["reference"] for record in page["records"]] == [f"agent_artifact:{artifact.pk}"]
     assert len(queries) < 20
+
+
+def test_result_index_reads_only_this_tasks_committed_round_and_keeps_a_continuation(fake_llm):
+    ctx, task, caller = task_context()
+    fake_llm.on(
+        lambda req: req.is_agent_turn,
+        decision_response(
+            operation="calls",
+            calls=[
+                {"operation": "search_tools", "parameters": {"query": f"query-{n}"}}
+                for n in range(65)
+            ],
+        ),
+    )
+    runtime.advance(task.pk)
+    packet = runtime.packet(task, 1800)
+    index = packet["result_index"]
+    assert index["count"] == 65
+    args = {**index["readback"]["parameters"], "limit": 100}
+    page = platform_operations.execute("inspect_task_context", caller, args)
+    content = page["content"]
+    while page["next_offset"] is not None:
+        page = platform_operations.execute(
+            "inspect_task_context", caller, {**page["selection"], "offset": page["next_offset"]}
+        )
+        content += page["content"]
+    assert json.loads(content)[0]["id"] == str(task.runs.earliest("step").action.pk)
+    assert page["next_item_offset"] == 1
+    assert page["total_items"] == 65
+    last = platform_operations.execute(
+        "inspect_task_context",
+        caller,
+        {**index["readback"]["parameters"], "item_offset": 64, "value_path": "/0/id"},
+    )
+    assert json.loads(last["content"]) == str(task.runs.latest("step").action.pk)
+    other = tasks.submit_request(ctx.project, ctx.user, text="Other task", request_key="other-task")
+    with pytest.raises(InputValidationError):
+        platform_operations.execute(
+            "inspect_task_context",
+            Caller(ctx.project, other.event.created_at, task=other),
+            {**args, **context.versions(other)},
+        )
+
+
+def test_partial_input_read_does_not_authorize_acknowledgement(fake_llm):
+    _, task, caller = task_context()
+    objectives.record_input(
+        task.objective_record,
+        task=task,
+        key="long",
+        kind="input_received",
+        payload={"text": "abcdefgh" * 7600},
+    )
+    packet = runtime.packet(task)
+    event = packet["inputs"]["offered_ids"][-1]
+    assert event not in packet["inputs"]["delivered_ids"]
+    args = {**context.versions(task), "section": "inputs", "input_id": event, "limit": 8000}
+    while True:
+        fake_llm.on(
+            lambda req: req.is_agent_turn,
+            decision_response(operation="inspect_task_context", parameters=args),
+        )
+        runtime.advance(task.pk)
+        action = task.runs.latest("step").action
+        assert action.state == "succeeded", action.result
+        packet = runtime.packet(task)
+        page = packet["actions"][-1]["result"]
+        if page["next_offset"] is None:
+            assert event in packet["inputs"]["delivered_ids"]
+            break
+        assert event not in packet["inputs"]["delivered_ids"]
+        args = {**page["selection"], "offset": page["next_offset"]}
+    assert objectives.pending_inputs(caller.task).filter(pk=event).exists()
+    fake_llm.on(
+        lambda req: req.is_agent_turn,
+        decision_response(operation="inspect_plan", handled_inputs=[event]),
+    )
+    runtime.advance(task.pk)
+    assert not objectives.pending_inputs(task).filter(pk=event).exists()
+
+
+def test_plan_change_releases_an_unsent_decision_for_immediate_rebuild(fake_llm):
+    _, task, _ = task_context()
+    first = runtime.claim(task.pk)
+    plans.update_assignments(
+        task,
+        expected_revision=0,
+        obligations=[
+            {
+                "key": "report",
+                "description": "Produce an evidence report",
+                "output_kind": "artifact",
+                "operation": "execute_workspace",
+                "validator": "artifact.file.v1",
+                "validator_parameters": {"content_kind": "report"},
+                "validity": "revalidate",
+            }
+        ],
+        reason="New evidence",
+        cause="update",
+    )
+    assert not runtime.mark_calling(first)
+    replacement = runtime.claim(task.pk)
+    assert replacement.pk == first.pk and replacement.epoch != first.epoch
+    assert replacement.packet["context"]["continuation"]["plan_revision"] == 1
+    assert not fake_llm.requests
+
+
+def test_unsendable_context_does_not_use_a_decision_or_wait_for_a_person(fake_llm):
+    _, task, _ = task_context()
+    prepared = runtime.reserve_turn(task.pk)
+    prepared.packet["context_limit"] = 100
+    prepared.lease_until = timezone.now()
+    prepared.save(update_fields=["packet", "lease_until"])
+    assert runtime.claim(task.pk) is None
+    task.refresh_from_db()
+    prepared.refresh_from_db()
+    assert task.result["reason"] == "context_capacity"
+    assert prepared.state == "denied" and prepared.recovery_after is None
+    assert task.steps == task.runs.model_decisions().count() == 0
+    assert not fake_llm.requests

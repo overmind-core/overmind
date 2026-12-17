@@ -34,9 +34,9 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 ## Geometry, type, icons
 
 - Flat surfaces: `shadow-*` utilities are disabled. Depth is surface layering plus 1px borders. Shared confirmation dialogs alone use `shadow-confirmation`.
-- Radii: `rounded-xs`, `rounded-sm` and `rounded-md` all resolve to the one 4px `--radius`. `rounded-lg` and larger are off-system.
+- Radii: `rounded-xs` (6px) for small marks, `rounded-sm` (8px) for controls and `rounded-md` (12px) for containers derive from the shared 8px `--radius`. The workspace frame uses twice the base radius. `rounded-lg` and larger are off-system.
 - Main page titles use `TITLE.page` (Mondwest); every other heading uses its `TITLE` role in Geist Pixel. `font-mono` also resolves to Geist Pixel.
-- Icons come only from `import { Icon } from "@/components/ui/icons"` → `<Icon.name className="size-4" />`. The pixelarticons paths are vendored in `ui/icons/glyphs.ts`; app code never imports it or `lucide-react` (`check:design` fails). One concept, one glyph. Provider and coding-agent logos are the exception: `model-provider-chip.tsx` and `coding-agent-icon.tsx` import `@lobehub/icons`. To add a glyph, add `name: glyph("<svg-name>")` to `ui/icons/index.ts`, then run `bun run icons:vendor` with `PIXELARTICONS_LICENSE_KEY` set (or `--source <svg dir>`). Sizes: `size-4` in buttons, `size-[17px]` in nav, `size-3` in dense chips.
+- Icons come only from `import { Icon } from "@/components/ui/icons"` → `<Icon.name className="size-4" />`. The pixelarticons paths are vendored in `ui/icons/glyphs.ts`; app code never imports it or `lucide-react` (`check:design` fails). One concept, one glyph. Provider and coding-agent logos are the exception: `model-provider-chip.tsx` and `coding-agent-icon.tsx` import `@lobehub/icons`. To add a glyph, add `name: glyph("<svg-name>")` to `ui/icons/index.ts`, then run `bun run icons:vendor` with `PIXELARTICONS_LICENSE_KEY` set (or `--source <svg dir>`). Sizes: `size-4` in buttons, `size-4` in nav, `size-3` in dense chips.
 
 ## Two table implementations
 

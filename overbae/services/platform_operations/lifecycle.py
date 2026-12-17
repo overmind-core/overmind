@@ -89,11 +89,17 @@ def bind(action, *, observer=False):
 
 def required_operations(action):
     operation = operation_for(action)
-    return {
-        action.operation,
-        *operation.requires_operations,
-        *(operation.authority_operations(action) if operation.authority_operations else ()),
-    }
+    return {action.operation, *operation.dependencies(action)}
+
+
+def require_grants(task, objective, required):
+    for grant in (objective.grant, task.grant):
+        if grant.get("operations") is not None and (
+            missing := required.difference(grant["operations"])
+        ):
+            raise InputValidationError(
+                "Missing native operation permissions: " + ", ".join(sorted(missing))
+            )
 
 
 @transaction.atomic
@@ -163,6 +169,7 @@ def start(action):
         return action.result
     action.result = proposed
     capture_dispatch(action)
+    require_grants(task, task.objective_record, required_operations(action))
     now = timezone.now()
     action.native_state = "prepared"
     action.native_deadline = now + timedelta(
@@ -184,8 +191,6 @@ def start(action):
     action.native_state = "running"
     action.native_next_attempt_at = now
     action.save(update_fields=["native_state", "native_next_attempt_at"])
-    task.state = "waiting"
-    task.save(update_fields=["state"])
     return action.result
 
 
@@ -239,9 +244,7 @@ def require_authority(action, reference):
     required = required_operations(action)
     if sorted(required) != permit.required_operations:
         raise InputValidationError("The native operation's source authority changed")
-    for grant in (objective.grant, task.grant):
-        if grant.get("operations") is not None and not required.issubset(grant["operations"]):
-            raise InputValidationError("The native operation is outside current authority")
+    require_grants(task, objective, required)
     # Operation contracts import native admission through decisions.
     from overbae.services.platform_operations.contracts import Caller
 
@@ -312,13 +315,19 @@ def claim(identifier):
     if action.native_lease_until and action.native_lease_until > now:
         return None
     permit = NativePermit.model_validate(action.retained["native_permit"])
-    if permit.ownership == "owner":
+    if permit.ownership == "owner" and action.native_state != "cancel_requested":
         try:
             require_authority(
                 action, permit.references[0].model_dump(mode="json", exclude={"fingerprint"})
             )
-        except InputValidationError:
+        except InputValidationError as error:
             action.native_state = "cancel_requested"
+            action.result = {
+                **action.result,
+                "reason": "authority_unavailable",
+                "error": str(error.detail),
+            }
+            action.save(update_fields=["result"])
     action.native_claim_token = uuid4()
     action.native_lease_until = now + timedelta(seconds=60)
     action.save(update_fields=["native_state", "native_claim_token", "native_lease_until"])
@@ -391,24 +400,27 @@ def apply_observation(action, observed):
     task = current.run.task
     activity.schedule_trace_export(task)
     if state in TERMINAL:
+        # The native effect belongs to its assignment until that owner stops. Late results
+        # go to the continuing objective, even when the original episode has expired.
+        from overbae.services.agents import (  # The coordinator imports lifecycle.
+            coordination,
+            tasks,
+        )
+
+        owner = (
+            task.assignment_key
+            if task.state not in tasks.STOPPED and task.deadline > timezone.now()
+            else None
+        )
         event = objectives.record_input(
             task.objective_record,
             task=task,
             key=f"native:{current.pk}:settled",
             kind="native_settled",
+            recipient_key=owner,
             payload={"action": str(current.pk), "state": state},
         )
-        objectives.admit_episode(task.objective_record, input_event=event)
-        if task.assignment_key and task.state not in {
-            "succeeded",
-            "failed",
-            "cancelled",
-            "blocked",
-        }:
-            # Task service imports the operation registry.
-            from overbae.services.agents import tasks
-
-            tasks.wake(task, f"native:{current.pk}")
+        coordination.route_input(task, event)
 
 
 def reconcile(identifier):

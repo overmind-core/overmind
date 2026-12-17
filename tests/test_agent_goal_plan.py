@@ -23,12 +23,14 @@ from overbae.models import (
 )
 from overbae.services import graph_memory, managed_agents, platform_operations
 from overbae.services.agents import (
+    context,
     decision_contracts,
     findings,
     objectives,
     observations,
     outcomes,
     plans,
+    provider_messages,
     receipts,
     runtime,
     scheduling,
@@ -87,6 +89,33 @@ def assignment_snapshot():
             for key in ("left", "right", "consumer")
         ],
     }
+
+
+def test_large_tool_responses_preserve_the_leads_assignment_and_outcome_contracts():
+    snapshot = assignment_snapshot()
+    plan = {
+        **snapshot,
+        "controlled_assignments": ["left", "right", "consumer"],
+        "your_assignment": None,
+        "accepted_prerequisites": [],
+    }
+    packet = observations.packet(
+        {
+            "continuation": {"plan_revision": 1},
+            "inputs": {"offered_ids": [], "high_water": 0, "has_more": False},
+            "shared_plan": plan,
+            "actions": [
+                {
+                    "operation": "inspect_agent_artifact",
+                    "id": str(uuid4()),
+                    "result": {"content": "x" * observations.PACKET_BYTES},
+                }
+            ],
+        }
+    )
+    assert observations.size(packet) <= observations.PACKET_BYTES
+    assert packet["shared_plan"]["obligations"] == snapshot["obligations"]
+    assert packet["shared_plan"]["assignments"] == snapshot["assignments"]
 
 
 @pytest.mark.parametrize("fault", ["stale", "cycle", "owner", "binding", "server_state"])
@@ -545,7 +574,9 @@ def test_scope_revocation_propagates_through_subdelegation_to_its_consumers():
     }
 
 
-@pytest.mark.parametrize("fault", ["changed_source", "receiver_scope", "exact_receipt"])
+@pytest.mark.parametrize(
+    "fault", ["changed_source", "receiver_scope", "receiver_scope_changed_source", "exact_receipt"]
+)
 def test_assignment_inputs_revalidate_sources_and_preserve_receiver_scope(fault):
     root = root_task()
     dataset = Dataset.objects.create(project=root.project, name="Original source")
@@ -621,7 +652,7 @@ def test_assignment_inputs_revalidate_sources_and_preserve_receiver_scope(fault)
         brief="Consume the inspected source",
         scope=plans.AssignmentScope(
             operations=["query_dataset_version"]
-            if fault == "receiver_scope"
+            if fault.startswith("receiver_scope")
             else ["read_project_records", "inspect_receipt"],
             limits={},
             decision_allowance=4,
@@ -635,7 +666,7 @@ def test_assignment_inputs_revalidate_sources_and_preserve_receiver_scope(fault)
                 prerequisite=prerequisite,
                 name="dataset",
                 output_reference=f"action:{sources[0].pk}",
-                pointer="/records/0/id",
+                pointer="/records/0/facts/name",
             )
         ],
     )
@@ -649,7 +680,7 @@ def test_assignment_inputs_revalidate_sources_and_preserve_receiver_scope(fault)
     if fault == "changed_source":
         dataset.name = "Changed after acceptance"
         dataset.save(update_fields=["name"])
-    if fault in {"changed_source", "receiver_scope"}:
+    if fault != "exact_receipt":
         with pytest.raises(InputValidationError, match="not been accepted|cannot read this input"):
             tasks.admit_assignment(
                 root,
@@ -658,6 +689,55 @@ def test_assignment_inputs_revalidate_sources_and_preserve_receiver_scope(fault)
                 source_events=[event],
             )
         assert not root.objective_record.tasks.filter(assignment_key="consumer").exists()
+        if fault.startswith("receiver_scope"):
+            recorded = root.objective_record.events.filter(kind="acceptance_recorded").count()
+            for attempt in range(3):
+                scheduling.advance(root, cause=f"scope-blocked:{attempt}")
+            assert (
+                root.objective_record.events.filter(kind="acceptance_recorded").count() == recorded
+            )
+            waiting = next(
+                item
+                for item in plans.context(root)["shared_plan"]["assignments"]
+                if item["key"] == "consumer"
+            )
+            assert "cannot read this input" in waiting["dependency"]["reason"]
+            notices = root.objective_record.events.filter(kind="dependency_needed")
+            before = notices.count()
+            ManagedAgent.objects.filter(pk=consumer.agent_id).update(enabled=False)
+            scheduling.advance(root, cause="receiver-disabled")
+            ManagedAgent.objects.filter(pk=consumer.agent_id).update(enabled=True)
+            scheduling.advance(root, cause="receiver-enabled")
+            scheduling.advance(root, cause="receiver-unchanged")
+            assert notices.count() == before + 2
+            waiting = next(
+                item
+                for item in plans.context(root)["shared_plan"]["assignments"]
+                if item["key"] == "consumer"
+            )
+            assert "cannot read this input" in waiting["dependency"]["reason"]
+            if fault == "receiver_scope_changed_source":
+                dataset.name = "Changed while receiver was blocked"
+                dataset.save(update_fields=["name"])
+            consumer.revision = 2
+            consumer.scope.operations = ["read_project_records", "inspect_receipt"]
+            plans.update_assignments(
+                root,
+                expected_revision=plans.snapshot(root).revision,
+                assignments=[consumer],
+                reason="Allow inspection of the assigned input",
+                cause="repair-scope",
+            )
+            scheduling.advance(root, cause="scope-repaired")
+            scheduling.advance(root, cause="scope-repaired-retry")
+            assert root.objective_record.tasks.filter(assignment_key="consumer").count() == (
+                0 if fault == "receiver_scope_changed_source" else 1
+            )
+        else:
+            dataset.name = "Original source"
+            dataset.save(update_fields=["name"])
+            scheduling.advance(root, cause="source-restored")
+            assert root.objective_record.tasks.filter(assignment_key="consumer").count() == 1
     else:
         receiver = tasks.admit_assignment(
             root,
@@ -665,7 +745,7 @@ def test_assignment_inputs_revalidate_sources_and_preserve_receiver_scope(fault)
             expected_plan=plan.revision,
             source_events=[event],
         )
-        assert receiver.grant["accepted_inputs"]["dataset"]["value"] == str(dataset.pk)
+        assert receiver.grant["accepted_inputs"]["dataset"]["value"] == dataset.name
         assert not receiver.predecessors.exists()
         assert platform_operations.execute(
             "inspect_receipt",
@@ -678,6 +758,31 @@ def test_assignment_inputs_revalidate_sources_and_preserve_receiver_scope(fault)
                 Caller(root.project, root.event.created_at, task=receiver),
                 {"action": str(sources[1].pk)},
             )
+        caller = Caller(root.project, root.event.created_at, task=receiver)
+        original = context.section(caller, "accepted_inputs")
+        assert original["bindings"]["dataset"]["value"] == "Original source"
+        for unavailable in ("permission", "changed"):
+            if unavailable == "permission":
+                receiver.grant["operations"].remove("read_project_records")
+                receiver.save(update_fields=["grant"])
+            else:
+                dataset.name = "Changed source"
+                dataset.save(update_fields=["name"])
+            result = context.section(caller, "accepted_inputs")
+            assert result["bindings"]["dataset"] == {"unavailable": True}
+            assert result["acceptances"] == [
+                {"event": receiver.grant["input_acceptances"][0], "unavailable": True}
+            ]
+            assert "Original source" not in json.dumps(
+                provider_messages.messages(runtime.decision_packet(receiver))
+            )
+            if unavailable == "permission":
+                receiver.grant["operations"].append("read_project_records")
+                receiver.save(update_fields=["grant"])
+            else:
+                dataset.name = "Original source"
+                dataset.save(update_fields=["name"])
+            assert context.section(caller, "accepted_inputs") == original
 
 
 def test_dependency_scheduler_starts_only_ready_consumers_without_a_lead_decision():
@@ -833,8 +938,8 @@ def test_required_review_is_a_scheduling_dependency_for_cycles_and_revocation(ch
 
 def test_input_acknowledgements_require_applied_actions_and_survive_episode_turnover():
     root = root_task()
-    offered = objectives.offered_inputs(root)
-    initial = offered["offered_ids"]
+    offered = runtime.packet(root)["inputs"]
+    initial = offered["delivered_ids"]
     assert len(initial) == 1
     run = AgentRun.objects.create(
         task=root,
@@ -1366,7 +1471,7 @@ def test_independent_review_covers_each_output_and_requires_presented_data(
         run=declaration_run,
         operation="finish",
         state="prepared",
-        arguments=declaration_run.response,
+        arguments=declaration_run.response["calls"][0],
     )
     caller = Caller(reviewer.project, reviewer.event.created_at, task=reviewer, action=declaration)
     check = findings.AcceptanceRequest(
@@ -1747,10 +1852,35 @@ def test_native_output_inspection_requires_complete_current_facts_without_write_
     inspection.refresh_from_db()
     assert inspection.retained == retained
     assert not receipts.display(incomplete, reviewer).get("inspection")
-    with pytest.raises(ValidationError):
-        platform_operations.OPERATIONS["inspect_receipt"].arguments.model_validate(
-            {"action": publication.pk, "output_reference": reference, "value_path": "/steps"}
+    sliced = decide(
+        reviewer,
+        "inspect_receipt",
+        parameters={
+            "action": str(publication.pk),
+            "output_reference": reference,
+            "value_path": "/steps/0/output_rows",
+        },
+    )
+    assert sliced.state == "succeeded", sliced.result
+    assert sliced.result["value_chunk"] == "1"
+    assert not stamp(sliced, sliced.result)
+    assert receipts.display(sliced, reviewer) == sliced.result
+    assert (
+        observations.readback("inspect_receipt", str(sliced.pk), sliced.result, sliced.arguments)[
+            "output_reference"
+        ]
+        == reference
+    )
+    chunks, offset = [], 0
+    while offset is not None:
+        page = platform_operations.execute(
+            "inspect_receipt",
+            caller,
+            {"action": str(sliced.pk), "value_path": "", "value_offset": offset},
         )
+        chunks.append(page["value_chunk"])
+        offset = page["next_value_offset"]
+    assert json.loads("".join(chunks)) == inspection.result["page"]
     if mode == "publish":
         boundary = DataPartitionPlan.objects.create(
             project=root.project,
@@ -1762,6 +1892,7 @@ def test_native_output_inspection_requires_complete_current_facts_without_write_
         )
         sealed = boundary.members.create(role="final", cell_id=publication.result["cell"])
         assert receipts.display(inspection, reviewer) == {"unavailable": True}
+        assert receipts.display(sliced, reviewer) == {"unavailable": True}
         unavailable = platform_operations.OPERATIONS["prepare_dataset"].check_acceptance(
             caller,
             publication,
@@ -2131,7 +2262,7 @@ def test_builtin_specialists_handoff_evidence_without_sharing_write_authority(
 
     tracing = admit_role("trace", "tracing", ["inspect_signals", "train_model"])
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
+        lambda request: request.is_agent_turn,
         json.dumps(
             {
                 "decision": {
@@ -2479,3 +2610,35 @@ def test_assignment_authority_rechecks_the_current_controller_grant(boundary, re
         expected_plan=plans.snapshot(root).revision,
     )
     assert accepted.grant["operations"] == ["read_project_records"]
+
+
+@pytest.mark.parametrize("state", ["cancelled", "superseded"])
+def test_retired_assignment_does_not_claim_current_obligation_after_replanning(state):
+    payload = assignment_snapshot()
+    first, second, _ = payload["assignments"]
+    first["state"] = state
+    payload["obligations"][0]["revision"] = 2
+    second["obligation_ids"].append({"key": "left", "revision": 2})
+    plan = plans.PlanSnapshot.model_validate(payload)
+    assert plans.obligation_owner(plan, plans.AssignmentRef(key="left", revision=2)).key == "right"
+    assert plans.obligation_owner(plan, plans.AssignmentRef(key="left", revision=1)) is None
+
+
+def test_new_dependency_pins_the_unique_producer_for_the_requested_output():
+    root = root_task()
+    snapshot = assignment_snapshot()
+    for definition in snapshot["assignments"]:
+        definition["agent_id"] = str(bot(root, definition["key"]).pk)
+    assignment = snapshot["assignments"][-1]
+    del assignment["prerequisites"][0]["assignment"]
+    plan = plans.update_assignments(
+        root,
+        expected_revision=0,
+        assignments=snapshot["assignments"],
+        obligations=snapshot["obligations"],
+        reason="Consume a known output",
+        cause="resolve-owner",
+    )
+    child = next(item for item in plan.assignments if item.key == "consumer")
+    assert child.prerequisites[0].assignment == plans.AssignmentRef(key="left", revision=1)
+    assert child.input_bindings[0].prerequisite == child.prerequisites[0]

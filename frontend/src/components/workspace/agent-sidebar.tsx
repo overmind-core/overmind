@@ -1,13 +1,14 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useState } from "react";
+
 import { Link } from "@tanstack/react-router";
 
-import api from "@/client";
+import { AgentInboxPanel } from "@/components/ai-components/agent-inbox-panel";
+import { useInboxAgents } from "@/components/ai-components/inbox-runs";
 import { AgentIdentityIcon } from "@/components/research/agent-icon";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import type { PaginatedAgentCardList } from "@/openapi";
 
 const activity: Record<string, string> = {
   blocked: "Blocked",
@@ -19,123 +20,134 @@ const activity: Record<string, string> = {
 
 export function AgentSidebar({
   projectId,
-  compact,
   selected,
+  selectedRun,
   onSelect,
 }: {
   projectId: string;
-  compact: boolean;
   selected?: string;
-  onSelect: () => void;
+  selectedRun?: string;
+  onSelect?: () => void;
 }) {
-  const agents = useInfiniteQuery({
-    getNextPageParam: (last: PaginatedAgentCardList, pages) =>
-      last.next ? pages.length + 1 : undefined,
-    initialPageParam: 1,
-    queryFn: ({ pageParam }) =>
-      api.managedAgents.managedAgentsCardsList({ page: pageParam, project: projectId }),
-    queryKey: ["agent-cards", projectId],
-    refetchInterval: 4000,
-  });
-  const cards = new Map(
-    agents.data?.pages.flatMap((page) => page.results.map((agent) => [agent.id, agent] as const))
-  );
-  const allCards = Array.from(cards.values());
-  const attentionCount = allCards.filter((agent) =>
-    ["blocked", "failed"].includes(agent.activityState ?? "")
-  ).length;
-  const runningCount = allCards.filter((agent) =>
-    ["running", "queued"].includes(agent.activityState ?? "")
-  ).length;
+  const [directory, setDirectory] = useState(false);
+  const { agents, allCards, icons } = useInboxAgents(projectId);
+  if (!directory)
+    return (
+      <AgentInboxPanel
+        icons={icons}
+        onAgents={() => setDirectory(true)}
+        onSelect={onSelect}
+        projectId={projectId}
+        selectedRun={selectedRun}
+      />
+    );
   return (
-    <nav aria-label="Project agents" className="mt-4 border-t border-border/70 pt-2">
+    <nav aria-label="Project agents" className="flex h-full min-h-0 flex-col">
       <div
-        className={cn("flex items-center justify-between px-2", compact && "justify-center px-0")}
+        className={cn(
+          "workspace-bar flex shrink-0 items-center justify-between px-3",
+          onSelect && "pr-12"
+        )}
       >
-        {!compact && (
+        <Button
+          aria-label="Back to inbox"
+          onClick={() => setDirectory(false)}
+          size="icon-sm"
+          title="Back to inbox"
+          variant="ghost"
+        >
+          <Icon.chevronLeft />
+        </Button>
+        <h2 className="flex flex-1 items-center gap-2 text-sm font-medium">
+          Agents
+          {agents.data && (
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {agents.data.pages[0]?.count}
+            </span>
+          )}
+        </h2>
+        <Button asChild size="icon-sm" variant="ghost">
           <Link
-            className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+            aria-label="Create agent"
             onClick={onSelect}
             search={{ projectId }}
-            to="/bots"
+            title="Create agent"
+            to="/bots/new"
           >
-            <span>Agents</span>
-            {attentionCount > 0 ? (
-              <span className="rounded-xs bg-warning/10 px-1.5 py-0.5 text-xs text-warning">
-                {attentionCount}
-              </span>
-            ) : runningCount > 0 ? (
-              <span className="rounded-xs bg-info/10 px-1.5 py-0.5 text-xs text-info">
-                {runningCount}
-              </span>
-            ) : null}
-          </Link>
-        )}
-        <Button asChild size="icon-xs" variant="ghost">
-          <Link aria-label="Create agent" onClick={onSelect} search={{ projectId }} to="/bots/new">
             <Icon.add />
           </Link>
         </Button>
       </div>
-      {Array.from(cards.values(), (agent) => {
-        const state = agent.activityState ?? "";
-        const busy = state === "running" || state === "queued";
-        const detail = activity[state] ?? (agent.enabled ? agent.goal : "Paused");
-        return (
-          <Link
-            aria-current={selected === agent.id ? "page" : undefined}
-            aria-label={`${agent.name}, ${detail}`}
-            className={cn(
-              "mt-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-2 hover:bg-wash-raised focus-visible:ring-2 focus-visible:ring-ring",
-              selected === agent.id && "bg-accent",
-              compact && "justify-center px-0"
-            )}
-            key={agent.id}
-            onClick={onSelect}
-            search={{ bot: agent.id, projectId }}
-            to="/bots"
-          >
-            <span className="relative flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-card">
-              <AgentIdentityIcon className="size-4" name={agent.icon} />
-              {busy && (
-                <span className="absolute -right-1 -bottom-1 rounded-sm bg-card text-info">
-                  <Spinner size="sm" />
-                </span>
+      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-1 pt-1.5 pb-2">
+        {agents.isPending && <Spinner aria-label="Loading agents" className="mx-auto my-4" />}
+        {agents.isSuccess && allCards.length === 0 && (
+          <p className="p-2 text-sm text-muted-foreground">No agents</p>
+        )}
+        {allCards.map((agent) => {
+          const state = agent.activityState ?? "";
+          const busy = state === "running" || state === "queued";
+          const detail = activity[state] ?? (agent.enabled ? agent.goal : "Paused");
+          return (
+            <Link
+              aria-current={selected === agent.id ? "page" : undefined}
+              aria-label={`${agent.name}, ${detail}`}
+              className={cn(
+                "flex min-w-0 items-center gap-2.5 rounded-md px-2 py-2 transition-colors hover:bg-wash-subtle focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                selected === agent.id && "bg-wash-raised"
               )}
-            </span>
-            {!compact && (
-              <span className="min-w-0">
-                <span className="block truncate text-sm">{agent.name}</span>
+              key={agent.id}
+              onClick={onSelect}
+              search={{ bot: agent.id, projectId }}
+              title={`${agent.name} · ${detail}`}
+              to="/bots"
+            >
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-wash-raised">
+                <AgentIdentityIcon className="size-5" name={agent.icon} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium">{agent.name}</span>
                 <span
                   className={cn(
                     "block truncate text-xs text-muted-foreground",
-                    busy && "text-info",
-                    ["failed", "blocked"].includes(state) && "text-warning"
+                    busy && "text-info"
                   )}
                 >
                   {detail}
                 </span>
               </span>
-            )}
-          </Link>
-        );
-      })}
-      {agents.isError && (
-        <Button onClick={() => void agents.refetch()} size="xs" variant="secondary">
-          Retry agents
-        </Button>
-      )}
-      {agents.hasNextPage && (
-        <Button
-          aria-label="More agents"
-          disabled={agents.isFetchingNextPage}
-          onClick={() => void agents.fetchNextPage()}
-          size="xs"
-          variant="secondary"
-        >
-          {compact ? "…" : "More agents"}
-        </Button>
-      )}
+              {busy ? (
+                <Spinner className="shrink-0 text-info" size="sm" />
+              ) : (
+                (state === "blocked" || state === "failed" || state === "waiting") && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-sm",
+                      state === "waiting" ? "bg-info" : "bg-warning"
+                    )}
+                  />
+                )
+              )}
+            </Link>
+          );
+        })}
+        {agents.isError && (
+          <Button onClick={() => void agents.refetch()} size="xs" variant="secondary">
+            Retry agents
+          </Button>
+        )}
+        {agents.hasNextPage && (
+          <Button
+            aria-label="More agents"
+            disabled={agents.isFetchingNextPage}
+            onClick={() => void agents.fetchNextPage()}
+            size="xs"
+            variant="secondary"
+          >
+            More agents
+          </Button>
+        )}
+      </div>
     </nav>
   );
 }

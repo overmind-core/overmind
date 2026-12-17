@@ -120,7 +120,7 @@ def test_cpu_heavy_queries_cannot_take_another_projects_sql_capacity(settings, t
             assert global_busy["code"] == "query_capacity_busy" and global_busy["retryable"]
             assert not any(future.done() for future in futures)
             outcomes = [future.result(timeout=20).structuredContent["error"] for future in futures]
-            assert all(error["code"] == "query_timeout" for error in outcomes)
+            assert all(error["code"] == "query_timeout" for error in outcomes), outcomes
         assert noisy.call("query_dataset", inspection)["rows"] == [{"count": 1}]
         assert all(source.cells.count() == 1 for source, _ in identities)
         Path("/tmp/overmind-query-capacity.json").write_text(

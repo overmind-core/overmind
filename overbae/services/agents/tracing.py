@@ -187,7 +187,8 @@ def owned_workshop(task_ids, assignments):
 def usage_for_tasks(task_ids):
     def measurements():
         for run in (
-            AgentRun.objects.filter(task_id__in=task_ids)
+            AgentRun.objects.model_decisions()
+            .filter(task_id__in=task_ids)
             .exclude(state__in=["prepared", "denied"])
             .only("pk", "usage")
             .iterator()
@@ -447,7 +448,9 @@ def tree(task, *, task_scope=None):
                 "gen_ai.agent.id": str(row.agent_id) if row.agent_id else None,
                 "gen_ai.agent.name": row.agent.name if row.agent_id else "Overmind",
                 "agent.role": "specialist" if row.agent_id else "lead",
-                "task.reason": row.result.get("reason"),
+                "task.reason": row.result.get("cancellation", {}).get("reason")
+                or row.result.get("reason"),
+                "task.cancellation.source": row.result.get("cancellation", {}).get("source"),
                 "task.deliverable": row.grant.get("deliverable"),
             },
         )
@@ -505,10 +508,17 @@ def tree(task, *, task_scope=None):
                 action.finished_at if action else run.call_finished_at,
                 step=run.step,
                 record_created_ns=ns(run.created_at),
+                **{
+                    f"overmind.preparation.{k}": v
+                    for k, v in run.call_metrics.get("preparation", {}).items()
+                    if run.call_metrics.get("model_call") is not False and type(v) in (int, float)
+                },
                 **{f"temporal.{k}": v for k, v in run.call_metrics.get("worker", {}).items()},
             )
             usage = run.usage
-            if run.call_started_at or usage or run.state not in {"prepared", "denied"}:
+            if run.call_metrics.get("model_call") is not False and (
+                run.call_started_at or usage or run.state not in {"prepared", "denied"}
+            ):
                 calls += 1
                 if usage.get("response_cost") is not None:
                     costs.append(Decimal(str(usage["response_cost"])))

@@ -17,10 +17,9 @@ from tests.load.processes import ProcessAPI, ProcessWorker
 def isolated_broker():
     url = os.environ["TEST_REDIS_URL"]
     parsed = urlparse(url)
-    assert parsed.hostname in ("localhost", "127.0.0.1") and parsed.path in (
-        "/12",
-        "/13",
-    ), "Load tests require local broker 12 or 13; cache 14 and parent worker 15 are reserved."
+    assert parsed.hostname in ("localhost", "127.0.0.1") and parsed.path == "/12", (
+        "Load tests require local broker 12 and cache 11."
+    )
     redis.from_url(url).flushdb()
 
 

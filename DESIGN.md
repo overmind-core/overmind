@@ -89,7 +89,7 @@ typography:
     letterSpacing: "0.038em"
   sidebar:
     fontFamily: "NeueBit, system-ui, sans-serif"
-    fontSize: "1.46em"
+    fontSize: "1.4em"
     fontWeight: 400
     lineHeight: "1"
     letterSpacing: "0.05em"
@@ -200,7 +200,7 @@ cold, and pixel-sharp where SaaS consoles are usually soft.
 
 The constraints are the design. Standard shadow tokens resolve to `none`;
 depth comes from tonal layering and hairline borders. Confirmation dialogs
-alone use a subtle drop shadow. Rounded corners use 5px. Colour is rationed: the copper
+alone use a subtle drop shadow. Rounded corners follow the shared scale. Colour is rationed: the copper
 brand mark is the only saturated element in the product, and orange anywhere
 else means warning. `check:design`, `check:contrast` and `check:controls` fail
 the build on a violation.
@@ -210,7 +210,7 @@ In short:
 - Warm neutral throughout: near-black canvas, near-white ink, muted warm borders.
 - Flat surfaces, with a subtle drop shadow reserved for confirmation dialogs.
 - Workspace navigation: section pages and their detail views share a tab by default. Navigable table rows expose an explicit Open in new tab action; these independent tabs retain their own URL and filters. Home stays pinned.
-- The Console shares the Home chat's 5px corner radius, including tab chips and active shoulders. The Home heading uses Redaction 50 Regular (400) at twice the page-title size, typing and deleting test, train, build and experiment after Ready to with a CLI cursor; the current text stays centred as its width changes.
+- The Console uses 8px control corners. Home and Workshop use centred headings and a subdued star field.
 - Mondwest for main page titles, Geist Pixel for other content, NeueBit for navigation.
 - Sentence case everywhere; uppercase and wide tracking are banned.
 - The copper eye carries the brand, so nothing else has to.
@@ -381,7 +381,7 @@ card, dialog, sheet, section and empty-state headings use Geist Pixel.
 - **Label** (400, 12px, +0.038em): Eyebrows, table column headers, tab labels
   and stat captions, via `.pixel-label`. Regular weight on purpose: labels read
   as chrome, not emphasis.
-- **Sidebar** (400, 1.46em of the parent, +0.05em): Navigation and breadcrumb
+- **Sidebar** (400, 1.4em of the parent, +0.05em): Navigation and breadcrumb
   labels, the NeueBit accent, and nowhere else. The active row steps to a
   genuine 700 cut. NeueBit sizes itself by hand because its caps are half its
   declared size.
@@ -543,8 +543,8 @@ a scale transform or hover lift.
 
 ## Shapes
 
-Rounded corners use the shared 4px `--radius` token. Existing `rounded-xs`,
-`rounded-sm` and `rounded-md` classes all resolve to it. Joined surfaces use
+The shared `--radius` is 8px. Chips, badges, checkboxes and hover tooltips use `rounded-compact` (4px). Other compact marks use `rounded-xs` (6px), controls use
+`rounded-sm` (8px) and containers use `rounded-md` (12px). Joined surfaces use
 square edges at the seam, and circular flow handles keep their shape.
 
 Experiment canvas nodes and icon wells use the shared radius. Their titles are
@@ -579,7 +579,7 @@ bare `rounded`, larger utility names and arbitrary radius classes.
 
 ### Buttons
 
-- **Shape:** 5px corners, 150ms colour-only transition.
+- **Shape:** 8px corners, 150ms colour-only transition.
 - **Height ramp:** One shared control ramp: `xs` 24px, `sm` 28px, default 32px,
   `lg` 36px. `xs` is the notebook cell's scale: every bar in a cell is 32px.
   A row of controls stays aligned by giving them all the same `size`, never by
@@ -601,7 +601,7 @@ bare `rounded`, larger utility names and arbitrary radius classes.
 
 ### Inputs / fields
 
-- **Style:** Transparent fill with a 1px `--input` border, 5px radius, matching
+- **Style:** Transparent fill with a 1px `--input` border, 8px radius, matching
   the 28/32/36px control ramp.
 - **Focus:** Border shifts to `--ring` plus a 2px ring at 40%.
 - **Error:** `aria-invalid:border-destructive` only. No glow, no error pill by
@@ -681,11 +681,11 @@ tones get away with a 1.65:1 border because their hue does the work.
 ### Navigation
 
 - **Sidebar:** One flat list of first-level items. 16rem expanded, 3rem
-  icon-collapsed, 18rem mobile. Labels in NeueBit at 1.46em with +0.05em
+  icon-collapsed, 18rem mobile. Labels in NeueBit at 1.4em with +0.05em
   tracking. Transparent border and accent; the separation comes from background
   tone alone.
 - **Active row:** 8% foreground tint, a genuine 700 bitmap cut, foreground-tinted
-  icon, 5px radius.
+  icon, 8px radius.
 - **Sub-items:** Connected by the stepped pixel elbow described in Shapes.
 - **Breadcrumbs:** Chevron-separated, NeueBit, active crumb bold, inactive
   `text-muted-foreground hover:text-foreground`.
@@ -702,8 +702,7 @@ registry plus one run of `bun run icons:vendor`, which needs
 
 Three sizes, by context:
 
-- **`size-4` (16px)**: inside buttons and most inline affordances.
-- **`size-[17px]`**: sidebar and top-level navigation.
+- **`size-4` (16px)**: buttons, inline affordances and navigation.
 - **`size-3` (12px)**: dense and metric contexts, and inside `xs` buttons.
 
 The brand eye renders in `currentColor` so it takes the sidebar foreground.
@@ -758,7 +757,7 @@ lineage without fixed end stubs that can double back in narrow layer gaps.
 Connector ports are centered on visible cell-frame border strokes, not the outer
 padded box. That outer spacing stays transparent so it cannot cover edge paths.
 Only connected inputs and outputs show a port.
-Condition labels use card fill, a 1px neutral outline and 5px corners.
+Condition labels use card fill, a 1px neutral outline and 8px corners.
 Cells open at full scale; zoom and Fit view are explicit camera controls, not
 changes to cell dimensions. Reset and linked-cell focus return to scale 1, while resize
 preserves the chosen zoom. The Agent trajectory's minimap treatment is available
@@ -1061,7 +1060,7 @@ saves completion before entering the platform. The sidebar Onboarding entry reop
 the flow. Integration rows contain a logo, name chip and connection control. Connected controls have a green fill and white text.
 The flow uses the supplied onboarding reference through scoped primitives in
 `components/onboarding/primitives.module.css`: the login ConnectionBackground, #222 cards,
-shared 4px card and button corners, 14px body, white primary actions and a 6px black-and-white
+shared card and button corners, 14px body, white primary actions and a 6px black-and-white
 progress bar. Onboarding uses Geist Pixel throughout: 20px regular page headings, 14px body,
 and explicit 14px preview navigation. Previews render at native scale and size to their card at every breakpoint. Other platform typography is unchanged.
 Integrations use one bordered card. The left half is a full-bleed orange, black and white grain background with an oversized chat window offset from its top-left corner and clipped at the right and bottom edges. It has no floating labels or replay controls. The right half contains the title and compact connection rows; connected rows expand smoothly inside a fixed-height, scrollable setup panel to show tool names or connection settings, with tool counts where the API supplies them. MCP tool switches save project-scoped permissions. Expanded rows have no internal divider lines. Navigation lives only in the footer. A 1px divider separates the preview from the integration controls. The animated chat uses the original Chat Thread inside the platform SidebarInset workspace layout, actual collapsed sidebar navigation and Session Tabs primitives. It inherits platform typography and tokens. Requests align left. Agent activity uses the shared ThinkingState with the unboxed Workshop chat styling and blinking Overmind favicon; nested tool disclosures use integration logos and show inputs and findings. Completed activity collapses before the response streams. Requests and responses share one aligned text column with no message bubble or input composer. Message groups follow the AI SDK Agents Message Actions spacing: 20px between messages, 6px above compact muted copy controls, and 14px text at 1.6 line height. Response actions appear after streaming completes. Integration previews return a simulated training job from Langfuse traces, evaluation comparison, sample dataset, grounding report or simulated replay job using shared platform primitives. Simulated results are labeled as examples; training and replay jobs use a compact tool-call row with the integration logo, summary and status, expanding to input and output. They animate locally from queued through running to done and never submit platform work. No extra chat title bar is rendered. Connection actions animate a contextual mention, tool action and result; Slack remains a connection option without an animated preview. Back, progress and Skip share one footer row. On the final MCP step Skip becomes Finish, the sole completion action. MCP keeps the same split card, divider and footer geometry. Its left preview is a cropped coding-agent terminal with expandable example MCP calls; the right side contains a short description and a coding-agent launch dropdown with a copy control, beside Install plugin. The prompt carries project and API context without displaying it in the card. The plugin action opens the Overmind install page in the Codex plugin marketplace. Both previews are simulated, display-only and never report actual connection success. Step contents fade over 200ms while the card stays fixed; reduced-motion disables the fade. An integration-specific result tab appears as its response begins; training jobs include a model chip. The black-and-white progress bar fills the setup footer up to the right-aligned Skip action. There is no branding header or footer.
@@ -1132,7 +1131,7 @@ they name a symbol or quote a wire value.
   supply their semantic colours.
 - Pick one of the four title steps (`TITLE.hero` / `.page` / `.section` /
   `.card`) and let size carry the hierarchy.
-- Use the shared 4px corner radius through the named utilities or `--radius`.
+- Use the shared corner scale through the named utilities or `--radius`.
 - Give every control in a row the same `size` prop so the 28/32/36px ramp
   keeps them aligned.
 - Align mixed icon/text rows with matched line boxes and `items-start`.
@@ -1175,26 +1174,23 @@ they name a symbol or quote a wire value.
 
 ### Tabbed workspace shell
 
-The black sidebar and bezel surround a card-colored workspace with a muted border
-following its outer edge. All tabs are detached, equally sized chips. The selected
-tab has a light foreground-colored background with dark text and icons; inactive
-tabs use the neutral control surface. Home starts flush with the workspace's left edge.
-There is no global header. Home is
-pinned first and cannot close, rename or move. Other tabs follow routes, retain
-their search URLs, and support close and drag or keyboard reordering. Tab titles follow their page or request and cannot be renamed.
-The eye in the sidebar swaps to the sidebar toggle on hover or keyboard focus.
-The sidebar aligns its eye and search with the workspace tabs. Experiments leads
-the navigation, with a plus action for a fresh request. Selecting it replaces the
-navigation with a searchable, date-grouped session list and morphs the control
-into Back using a short blur transition. Session rows and search share the Console
-radius. Reduced motion removes the transition. Notifications, project selection
-and profile form the footer, with the project directly above the profile.
-Account settings, usage, Docs, Discord and Feedback live in the profile menu.
-In the collapsed rail, these controls retain their order and use icons with tooltips.
-Home hosts the native research experiment agent and the same full-opacity comet background as Datasets. The compact composer pins attached dataset versions, waits for uploaded sources to land, and creates one request-keyed experiment. Each submitted request opens its experiment canvas and conversation in a separate workspace tab; Home remains the starting page.
-A shallow fade is confined to the selected tab's footprint;
-Agent lives at `/agent`. Closing tabs shrink and fade while neighbours slide into place.
-Home uses the shared research experiment API for creation, follow-ups, queue controls and stopping. The corresponding research and training MCP operations remain available.
+The outer frame holds navigation, a card-colored main frame and a right panel.
+The Board uses neutral black surfaces, Geist Pixel for body text and NeueBit for navigation.
+The workspace frame uses a 16px curve and a subtle 1px outline. The header divider stays distinct. The main frame starts with
+Session Tabs on a shared control surface. The active marker slides between tabs.
+Inactive tabs have dividers and running or unread marks. The strip includes the
+existing new-chat action and the main header closes or opens the right panel. Home is pinned.
+Other tabs retain search state and support close and drag or keyboard reordering.
+Dataset titles can be edited from their tabs. Page-level tools stay with their
+content. The right panel lists project agents and their current activity. It starts open
+at 1280px and above. On smaller screens and in Workshop the agent list opens
+as a drawer so the resizable chat can keep its place.
+
+Search sits beside the eye toggle above project navigation. Home shows searchable chat history. Board groups project activity by run, with agent bylines, owner chips and expandable action records. Agent rows use
+compact status indicators with details on hover and in the accessible label.
+Notifications, project selection and profile sit in the footer.
+Home and Workshop share the star field. Home uses PP Mondwest and the Workshop landing title uses Redaction 50. Closing tabs
+shrink and fade while neighbours slide into place.
 
 The chat attachment tray sits above the message field in one horizontally
 scrollable row of compact chips. File marks use categorical colours: green for

@@ -1,6 +1,6 @@
 // Adapted from AI SDK Agents agent-inbox; see NOTICE.md.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -20,62 +20,26 @@ import { formatCost, formatDuration } from "@/lib/formatters";
 import { errorMessage } from "@/lib/notify";
 import { TITLE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
-import type {
-  AgentCard,
-  AgentExecution,
-  AgentSubscription,
-  SubscriptionCreateSourceEnum,
-} from "@/openapi";
+import type { AgentExecution, AgentSubscription, SubscriptionCreateSourceEnum } from "@/openapi";
 import { StatusSquare } from "./agent-run-tree";
 import { DevRunCounts } from "./dev-run-counts";
+import {
+  formatRelative,
+  type InboxView,
+  isAttention,
+  isRunning,
+  type SortKey,
+  STATE_WORD,
+  shortHeadline,
+  useInboxAgents,
+  useInboxClock,
+  useInboxRuns,
+} from "./inbox-runs";
 import { TriggerList } from "./trigger-list";
 
-type InboxView = "all" | "attention" | "running" | "completed";
-type SortKey = "-date" | "-duration" | "-cost";
 type AgentTab = "runs" | "triggers";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
-
-const STATE_WORD: Record<string, string> = {
-  blocked: "Blocked",
-  cancelled: "Cancelled",
-  failed: "Failed",
-  queued: "Queued",
-  running: "Running",
-  succeeded: "Done",
-  waiting: "Waiting",
-};
-
-function isAttention(state: string): boolean {
-  return state === "blocked" || state === "failed";
-}
-
-function isRunning(state: string): boolean {
-  return state === "running" || state === "queued" || state === "waiting";
-}
-
-function formatRelative(date: Date, now: number): string {
-  const diff = Math.max(0, now - date.getTime());
-  if (diff < 60_000) return "now";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
-  const days = Math.floor(diff / 86_400_000);
-  if (days === 1) return "1d";
-  if (days < 7) return `${days}d`;
-  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-}
-
-/** Distils a potentially verbose machine prompt into one crisp headline. */
-function shortHeadline(raw: string, maxLen = 110): string {
-  const clean = raw
-    .replace(/\b(?:cell|job|run|action|task):[0-9a-f-]{8,}\b/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!clean) return "Agent run";
-  const match = clean.match(/^(.+?[.!?])(?:\s|$)/);
-  const sentence = match ? match[1] : clean;
-  return sentence.length <= maxLen ? sentence : `${sentence.slice(0, maxLen - 1).trimEnd()}…`;
-}
 
 /** Clean, floating run card row. */
 function RunRow({
@@ -265,20 +229,8 @@ export function AgentInbox({
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!document.hidden) setNow(Date.now());
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const agentsQuery = useQuery({
-    queryFn: () => api.managedAgents.managedAgentsCardsList({ page: 1, project: projectId }),
-    queryKey: ["agent-cards-inbox", projectId],
-    refetchInterval: 5000,
-  });
-
+  const now = useInboxClock();
+  const { icons } = useInboxAgents(projectId);
   const activeAgentQuery = useQuery({
     enabled: !!selectedAgent,
     queryFn: () => api.managedAgents.managedAgentsRetrieve({ id: selectedAgent! }),
@@ -295,23 +247,11 @@ export function AgentInbox({
       await Promise.all([
         activeAgentQuery.refetch(),
         client.invalidateQueries({ queryKey: ["agent-cards", projectId] }),
-        client.invalidateQueries({ queryKey: ["agent-cards-inbox", projectId] }),
       ]);
     },
   });
 
-  const runsQuery = useQuery({
-    queryFn: () =>
-      api.agentTasks.agentTasksExecutionsList({
-        agent: selectedAgent,
-        order: sort,
-        page,
-        project: projectId,
-        state: view === "completed" ? "succeeded" : undefined,
-      }),
-    queryKey: ["agent-executions", projectId, selectedAgent, page, view, sort],
-    refetchInterval: 4000,
-  });
+  const runsQuery = useInboxRuns(projectId, page, search, selectedAgent, view, sort);
 
   const detailQuery = useQuery({
     enabled: !!selectedRun,
@@ -323,25 +263,12 @@ export function AgentInbox({
         : 2000,
   });
 
-  const agents: AgentCard[] = agentsQuery.data?.results ?? [];
-  const agentIconsByName = useMemo(
-    () => Object.fromEntries(agents.map((item) => [item.name, item.icon])),
-    [agents]
-  );
-
   const rawRuns = runsQuery.data?.results ?? [];
   const filteredRuns = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return rawRuns.filter((run) => {
-      if (view === "attention" && !isAttention(run.state)) return false;
-      if (view === "running" && !isRunning(run.state)) return false;
-      if (view === "completed" && run.state !== "succeeded") return false;
-      if (!needle) return true;
-      return (
-        run.objective.toLowerCase().includes(needle) || run.name.toLowerCase().includes(needle)
-      );
-    });
-  }, [rawRuns, view, search]);
+    if (view === "attention") return rawRuns.filter((run) => isAttention(run.state));
+    if (view === "running") return rawRuns.filter((run) => isRunning(run.state));
+    return rawRuns;
+  }, [rawRuns, view]);
 
   const attentionRuns = useMemo(
     () => filteredRuns.filter((run) => isAttention(run.state)),
@@ -550,7 +477,10 @@ export function AgentInbox({
                     aria-label="Filter runs"
                     autoFocus
                     className="w-44"
-                    onChange={(event) => setSearch(event.target.value)}
+                    onChange={(event) => {
+                      setSearch(event.target.value);
+                      setPage(1);
+                    }}
                     placeholder="Filter…"
                     size="xs"
                     value={search}
@@ -559,7 +489,10 @@ export function AgentInbox({
                 <Button
                   aria-label={searchOpen ? "Close search" : "Search runs"}
                   onClick={() => {
-                    if (searchOpen) setSearch("");
+                    if (searchOpen) {
+                      setSearch("");
+                      setPage(1);
+                    }
                     setSearchOpen((v) => !v);
                   }}
                   size="icon-xs"
@@ -614,7 +547,7 @@ export function AgentInbox({
                 <div className="space-y-0.5">
                   {attentionRuns.map((run) => (
                     <RunRow
-                      agentIcon={agentIconsByName[run.name]}
+                      agentIcon={icons.get(run.name)}
                       key={run.id}
                       now={now}
                       onSelect={() => selectRun(run.id)}
@@ -634,7 +567,7 @@ export function AgentInbox({
                 <div className="space-y-0.5">
                   {otherRuns.map((run) => (
                     <RunRow
-                      agentIcon={agentIconsByName[run.name]}
+                      agentIcon={icons.get(run.name)}
                       key={run.id}
                       now={now}
                       onSelect={() => selectRun(run.id)}

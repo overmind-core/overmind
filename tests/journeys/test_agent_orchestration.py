@@ -25,7 +25,7 @@ from overbae.models import (
     ManagedAgent,
 )
 from overbae.services import otel_collector
-from overbae.services.agents import delivery, tracing
+from overbae.services.agents import delivery, tracing, triggers
 from overbae.services.agents.contracts import TaskLimits
 from overbae.services.datasets import land, paths, store
 from workflows.agents import AgentTaskWorkflow
@@ -177,17 +177,23 @@ def task_client(mcp, project, worker):
     return call, wait
 
 
+def read_packet(request):
+    packet = json.loads(next(m["content"] for m in request.messages if m["role"] == "user"))
+    results = {
+        row["id"]: row
+        for m in request.messages
+        if m["role"] == "tool"
+        for row in [json.loads(m["content"])]
+    }
+    packet["actions"] = [results.get(row["id"], row) for row in packet["actions"]]
+    return packet
+
+
 def encoded_decision(request, decision):
     operation = decision["operation"]
-    definitions = request.schema["$defs"]
-    prefixes = (f"Decision_{operation}", f"Call_{operation}")
-    if not any(
-        name == prefix or name.startswith(f"{prefix}_")
-        for name in definitions
-        for prefix in prefixes
-    ):
+    if operation not in {tool["function"]["name"] for tool in request.body["tools"]}:
         decision = {"operation": "describe_operation", "text": operation}
-    return json.dumps(decision_response(**decision))
+    return decision_response(**decision)
 
 
 def assign_work(packet, bot, operation, output_kind):
@@ -284,7 +290,7 @@ def test_headless_requests_and_triggers_orchestrate_persistent_bots(
     )
 
     def decision(request):
-        packet = json.loads(next(m["content"] for m in request.messages if m["role"] == "user"))
+        packet = read_packet(request)
         actions = [a["operation"] for a in packet["actions"]]
         if packet["shared_plan"]["your_assignment"] is None and packet["actor"]["role"] == "lead":
             if "revise_plan" not in actions:
@@ -333,8 +339,8 @@ def test_headless_requests_and_triggers_orchestrate_persistent_bots(
             },
         )
 
-    fake_llm.on(lambda request: request.schema_name != "AgentDecision", "prediction")
-    fake_llm.on(lambda request: request.schema_name == "AgentDecision", decision)
+    fake_llm.on(lambda request: not request.is_agent_turn, "prediction")
+    fake_llm.on(lambda request: request.is_agent_turn, decision)
     request = {
         "text": "Grade our recorded product responses",
         "request_key": "benchmark",
@@ -466,7 +472,7 @@ def test_headless_requests_and_triggers_orchestrate_persistent_bots(
                 },
             )["result"]
             assert payload["available"] and payload["excerpt"], (kind, field)
-    exercise_signal_preparation(call, wait, fake_llm, project, user, bot)
+    exercise_signal_preparation(mcp, wait, fake_llm, project, bot)
     exercise_workspace(call, wait, mcp, fake_llm, project, bot, data.active_cell)
     assert not AgentChat.objects.filter(project=project).exists()
 
@@ -475,7 +481,7 @@ def exercise_workspace(call, wait, mcp, fake_llm, project, bot, cell):
     before = Dataset.objects.filter(project=project).count()
 
     def decide(request):
-        packet = json.loads(next(m["content"] for m in request.messages if m["role"] == "user"))
+        packet = read_packet(request)
         actions = {item["operation"]: item for item in packet["actions"]}
         if packet["shared_plan"]["your_assignment"] is None:
             if "revise_plan" not in actions:
@@ -530,7 +536,7 @@ def exercise_workspace(call, wait, mcp, fake_llm, project, bot, cell):
             },
         )
 
-    fake_llm.on(lambda request: request.schema_name == "AgentDecision", decide)
+    fake_llm.on(lambda request: request.is_agent_turn, decide)
     root = call(
         "submit",
         text="Summarise the pinned source as a JSON artifact",
@@ -546,7 +552,7 @@ def exercise_workspace(call, wait, mcp, fake_llm, project, bot, cell):
         {
             "project_id": str(project.pk),
             "operation": "inspect_agent_artifact",
-            "parameters": {"artifact": reference.partition(":")[2]},
+            "parameters": {"artifact": reference.partition(":")[2], "view": "bytes"},
         },
     )["result"]
     data = base64.b64decode(artifact["base64"])
@@ -567,7 +573,7 @@ def exercise_workspace(call, wait, mcp, fake_llm, project, bot, cell):
     assert json.loads(bundle["content"])["outcome"] == "achieved"
 
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
+        lambda request: request.is_agent_turn,
         lambda request: encoded_decision(
             request,
             {
@@ -591,7 +597,19 @@ def exercise_workspace(call, wait, mcp, fake_llm, project, bot, cell):
     assert objective["state"] == "cancelled"
 
 
-def exercise_signal_preparation(call, wait, fake_llm, project, user, bot):
+def exercise_signal_preparation(mcp, wait, fake_llm, project, bot):
+    subscription = mcp.call(
+        "agent_triggers",
+        {
+            "project_id": str(project.pk),
+            "operation": "create",
+            "source": "signal",
+            "name": "Investigate tool failures",
+            "filters": {"signalType": "tool_errors"},
+            "objective": "Prepare examples to predict recorded execution failures from requests in recent signals.",
+            "request_key": "signal-training",
+        },
+    )["triggers"][0]
     signal, selected = str(uuid4()), uuid4().hex
     for trace_id, status in [(selected, 2), (uuid4().hex, 1)]:
         make_span(
@@ -622,7 +640,7 @@ def exercise_signal_preparation(call, wait, fake_llm, project, user, bot):
     )
 
     def decide(request):
-        packet = json.loads(next(m["content"] for m in request.messages if m["role"] == "user"))
+        packet = read_packet(request)
         operations = {a["operation"]: a for a in packet["actions"]}
         if packet["shared_plan"]["your_assignment"] is None:
             if "revise_plan" not in operations:
@@ -651,6 +669,10 @@ def exercise_signal_preparation(call, wait, fake_llm, project, user, bot):
                 },
             )
         capture = operations["capture_signal_traces"]["result"]
+        if packet["continuation"]["pending_native"]["count"] and "cell" not in capture:
+            return encoded_decision(
+                request, {"operation": "wait", "handled_inputs": packet["inputs"]["offered_ids"]}
+            )
         if "prepare_dataset" not in operations:
             return encoded_decision(
                 request,
@@ -688,13 +710,15 @@ def exercise_signal_preparation(call, wait, fake_llm, project, user, bot):
             },
         )
 
-    fake_llm.on(lambda request: request.schema_name == "AgentDecision", decide)
-    root = call(
-        "submit",
-        text="Prepare examples to predict recorded execution failures from requests in recent signals.",
-        request_key="signal-training",
-    )["task"]["id"]
-    receipt = wait(root)
+    fake_llm.on(lambda request: request.is_agent_turn, decide)
+    triggers.tick()
+    triggers.tick()
+    (wake,) = mcp.call(
+        "agent_triggers",
+        {"project_id": str(project.pk), "operation": "occurrences", "trigger": subscription["id"]},
+    )["occurrences"]
+    assert wake["source_id"] == signal
+    receipt = wait(wake["task"])
     (child,) = receipt["children"]
     assert child["state"] == "succeeded", {
         "result": child["result"].get("summary"),

@@ -19,7 +19,7 @@ from overbae.services import (
     platform_operations,
     research,
 )
-from overbae.services.agents import plans, runtime, tasks, tracing, triggers
+from overbae.services.agents import plans, provider_messages, runtime, tasks, tracing, triggers
 from overbae.services.datasets import land
 from overbae.services.platform_operations import lifecycle as native_lifecycle
 from overbae.services.platform_operations.contracts import Caller
@@ -28,6 +28,29 @@ from overbae.services.workshop_agent import lifecycle as workshop_lifecycle
 from overbae.services.workshop_agent import model_stream
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
+
+
+def test_restoring_older_history_keeps_provider_calls_paired_with_their_own_results():
+    actions = [
+        {
+            "round": i,
+            "operation": "lookup",
+            "parameters": {"row": i},
+            "tool_call_id": "call_0",
+            "result": {"found": i},
+        }
+        for i in (1, 2)
+    ]
+    messages = provider_messages.messages({"context": {"actions": actions}})
+    calls = [tc for m in messages for tc in m.get("tool_calls", [])]
+    results = {
+        m["tool_call_id"]: json.loads(m["content"])["result"]
+        for m in messages
+        if m["role"] == "tool"
+    }
+    assert len(results) == len(calls) == 2
+    for tc in calls:
+        assert results[tc["id"]]["found"] == json.loads(tc["function"]["arguments"])["row"]
 
 
 def test_specialist_diagnostics_expose_its_scope_and_only_explicitly_shared_sibling_results(
@@ -57,8 +80,8 @@ def test_specialist_diagnostics_expose_its_scope_and_only_explicitly_shared_sibl
     )
     select_operation(fake_llm, producer_task, "inspect_deployments")
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(decision_response(operation="inspect_deployments", parameters={})),
+        lambda request: request.is_agent_turn,
+        decision_response(operation="inspect_deployments", parameters={}),
     )
     runtime.advance(producer_task.pk)
     run = producer_task.runs.latest("step")
@@ -140,23 +163,21 @@ def owned_workshop(fake_llm, capture_settings=None):
     )
     select_operation(fake_llm, task, "assemble_dataset")
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                **{
-                    "operation": "assemble_dataset",
-                    "parameters": {
-                        "source": {"cell": str(source.pk), "fingerprint": source.fingerprint},
-                        "objective": "Inspect the contract and report what it requires",
-                    },
-                }
-            )
+        lambda request: request.is_agent_turn,
+        decision_response(
+            **{
+                "operation": "assemble_dataset",
+                "parameters": {
+                    "source": {"cell": str(source.pk), "fingerprint": source.fingerprint},
+                    "objective": "Inspect the contract and report what it requires",
+                },
+            }
         ),
     )
     runtime.advance(task.pk)
     task.refresh_from_db()
     action = task.runs.latest("step").action
-    assert task.state == "waiting", action.result
+    assert task.state == "running" and action.native_state == "running", action.result
     return ctx, task, action, action.workshop_task
 
 
@@ -250,7 +271,7 @@ def test_workshop_model_receipt_schedules_trace_while_parent_waits(fake_llm):
     ):
         workshop_agent.reason(work, {"turn": 0, "items": []}, model)
     task.refresh_from_db()
-    assert task.state == "waiting"
+    assert task.state == "running"
     assert task.trace_export_due_at is not None
 
 
@@ -436,8 +457,8 @@ def test_failed_then_corrected_tool_has_one_trace_and_private_drilldown(
     discovery = task.runs.latest("step")
     missing_deployment = str(uuid4())
     malformed = decision_response(operation="inspect_deployments")
-    malformed["decision"]["parameters"].update(
-        limit="wrong", api_key="never-publish-me", reasoning_content="hidden-test-value"
+    malformed["tool_calls"][0]["function"]["arguments"] = json.dumps(
+        dict(limit="wrong", api_key="never-publish-me", reasoning_content="hidden-test-value")
     )
     for decision in [
         malformed,
@@ -447,7 +468,7 @@ def test_failed_then_corrected_tool_has_one_trace_and_private_drilldown(
         decision_response(operation="inspect_deployments"),
         decision_response(operation="finish", text="Inspected serving."),
     ]:
-        fake_llm.on(lambda r: r.schema_name == "AgentDecision", json.dumps(decision))
+        fake_llm.on(lambda r: r.is_agent_turn, decision)
         runtime.advance(task.pk)
     task.refresh_from_db()
     assert task.state == "succeeded"
@@ -547,12 +568,17 @@ def test_failed_then_corrected_tool_has_one_trace_and_private_drilldown(
     assert json.loads(success.attributes["overmind.input"])["limit"] > 0
     assert json.loads(success.attributes["overmind.output"])["total"] == 0
     request = next(s for s in exported if s.span_id == model["span_id"])
-    assert [m["role"] for m in json.loads(request.attributes["overmind.input"])] == [
-        "system",
-        "user",
-    ]
+    messages = json.loads(request.attributes["overmind.input"])
+    assert [m["role"] for m in messages[:2]] == ["system", "user"]
     assert (
-        json.loads(request.attributes["overmind.output"])[0]["content"]["decision"]["kind"]
+        [c["id"] for m in messages for c in m.get("tool_calls", [])]
+        == [m["tool_call_id"] for m in messages if m["role"] == "tool"]
+        == [discovery.action.retained["tool_call_id"]]
+    )
+    assert (
+        json.loads(request.attributes["overmind.output"])[0]["content"]["tool_calls"][0][
+            "function"
+        ]["name"]
         == "inspect_deployments"
     )
     for span in exported:
@@ -571,7 +597,9 @@ def test_failed_then_corrected_tool_has_one_trace_and_private_drilldown(
     }
     payload = read(ctx, "inspect_trace_evidence", **payload_args).structuredContent["result"]
     assert payload["available"] and payload["next_offset"] is None
-    parameters = json.loads(payload["excerpt"])[0]["content"]["decision"]["parameters"]
+    parameters = json.loads(payload["excerpt"])[0]["content"]["tool_calls"][0]["function"][
+        "arguments"
+    ]
     assert parameters["limit"] == "wrong" and parameters["api_key"] == "<redacted>"
     assert "reasoning_content" not in parameters
     assert read(outside, "inspect_trace_evidence", **payload_args).isError
@@ -583,7 +611,7 @@ def test_live_trace_distinguishes_provider_rejection_from_missing_usage(fake_llm
         ctx.project, ctx.user, text="Review evidence", request_key="rejected"
     )
     fake_llm.fail(
-        lambda r: r.schema_name == "AgentDecision",
+        lambda r: r.is_agent_turn,
         status=400,
         message={
             "message": "Rejected",
@@ -740,8 +768,8 @@ def test_source_failure_preserves_retry_semantics_across_mcp_and_headless_tools(
     record_plan(task)
     select_operation(fake_llm, task, "inspect_workload")
     fake_llm.on(
-        lambda r: r.schema_name == "AgentDecision",
-        json.dumps(decision_response(**{"operation": "inspect_workload"})),
+        lambda r: r.is_agent_turn,
+        decision_response(**{"operation": "inspect_workload"}),
     )
     runtime.advance(task.pk)
     action = AgentAction.objects.get(run__task=task, operation="inspect_workload")
@@ -783,12 +811,10 @@ def test_execution_bundle_pages_evidence_without_recursive_inspection_or_writes(
     record_plan(task)
     select_operation(fake_llm, task, "inspect_agent_execution")
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                operation="inspect_agent_execution",
-                parameters={"task": str(task.pk), "section": "actions"},
-            )
+        lambda request: request.is_agent_turn,
+        decision_response(
+            operation="inspect_agent_execution",
+            parameters={"task": str(task.pk), "section": "actions"},
         ),
     )
     runtime.advance(task.pk)

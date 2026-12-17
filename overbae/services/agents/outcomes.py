@@ -22,11 +22,35 @@ class MissingEvidenceError(InputValidationError):
         super().__init__(f"Completion requires retained {kind} evidence")
 
 
-def cited_sources(task, identifiers):
+def accepted_origins(validation):
+    return {
+        (
+            item["request"]["obligation_key"],
+            item["request"]["obligation_revision"],
+            tuple(item["request"]["actions"]),
+            tuple(item["result"]["outputs"]),
+        )
+        for item in (validation or {}).get("acceptances", [])
+        if item["result"]["status"] == "accepted"
+    }
+
+
+def cited_sources(task, identifiers, *, validation=None):
     reads, outputs = [], []
-    for identifier in dict.fromkeys(identifiers):
+    for index, identifier in enumerate(identifiers):
         source = receipts.accessible(task, identifier)
-        origin = receipts.evidence_source(task, source, allow_outputs=True)
+        if source.operation == "validate_outputs":
+            # Closeout already includes these freshly checked origins. A validation is never evidence itself.
+            cited = accepted_origins(source.result)
+            if cited and cited <= accepted_origins(validation):
+                continue
+        try:
+            origin = receipts.evidence_source(task, source, allow_outputs=True)
+        except InputValidationError as error:
+            raise InputValidationError(
+                f"evidence_actions[{index}] ({source.operation} {identifier}): {error.detail}. "
+                "Cite the source directly. Omit coordination receipts; accepted origins are included automatically."
+            ) from error
         refs = (
             reads if platform_operations.OPERATIONS[origin.operation].effect == "read" else outputs
         )
@@ -104,9 +128,7 @@ def completed_work(producer, consumer, *, visible_outputs_only=False):
     if work and producer.pk != consumer.pk and not receipts.shareable_result(producer, consumer):
         # The child's narrative may contain restricted inputs. Each native output has its own access check.
         caller = Caller(consumer.project, consumer.event.created_at, task=consumer)
-        if not visible_outputs_only or not platform_operations.OPERATIONS[
-            "read_project_records"
-        ].allowed(caller):
+        if not visible_outputs_only:
             return []
         visible = []
         for item in work:
@@ -153,7 +175,7 @@ def finish(
     limitations=(),
     validation=None,
 ):
-    reads, output_refs = cited_sources(task, evidence_actions)
+    reads, output_refs = cited_sources(task, evidence_actions, validation=validation)
     evidence = list(dict.fromkeys(reads + output_refs))
     outputs = {}
     required = task.grant.get("deliverable", "answer")
@@ -169,6 +191,8 @@ def finish(
             if entry.key == request["obligation_key"]
         )
         outputs.setdefault(obligation.output_kind, []).extend(item["result"]["outputs"])
+        if required == "execution" and obligation.required and item["result"].get("executions"):
+            outputs.setdefault("execution", []).extend(item["result"]["executions"])
         evidence.extend(f"action:{identifier}" for identifier in request["actions"])
         if obligation.operation:
             required_sources.discard(obligation.operation)

@@ -6,6 +6,7 @@ import {
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Badge } from "@/components/ui/badge";
 import { Icon } from "@/components/ui/icons";
+import { entityTones } from "@/lib/entity-tones";
 import { cn } from "@/lib/utils";
 
 type FinetuningModelChipProps = {
@@ -30,7 +31,8 @@ export function FinetuningModelChip({
 
   const label = finetunedChipLabel(model);
   const chipClass = cn(
-    "inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden border border-border bg-wash-raised px-1.5 py-0.5 text-xs font-medium text-foreground",
+    "inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden border border-current/30 px-1.5 py-0.5 text-xs font-medium",
+    entityTones.model,
     compact ? "h-6" : "h-7",
     className
   );

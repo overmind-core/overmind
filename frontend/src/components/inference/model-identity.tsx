@@ -9,6 +9,7 @@ import {
 } from "@/components/model-provider-chip";
 import { badgeVariants } from "@/components/ui/badge";
 import { Icon } from "@/components/ui/icons";
+import { entityTones } from "@/lib/entity-tones";
 import { notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 
@@ -30,7 +31,8 @@ export function CopyableModelRef({ modelId }: { modelId: string }) {
     <button
       className={cn(
         badgeVariants({ size: "default", variant: "outline" }),
-        "max-w-full cursor-pointer gap-1.5 font-mono text-xs font-normal tracking-normal hover:bg-wash-raised"
+        "max-w-full cursor-pointer gap-1.5 font-mono text-xs font-normal tracking-normal hover:bg-current/20 border-current/30",
+        entityTones.model
       )}
       onClick={copy}
       title={`Copy ${modelId}`}

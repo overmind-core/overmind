@@ -3,9 +3,9 @@
 Run these serially against the local compose PostgreSQL and Redis services.
 The tests use a separate database, broker database 12, real ASGI HTTP, Celery and
 sandbox execution. Only external model providers and Modal SDK calls are faked.
-The broker must not have another test consumer. Load sessions clear only their
-dedicated local broker (12, or 13 for a separate experiment); cache 14 and parent
-journey broker 15 are reserved. GPU startup is excluded.
+Reserve broker 12 and cache 11 for the load subprocess, and broker 15 and cache 14
+for its parent journey. A suite using broker 13 clears broker 12 as its cache.
+GPU startup is excluded.
 
 The read-only and 1,001-request intake tests serve ASGI in two separate processes,
 matching the hosted API worker count. The load generator has its own interpreter;

@@ -9,13 +9,13 @@ import type { IconSvgElement } from "@/components/ai-components/component-icon";
 import { ComponentIcon as HugeiconsIcon } from "@/components/ai-components/component-icon";
 import { Markdown } from "@/components/ai-components/markdown";
 import { Icon as AppIcon } from "@/components/ui/icons";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 /** What `renderMessage` is told about the message it draws. */
 const AlertCircleIcon = AppIcon.warning;
 const ArrowDown02Icon = AppIcon.arrowDown;
 const File01Icon = AppIcon.file;
-const Loading03Icon = AppIcon.loader;
 const Tick02Icon = AppIcon.success;
 
 export interface ChatThreadMessageInfo {
@@ -100,14 +100,6 @@ const FOLD_TO_PX = 216;
 /** Turns older than the newest few are laid out only when scrolled to. */
 const LIVE_TURNS = 3;
 
-const THEME_VARS = [
-  "[--chat-thread-bubble:var(--muted)] [--chat-thread-bubble:var(--background)]",
-  "[--chat-thread-error:var(--destructive)]",
-  "[--chat-thread-done:#15803d] [--chat-thread-done:#4ade80]",
-  "[--chat-thread-shadow:0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_-1px_rgba(0,0,0,0.08),0_4px_10px_-2px_rgba(0,0,0,0.1)]",
-  "[--chat-thread-shadow:0_0_0_1px_rgba(255,255,255,0.12),0_4px_12px_-2px_rgba(0,0,0,0.6)]",
-].join(" ");
-
 const FOCUS_CLASS =
   "focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-ring/80 focus-visible:outline-none";
 
@@ -115,8 +107,7 @@ const FOCUS_CLASS =
 const ENTER_CLASS =
   "animate-in duration-300 ease-[cubic-bezier(0.19,1,0.22,1)] fill-mode-both fade-in-0 slide-in-from-bottom-2 motion-reduce:animate-none";
 
-const TEXT_CLASS =
-  "text-[15px] leading-[1.6] tracking-[-0.005em] [overflow-wrap:anywhere] whitespace-pre-wrap";
+const TEXT_CLASS = "text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap";
 
 type Part = UIMessage["parts"][number];
 
@@ -177,7 +168,7 @@ const Files = ({ files, end }: { files: FilePart[]; end: boolean }) => (
         // oxlint-disable-next-line nextjs/no-img-element -- installs into projects without next/image
         <img
           alt={file.filename ?? "Attached image"}
-          className="size-16 rounded-xl object-cover shadow-[0_0_0_1px_rgba(0,0,0,0.06)] shadow-[0_0_0_1px_rgba(255,255,255,0.1)]"
+          className="size-16 rounded-md border border-border object-cover"
           draggable={false}
           // Parts carry no id; a message's files keep their order.
           // oxlint-disable-next-line react/no-array-index-key
@@ -186,7 +177,7 @@ const Files = ({ files, end }: { files: FilePart[]; end: boolean }) => (
         />
       ) : (
         <span
-          className="inline-flex h-8 max-w-56 items-center gap-1.5 rounded-lg bg-(--chat-thread-bubble) px-2 text-[13px] leading-4 text-card-foreground"
+          className="inline-flex h-8 max-w-56 items-center gap-1.5 rounded-md bg-background px-2 text-xs leading-4 text-card-foreground"
           // oxlint-disable-next-line react/no-array-index-key
           key={index}
         >
@@ -225,7 +216,7 @@ const UserMessage = ({ className, message }: { className?: string; message: UIMe
       {text ? (
         <div
           className={cn(
-            "max-w-[min(85%,36rem)] min-w-0 rounded-2xl bg-(--chat-thread-bubble) px-3.5 py-2 text-card-foreground",
+            "max-w-[min(85%,36rem)] min-w-0 rounded-md bg-background px-3.5 py-2 text-card-foreground",
             className
           )}
           data-slot="chat-thread-user"
@@ -245,7 +236,7 @@ const UserMessage = ({ className, message }: { className?: string; message: UIMe
             <button
               aria-expanded={open}
               className={cn(
-                "relative mt-1 cursor-pointer rounded-sm border-0 bg-transparent p-0 text-[13px] leading-5 font-medium text-card-foreground underline decoration-foreground/25 underline-offset-2 transition-[text-decoration-color] duration-150 ease-out after:absolute after:-inset-2 after:content-[''] hover:decoration-current motion-reduce:transition-none",
+                "relative mt-1 cursor-pointer rounded-sm border-0 bg-transparent p-0 text-xs leading-5 font-medium text-card-foreground underline decoration-foreground/25 underline-offset-2 transition-[text-decoration-color] duration-150 ease-out after:absolute after:-inset-2 after:content-[''] hover:decoration-current motion-reduce:transition-none",
                 FOCUS_CLASS
               )}
               onClick={() => {
@@ -267,26 +258,21 @@ const ToolRow = ({ className, part }: { className?: string; part: ToolPart }) =>
   const done = part.state === "output-available";
   const denied = part.state === "output-denied";
   const running = !failed && !done && !denied;
-  let mark: ReactNode = (
-    <Icon
-      className="size-3.5 animate-spin text-muted-foreground motion-reduce:animate-none"
-      icon={Loading03Icon}
-    />
-  );
+  let mark: ReactNode = <Spinner className="text-muted-foreground" size="sm" />;
   if (failed || denied) {
     mark = (
       <Icon
-        className={cn("size-3.5", failed ? "text-(--chat-thread-error)" : "text-muted-foreground")}
+        className={cn("size-3.5", failed ? "text-destructive" : "text-muted-foreground")}
         icon={AlertCircleIcon}
       />
     );
   } else if (done) {
-    mark = <Icon className="size-3.5 text-(--chat-thread-done)" icon={Tick02Icon} />;
+    mark = <Icon className="size-3.5 text-success" icon={Tick02Icon} />;
   }
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2 text-[13px] leading-5 text-muted-foreground",
+        "flex min-w-0 items-center gap-2 text-xs leading-5 text-muted-foreground",
         className
       )}
       data-slot="chat-thread-tool"
@@ -662,13 +648,13 @@ export const ChatThread = ({
           data-slot="chat-thread-waiting"
           role="status"
         >
-          <span className="size-2.5 animate-pulse rounded-full bg-foreground/70 motion-reduce:animate-none" />
+          <span className="size-2.5 animate-pulse rounded-sm bg-foreground/70 motion-reduce:animate-none" />
         </div>
       ) : null}
       {failed ? (
         <div
           className={cn(
-            "flex min-w-0 items-start gap-2 text-[13px] leading-5",
+            "flex min-w-0 items-start gap-2 text-xs leading-5",
             ENTER_CLASS,
             classNames?.error
           )}
@@ -676,7 +662,7 @@ export const ChatThread = ({
           role="alert"
         >
           <span className="inline-flex h-5 flex-none items-center">
-            <Icon className="size-4 text-(--chat-thread-error)" icon={AlertCircleIcon} />
+            <Icon className="size-4 text-destructive" icon={AlertCircleIcon} />
           </span>
           <span className="min-w-0 [overflow-wrap:anywhere] text-card-foreground">
             {errorText(error)}
@@ -701,12 +687,7 @@ export const ChatThread = ({
 
   return (
     <div
-      className={cn(
-        THEME_VARS,
-        "relative flex min-h-0 min-w-0 flex-1 flex-col",
-        className,
-        classNames?.root
-      )}
+      className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", className, classNames?.root)}
       data-slot="chat-thread"
       data-status={status}
       style={style}
@@ -715,7 +696,7 @@ export const ChatThread = ({
       <div
         aria-label={label}
         className={cn(
-          "relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,black_calc(100%-1.25rem),transparent)] outline-none [scrollbar-gutter:stable_both-edges] focus-visible:shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--ring)_50%,transparent)]",
+          "relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,black_calc(100%-1.25rem),transparent)] outline-none [scrollbar-gutter:stable_both-edges] focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
           classNames?.scroller
         )}
         data-slot="chat-thread-scroller"
@@ -802,7 +783,7 @@ export const ChatThread = ({
       <button
         aria-label={jumpLabel}
         className={cn(
-          "absolute bottom-3 left-1/2 z-10 inline-flex size-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border-0 bg-card p-0 text-card-foreground shadow-(--chat-thread-shadow) transition-[opacity,scale,translate] ease-out active:scale-[0.96] motion-reduce:transition-none",
+          "absolute bottom-3 left-1/2 z-10 inline-flex size-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-md border border-border bg-card p-0 text-card-foreground transition-[opacity,scale,translate] ease-out active:scale-[0.96] motion-reduce:transition-none",
           away
             ? "translate-y-0 scale-100 opacity-100 duration-200"
             : "pointer-events-none translate-y-1 scale-95 opacity-0 duration-100",

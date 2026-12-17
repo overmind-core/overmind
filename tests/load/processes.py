@@ -144,7 +144,15 @@ class ProcessWorker:
                 "-v",
                 f"{settings.MEDIA_ROOT}:{settings.MEDIA_ROOT}",
             ]
-            for directory in ("overbae", "tests", "sandbox", "modal_shared"):
+            for directory in (
+                "overbae",
+                "tests",
+                "sandbox",
+                "modal_shared",
+                "agent_runtime",
+                "workflows",
+                "workshop_runtime",
+            ):
                 self.command.extend(["-v", f"{Path.cwd() / directory}:/code/{directory}:ro"])
             overrides = {
                 key: self.env[key]
@@ -161,6 +169,7 @@ class ProcessWorker:
             overrides.update(
                 PYTHONPATH="/code",
                 TEST_POSTGRES_HOST="host.docker.internal",
+                TEST_POSTGRES_PORT=str(connection.settings_dict["PORT"]),
                 TEST_REDIS_URL=os.environ["TEST_REDIS_URL"]
                 .replace("localhost", "host.docker.internal")
                 .replace("127.0.0.1", "host.docker.internal"),

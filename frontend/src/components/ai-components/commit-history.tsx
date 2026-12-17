@@ -507,7 +507,7 @@ const MainTailFade = ({ fadeId }: { fadeId: string }) => (
 );
 
 const CHIP_CLASS =
-  "mx-0.5 inline-flex max-w-[60%] align-bottom items-center gap-1 rounded-[5px] bg-foreground/[0.045] px-1.5 py-[1px] font-mono text-[12px] leading-[18px] text-card-foreground/85  transition-[background-color,color] duration-150 ease-out motion-reduce:transition-none";
+  "mx-0.5 inline-flex max-w-[60%] align-bottom items-center gap-1 rounded-compact bg-foreground/[0.045] px-1.5 py-[1px] font-mono text-[12px] leading-[18px] text-card-foreground/85  transition-[background-color,color] duration-150 ease-out motion-reduce:transition-none";
 
 const FileChip = ({
   file,

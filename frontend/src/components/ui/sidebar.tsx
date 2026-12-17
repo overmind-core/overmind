@@ -155,6 +155,7 @@ function Sidebar({
   side = "left",
   variant = "sidebar",
   collapsible = "offcanvas",
+  unpinnedRail = false,
   className,
   children,
   ...props
@@ -162,8 +163,11 @@ function Sidebar({
   side?: "left" | "right";
   variant?: "sidebar" | "floating" | "inset";
   collapsible?: "offcanvas" | "icon" | "none";
+  unpinnedRail?: boolean;
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const sidebar = useSidebar();
+  const { isMobile, openMobile, setOpenMobile } = sidebar;
+  const state = unpinnedRail ? "collapsed" : sidebar.state;
 
   if (collapsible === "none") {
     return (
@@ -233,6 +237,7 @@ function Sidebar({
           "group-data-[overlay-mode=true]:w-0 group-data-[overlay-mode=true]:transition-none",
           "group-data-[collapsible=offcanvas]:w-0",
           "group-data-[side=right]:rotate-180",
+          unpinnedRail && props.inert && "w-0!",
           variant === "floating" || variant === "inset"
             ? "group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]"
             : "group-data-[collapsible=icon]:w-(--sidebar-width-icon)"
@@ -260,7 +265,11 @@ function Sidebar({
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
         >
-          {children}
+          <SidebarContext.Provider
+            value={unpinnedRail ? { ...sidebar, open: false, state } : sidebar}
+          >
+            {children}
+          </SidebarContext.Provider>
         </div>
       </div>
     </div>
@@ -370,7 +379,7 @@ const sidebarMenuButtonVariants = cva(
     },
     variants: {
       size: {
-        default: "h-8 text-sm",
+        default: "h-8 text-sm md:h-7.5 md:py-1",
         lg: "h-12 text-sm group-data-[collapsible=icon]:p-0!",
         sm: "h-7 text-xs",
       },

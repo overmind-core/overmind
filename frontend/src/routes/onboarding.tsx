@@ -12,6 +12,13 @@ import { IntegrationDemo } from "@/components/onboarding/integration-demo";
 import { IntegrationsSetup } from "@/components/onboarding/integrations-setup";
 import { McpSetup } from "@/components/onboarding/mcp-setup";
 import styles from "@/components/onboarding/primitives.module.css";
+import { CliInstall, SetupPath, TerminalDemo } from "@/components/onboarding/setup-path";
+import {
+  TraceListener,
+  TracingDemo,
+  TracingSetup,
+  useTraceListener,
+} from "@/components/onboarding/tracing-setup";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,12 +40,23 @@ import { useProjectsList } from "@/hooks/use-projects";
 import { useOnboardingStatus } from "@/hooks/use-query";
 import type { UserMe } from "@/openapi";
 
-const steps = ["integrations", "mcp"] as const;
-const titles = ["Connect your stack", "Connect your coding agent"];
-const descriptions = [
-  "Connect the tools you use to Overmind.",
-  "Set up Overmind MCP in your coding agent.",
-];
+const stages = ["start", "cli", "integrations", "mcp", "tracing"] as const;
+type Stage = (typeof stages)[number];
+const headings = {
+  cli: {
+    description: "Run this command in a terminal with Python 3.10 or later.",
+    title: "Install the Overmind CLI",
+  },
+  integrations: {
+    description: "Connect the tools you use to Overmind.",
+    title: "Connect your stack",
+  },
+  mcp: {
+    description: "Set up Overmind MCP in your coding agent.",
+    title: "Connect your coding agent",
+  },
+  tracing: { description: "Send traces from your app to Overmind.", title: "Set up tracing" },
+};
 
 export const Route = createFileRoute("/onboarding")({
   beforeLoad: ({ context, location }) => {
@@ -48,8 +66,9 @@ export const Route = createFileRoute("/onboarding")({
   component: OnboardingPage,
   validateSearch: z.object({
     integration: z.enum(["slack", "huggingface"]).optional(),
+    path: z.literal("cli").optional().catch(undefined),
     projectId: z.string().optional(),
-    step: z.enum(steps).optional().catch(undefined),
+    step: z.enum(stages).optional().catch(undefined),
   }),
 });
 
@@ -80,30 +99,34 @@ function OnboardingFlow() {
     queryKey: ["onboarding"],
   });
   const projects = useProjectsList();
-  const projectId =
-    projects.data?.projects.find((p) => p.projectId === search.projectId)?.projectId ??
-    projects.data?.projects[0]?.projectId ??
-    "";
+  const project =
+    projects.data?.projects.find((p) => p.projectId === search.projectId) ??
+    projects.data?.projects[0];
+  const projectId = project?.projectId ?? "";
   const savedStep =
-    record.data?.step === "tracing" || record.data?.step === "agent"
-      ? "mcp"
-      : steps.find((value) => value === record.data?.step);
+    record.data?.step === "agent" ? "mcp" : stages.find((value) => value === record.data?.step);
   const step =
-    search.step ?? (me.data?.hasCompletedOnboarding ? "integrations" : savedStep) ?? "integrations";
+    search.step ??
+    (search.integration ? "integrations" : undefined) ??
+    (me.data?.hasCompletedOnboarding ? "start" : savedStep) ??
+    "start";
+  const listener = useTraceListener(step === "tracing" ? projectId : "");
+  const cli = step === "cli" || search.path === "cli";
+  const steps: readonly Stage[] = cli ? stages : stages.filter((item) => item !== "cli");
   const index = steps.indexOf(step);
   const [projectOpen, setProjectOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
-  const heading = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: focus follows the current step
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, [step]);
   const move = useMutation({
-    mutationFn: async (next: typeof step | "done") => {
+    mutationFn: async (next: Stage | "done") => {
       const updated = await api.auth.authOnboardingPartialUpdate({
         patchedUserOnboardingRequest: {
           status: next === "done" || me.data?.hasCompletedOnboarding ? "completed" : "in_progress",
-          step: next === "done" ? "mcp" : next,
+          step: next === "done" ? "tracing" : next,
         },
       });
       qc.setQueryData(["onboarding"], updated);
@@ -115,7 +138,11 @@ function OnboardingFlow() {
         await navigate({ search: { projectId: projectId || undefined }, to: "/" });
       } else {
         await navigate({
-          search: { projectId: projectId || undefined, step: next },
+          search: {
+            path: next !== "start" && (cli || next === "cli") ? "cli" : undefined,
+            projectId: projectId || undefined,
+            step: next,
+          },
           to: "/onboarding",
         });
       }
@@ -135,7 +162,7 @@ function OnboardingFlow() {
     onSuccess: async (project) => {
       await qc.invalidateQueries({ queryKey: ["projects"] });
       setStoredProjectId(project.id);
-      await navigate({ replace: true, search: { projectId: project.id, step } });
+      await navigate({ replace: true, search: { path: search.path, projectId: project.id, step } });
       setProjectOpen(false);
       setProjectName("");
     },
@@ -143,10 +170,50 @@ function OnboardingFlow() {
   const advance = () => move.mutate(index === steps.length - 1 ? "done" : steps[index + 1]);
   const unavailable =
     move.isPending || me.isPending || record.isPending || me.isError || record.isError;
+  const feedback = (
+    <>
+      {move.isError && (
+        <Alert variant="destructive">Could not save setup progress. Try again.</Alert>
+      )}
+      {(me.isError || record.isError) && (
+        <Alert variant="destructive">
+          Could not load onboarding.{" "}
+          <Button
+            onClick={() => {
+              void me.refetch();
+              void record.refetch();
+            }}
+            size="sm"
+            variant="secondary"
+          >
+            Retry
+          </Button>
+        </Alert>
+      )}
+    </>
+  );
+  if (step === "start") {
+    return (
+      <main className={styles.page}>
+        <ConnectionBackground className="fixed" />
+        <section
+          aria-label="Onboarding"
+          className={`${styles.theme} ${styles.pathPanel}`}
+          ref={heading}
+          tabIndex={-1}
+        >
+          <SetupPath disabled={unavailable} onChoose={(next) => move.mutate(next)} />
+          {feedback}
+        </section>
+      </main>
+    );
+  }
   return (
     <main className={styles.page}>
       <ConnectionBackground className="fixed" />
-      <div className={`${styles.theme} ${styles.split}`}>
+      <div
+        className={`${styles.theme} ${styles.split} ${step === "cli" ? styles.cliStep : step === "tracing" ? styles.traceStep : ""}`}
+      >
         <div className={styles.previewStage}>
           <AnimatePresence initial={false}>
             <motion.div
@@ -157,41 +224,34 @@ function OnboardingFlow() {
               key={step}
               transition={{ duration: reducedMotion ? 0 : 0.2, ease: "easeOut" }}
             >
-              {step === "integrations" ? <IntegrationDemo {...demo} /> : <CodingAgentDemo />}
+              {step === "integrations" ? (
+                <IntegrationDemo {...demo} />
+              ) : step === "cli" ? (
+                <TerminalDemo />
+              ) : step === "tracing" ? (
+                <TracingDemo rows={listener.data?.results} />
+              ) : (
+                <CodingAgentDemo />
+              )}
             </motion.div>
           </AnimatePresence>
         </div>
         <section aria-label="Onboarding" className={`${styles.theme} ${styles.panel}`}>
           <div
-            className={`${styles.stepContent} ${step === "mcp" ? styles.centeredStep : ""}`}
+            className={`${styles.stepContent} ${step !== "integrations" ? styles.centeredStep : ""}`}
             key={step}
           >
-            <div className="outline-none" ref={heading} tabIndex={-1}>
-              <PageHeader
-                className={styles.heading}
-                description={descriptions[index]}
-                title={titles[index]}
-              />
-            </div>
+            <header className="outline-none" ref={heading} tabIndex={-1}>
+              <PageHeader className={styles.heading} {...headings[step]} />
+            </header>
             {me.isPending || record.isPending ? (
               <LoadingState label="Loading setup" />
             ) : me.isError || record.isError ? (
-              <Alert variant="destructive">
-                Could not load onboarding.{" "}
-                <Button
-                  onClick={() => {
-                    void me.refetch();
-                    void record.refetch();
-                  }}
-                  size="sm"
-                  variant="secondary"
-                >
-                  Retry
-                </Button>
-              </Alert>
+              feedback
             ) : (
               <>
-                {step === "integrations" &&
+                {step === "cli" && <CliInstall />}
+                {(step === "integrations" || step === "tracing") &&
                   (projects.isError ? (
                     <Alert variant="destructive">
                       Could not load projects.{" "}
@@ -201,6 +261,14 @@ function OnboardingFlow() {
                     </Alert>
                   ) : projects.isPending ? (
                     <LoadingState label="Loading projects" />
+                  ) : step === "tracing" ? (
+                    projectId ? (
+                      <TracingSetup projectId={projectId} />
+                    ) : (
+                      <Button className="self-start" onClick={() => setProjectOpen(true)} size="sm">
+                        Create project
+                      </Button>
+                    )
                   ) : (
                     <IntegrationsSetup
                       onPreview={preview}
@@ -209,12 +277,13 @@ function OnboardingFlow() {
                     />
                   ))}
                 {step === "mcp" && <McpSetup projectId={projectId || undefined} />}
-                {move.isError && (
-                  <Alert variant="destructive">Could not save setup progress. Try again.</Alert>
-                )}
+                {feedback}
               </>
             )}
           </div>
+          {step === "tracing" && project && (
+            <TraceListener listener={listener} projectName={project.name} />
+          )}
           <nav aria-label="Onboarding navigation" className={styles.footer}>
             <Button
               className="text-auth-text-label no-underline hover:text-auth-text hover:no-underline"
@@ -238,7 +307,7 @@ function OnboardingFlow() {
               size="sm"
               variant="link"
             >
-              {index === steps.length - 1 ? "Finish" : "Skip"}
+              {index === steps.length - 1 ? "Finish" : step === "cli" ? "Continue" : "Skip"}
               <Icon.forward />
             </Button>
           </nav>

@@ -296,7 +296,11 @@ def performance(caller, args):
     )
     if caller.task:
         family = family.filter(pk__in=task_scope(caller))
-    runs = AgentRun.objects.filter(task__in=family).exclude(state__in=["prepared", "denied"])
+    runs = (
+        AgentRun.objects.model_decisions()
+        .filter(task__in=family)
+        .exclude(state__in=["prepared", "denied"])
+    )
     usage = runs.annotate(
         reported=Cast(KT("usage__response_cost"), DecimalField(max_digits=30, decimal_places=14))
     ).aggregate(

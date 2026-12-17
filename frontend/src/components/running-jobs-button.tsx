@@ -199,7 +199,7 @@ export function RunningJobsButton() {
           className="relative overflow-visible text-muted-foreground"
           tooltip="Notifications"
         >
-          <Icon.bell className="!size-[17px]" />
+          <Icon.bell />
           <span className="sidebar-label group-data-[collapsible=icon]:hidden">Notifications</span>
           {unread > 0 && (
             <span

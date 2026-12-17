@@ -4,7 +4,7 @@ from enum import Enum
 from typing import NotRequired
 from uuid import UUID
 
-from django.db.models import Count, F, Q
+from django.db.models import Case, Count, F, Q, When
 from pydantic import ConfigDict, Field, model_validator
 from typing_extensions import TypedDict
 
@@ -176,6 +176,7 @@ class RecordItem(TypedDict):
     id: str
     facts: dict
     related: dict[str, str]
+    active_version: NotRequired[dict]
     manifest_read: NotRequired[dict]
     resource_type: NotRequired[str]
 
@@ -191,7 +192,7 @@ class RecordPage(Result):
     next_offset: int | None
 
 
-def visible(caller, kind, *, identifiers=None):
+def visible(caller, kind, *, identifiers=None, query=None):
     kind = context_graph.canonical_kind(kind)
     _, _, rows = context_graph.source_rows(context_graph.BY_KIND[kind], caller.project)
     if identifiers is not None:
@@ -200,6 +201,8 @@ def visible(caller, kind, *, identifiers=None):
         from overbae.services.platform_operations import workspaces  # Artifacts use record readers.
 
         rows = rows.filter(owner_action__native_state="succeeded")
+        if query:
+            rows = rows.filter(name__icontains=query)
         if caller.task:
             from overbae.services.agents import receipts  # Receipt reads use record visibility.
 
@@ -207,7 +210,7 @@ def visible(caller, kind, *, identifiers=None):
         allowed = []
         for identifier in rows.values_list("pk", flat=True).iterator():
             try:
-                workspaces.artifact_bytes(caller, identifier)
+                workspaces.artifact_bytes(caller, identifier, proof_only=True)
             except (InputValidationError, OSError):
                 continue
             allowed.append(identifier)
@@ -348,30 +351,60 @@ def visible_outputs(caller, outputs, *, job=None):
     return result
 
 
-def shared_action_outputs(caller, operation, action):
-    from overbae.services.platform_operations import (
-        OPERATIONS,
-    )  # Registry includes the record reader.
+def require_output_access(source_caller, receiver, actions, reference):
+    from overbae.services.agents import receipts
+    from overbae.services.platform_operations import OPERATIONS  # Registry includes this reader.
 
-    if (
-        not operation.outputs
-        or not OPERATIONS["read_project_records"].allowed(caller)
-        or any(not OPERATIONS[name].allowed(caller) for name in operation.requires_operations)
-    ):
-        return {}
+    if visible_outputs(source_caller, {"artifact": [reference]}) != {"artifact": [reference]}:
+        raise InputValidationError("The accepted artifact is unavailable to the controller")
+    producers = []
+    for identifier in actions:
+        action = receipts.reachable(source_caller.task, identifier)
+        operation = OPERATIONS.get(action.operation)
+        if (
+            operation
+            and operation.outputs
+            and reference in operation.outputs(action.result).get("artifact", [])
+        ):
+            producers.append((operation, action))
+    if not producers:
+        raise InputValidationError("The accepted artifact has no accessible producing receipt")
+    for operation, action in producers:
+        missing = operation.missing_output_readers(receiver, action)
+        if missing:
+            raise InputValidationError(
+                "The receiving assignment cannot read this artifact's sources; required operations: "
+                + ", ".join(missing)
+            )
+
+
+def shared_action_outputs(caller, operation, action):
+    return shared_action_outputs_with_readers(caller, operation, action)[0]
+
+
+def shared_action_outputs_with_readers(caller, operation, action):
+    if not operation.outputs:
+        return {}, []
+    readers = operation.output_readers(action)
+    if operation.missing_output_readers(caller, action, readers=readers):
+        return {}, []
     job = action.result.get("job") if operation.name == "train_model" else None
-    return visible_outputs(caller, operation.outputs(action.result), job=job)
+    from overbae.services.agents import receipts  # Receipt readers use record visibility.
+
+    outputs = operation.outputs(action.result)
+    allowed = receipts.bound_outputs(caller.task, action.pk)
+    if allowed is not None:
+        outputs = {key: [ref for ref in refs if ref in allowed] for key, refs in outputs.items()}
+    return visible_outputs(caller, outputs, job=job), readers
 
 
 def checked_action_outputs(caller, operation, action):
     from overbae.services.agents import findings  # Evidence validators use record visibility.
-    from overbae.services.platform_operations import OPERATIONS
 
     if (
         not operation.outputs
         or not operation.check_acceptance
-        or not OPERATIONS["read_project_records"].allowed(caller)
-        or any(not OPERATIONS[name].allowed(caller) for name in operation.requires_operations)
+        or operation.missing_output_readers(caller, action)
     ):
         return {}
     outputs = operation.outputs(action.result)
@@ -457,6 +490,28 @@ def items(caller, rows, kind, fields=None):
     else:
         selected = list(rows.values("pk", *fields))
     related = {}
+    versions = {}
+    if kind == "dataset" and "active_id" in fields and selected:
+        # Dataset.active_cell falls back to the latest successful version if no selection stands.
+        cells = (
+            visible(caller, "cell")
+            .filter(dataset_id__in=[row["pk"] for row in selected])
+            .order_by(
+                "dataset_id", Case(When(pk=F("dataset__active_id"), then=0), default=1), "-position"
+            )
+            .distinct("dataset_id")
+        )
+        versions = {
+            dataset: {
+                "reference": f"cell:{pk}",
+                "title": title,
+                "rows": count,
+                "fingerprint": fingerprint,
+            }
+            for dataset, pk, title, count, fingerprint in cells.values_list(
+                "dataset_id", "pk", "title", "rows", "fingerprint"
+            )
+        }
     for field in rows.model._meta.concrete_fields:
         if field.attname not in fields or not field.is_relation:
             continue
@@ -464,6 +519,14 @@ def items(caller, rows, kind, fields=None):
         if target and target.kind in FIELDS:
             ids = {row[field.attname] for row in selected if row[field.attname] is not None}
             if not ids:
+                continue
+            if kind == "dataset" and field.attname == "active_id":
+                related["active_id"] = {
+                    row["active_id"]: version["reference"]
+                    for row in selected
+                    if (version := versions.get(row["pk"]))
+                    and version["reference"] == f"cell:{row['active_id']}"
+                }
                 continue
             permitted = visible(caller, target.kind).filter(pk__in=ids).values_list("pk", flat=True)
             related[field.attname] = {pk: f"{target.kind}:{pk}" for pk in permitted}
@@ -474,6 +537,7 @@ def items(caller, rows, kind, fields=None):
                     "reference": f"{kind}:{row['pk']}",
                     **graph_members.navigation(f"{kind}:{row['pk']}"),
                     "id": str(row["pk"]),
+                    **({"active_version": versions[row["pk"]]} if row["pk"] in versions else {}),
                     "facts": {
                         name: row[name]
                         for name in fields
@@ -489,11 +553,14 @@ def items(caller, rows, kind, fields=None):
     )
 
 
-def selected(caller, args):
+def selected(caller, args, *, identifiers=None):
     target, identifier = args.target()
     kind = target.value
     rows = visible(
-        caller, kind, identifiers=[identifier] if identifier and kind != "checkpoint" else None
+        caller,
+        kind,
+        identifiers=[identifier] if identifier and kind != "checkpoint" else identifiers,
+        query=args.query,
     )
     if kind == "checkpoint" and isinstance(identifier, str):
         kind, rows = checkpoint_rows(caller, identifier)
@@ -598,11 +665,12 @@ def read(caller, args):
     }
 
 
-def reopen(caller, result, offset=0, limit=50):
+def reopen(caller, result, offset=0, limit=50, *, history=False):
     kind = result["kind"]
     if kind is None:
         args = RecordQuery.model_validate(result["selection"])
-        current = search_labels(caller, args)
+        # A prior search contributes its visible matches. Only a live read can claim current coverage.
+        current = {"selection": result["selection"]} if history else search_labels(caller, args)
         retained = result["records"][offset : offset + limit]
         by_kind = {}
         for record in retained:
@@ -610,12 +678,11 @@ def reopen(caller, result, offset=0, limit=50):
             by_kind.setdefault(domain, []).append(record["id"])
         refreshed = {}
         for domain, ids in by_kind.items():
-            _, rows, _, _, _ = selected(caller, args.model_copy(update={"kind": Kind(domain)}))
-            fields = sorted(LABELS.intersection(FIELDS[domain]))
-            refreshed.update(
-                (row["reference"], row)
-                for row in items(caller, rows.filter(pk__in=ids), domain, fields)
+            _, rows, _, _, _ = selected(
+                caller, args.model_copy(update={"kind": Kind(domain)}), identifiers=ids
             )
+            fields = sorted(LABELS.intersection(FIELDS[domain]))
+            refreshed.update((row["reference"], row) for row in items(caller, rows, domain, fields))
         current["records"] = [
             refreshed[row["reference"]] for row in retained if row["reference"] in refreshed
         ]
@@ -744,7 +811,7 @@ OPERATIONS = (
         RecordQuery,
         read,
         RecordPage,
-        source_kinds=tuple(FIELDS),
+        source_kinds=tuple(name for name in FIELDS if name != "agent_artifact"),
         bind_source=bind_source,
         project_saved_read=saved_page,
         acceptance_validators=("receipt.read.v1",),

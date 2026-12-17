@@ -16,9 +16,16 @@ from factories import make_project, make_span, make_user
 from rest_framework.test import APIClient
 
 from collector import seed_trace_rows
-from overbae.models import AgentChat, DatasetImport, ManagedAgent, ProjectMembership
+from overbae.models import (
+    AgentChat,
+    Dataset,
+    DatasetImport,
+    FinetuningJob,
+    ManagedAgent,
+    ProjectMembership,
+)
 from overbae.services import otel_collector
-from overbae.services.agents import objectives, plans, runtime, scheduling, tasks
+from overbae.services.agents import objectives, plans, provider_messages, runtime, scheduling, tasks
 from overbae.services.datasets import imports
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
@@ -37,9 +44,84 @@ def setup():
 
 
 def reply(fake_llm, **decision):
-    fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision", json.dumps(decision_response(**decision))
+    fake_llm.on(lambda req: req.is_agent_turn, decision_response(**decision))
+
+
+def test_chat_links_reach_provider_as_typed_references_across_followups():
+    _, chat = setup()
+    project = chat.project_id
+    dataset = Dataset.objects.create(project=chat.project, name="Example")
+    group, cell, evaluation = uuid4(), uuid4(), uuid4()
+    jobs = [
+        FinetuningJob.objects.create(
+            project=chat.project,
+            dataset=dataset,
+            group_id=group,
+            request_key=str(uuid4()),
+            base_model="base",
+            status="succeeded",
+        )
+        for _ in range(2)
+    ]
+    task = tasks.send(
+        chat,
+        text=f"Check [@Example](/datasets/{dataset.pk}?projectId={project}&cell={cell})",
+        request_key="first",
     )
+    tasks.send(
+        chat,
+        text=(
+            f"Use [@pilot](/training?projectId={project}&groupId={group}) "
+            f"and [@test](/evaluations/runs/{evaluation}?projectId={project}) "
+            f"ignore [other](/datasets/{uuid4()}?projectId={uuid4()})"
+        ),
+        request_key="second",
+    )
+    task.refresh_from_db()
+    wire = provider_messages.messages(runtime.decision_packet(task))
+    assert sorted(json.loads(wire[1]["content"])["user_mentions"]) == sorted(
+        [
+            f"dataset:{dataset.pk}",
+            f"cell:{cell}",
+            f"evaluation_run:{evaluation}",
+            *(f"training_run:{job.pk}" for job in jobs),
+        ]
+    )
+
+
+def test_direct_bot_receives_mentions_without_chat_history():
+    _, chat = setup()
+    bot = ManagedAgent.objects.create(
+        project=chat.project,
+        created_by=chat.created_by,
+        name="Evaluator",
+        goal="Evaluate",
+        request_key="bot",
+        fingerprint="a" * 64,
+    )
+    capability, benchmark, deployed, connector = (uuid4() for _ in range(4))
+    project = chat.project_id
+    task = tasks.submit(
+        bot,
+        chat.created_by,
+        request_key="direct",
+        text=(
+            f"[@Evaluator](/bots?projectId={project}&bot={bot.pk}) "
+            f"[@capability](/capabilities/{capability}?projectId={project}) "
+            f"[@benchmark](/evaluations?projectId={project}&view=sets&evalSet={benchmark}) "
+            f"[@model](/inference/{deployed}?projectId={project}) "
+            f"[@connection](/integrations?projectId={project}&connector={connector}) "
+            f"[@slack](/integrations?projectId={project}&provider=slack)"
+        ),
+    )
+    assert runtime.packet(task)["user_mentions"] == [
+        f"bot:{bot.pk}",
+        f"capability:{capability}",
+        f"evaluation_set:{benchmark}",
+        f"deployment:{deployed}",
+        f"connector:{connector}",
+        "integration:slack",
+    ]
 
 
 def test_chat_retries_and_project_isolation():
@@ -336,7 +418,7 @@ def test_dependencies_require_accepted_evidence_from_the_same_objective(fake_llm
     )
     runtime.advance(producer.pk)
     producer.refresh_from_db()
-    assert producer.state not in tasks.STOPPED
+    assert producer.state == "succeeded"
     assert producer.runs.latest("step").action.state == "succeeded"
     scheduling.advance(root, cause="accepted-output")
     consumer_task = root.children.get(assignment_key="consumer")
@@ -432,7 +514,7 @@ def test_delegation_waits_for_the_child_without_spending_another_turn(fake_llm):
     assert root.state == "succeeded" and root.runs.count() == 3
 
 
-def test_active_role_cycle_is_rejected_before_a_new_child_is_created(fake_llm):
+def test_role_profiles_can_be_reused_by_distinct_scoped_assignments(fake_llm):
     _, chat = setup()
     a, b = [
         ManagedAgent.objects.create(
@@ -451,7 +533,7 @@ def test_active_role_cycle_is_rejected_before_a_new_child_is_created(fake_llm):
         **plan_decision(root, assignment_definition(root, a, key="self", brief="Investigate")),
     )
     runtime.advance(root.pk)
-    assert not root.children.exists()
+    assert root.children.get(assignment_key="self").agent_id == a.pk
     reply(
         fake_llm,
         **plan_decision(
@@ -467,13 +549,15 @@ def test_active_role_cycle_is_rejected_before_a_new_child_is_created(fake_llm):
         ),
     )
     runtime.advance(root.pk)
-    child = root.children.get()
+    child = root.children.get(assignment_key="reader")
     reply(
         fake_llm,
-        **plan_decision(child, assignment_definition(child, a, key="cycle", brief="Investigate")),
+        **plan_decision(
+            child, assignment_definition(child, a, key="reused-role", brief="Investigate")
+        ),
     )
     runtime.advance(child.pk)
-    assert not child.children.exists()
+    assert child.children.get().agent_id == a.pk
 
 
 @pytest.mark.parametrize("saved_finish", [True, False])
@@ -522,7 +606,7 @@ def test_delivery_after_child_commit_without_wake(fake_llm, saved_finish, exhaus
     if exhausted:
         root.grant = {**root.grant, "max_spend_usd": "0"}
         root.save(update_fields=["grant"])
-    fake_llm.on(lambda request: request.schema_name == "AgentDecision", json.dumps(decision))
+    fake_llm.on(lambda request: request.is_agent_turn, decision)
     before = len(fake_llm.requests)
     for _ in range(2):
         runtime.advance(root.pk)
@@ -577,6 +661,10 @@ def test_direct_delivery_requires_evidence_even_with_a_confident_child(fake_llm,
     child.refresh_from_db()
     assert child.state != "succeeded"
     assert child.runs.latest("step").action.state == "failed"
+    runtime.advance(root.pk)
+    root.refresh_from_db()
+    assert root.state == "waiting" and not root.completed_at
+    tasks.stop_task(child)
     runtime.advance(root.pk)
     root.refresh_from_db()
     assert root.state != "succeeded"
@@ -914,7 +1002,7 @@ def test_reading_a_tool_definition_cannot_become_domain_evidence(fake_llm):
     assert root.result["evidence"] == []
 
 
-def test_repeated_catalogue_reads_end_without_claiming_a_product_gap(fake_llm):
+def test_repeated_catalogue_reads_remain_observations_without_claiming_a_product_gap(fake_llm):
     _, chat = setup()
     root = tasks.submit_request(
         chat.project, chat.created_by, text="Inspect inventory", request_key="no-progress"
@@ -926,11 +1014,11 @@ def test_repeated_catalogue_reads_end_without_claiming_a_product_gap(fake_llm):
     assert root.state not in tasks.TERMINAL and "read_recovery" in runtime.packet(root)
     runtime.advance(root.pk)
     root.refresh_from_db()
-    assert (
-        root.state == "failed"
-        and root.result["reason"] == "no_new_evidence"
-        and root.result["evidence"] == []
-    )
+    assert root.state not in tasks.STOPPED
+    assert "read_recovery" in runtime.packet(root)
+    reply(fake_llm, operation="inspect_plan")
+    runtime.advance(root.pk)
+    assert root.runs.latest("step").action.state == "succeeded"
 
 
 @pytest.mark.parametrize("changed_plan", [False, True])
@@ -966,8 +1054,8 @@ def test_unchanged_plan_reads_use_shared_progress_detection(fake_llm, changed_pl
         assert root.state not in tasks.TERMINAL
         assert "read_recovery" not in runtime.packet(root)
     else:
-        assert root.state == "failed"
-        assert root.result["reason"] == "no_new_evidence"
+        assert root.state not in tasks.STOPPED
+        assert "read_recovery" in runtime.packet(root)
 
 
 @pytest.mark.parametrize("relay", ["finish", "report_gap"])
@@ -1134,13 +1222,14 @@ def test_alternating_unchanged_reads_prompt_one_recovery_decision(fake_llm, reco
     runtime.advance(task.pk)
     task.refresh_from_db()
     if recover:
-        assert task.state == "succeeded" and task.steps == 8
+        assert task.state == "succeeded"
         assert task.result["outputs"]["artifact"] == [f"eval_set:{saved.result['eval_set']}"]
     else:
-        assert task.state == "failed" and task.steps == 7
-        assert task.result["reason"] == "no_new_evidence"
+        assert task.state not in tasks.STOPPED
+        assert "read_recovery" in runtime.packet(task)
         assert plans.related_tasks(root).filter(pk=task.pk).exists()
-    assert f"action:{source.pk}" in task.result["evidence"]
+    if recover:
+        assert f"action:{source.pk}" in task.result["evidence"]
 
 
 def test_parent_can_adopt_the_saved_output_of_a_stalled_specialist(fake_llm):
@@ -1203,6 +1292,7 @@ def test_parent_can_adopt_the_saved_output_of_a_stalled_specialist(fake_llm):
     for _ in range(4):
         runtime.advance(child.pk)
     child.refresh_from_db()
+    tasks.end_episode(child, reason="handoff_limit", summary="The decision episode ended")
     assert child.result["completion"] == "partial"
     root.grant["operations"] = ["inspect_receipt"]
     assert not any(
@@ -1269,7 +1359,8 @@ def test_interspersed_revisits_give_the_specialist_a_chance_to_act(fake_llm):
         reply(fake_llm, operation="read_project_records", parameters={"kind": kind})
         runtime.advance(task.pk)
     task.refresh_from_db()
-    assert task.result["reason"] == "no_new_evidence"
+    assert task.state not in tasks.STOPPED
+    assert "read_recovery" in runtime.packet(task)
 
 
 def test_reverted_record_and_new_page_are_fresh_evidence(fake_llm):

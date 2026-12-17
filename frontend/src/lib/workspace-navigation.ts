@@ -10,8 +10,10 @@ export function newWorkspaceTab(pathname: string) {
 }
 
 export function workspaceTabId(pathname: string, search: Record<string, unknown>) {
-  if (pathname === "/")
-    return typeof search.workspace === "string" ? `chat:${search.workspace}` : "home";
+  if (pathname === "/") {
+    const session = search.workspace ?? search.chat;
+    return typeof session === "string" ? `chat:${session}` : "home";
+  }
   const section = workspaceSection(pathname);
   return typeof search.workspaceTab === "string" && search.workspaceTab.startsWith(`${section}:`)
     ? search.workspaceTab

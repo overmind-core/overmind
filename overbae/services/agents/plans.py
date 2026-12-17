@@ -1,9 +1,10 @@
 import json
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import Q
 from django.utils import timezone
 from pydantic import (
     Field,
@@ -13,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import InputValidationError, InvalidFieldError
 from overbae.models import (
     AgentAction,
     AgentObjective,
@@ -24,11 +25,9 @@ from overbae.models import (
     Project,
 )
 from overbae.services import context_graph, platform_operations
-from overbae.services.agents import findings, receipts, tasks
+from overbae.services.agents import activity, findings, receipts
 from overbae.services.agents.contracts import TaskLimits
 from overbae.services.platform_operations.contracts import Caller
-
-MAX_STEPS = 12
 
 
 def argument_constraints(name, constraints):
@@ -52,7 +51,7 @@ class AssignmentRef(findings.EvidenceContract):
 
 
 class Prerequisite(findings.EvidenceContract):
-    assignment: AssignmentRef | None
+    assignment: AssignmentRef | None = None
     obligation: AssignmentRef
 
 
@@ -65,20 +64,20 @@ class InputBinding(findings.EvidenceContract):
 
 class AssignmentScope(findings.EvidenceContract):
     operations: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
-        max_length=200,
         description="Admitted execution and delegation ceiling. Each executing role also applies its own policy.",
     )
     sources: list[findings.Reference] = Field(
         default_factory=list,
-        max_length=100,
         description="Exact input pins, rechecked when used. An empty list declares no pins. Discovery still requires operation and source access; pins never grant access.",
     )
     receipt_bindings: list[UUID] = Field(
         default_factory=list,
-        max_length=100,
         description="Exact external receipts this assignment may reopen under its current permissions.",
     )
-    limits: TaskLimits
+    limits: TaskLimits = Field(
+        default_factory=TaskLimits,
+        description="Omit limits to inherit the controlling grants. Supply only narrower limits.",
+    )
     decision_allowance: int = Field(ge=0, le=100, strict=True)
     max_children: int = Field(ge=0, le=12, strict=True)
 
@@ -97,8 +96,11 @@ class Obligation(findings.EvidenceContract):
     required: bool = Field(default=True, strict=True)
     output_kind: findings.OutputKind
     operation: str | None = Field(default=None, min_length=1, max_length=64)
-    argument_constraints: dict[str, JsonValue] = Field(default_factory=dict, max_length=100)
-    references: list[findings.Reference] = Field(default_factory=list, max_length=100)
+    argument_constraints: dict[str, JsonValue] = Field(default_factory=dict)
+    references: list[findings.Reference] = Field(
+        default_factory=list,
+        description="Required output references. Leave empty for outputs not yet created. Input sources belong in assignment scope or validator source requirements.",
+    )
     validator: findings.ValidatorID
     validator_parameters: findings.ValidatorParameters = Field(
         default_factory=findings.ReadParameters
@@ -122,7 +124,7 @@ class Obligation(findings.EvidenceContract):
 
     @model_validator(mode="after")
     def contract(self):
-        if findings.DEFAULT_VALIDATORS[self.output_kind] != self.validator:
+        if findings.VALIDATOR_OUTPUTS[self.validator] != self.output_kind:
             raise ValueError("The validator does not accept this output kind")
         if self.operation is None and self.argument_constraints:
             raise ValueError("Argument constraints require an operation")
@@ -146,9 +148,9 @@ class AssignmentDefinition(findings.EvidenceContract):
     brief: str = Field(min_length=1, max_length=15000)
     scope: AssignmentScope
     parent_assignment: AssignmentRef | None = None
-    obligation_ids: list[AssignmentRef] = Field(default_factory=list, max_length=MAX_STEPS)
-    prerequisites: list[Prerequisite] = Field(default_factory=list, max_length=MAX_STEPS)
-    input_bindings: list[InputBinding] = Field(default_factory=list, max_length=100)
+    obligation_ids: list[AssignmentRef] = Field(default_factory=list)
+    prerequisites: list[Prerequisite] = Field(default_factory=list)
+    input_bindings: list[InputBinding] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def dependencies(self):
@@ -178,11 +180,15 @@ class Assignment(AssignmentDefinition):
         "planned", "ready", "running", "waiting", "delivered", "superseded", "cancelled", "unmet"
     ] = "planned"
 
+    @property
+    def owns_work(self):
+        return self.state not in {"superseded", "cancelled"}
+
 
 class PlanSnapshot(findings.EvidenceContract):
     revision: int = Field(ge=0, strict=True)
-    assignments: list[Assignment] = Field(default_factory=list, max_length=MAX_STEPS)
-    obligations: list[Obligation] = Field(default_factory=list, max_length=MAX_STEPS)
+    assignments: list[Assignment] = Field(default_factory=list)
+    obligations: list[Obligation] = Field(default_factory=list)
     actor: UUID | None = None
     action: UUID | None = None
     reason: str = Field(default="", max_length=512)
@@ -196,12 +202,19 @@ class PlanSnapshot(findings.EvidenceContract):
         edges = {}
         owners = {}
         for item in self.assignments:
+            if not item.owns_work:
+                edges[item.key] = set()
+                continue
             for reference in item.obligation_ids:
                 obligation = obligations.get(reference.key)
                 if obligation is None or obligation.revision != reference.revision:
-                    raise ValueError("Assignment obligation revision is unavailable")
+                    raise ValueError(
+                        f"Assignment {item.key} needs the current revision of obligation {reference.key}"
+                    )
                 if reference.key in owners:
-                    raise ValueError("An obligation requires one current producing assignment")
+                    raise ValueError(
+                        f"Obligation {reference.key} already belongs to {owners[reference.key]}. Revise or cancel that assignment before reassigning it."
+                    )
                 owners[reference.key] = item.key
             edges[item.key] = set()
             for prerequisite in item.prerequisites:
@@ -241,10 +254,13 @@ class PlanSnapshot(findings.EvidenceContract):
         if any(
             prerequisite.assignment is None and prerequisite.obligation.key in owners
             for item in self.assignments
+            if item.owns_work
             for prerequisite in item.prerequisites
         ):
             raise ValueError("Objective prerequisites cannot claim a specialist's obligation")
         for item in self.assignments:
+            if not item.owns_work:
+                continue
             edges[item.key].update(
                 prerequisite.assignment.key
                 for prerequisite in prerequisites(self, item)
@@ -504,22 +520,14 @@ def acceptance_scope(task, request):
     )
     if obligation is None or obligation.revision != request.obligation_revision:
         raise InputValidationError("The obligation revision is no longer current")
-    producer = next(
-        (
-            item
-            for item in current.assignments
-            if AssignmentRef(key=obligation.key, revision=obligation.revision)
-            in item.obligation_ids
-        ),
-        None,
+    producer = obligation_owner(
+        current, AssignmentRef(key=obligation.key, revision=obligation.revision)
     )
     if (producer.key if producer else None, producer.revision if producer else None) != (
         request.assignment_key,
         request.assignment_revision,
     ):
         raise InputValidationError("Acceptance does not identify the current producing assignment")
-    if producer and producer.state in {"cancelled", "superseded"}:
-        raise InputValidationError("The producing assignment is no longer accepted by this plan")
     if task.assignment_key is not None:
         own = current_assignment(task, plan=current)
         target = Prerequisite(
@@ -561,7 +569,10 @@ def acceptance_scope(task, request):
 
 
 def obligation_owner(plan, reference):
-    return next((item for item in plan.assignments if reference in item.obligation_ids), None)
+    return next(
+        (item for item in plan.assignments if item.owns_work and reference in item.obligation_ids),
+        None,
+    )
 
 
 def prerequisites(plan, assignment):
@@ -591,6 +602,23 @@ def scope_grant(scope, inherited):
         "max_children": scope.max_children,
         "shared_reads": [str(identifier) for identifier in scope.receipt_bindings],
     }
+
+
+def resolve_limits(definitions, entries, task, objective):
+    # The validated graph is acyclic. A single revision can list children before their parents.
+    for key, definition in definitions.items():
+        grants = [task.grant, objective.grant]
+        parent = definition.parent_assignment
+        while parent:
+            owner = definitions.get(parent.key) or entries[parent.key]
+            grants.append(owner.scope.limits.model_dump(exclude_unset=True))
+            parent = owner.parent_assignment
+        limits = definition.scope.limits.model_dump(exclude_unset=True)
+        for name in TaskLimits.model_fields.keys() - limits.keys():
+            values = [grant[name] for grant in grants if grant.get(name) is not None]
+            if values:
+                limits[name] = min(values, key=Decimal)
+        entries[key].scope.limits = TaskLimits.model_validate(limits)
 
 
 def require_scope(scope, ceiling):
@@ -633,17 +661,6 @@ def validate_assignment(task, assignment, plan, objective):
     ).first()
     if agent is None:
         raise InputValidationError("Choose an enabled agent in this project")
-    ancestors = []
-    parent = assignment.parent_assignment
-    while parent:
-        definition = next(item for item in plan.assignments if item.key == parent.key)
-        ancestors.append(definition)
-        parent = definition.parent_assignment
-    if len(ancestors) >= 2 or any(item.agent_id == agent.pk for item in ancestors):
-        raise InputValidationError("Choose an agent outside the logical delegation chain")
-    origin = objective.origin_task
-    if origin.agent_id == agent.pk:
-        raise InputValidationError("Choose an agent outside the planning owner's role")
     ceiling = objective.grant
     if assignment.parent_assignment:
         parent = next(
@@ -673,7 +690,7 @@ def validate_assignment(task, assignment, plan, objective):
         receipts.reachable(task, identifier)
 
 
-def fence_assignments(task, identifiers, reason):
+def fence_assignments(task, identifiers, reason, *, source="assignment_revision", actor=None):
     from overbae.services.platform_operations import lifecycle  # Lifecycle uses plan authority.
 
     now = timezone.now()
@@ -688,8 +705,15 @@ def fence_assignments(task, identifiers, reason):
     AgentAction.objects.filter(
         run__task__in=selected, state="prepared", native_state__isnull=True
     ).update(state="failed", result={"state": "not_authorized", "error": reason})
-    selected.exclude(state__in=tasks.TERMINAL).update(
-        state="cancelled", version=F("version") + 1, completed_at=now
+    plan = snapshot(task)
+    activity.cancel_tasks(
+        selected,
+        reason=reason,
+        source=source,
+        controller_task=str(task.pk),
+        plan_revision=plan.revision,
+        **({"action": str(plan.action)} if plan.action else {}),
+        **({"actor": str(actor.pk)} if actor else {}),
     )
     for assignment_task in selected:
         lifecycle.cancel(assignment_task)
@@ -720,7 +744,7 @@ def invalidate_dependants(previous, updated, invalid):
 
 
 @transaction.atomic
-def cancel_task_branch(task):
+def cancel_task_branch(task, *, actor=None):
     Project.objects.lock(task.project_id)
     objective = AgentObjective.objects.get(pk=task.objective_record_id)
     previous = snapshot(task)
@@ -750,7 +774,7 @@ def cancel_task_branch(task):
             assignment_key__in=affected,
         ).values_list("pk", flat=True)
     ) | {task.pk}
-    fence_assignments(task, selected, "Task branch cancelled")
+    fence_assignments(task, selected, "Task branch cancelled", source="task_cancel", actor=actor)
     return selected
 
 
@@ -771,7 +795,9 @@ def update_assignments(
     Project.objects.lock(task.project_id)
     objective = objectives.require_task(task)
     if not reason.strip() or not (assignments or obligations or cancel):
-        raise InputValidationError("Supply a plan change and its reason")
+        raise InvalidFieldError(
+            "Supply a plan change and its reason", field="assignments", code="missing"
+        )
     if "delegate" not in task.grant.get("families", []) and (assignments or cancel):
         raise InputValidationError("This task cannot assign work")
     definitions = [AssignmentDefinition.model_validate(item) for item in assignments]
@@ -781,7 +807,9 @@ def update_assignments(
         {
             "task": str(task.pk),
             "expected_revision": expected_revision,
-            "assignments": [item.model_dump(mode="json") for item in definitions],
+            "assignments": [
+                item.model_dump(mode="json", exclude_unset=True) for item in definitions
+            ],
             "obligations": [item.model_dump(mode="json") for item in changes],
             "cancel": list(cancel),
             "reason": reason,
@@ -838,7 +866,9 @@ def update_assignments(
         if key not in controlled:
             raise InputValidationError("This task cannot cancel that assignment")
         if entries[key].state == "cancelled":
-            raise InputValidationError("This assignment is already cancelled")
+            raise InvalidFieldError(
+                "This assignment is already cancelled", field="cancel_assignments", code="no_change"
+            )
         entries[key] = entries[key].model_copy(update={"state": "cancelled"})
     for definition in changes:
         require_obligation_validator(definition)
@@ -855,7 +885,8 @@ def update_assignments(
                 (
                     entry
                     for entry in entries.values()
-                    if AssignmentRef(key=definition.key, revision=definition.revision)
+                    if entry.owns_work
+                    and AssignmentRef(key=definition.key, revision=definition.revision)
                     in entry.obligation_ids
                 ),
                 None,
@@ -872,8 +903,26 @@ def update_assignments(
             or not prior
             and definition.revision != 1
         ):
-            raise InputValidationError("A changed obligation must use its next revision")
+            expected = prior.revision + 1 if prior else 1
+            raise InputValidationError(
+                f"Use revision {expected} for obligation {definition.key} and update its producing assignment or cancel it."
+            )
         outputs[definition.key] = definition
+    # Resolve omitted owners once when the edge is authored. Never move existing pins.
+    owners = {
+        (ref.key, ref.revision): AssignmentRef(key=item.key, revision=item.revision)
+        for item in entries.values()
+        if item.owns_work
+        for ref in item.obligation_ids
+    }
+    for key in definitions_by_key:
+        item = entries[key]
+        for pin in [
+            *item.prerequisites,
+            *(binding.prerequisite for binding in item.input_bindings),
+        ]:
+            if pin.assignment is None:
+                pin.assignment = owners.get((pin.obligation.key, pin.obligation.revision))
     invalid = set(definitions_by_key) | set(cancel)
     changed_outputs = {item.key for item in changes}
     proposed = previous.model_copy(
@@ -942,6 +991,7 @@ def update_assignments(
                 )
     if len(updated.assignments) > objective.grant["max_children"]:
         raise InputValidationError("The objective delegation allowance is exhausted")
+    resolve_limits(definitions_by_key, entries, task, objective)
     for parent in updated.assignments:
         descendants = branch_keys(updated, {parent.key})
         if len(descendants) - 1 > parent.scope.max_children:
@@ -992,32 +1042,6 @@ def events(task):
     )
 
 
-def started_assignment_keys(task):
-    return set(
-        AgentTask.objects.filter(
-            objective_record_id=task.objective_record_id, assignment_key__isnull=False
-        ).values_list("assignment_key", flat=True)
-    )
-
-
-def released_assignment_keys(task):
-    # Admission writes a newer plan snapshot while the wait action already exists.
-    waits = list(
-        AgentAction.objects.filter(run__task=task, operation="wait", state="succeeded")
-        .order_by("created_at", "pk")
-        .values_list("created_at", flat=True)
-    )
-    if not waits:
-        return set()
-    released = set()
-    for created_at, payload in events(task).order_by("id").values_list("created_at", "payload"):
-        if created_at > waits[-1]:
-            break
-        if any(wait >= created_at for wait in waits):
-            released.update(item["key"] for item in payload.get("assignments") or [])
-    return released
-
-
 def latest(task):
     return snapshot(task).model_dump(mode="json")
 
@@ -1032,43 +1056,170 @@ def page(task, after, limit):
     }
 
 
-def context(task):
-    plan = snapshot(task)
-    own = current_assignment(task, plan=plan)
-    controlled = controlled_keys(task, plan=plan)
-    visible = controlled | ({own.key} if own else set())
-    assignments = []
-    for item in plan.assignments:
-        value = item.model_dump(mode="json")
-        if own is not None and item.key not in visible:
-            value = {key: value[key] for key in ("key", "revision", "agent_id", "state")}
-        assignments.append(value)
-    own_obligations = {item.key for item in own.obligation_ids} if own else set()
-    return {
-        "shared_plan": {
-            "revision": plan.revision,
-            "assignments": assignments,
-            "obligations": [
-                item.model_dump(mode="json")
-                if own is None or item.key in own_obligations
-                else item.model_dump(
+def obligation_context(task, plan, own):
+    owned = {item.key for item in own.obligation_ids} if own else set()
+    items = []
+    current = {}
+    for item in plan.obligations:
+        if own and item.key not in owned:
+            items.append(
+                item.model_dump(
                     mode="json",
                     include={"key", "revision", "description", "required", "output_kind"},
                 )
-                for item in plan.obligations
-            ],
-            "your_assignment": own.key if own else None,
-            "controlled_assignments": sorted(controlled),
-            "accepted_prerequisites": [
+            )
+            continue
+        owner = obligation_owner(plan, AssignmentRef(key=item.key, revision=item.revision))
+        key = (
+            item.key,
+            item.revision,
+            owner.key if owner else None,
+            owner.revision if owner else None,
+        )
+        current[key] = item.model_dump(mode="json")
+        items.append(current[key])
+    if current:
+        # Match both revisions. A previous assignee's validation cannot satisfy a replacement.
+        statuses = (
+            task.objective_record.events.filter(kind="acceptance_recorded")
+            .order_by("id")
+            .values_list(
+                "payload__request__obligation_key",
+                "payload__request__obligation_revision",
+                "payload__request__assignment_key",
+                "payload__request__assignment_revision",
+                "payload__result__status",
+            )
+        )
+        for name, revision, assignment, assigned_revision, status in statuses:
+            if entry := current.get((name, revision, assignment, assigned_revision)):
+                entry["last_validation"] = status
+    return items
+
+
+def accepted_inputs(task):
+    saved = task.grant.get("accepted_inputs", {})
+    ids = task.grant.get("input_acceptances", [])
+    if not ids and not saved:
+        return {"bindings": {}, "acceptances": []}
+    projection = receipts.current_projection.get()
+    key = (
+        "prerequisites",
+        task.pk,
+        task.version,
+        task.assignment_revision,
+        context_graph.fingerprint(task.grant),
+    )
+    if projection is not None and key in projection:
+        return projection[key]
+
+    own = current_assignment(task)
+    caller = Caller(task.project, task.event.created_at, task=task)
+    bindings = {name: {"unavailable": True} for name in saved}
+    acceptances = []
+    for event in task.objective_record.events.filter(
+        kind="acceptance_recorded", pk__in=ids
+    ).order_by("id"):
+        request = findings.AcceptanceRequest.model_validate(event.payload["request"])
+        retained = findings.AcceptanceResult.model_validate(event.payload["result"])
+        try:
+            _, obligation = acceptance_scope(task, request)
+        except InputValidationError:
+            acceptances.append({"event": event.pk, "unavailable": True})
+            continue
+        if not findings.confirms_acceptance(caller, request, obligation, retained):
+            acceptances.append({"event": event.pk, "unavailable": True})
+            continue
+        if any(
+            receipts.bound_outputs(task, identifier) is not None for identifier in request.actions
+        ):
+            acceptances.append(
+                {
+                    "event": event.pk,
+                    "obligation": request.obligation_key,
+                    "status": retained.status,
+                    "outputs": [
+                        ref
+                        for ref in retained.outputs
+                        if any(b["reference"] == ref for b in saved.values())
+                    ],
+                }
+            )
+        else:
+            acceptances.append(
                 {
                     "event": event.pk,
                     "request": event.payload["request"],
                     "observation": event.payload["result"],
                 }
-                for event in task.objective_record.events.filter(
-                    kind="acceptance_recorded", pk__in=task.grant.get("input_acceptances", [])
-                ).order_by("id")
-            ],
+            )
+        stamps = {s.reference: s.fingerprint for s in retained.source_stamps}
+        target = Prerequisite(
+            assignment=AssignmentRef(
+                key=request.assignment_key, revision=request.assignment_revision
+            )
+            if request.assignment_key
+            else None,
+            obligation=AssignmentRef(
+                key=request.obligation_key, revision=request.obligation_revision
+            ),
+        )
+        for binding in own.input_bindings if own else ():
+            value = saved.get(binding.name)
+            reference = binding.output_reference
+            if (
+                binding.prerequisite == target
+                and value
+                and value["reference"] == reference
+                and reference in retained.outputs
+                and stamps.get(reference) == value["fingerprint"]
+            ):
+                bindings[binding.name] = value
+    result = {"bindings": bindings, "acceptances": acceptances}
+    if projection is not None:
+        projection[key] = result
+    return result
+
+
+def context(task, *, include_evidence=True):
+    plan = snapshot(task)
+    own = current_assignment(task, plan=plan)
+    controlled = controlled_keys(task, plan=plan)
+    visible = controlled | ({own.key} if own else set())
+    dependencies = {}
+    for event in (
+        task.objective_record.events.filter(
+            kind="dependency_needed",
+            recipient_key=task.assignment_key,
+            payload__input__assignment__key__in=visible,
+        )
+        .select_related("task")
+        .order_by("id")
+    ):
+        payload = receipts.feedback_projection(task, event)
+        reference = payload.get("assignment") or {}
+        if reference.get("key") in visible and payload.get("reason"):
+            dependencies[(reference["key"], reference["revision"])] = {
+                key: payload[key] for key in ("reason", "bindings") if key in payload
+            }
+    assignments = []
+    for item in plan.assignments:
+        value = item.model_dump(mode="json")
+        if own is not None and item.key not in visible:
+            value = {key: value[key] for key in ("key", "revision", "agent_id", "state")}
+        elif item.state == "waiting" and (item.key, item.revision) in dependencies:
+            value["dependency"] = dependencies[(item.key, item.revision)]
+        assignments.append(value)
+    return {
+        "shared_plan": {
+            "revision": plan.revision,
+            "assignments": assignments,
+            "obligations": obligation_context(task, plan, own),
+            "your_assignment": own.key if own else None,
+            "controlled_assignments": sorted(controlled),
+            "accepted_prerequisites": accepted_inputs(task)["acceptances"]
+            if include_evidence
+            else [{"event": identifier} for identifier in task.grant.get("input_acceptances", ())],
         }
     }
 

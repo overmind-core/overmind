@@ -1,10 +1,13 @@
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
+from django.utils import timezone
 from factories import make_project, make_user
 from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
+from overbae.services import otel_collector
 from overbae.services.agents import tasks, triggers
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
@@ -45,6 +48,62 @@ def test_schedule_occurrence_survives_duplicate_tick_and_serializes_work():
     triggers.admit(second.pk)
     second.refresh_from_db()
     assert second.task_id and second.task_id != first.task_id
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_collector_signals_preserve_each_distinct_input_across_ticks(trace_collector, bound):
+    user = make_user()
+    project = make_project(member=user)
+    target = (
+        tasks.submit_request(project, user, text="Track failures", request_key="track")
+        if bound
+        else None
+    )
+    subscription = triggers.create(
+        project,
+        user,
+        name="Reliability",
+        source="signal",
+        filters={"signalType": "tool_errors"},
+        objective="Track failures",
+        request_key="errors",
+        objective_id=target.objective_record_id if target else None,
+    )
+
+    def publish():
+        key = str(uuid4())
+        otel_collector.import_demo_state(
+            project.pk,
+            [],
+            [
+                {
+                    "id": key,
+                    "traceId": uuid4().hex,
+                    "dedupeKey": key,
+                    "signalType": "tool_errors",
+                    "severity": "warning",
+                    "occurredAtMs": int(timezone.now().timestamp() * 1000),
+                }
+            ],
+        )
+        triggers.tick()
+        triggers.tick()
+        return subscription.occurrences.get(source_id=key)
+
+    first = publish()
+    second = publish()
+    assert subscription.occurrences.count() == 2
+    assert first.task_id and first.input_event_id
+    if target:
+        assert first.task_id == second.task_id == target.pk
+        assert first.objective_record_id == second.objective_record_id == target.objective_record_id
+    else:
+        assert second.state == "pending" and second.task_id is None
+        tasks.stop_task(first.task)
+        triggers.tick()
+        second.refresh_from_db()
+        assert second.task_id and second.task_id != first.task_id
+    assert second.input_event_id and first.input_event_id != second.input_event_id
 
 
 def test_webhook_source_is_authenticated_scoped_and_idempotent():

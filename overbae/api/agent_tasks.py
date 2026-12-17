@@ -6,13 +6,14 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.pagination import CursorPagination
 from rest_framework.response import Response
 
 from overbae.api.scoping import project_ids_for
 from overbae.api.workshop_agent import ChatQuestionSerializer
 from overbae.core.errors import InputValidationError
 from overbae.models import AgentObjective, AgentTask
-from overbae.services.agents import decisions, objectives, tasks
+from overbae.services.agents import board, decisions, objectives, tasks
 
 
 class AgentObjectiveSerializer(serializers.Serializer):
@@ -83,6 +84,30 @@ class AgentTaskDetailSerializer(serializers.Serializer):
     decisions = AgentDecisionRequestSerializer(many=True)
     activity = AgentActivitySerializer(many=True)
     actions = AgentActionSerializer(many=True)
+
+
+class BoardPagination(CursorPagination):
+    ordering = "-id"
+    page_size = 75
+
+
+class AgentBoardEntrySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    created_at = serializers.DateTimeField()
+    run = serializers.UUIDField()
+    title = serializers.CharField()
+    run_state = serializers.CharField()
+    task = serializers.UUIDField()
+    agent = serializers.UUIDField(allow_null=True)
+    name = serializers.CharField()
+    icon = serializers.CharField()
+    owner = serializers.CharField()
+    owner_avatar = serializers.CharField()
+    system_owned = serializers.BooleanField()
+    kind = serializers.CharField()
+    operation = serializers.CharField()
+    state = serializers.CharField()
+    message = serializers.CharField()
 
 
 class AgentExecutionSerializer(serializers.Serializer):
@@ -178,6 +203,11 @@ class AgentTaskViewSet(viewsets.GenericViewSet):
         rows = self.filter_queryset(self.get_queryset())
         if agent := request.query_params.get("agent"):
             rows = rows.filter(agent_id=agent)
+        if search := request.query_params.get("search", "").strip():
+            matches = Q(objective__icontains=search) | Q(agent__name__icontains=search)
+            if search.casefold() in "overmind":
+                matches |= Q(agent_id__isnull=True)
+            rows = rows.filter(matches)
         charge = Cast(KeyTextTransform("response_cost", "runs__usage"), FloatField())
         rows = rows.annotate(
             measured=Count(charge),
@@ -206,6 +236,18 @@ class AgentTaskViewSet(viewsets.GenericViewSet):
             row.name = row.agent.name if row.agent_id else "Overmind"
         return self.get_paginated_response(AgentExecutionSerializer(page, many=True).data)
 
+    @extend_schema(
+        parameters=[OpenApiParameter("project", type=str, required=True)],
+        responses=AgentBoardEntrySerializer(many=True),
+    )
+    @action(detail=False, methods=["get"], pagination_class=BoardPagination, filter_backends=[])
+    def board(self, request):
+        project = serializers.UUIDField().run_validation(request.query_params.get("project"))
+        events = board.board_events(self.get_queryset().filter(project_id=project))
+        page = self.paginate_queryset(events)
+        entries = [board.board_entry(event) for event in page]
+        return self.get_paginated_response(AgentBoardEntrySerializer(entries, many=True).data)
+
     def retrieve(self, request, pk=None):
         task = self.get_object()
         payload = tasks.describe_task(task)
@@ -233,7 +275,7 @@ class AgentTaskViewSet(viewsets.GenericViewSet):
         task = self.get_object()
         try:
             decisions.authorize(task, request.user)
-            tasks.stop_task(task)
+            tasks.stop_task(task, actor=request.user)
         except InputValidationError as error:
             raise ValidationError(error.detail) from error
         return Response(AgentTaskDetailSerializer(tasks.describe_task(task)).data)

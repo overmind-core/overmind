@@ -13,12 +13,13 @@ import {
 } from "@/components/entity-ref/cards";
 import { ENTITY_META, type EntityKind } from "@/components/entity-ref/shell";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { entityTones } from "@/lib/entity-tones";
 import { cn } from "@/lib/utils";
 
 export type { EntityKind } from "@/components/entity-ref/shell";
 
 const CHIP =
-  "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-sm bg-control px-1.5 py-0.5 text-sm text-foreground align-middle transition-colors duration-150 hover:bg-control-hover outline-none focus-visible:ring-[2px] focus-visible:ring-ring/60";
+  "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-compact px-1.5 py-0.5 text-sm align-middle transition-colors duration-150 hover:bg-current/20 outline-none focus-visible:ring-[2px] focus-visible:ring-ring/60";
 
 /** TanStack types `to` against `params`, so each kind needs its own literal
  * branch — a generic route table would need a cast. */
@@ -180,16 +181,14 @@ export function EntityRef({
       <HoverCardTrigger asChild>
         <EntityLink
           cellId={cellId}
-          className={cn(CHIP, className)}
+          className={cn(CHIP, entityTones[kind], className)}
           evaluationFormat={evaluationFormat}
           id={id}
           kind={kind}
           onClick={(e) => e.stopPropagation()}
           projectId={projectId}
         >
-          {showIcon ? (
-            <meta.icon aria-hidden className={cn("size-3.5 shrink-0", meta.accent)} />
-          ) : null}
+          {showIcon ? <meta.icon aria-hidden className="size-3.5 shrink-0" /> : null}
           <span className="truncate">{label}</span>
         </EntityLink>
       </HoverCardTrigger>

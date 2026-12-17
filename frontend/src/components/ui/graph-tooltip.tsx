@@ -26,7 +26,7 @@ export function GraphTooltip({
 
   return (
     <div
-      className="min-w-48 max-w-sm overflow-hidden rounded-md border border-border bg-popover text-xs text-popover-foreground"
+      className="min-w-48 max-w-sm overflow-hidden rounded-compact border border-border bg-popover text-xs text-popover-foreground"
       role="tooltip"
     >
       {label != null && (

@@ -463,7 +463,7 @@ export function DataTable<T>({
         <div
           className={cn(
             "flex min-h-0 flex-1 flex-col overflow-hidden",
-            !embedded && "rounded-md border border-border"
+            !embedded && "rounded-md border border-border/70"
           )}
         >
           {emptyNode}
@@ -472,7 +472,7 @@ export function DataTable<T>({
         <div
           className={cn(
             "flex min-h-0 flex-1 flex-col overflow-hidden",
-            !embedded && "rounded-md border border-border"
+            !embedded && "rounded-md border border-border/70"
           )}
         >
           <Table

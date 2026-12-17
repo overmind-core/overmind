@@ -60,6 +60,10 @@ class LLMRequest:
         return (response_format.get("json_schema") or {}).get("schema")
 
     @property
+    def is_agent_turn(self) -> bool:
+        return any(t["function"]["name"] == "inspect_plan" for t in self.body.get("tools") or ())
+
+    @property
     def schema_name(self) -> str:
         response_format = self.body.get("response_format") or {}
         return str((response_format.get("json_schema") or {}).get("name") or "")

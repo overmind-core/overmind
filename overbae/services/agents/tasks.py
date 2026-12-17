@@ -170,8 +170,6 @@ def delegation_targets(task):
         own = plans.current_assignment(task, plan=current)
     except InputValidationError:
         return bots.none()
-    if own and own.parent_assignment:
-        return bots.none()
     if (
         not own
         and not AgentObjective.objects.filter(
@@ -183,8 +181,7 @@ def delegation_targets(task):
         bots = bots.filter(
             pk__in=[item.agent_id for item in current.assignments if item.key in controlled]
         )
-    excluded = {task.agent_id, task.objective_record.origin_task.agent_id} - {None}
-    return bots.exclude(pk__in=excluded)
+    return bots
 
 
 def remaining_children(task):
@@ -214,24 +211,25 @@ def retained_handoffs():
 
 
 def admit_assignment(controller, reference, *, expected_plan, source_events=()):
-    from overbae.services.agents import plans  # Plan transitions call task admission.
+    from overbae.services.agents import scheduling  # Scheduling calls task admission.
     from overbae.services.platform_operations.contracts import Caller
 
     with transaction.atomic():
-        objective = objectives.require_task(controller)
-        current = plans.snapshot(controller)
-        definition = plans.assignment_at(controller, reference, plan=current)
-        if definition in current.assignments and definition.task_id:
-            return _admit_assignment(controller, reference, expected_plan=expected_plan)
-        if current.revision != expected_plan:
-            raise InputValidationError("The shared plan changed before assignment admission")
+        objective, current, definition, previous, _ = assignment_admission(
+            controller, reference, expected_plan=expected_plan
+        )
+        if previous:
+            return previous
         retained = []
         for event in source_events:
             saved = objective.events.filter(pk=event.pk, kind="acceptance_recorded").first()
             if saved is None:
                 raise InputValidationError("The prerequisite evidence is unavailable")
             retained.append(saved)
+        if retained and all(event.payload["result"]["status"] == "accepted" for event in retained):
+            scheduling.bind_inputs(controller, definition, retained)
     caller = Caller(controller.project, controller.event.created_at, task=controller)
+    source_outputs = scheduling.pinned_outputs(caller, definition)
     attempt = uuid4()
     observed = [
         findings.resolve_acceptance(
@@ -243,17 +241,16 @@ def admit_assignment(controller, reference, *, expected_plan, source_events=()):
         for event in retained
     ]
     return _admit_assignment(
-        controller, reference, expected_plan=expected_plan, source_events=observed
+        controller,
+        reference,
+        expected_plan=expected_plan,
+        source_events=observed,
+        source_outputs=source_outputs,
     )
 
 
-@transaction.atomic
-def _admit_assignment(controller, reference, *, expected_plan, source_events=()):
-    from overbae.services.agents import (
-        budgets,
-        plans,
-        scheduling,
-    )  # Scheduling calls task admission.
+def assignment_admission(controller, reference, *, expected_plan):
+    from overbae.services.agents import budgets, plans  # Plan changes call admission.
 
     Project.objects.lock(controller.project_id)
     objective = objectives.require_task(controller)
@@ -271,15 +268,45 @@ def _admit_assignment(controller, reference, *, expected_plan, source_events=())
     if previous:
         if definition.task_id != previous.pk:
             raise InputValidationError("The assignment lost its retained task binding")
-        return previous
+        return objective, current, definition, previous, None
     if current.revision != expected_plan:
         raise InputValidationError("The shared plan changed before assignment admission")
     plans.validate_assignment(controller, definition, current, objective)
+    parent = controller
+    if definition.parent_assignment:
+        owner = next(
+            item for item in current.assignments if item.key == definition.parent_assignment.key
+        )
+        if owner.task_id:
+            parent = objective.tasks.get(pk=owner.task_id)
+    if not budgets.remaining(controller, admitting=definition.key):
+        raise InputValidationError("The assignment has no remaining decision allowance")
+    return objective, current, definition, None, parent
+
+
+@transaction.atomic
+def _admit_assignment(controller, reference, *, expected_plan, source_events, source_outputs):
+    from overbae.services.agents import (
+        plans,
+        receipts,
+        scheduling,
+    )  # Scheduling calls task admission.
+
+    objective, current, definition, previous, parent = assignment_admission(
+        controller, reference, expected_plan=expected_plan
+    )
+    if previous:
+        return previous
     if definition.prerequisites and not source_events:
         raise InputValidationError("The assignment requires accepted prerequisites")
     exact_events = []
     required = plans.prerequisites(current, definition)
     shared = set(definition.scope.receipt_bindings)
+    selections = {}
+    for identifier, pins in source_outputs.items():
+        receipts.reachable(controller, identifier)
+        shared.add(identifier)
+        selections[identifier] = set(pins)
     for supplied in source_events:
         event = objective.events.get(pk=supplied.pk, payload=supplied.payload)
         if event.objective_record_id != objective.pk or event.kind != "acceptance_recorded":
@@ -287,7 +314,9 @@ def _admit_assignment(controller, reference, *, expected_plan, source_events=())
         request = findings.AcceptanceRequest.model_validate(event.payload["request"])
         result = findings.AcceptanceResult.model_validate(event.payload["result"])
         if result.status != "accepted":
-            raise InputValidationError("The assignment input has not been accepted")
+            raise InputValidationError(
+                f"The assignment input has not been accepted. {result.reasons[0].detail}"
+            )
         prerequisite = plans.Prerequisite(
             assignment=plans.AssignmentRef(
                 key=request.assignment_key, revision=request.assignment_revision
@@ -303,28 +332,38 @@ def _admit_assignment(controller, reference, *, expected_plan, source_events=())
         plans.acceptance_scope(controller, request)
         exact_events.append(prerequisite)
         shared.update(request.actions)
+        references = [
+            b.output_reference for b in definition.input_bindings if b.prerequisite == prerequisite
+        ]
+        if references:
+            for identifier in request.actions:
+                selections.setdefault(identifier, set()).update(references)
+    bound_outputs = {}
+    for identifier in shared:
+        ceiling = receipts.bound_outputs(controller, identifier)
+        allowed = (
+            None if identifier in definition.scope.receipt_bindings else selections.get(identifier)
+        )
+        if ceiling is not None:
+            if allowed is not None and not allowed.issubset(ceiling):
+                raise InputValidationError(
+                    "A delegated output is outside the controller's assignment"
+                )
+            if allowed is None:
+                allowed = ceiling
+        if allowed is not None:
+            bound_outputs[str(identifier)] = sorted(allowed)
     if {item.model_dump_json() for item in exact_events} != {
         item.model_dump_json() for item in required
     }:
         raise InputValidationError("The assignment lacks an exact accepted prerequisite")
     bindings = scheduling.bind_inputs(controller, definition, source_events)
-    parent = controller
-    if definition.parent_assignment:
-        owner = next(
-            item for item in current.assignments if item.key == definition.parent_assignment.key
-        )
-        if owner.task_id:
-            parent = objective.tasks.get(pk=owner.task_id)
-    reservation = budgets.reservation_needed(
-        parent, definition.key, definition.scope.decision_allowance
-    )
-    if not reservation or reservation > max(0, budgets.remaining(parent) - 1):
-        raise InputValidationError("The assignment has no remaining decision allowance")
     grant = plans.scope_grant(definition.scope, objective.grant)
     grant.update(
         deliverable="answer",
         shared_reads=sorted(str(identifier) for identifier in shared),
         accepted_inputs=bindings or {},
+        bound_outputs=bound_outputs,
         input_acceptances=[event.pk for event in source_events],
     )
     child = AgentTask.objects.create(
@@ -384,20 +423,19 @@ def cancel(chat, task_id):
     if task is None:
         raise InputValidationError("Choose a task in this chat")
     authorize(chat)
-    return stop_task(task)
+    return stop_task(task, actor=chat.created_by)
 
 
 @transaction.atomic
-def stop_task(task):
+def stop_task(task, *, actor=None):
     from overbae.services.agents import plans  # Plan cancellation fences native effects.
 
     Project.objects.lock(task.project_id)
     task.refresh_from_db()
-    selected = plans.cancel_task_branch(task)
+    selected = plans.cancel_task_branch(task, actor=actor)
     for current in AgentTask.objects.filter(pk__in=selected):
         current.decisions.filter(state="pending").update(state="cancelled")
         if current.state == "cancelled":
-            activity.record(current, "cancelled", "cancelled")
             objectives.episode_finished(current)
             wake(current, "cancelled")
     task.refresh_from_db()

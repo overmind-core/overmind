@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -43,6 +44,18 @@ def record(task, kind, key, **payload):
 
         coordination.assignment_interrupted(task, cause=f"blocked:{event.pk}")
     return event
+
+
+@transaction.atomic
+def cancel_tasks(query, *, reason, source, **details):
+    cause = {"reason": reason, "source": source, **details}
+    for task in query.exclude(state__in=["succeeded", "failed", "cancelled"]).select_for_update():
+        task.state = "cancelled"
+        task.version += 1
+        task.completed_at = timezone.now()
+        task.result = {**task.result, "cancellation": cause}
+        task.save(update_fields=["state", "version", "completed_at", "result"])
+        record(task, "cancelled", "cancelled", **cause)
 
 
 def notify(task, key, action, status="waiting"):

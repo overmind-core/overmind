@@ -1,14 +1,18 @@
 // Adapted from AI SDK Agents Prompt Input: https://www.aisdkagents.com/ai-components/prompt-input
 
-import { type ComponentProps, useLayoutEffect, useRef } from "react";
+import { type ComponentProps, useImperativeHandle, useLayoutEffect, useRef } from "react";
 
 import { motion, useReducedMotion } from "motion/react";
 
 import { useGhostCompletion } from "@/components/ai-components/ghost-completion";
+import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 import { MentionTextarea } from "./mention-textarea";
 
+export const sourceHint = "Type @ for sources, / for skills";
+
 export function PromptInput({
+  ref,
   className,
   containerClassName,
   value,
@@ -25,6 +29,7 @@ export function PromptInput({
   onExpandedChange: (expanded: boolean) => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(ref, () => field.current!, []);
   const ghost = useGhostCompletion(value, onValueChange);
   const measure = useRef<HTMLSpanElement>(null);
   const reduce = useReducedMotion();
@@ -57,19 +62,33 @@ export function PromptInput({
   }, [value, onExpandedChange]);
   return (
     <motion.div
-      className={cn("relative min-w-0 home-ghost", containerClassName)}
+      className={cn(
+        "relative min-w-0 home-ghost [&_.ghost-completion-text]:text-sm [&_.ghost-completion-text]:leading-5",
+        containerClassName
+      )}
       data-slot="prompt-input"
       data-variant="Rounded"
-      layout={!reduce}
+      layout={reduce ? false : "size"}
       transition={{ duration: reduce ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none invisible absolute w-max whitespace-pre px-0 text-xs leading-4"
+        className="pointer-events-none invisible absolute w-max whitespace-pre px-0 text-sm leading-5"
         ref={measure}
       >
         {value}
       </span>
+      {!value && props.placeholder === sourceHint && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center gap-1 px-1 text-xs text-muted-foreground sm:gap-1.5 sm:text-sm"
+        >
+          Type <Kbd className="rounded-compact! border border-border bg-wash-raised px-1">@</Kbd>{" "}
+          for sources,{" "}
+          <Kbd className="rounded-compact! border border-border bg-wash-raised px-1">/</Kbd> for
+          skills
+        </span>
+      )}
       {ghost.layer}
       {ghost.hint}
       <MentionTextarea
@@ -81,11 +100,12 @@ export function PromptInput({
         references={references}
         {...props}
         className={cn(
-          "block max-h-52 min-h-7 w-full resize-none border-0 bg-transparent px-1 py-1.5 text-xs leading-4 text-foreground outline-none placeholder:text-muted-foreground",
+          "block max-h-52 min-h-7 w-full resize-none border-0 bg-transparent px-1 py-1.5 text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground",
           className
         )}
         enterKeyHint="send"
         onKeyDown={onKeyDown}
+        placeholder={props.placeholder === sourceHint ? "" : props.placeholder}
         ref={field}
         rows={1}
         value={value}

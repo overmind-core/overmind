@@ -74,16 +74,15 @@ def claim(identifier):
 
 
 def classification(run, action):
+    if run.state == "superseded":
+        return "fenced_response"
     if action and (action.state != "prepared" or action.native_state is not None):
         return "action_already_applied"
-    if run.state == "superseded" or run.task.version != run.packet.get("version"):
+    if run.task.version != run.packet.get("version"):
         return "fenced_response"
     if run.response:
-        # Runtime imports reconciliation to recover interrupted decisions.
-        from overbae.services.agents.runtime import retained_decision
-
         try:
-            retained_decision(run)
+            decision_contracts.retained_decision(run)
         except (decision_contracts.InvalidDecisionError, InputValidationError):
             return "definite_rejection"
         return "retained_response"
@@ -96,9 +95,6 @@ def classification(run, action):
 
 @transaction.atomic
 def commit(claimed, receipt):
-    # Runtime admission and receipt application call this recovery service.
-    from overbae.services.agents import runtime
-
     Project.objects.lock(claimed.task.project_id)
     run = AgentRun.objects.select_for_update().select_related("task").get(pk=claimed.pk)
     if run.recovery_token != claimed.recovery_token or run.epoch != claimed.epoch:
@@ -210,7 +206,7 @@ def commit(claimed, receipt):
         call_metrics={"decision_lineage": str(lineage.pk)},
         lease_until=timezone.now(),
         recovery_after=lease,
-        packet=runtime.decision_packet(task),
+        packet={"version": task.version},
     )
     run.call_metrics["recovery"]["replacement"] = str(replacement.pk)
     run.save(update_fields=["call_metrics"])

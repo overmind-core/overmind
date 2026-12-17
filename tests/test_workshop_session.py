@@ -77,6 +77,15 @@ def execute(root, code):
     return settle(root, execution)
 
 
+def test_scripts_parse_their_own_arguments_without_kernel_flags(session):
+    script = "import argparse; p=argparse.ArgumentParser(); p.add_argument('--rounds',default=4); assert p.parse_args().rounds == 4"
+    for attempt in range(2):
+        if attempt:
+            request(session, {"operation": "reset"})
+        result = execute(session, script)
+        assert result["exit_code"] == 0, result["output"]
+
+
 def test_session_repairs_errors_retains_values_and_replays_files_cleanly(session):
     assert execute(session, "values = [2, 4, 6]")["exit_code"] == 0
     error = execute(session, "sum(values) / 0")
@@ -298,8 +307,6 @@ def test_file_outside_the_working_directory_is_refused_with_the_reason_alone(tmp
     assert refused.returncode == 1
     assert "Traceback" not in refused.stderr
     assert str(tmp_path.resolve() / "work") in refused.stderr
-
-
 
 
 def staged(root, path, data):

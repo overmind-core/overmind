@@ -7,6 +7,8 @@ import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { datasetDisplayName } from "@/hooks/use-datasets";
 import type { DatasetUpload } from "@/hooks/use-uploads";
+import { entityTones } from "@/lib/entity-tones";
+import { cn } from "@/lib/utils";
 import type { Dataset } from "@/openapi";
 
 export function AttachmentsTray({
@@ -51,7 +53,12 @@ export function AttachmentsTray({
                   className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                   type="button"
                 >
-                  <span className="grid size-6 shrink-0 place-items-center rounded-sm bg-cat-2/15 text-cat-2">
+                  <span
+                    className={cn(
+                      "grid size-6 shrink-0 place-items-center rounded-sm",
+                      entityTones.dataset
+                    )}
+                  >
                     <Icon.dataset className="size-4" />
                   </span>
                   <span className="min-w-0 flex-1">

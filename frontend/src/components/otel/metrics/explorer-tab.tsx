@@ -1126,7 +1126,7 @@ function ExplorerTooltip({
 }) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground">
+    <div className="rounded-compact border border-border bg-popover px-3 py-2 text-xs text-popover-foreground">
       <div className="mb-1.5 border-b border-border/60 pb-1 font-mono text-xs text-muted-foreground">
         {label}
       </div>

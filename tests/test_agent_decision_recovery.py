@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
@@ -38,6 +39,15 @@ def interrupted():
     return task, run
 
 
+def test_expired_call_cannot_be_bought_twice_before_reconciliation(fake_llm):
+    task, run = interrupted()
+    assert runtime.claim(task.pk) is None
+    task.refresh_from_db()
+    assert task.state == "blocked" and task.result["reason"] == "model_outcome_unknown"
+    assert runtime.claim(task.pk) is None
+    assert task.runs.get().pk == run.pk and not fake_llm.requests
+
+
 def test_concurrent_recovery_admits_one_replacement_and_preserves_late_response(fake_llm):
     task, run = interrupted()
 
@@ -58,7 +68,8 @@ def test_concurrent_recovery_admits_one_replacement_and_preserves_late_response(
     runtime.apply(run)
     run.refresh_from_db()
     assert (
-        run.packet["late_response"]["decision"]["text"] == "Late answer"
+        json.loads(run.packet["late_response"]["tool_calls"][0]["function"]["arguments"])["text"]
+        == "Late answer"
         and run.usage["response_cost"] == 0.02
     )
     assert not run.response
@@ -116,7 +127,7 @@ def test_late_malformed_provider_answer_is_retained_without_decoding_or_dispatch
             worker.submit(expire).result()
         return "A late answer that is not JSON"
 
-    fake_llm.on(lambda request: request.schema_name == "AgentDecision", answer)
+    fake_llm.on(lambda request: request.is_agent_turn, answer)
     runtime.advance(task.pk)
     original = task.runs.get(replacement_of__isnull=True)
     assert original.packet["late_response"] == "A late answer that is not JSON"
@@ -150,6 +161,22 @@ def test_stale_prepared_packet_cannot_buy_a_call(fake_llm):
     assert not runtime.mark_calling(run)
     run.refresh_from_db()
     assert run.call_started_at is None and not run.packet.get("spend_hold")
+    assert not fake_llm.requests
+
+
+def test_reclaimed_decision_discards_the_old_attempts_metrics(fake_llm):
+    ctx = mcp_context()
+    task = tasks.submit_request(ctx.project, ctx.user, text="Inspect", request_key="stale-attempt")
+    run = runtime.claim(task.pk)
+    run.call_metrics["preparation"]["file_bytes"] = 77
+    run.lease_until = timezone.now() - timedelta(seconds=1)
+    run.save(update_fields=["lease_until", "call_metrics"])
+    replacement = runtime.claim(task.pk)
+    assert replacement.pk == run.pk and replacement.epoch != run.epoch
+    assert not runtime.mark_calling(run)
+    assert runtime.mark_calling(replacement)
+    replacement.refresh_from_db()
+    assert "file_bytes" not in replacement.call_metrics["preparation"]
     assert not fake_llm.requests
 
 

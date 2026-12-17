@@ -1,104 +1,206 @@
 import { useEffect, useState } from "react";
 
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 
-import apiClient from "@/client";
-import type { MentionEntity } from "@/lib/entity-mentions";
+import api from "@/client";
+import { CONNECTORS } from "@/components/connectors";
+import { datasetDisplayName } from "@/hooks/use-datasets";
+import { type MentionEntity, type SourceGroup, sourceGroups } from "@/lib/entity-mentions";
 
-const groups = ["Agents", "Evaluations", "Benchmarks", "Datasets", "Capabilities"];
-
-export function useMentionEntities(project: string, query: string | null) {
-  const [search, setSearch] = useState(query ?? "");
-  useEffect(() => {
-    const timer = setTimeout(() => setSearch(query ?? ""), 150);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const args = { pageSize: 20, project, search };
+async function sources(group: SourceGroup, project: string, search: string, signal: AbortSignal) {
+  const args = { page: 1, pageSize: 20, project, search: search || undefined };
   const entity = (
-    group: string,
     id: string,
     label: string,
     path: string,
-    extra: Record<string, string> = {},
-    meta: Pick<MentionEntity, "icon" | "status" | "enabled"> = {}
+    extra: Record<string, string> = {}
   ): MentionEntity => ({
     group,
     href: `${path}?${new URLSearchParams({ projectId: project, ...extra })}`,
     id,
-    label,
-    ...meta,
+    label: label.replace(/\s+/g, " ").trim() || id,
   });
-  const queries: (() => Promise<MentionEntity[]>)[] = [
-    async () => {
-      const needle = search.trim().toLowerCase();
-      const response = await apiClient.managedAgents.managedAgentsCardsList({ page: 1, project });
-      return response.results
-        .filter((agent) => !needle || agent.name.toLowerCase().includes(needle))
-        .slice(0, 12)
-        .map((agent) =>
-          entity(
-            "Agents",
-            agent.id,
-            agent.name,
-            "/bots",
-            { bot: agent.id },
-            {
-              enabled: agent.enabled,
-              icon: agent.icon,
-              status: agent.activityState ?? (agent.enabled ? "ready" : "paused"),
-            }
-          )
-        );
-    },
-    async () =>
-      (await apiClient.evalRuns.evalRunsList(args)).results.map((d) =>
-        entity("Evaluations", d.id, d.name || d.id, `/evaluations/runs/${d.id}`)
-      ),
-    async () => {
+  switch (group) {
+    case "Agents": {
+      // The cards endpoint only filters by project.
       const items: MentionEntity[] = [];
       for (let page = 1; ; page++) {
-        const response = await apiClient.evalSets.evalSetsList({
-          ordering: "name",
-          page,
-          pageSize: 100,
-          search,
-        });
-        items.push(
-          ...response.results
-            .filter((set) => set.project === project)
-            .map((set) =>
-              entity("Benchmarks", set.id, set.name, "/evaluations", {
-                evalSet: set.id,
-                view: "sets",
-              })
-            )
+        const response = await api.managedAgents.managedAgentsCardsList(
+          { page, pageSize: 100, project },
+          { signal }
         );
-        if (!response.next || items.length >= 20) return items.slice(0, 20);
+        for (const agent of response.results) {
+          items.push({
+            ...entity(agent.id, agent.name, "/bots", { bot: agent.id }),
+            description: agent.goal,
+            enabled: agent.enabled,
+            icon: agent.icon,
+            status: agent.activityState ?? (agent.enabled ? "ready" : "paused"),
+          });
+        }
+        if (!response.next) return items;
       }
-    },
-    async () =>
-      (await apiClient.datasets.datasetsList(args)).results.map((d) =>
-        entity("Datasets", d.id, d.name, `/datasets/${d.id}`)
-      ),
-    async () =>
-      (await apiClient.capabilities.capabilitiesList(args)).results.map((d) =>
-        entity("Capabilities", d.id, d.name, `/capabilities/${d.id}`)
-      ),
-  ];
+    }
+    case "Integrations": {
+      const items: MentionEntity[] = [];
+      for (let page = 1; ; page++) {
+        const response = await api.connectorCredentials.connectorCredentialsList(
+          { page, pageSize: 100, project },
+          { signal }
+        );
+        for (const connection of response.results) {
+          if (!connection.isActive || connection.project !== project) continue;
+          const source = connection.connectorType;
+          const provider = CONNECTORS.find((item) => item.type === source)?.label ?? source;
+          const label =
+            connection.name && connection.name !== provider
+              ? `${provider} · ${connection.name}`
+              : provider;
+          items.push({
+            ...entity(connection.id, label, "/integrations", {
+              connector: connection.id,
+              provider: source,
+            }),
+            source,
+          });
+        }
+        if (!response.next) return items;
+      }
+    }
+    case "Datasets":
+      return (await api.datasets.datasetsList(args, { signal })).results.map((d) =>
+        entity(d.id, datasetDisplayName(d), `/datasets/${d.id}`)
+      );
+    case "Capabilities":
+      return (await api.capabilities.capabilitiesList(args, { signal })).results.map((d) => ({
+        ...entity(d.id, d.name, `/capabilities/${d.id}`),
+        description: [
+          d.activeModel || d.model,
+          d.traceCount != null ? `${d.traceCount.toLocaleString()} traces` : null,
+          d.description,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      }));
+    case "Benchmarks":
+      return (await api.evalSets.evalSetsList(args, { signal })).results
+        .filter((d) => d.project === project)
+        .map((d) => ({
+          ...entity(d.id, d.name, "/evaluations", { evalSet: d.id, view: "sets" }),
+          description: [d.criteria?.length ? `${d.criteria.length} criteria` : null, d.description]
+            .filter(Boolean)
+            .join(" · "),
+        }));
+    case "Evaluations":
+      return (await api.evalRuns.evalRunsList(args, { signal })).results.map((d) => ({
+        ...entity(d.id, d.name || d.id, `/evaluations/runs/${d.id}`),
+        description: [d.status, d.datasetName, d.resolvedModel || d.modelName]
+          .filter(Boolean)
+          .join(" · "),
+      }));
+    case "Training runs":
+      return (await api.finetuningJobs.finetuningJobsRunsList(args, { signal })).results.map(
+        (d) => ({
+          ...entity(d.runId, d.jobs[0]?.name || d.runId, "/training", { groupId: d.runId }),
+          description: [...new Set(d.jobs.flatMap((job) => [job.status, job.baseModel]))].join(
+            " · "
+          ),
+          model: d.jobs[0]?.baseModel,
+        })
+      );
+    case "Deployed models":
+      return (await api.deployedModels.deployedModelsList(args, { signal })).results.map((d) => ({
+        ...entity(d.id, d.modelId, `/inference/${d.id}`),
+        description: [d.status, d.baseModelId, d.gpuType].filter(Boolean).join(" · "),
+        model: d.baseModelId || d.modelId,
+      }));
+  }
+}
+
+// The composer supplies datasets from its existing inventory.
+const automaticJobGroups: SourceGroup[] = ["Benchmarks", "Evaluations", "Training runs"];
+
+export function useMentionEntities(
+  project: string,
+  query: string | null,
+  group: SourceGroup | null,
+  inventory = false
+) {
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(query ?? ""), 150);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const search = query ? term : "";
+  const groups = group ? [group] : inventory ? automaticJobGroups : sourceGroups;
+  const enabled =
+    !!project && query !== null && query === search && (inventory || !!group || !!search);
+  const integrations = enabled && groups.includes("Integrations");
+  const slack = useQuery({
+    enabled: integrations,
+    queryFn: ({ signal }) =>
+      api.slackIntegrations.slackIntegrationsRetrieve({ id: project }, { signal }),
+    queryKey: ["slack-integration", project],
+    staleTime: 30000,
+  });
+  const mcp = useQuery({
+    enabled: integrations,
+    queryFn: ({ signal }) => api.mcpConnections.mcpConnectionsRetrieve({ id: project }, { signal }),
+    queryKey: ["mcp-connections", project],
+    staleTime: 30000,
+  });
   const results = useQueries({
-    queries: queries.map((queryFn, index) => ({
-      enabled: !!project && query !== null,
-      queryFn,
-      queryKey: ["mention-entities", project, groups[index], search],
-      staleTime: index === 0 ? 5000 : 30000,
+    queries: groups.map((name) => ({
+      enabled,
+      queryFn: ({ signal }: { signal: AbortSignal }) => sources(name, project, search, signal),
+      queryKey: [
+        "mention-entities",
+        project,
+        name,
+        name === "Agents" || name === "Integrations" ? "" : search,
+      ],
+      staleTime: name === "Agents" ? 5000 : 30000,
     })),
   });
   return {
-    loading: results.some((result) => result.isFetching) || search !== (query ?? ""),
-    sections: results.map((result, index) => ({
-      error: result.isError,
-      group: groups[index],
-      items: search === (query ?? "") ? (result.data ?? []) : [],
-    })),
+    loading:
+      results.some((r) => r.isFetching) ||
+      search !== (query ?? "") ||
+      (integrations && (slack.isFetching || mcp.isFetching)),
+    sections: results.map((result, index) => {
+      const group = groups[index];
+      const items: MentionEntity[] = [...(result.data ?? [])];
+      if (group === "Integrations") {
+        const add = (source: string, label: string) =>
+          items.push({
+            group,
+            href: `/integrations?${new URLSearchParams({ projectId: project, provider: source })}`,
+            id: source,
+            label,
+            source,
+          });
+        if (slack.data?.connected) add("slack", "Slack");
+        if (
+          mcp.data?.connections.some(
+            (c) => c.provider === "huggingface" && c.connected && c.enabled
+          )
+        )
+          add("huggingface", "Hugging Face");
+      }
+      return {
+        error: result.isError || (group === "Integrations" && (slack.isError || mcp.isError)),
+        group,
+        items:
+          search !== query
+            ? []
+            : search && (group === "Agents" || group === "Integrations")
+              ? items.filter(
+                  (item) =>
+                    item.label.toLowerCase().includes(search.toLowerCase()) ||
+                    item.source?.toLowerCase().includes(search.toLowerCase())
+                )
+              : items,
+      };
+    }),
   };
 }

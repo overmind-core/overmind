@@ -12,17 +12,6 @@ export const glyphs = {
   analytics: [
     "M4 2h16v2H4zm0 18h16v2H4zM2 4h2v16H2zm18 0h2v16h-2zm-9 8h2v6h-2zm-4 2h2v4H7zm8-8h2v12h-2z",
   ],
-  anchor: [
-    "M10 2h4v2h-4zm0 6h4v2h-4zM8 4h2v4H8zm6 0h2v4h-2z",
-    "M11 9h2v12h-2z",
-    "M5 20h14v2H5zm-2-8h2v8H3zm16 0h2v8h-2zM5 12h2v2H5zm12 0h2v2h-2z",
-  ],
-  "arrow-bar-left": [
-    "M4 4v16H2V4zm18 7v2H6v-2zm-12 2v2H8v-2zm2 2v2h-2v-2zm2 2v2h-2v-2zm-4-8v2H8V9zm2-2v2h-2V7zm2-2v2h-2V5z",
-  ],
-  "arrow-bar-right": [
-    "M20 4v16h2V4zM2 11v2h16v-2zm12 2v2h2v-2zm-2 2v2h2v-2zm-2 2v2h2v-2zm4-8v2h2V9zm-2-2v2h2V7zm-2-2v2h2V5z",
-  ],
   "arrow-down": ["M13 12h6v2h-2v2h-2v2h-2v2h-2v-2H9v-2H7v-2H5v-2h6V4h2v8Z"],
   "arrow-left": [
     "M20 11v2H4v-2zM8 13v2H6v-2zm2 2v2H8v-2zm2 2v2h-2v-2zm-4-6V9H6v2z",
@@ -191,9 +180,6 @@ export const glyphs = {
   "list-box": [
     "M20 22H4v-2h16v2ZM4 20H2V4h2v16Zm18 0h-2V4h2v16ZM8 17H6v-2h2v2Zm10 0h-8v-2h8v2ZM8 13H6v-2h2v2Zm10 0h-8v-2h8v2ZM8 9H6V7h2v2Zm10 0h-8V7h8v2Zm2-5H4V2h16v2Z",
   ],
-  loader: [
-    "M13 22h-2v-6h2v6Zm-6-3H5v-2h2v2Zm12 0h-2v-2h2v2ZM9 17H7v-2h2v2Zm8 0h-2v-2h2v2Zm-9-4H2v-2h6v2Zm14 0h-6v-2h6v2ZM9 9H7V7h2v2Zm8 0h-2V7h2v2Zm-4-1h-2V2h2v6ZM7 7H5V5h2v2Zm12 0h-2V5h2v2Z",
-  ],
   lock: [
     "M19 22H5v-2h14v2ZM5 20H3V10h2v10Zm16 0h-2V10h2v10ZM9 8h6V4h2v4h2v2H5V8h2V4h2v4Zm6-4H9V2h6v2Z",
   ],
@@ -219,6 +205,12 @@ export const glyphs = {
   ],
   "pen-square": [
     "M19 21H5v-2h14v2ZM5 19H3V5h2v14Zm16 0h-2v-6h2v6Zm-11-7h2v2h2v2H8v-6h2v2Zm6 2h-2v-2h2v2Zm2-2h-2v-2h2v2Zm-6-2h-2V8h2v2Zm8 0h-2V8h2v2Zm-6-2h-2V6h2v2Zm8 0h-2V6h2v2Zm-6-2h-2V4h2v2Zm4 0h-2V4h2v2Zm-9-1H5V3h6v2Zm7-1h-2V2h2v2Z",
+  ],
+  pin: [
+    "M7 2h10v2h-10zM9 4h2v6h-2zM13 4h2v6h-2zM7 10h2v2h-2zM15 10h2v2h-2zM5 12h2v4h-2zM17 12h2v4h-2zM7 14h10v2h-10zM11 16h2v6h-2z",
+  ],
+  "pin-solid": [
+    "M7 2h10v2h-10zM9 4h6v12h-6zM7 10h2v6h-2zM15 10h2v6h-2zM5 12h2v4h-2zM17 12h2v4h-2zM11 16h2v6h-2z",
   ],
   play: [
     "M9 5h2v2H9v10h2v2H9v2H7V3h2v2Zm4 12h-2v-2h2v2Zm2-2h-2v-2h2v2Zm2-2h-2v-2h2v2Zm-2-2h-2V9h2v2Zm-2-2h-2V7h2v2Z",

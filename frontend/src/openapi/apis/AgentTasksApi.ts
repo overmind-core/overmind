@@ -20,6 +20,7 @@ import type {
   AgentObjectiveControlRequest,
   AgentRecoveryRequest,
   AgentTaskDetail,
+  PaginatedAgentBoardEntryList,
   PaginatedAgentExecutionList,
   PaginatedAgentTaskDetailList,
 } from '../models/index';
@@ -34,11 +35,18 @@ import {
     AgentRecoveryRequestToJSON,
     AgentTaskDetailFromJSON,
     AgentTaskDetailToJSON,
+    PaginatedAgentBoardEntryListFromJSON,
+    PaginatedAgentBoardEntryListToJSON,
     PaginatedAgentExecutionListFromJSON,
     PaginatedAgentExecutionListToJSON,
     PaginatedAgentTaskDetailListFromJSON,
     PaginatedAgentTaskDetailListToJSON,
 } from '../models/index';
+
+export interface AgentTasksBoardListRequest {
+    project: string;
+    cursor?: string;
+}
 
 export interface AgentTasksCancelCreateRequest {
     id: string;
@@ -87,6 +95,68 @@ export interface AgentTasksRetrieveRequest {
  *
  */
 export class AgentTasksApi extends runtime.BaseAPI {
+
+    /**
+     */
+    async agentTasksBoardListRaw(requestParameters: AgentTasksBoardListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PaginatedAgentBoardEntryList>> {
+        if (requestParameters['project'] == null) {
+            throw new runtime.RequiredError(
+                'project',
+                'Required parameter "project" was null or undefined when calling agentTasksBoardList().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['cursor'] != null) {
+            queryParameters['cursor'] = requestParameters['cursor'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/agent-tasks/board/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => PaginatedAgentBoardEntryListFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async agentTasksBoardList(requestParameters: AgentTasksBoardListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedAgentBoardEntryList> {
+        const response = await this.agentTasksBoardListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
 
     /**
      */

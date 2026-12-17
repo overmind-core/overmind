@@ -27,9 +27,8 @@ def bound_value(value, pointer):
     return value
 
 
-def bind_inputs(controller, assignment, events):
-    from overbae.services import platform_operations  # Operations expose receipt readers.
-    from overbae.services.agents import plans
+def receiver_caller(controller, assignment):
+    from overbae.services.agents import plans  # Assignments use the scheduler for admission.
     from overbae.services.platform_operations.contracts import Caller
 
     receiver = AgentTask(
@@ -37,7 +36,45 @@ def bind_inputs(controller, assignment, events):
         agent=ManagedAgent.objects.get(pk=assignment.agent_id, project_id=controller.project_id),
         grant=plans.scope_grant(assignment.scope, controller.objective_record.grant),
     )
-    caller = Caller(controller.project, controller.event.created_at, task=receiver)
+    return Caller(controller.project, controller.event.created_at, task=receiver)
+
+
+def file_bindings(controller, assignment, references):
+    from overbae.services.platform_operations import (
+        records,
+        resources,
+    )  # Operations call scheduling.
+
+    if not references:
+        return []
+    files = []
+    caller = receiver_caller(controller.task, assignment)
+    for ref in dict.fromkeys(references):
+        if not ref.startswith("agent_artifact:"):
+            raise InputValidationError("Specify a retained file as agent_artifact:UUID")
+        binding = resources.bind_source(controller, ref)
+        owner = UUID(binding["file"]["owner_action"])
+        records.require_output_access(controller, caller, [owner], binding["reference"])
+        files.append(
+            {key: binding[key] for key in ("reference", "fingerprint", "file", "readback")}
+        )
+    return files
+
+
+def pinned_outputs(controller, assignment):
+    selected = {}
+    references = [ref for ref in assignment.scope.sources if ref.startswith("agent_artifact:")]
+    for binding in file_bindings(controller, assignment, references):
+        owner = UUID(binding["file"]["owner_action"])
+        selected.setdefault(owner, []).append(binding["reference"])
+    return selected
+
+
+def bind_inputs(controller, assignment, events):
+    from overbae.services import platform_operations  # Operations expose receipt readers.
+    from overbae.services.platform_operations.contracts import Caller
+
+    caller = receiver_caller(controller, assignment)
     accepted = {}
     for event in events:
         request = findings.AcceptanceRequest.model_validate(event.payload["request"])
@@ -85,13 +122,17 @@ def bind_inputs(controller, assignment, events):
                 )
             value = source.result
         else:
-            findings.require_read_scope(caller)
             from overbae.services.platform_operations import records  # Registry uses task bindings.
 
-            if request.validator == "artifact.retained.v1" and records.visible_outputs(
-                caller, {"artifact": [reference]}
-            ) != {"artifact": [reference]}:
-                raise InputValidationError("The receiving assignment cannot inspect this artifact")
+            if findings.VALIDATOR_OUTPUTS[request.validator] == "artifact":
+                records.require_output_access(
+                    Caller(controller.project, controller.event.created_at, task=controller),
+                    caller,
+                    request.actions,
+                    reference,
+                )
+            else:
+                findings.require_read_scope(caller)
             value = {"reference": reference, "fingerprint": fingerprint}
         bindings[binding.name] = {
             "reference": reference,
@@ -179,26 +220,39 @@ def advance(controller, *, cause, keys=None):
                 or selected.state in {"superseded", "cancelled"}
             ):
                 continue
+            diagnostic = {
+                "assignment": reference.model_dump(),
+                "reason": problem,
+                "bindings": [
+                    {"name": binding.name, "reference": binding.output_reference}
+                    for binding in definition.input_bindings
+                ],
+            }
+            previous = (
+                objective.events.filter(
+                    kind="dependency_needed",
+                    recipient_key=controller.assignment_key,
+                    payload__input__assignment=reference.model_dump(),
+                )
+                .order_by("-id")
+                .first()
+            )
             objectives.record_input(
                 objective,
                 task=controller,
-                key=objectives.input_key(
+                key=previous.objective_key
+                if previous and previous.payload["input"] == diagnostic
+                else objectives.input_key(
                     "dependency",
                     {
                         "assignment": reference.model_dump(),
                         "reason": problem,
                         "recipient": controller.assignment_key,
+                        "previous": previous.pk if previous else None,
                     },
                 ),
                 kind="dependency_needed",
-                payload={
-                    "assignment": reference.model_dump(),
-                    "reason": problem,
-                    "bindings": [
-                        {"name": binding.name, "reference": binding.output_reference}
-                        for binding in definition.input_bindings
-                    ],
-                },
+                payload=diagnostic,
                 recipient_key=controller.assignment_key,
             )
             if selected.state != "waiting":

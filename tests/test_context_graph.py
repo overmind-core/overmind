@@ -1001,8 +1001,8 @@ def test_specialist_publishes_cited_memory_and_reopened_receipt_honors_the_seal(
     def decide(operation, parameters):
         select_operation(fake_llm, task, operation)
         fake_llm.on(
-            lambda req: req.schema_name == "AgentDecision",
-            json.dumps(decision_response(**{"operation": operation, "parameters": parameters})),
+            lambda req: req.is_agent_turn,
+            decision_response(**{"operation": operation, "parameters": parameters}),
         )
         runtime.advance(task.pk)
         return task.runs.order_by("-step").first().action
@@ -1100,8 +1100,8 @@ def test_citing_another_publication_cannot_bypass_its_current_evidence_access(fa
     def decide(operation, parameters):
         select_operation(fake_llm, task, operation)
         fake_llm.on(
-            lambda req: req.schema_name == "AgentDecision",
-            json.dumps(decision_response(**{"operation": operation, "parameters": parameters})),
+            lambda req: req.is_agent_turn,
+            decision_response(**{"operation": operation, "parameters": parameters}),
         )
         runtime.advance(task.pk)
         action = task.runs.order_by("-step").first().action
@@ -1434,24 +1434,22 @@ def test_graph_publication_readers_reject_changed_retained_bindings(fake_llm, fa
     node = next(n for n in snapshot.manifest["nodes"] if n["reference"] == ref)
     select_operation(fake_llm, task, "publish_graph_interpretation")
     fake_llm.on(
-        lambda req: req.schema_name == "AgentDecision",
-        json.dumps(
-            decision_response(
-                **{
-                    "operation": "publish_graph_interpretation",
-                    "parameters": {
-                        "subject": ref,
-                        "claim": "Original finding",
-                        "evidence": [
-                            {
-                                "reference": ref,
-                                "fingerprint": node["fingerprint"],
-                                "snapshot": str(snapshot.pk),
-                            }
-                        ],
-                    },
-                }
-            )
+        lambda req: req.is_agent_turn,
+        decision_response(
+            **{
+                "operation": "publish_graph_interpretation",
+                "parameters": {
+                    "subject": ref,
+                    "claim": "Original finding",
+                    "evidence": [
+                        {
+                            "reference": ref,
+                            "fingerprint": node["fingerprint"],
+                            "snapshot": str(snapshot.pk),
+                        }
+                    ],
+                },
+            }
         ),
     )
     runtime.advance(task.pk)
@@ -1472,14 +1470,12 @@ def test_graph_publication_readers_reject_changed_retained_bindings(fake_llm, fa
     elif fault == "source":
         select_operation(fake_llm, task, "read_project_records")
         fake_llm.on(
-            lambda req: req.schema_name == "AgentDecision",
-            json.dumps(
-                decision_response(
-                    **{
-                        "operation": "read_project_records",
-                        "parameters": {"reference": ref},
-                    }
-                )
+            lambda req: req.is_agent_turn,
+            decision_response(
+                **{
+                    "operation": "read_project_records",
+                    "parameters": {"reference": ref},
+                }
             ),
         )
         runtime.advance(task.pk)

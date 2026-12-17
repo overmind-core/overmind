@@ -251,7 +251,10 @@ describe("onboarding flow", () => {
     const save = setup();
     auth.onboardingComplete = false;
     const { router } = mount("/");
-    expect(await screen.findByRole("heading", { name: "Connect your integrations" })).toBeTruthy();
+    const choice = await screen.findByRole("button", { name: "Chat UI" });
+    await waitFor(() => expect(choice.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(choice);
+    expect(await screen.findByRole("heading", { name: "Connect your stack" })).toBeTruthy();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Skip" }).hasAttribute("disabled")).toBe(false)
     );
@@ -261,26 +264,86 @@ describe("onboarding flow", () => {
       expect(screen.getByRole("button", { name: "Back" }).hasAttribute("disabled")).toBe(false)
     );
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByRole("heading", { name: "Connect your integrations" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Connect your stack" })).toBeTruthy();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Skip" }).hasAttribute("disabled")).toBe(false)
     );
     fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     expect(await screen.findByRole("heading", { name: "Connect your coding agent" })).toBeTruthy();
     await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Skip" }).hasAttribute("disabled")).toBe(false)
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(await screen.findByRole("heading", { name: "Set up tracing" })).toBeTruthy();
+    await waitFor(() =>
       expect(screen.getByRole("button", { name: "Finish" }).hasAttribute("disabled")).toBe(false)
     );
     fireEvent.click(screen.getByRole("button", { name: "Finish" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(save).toHaveBeenLastCalledWith({
-      patchedUserOnboardingRequest: { status: "completed", step: "mcp" },
+      patchedUserOnboardingRequest: { status: "completed", step: "tracing" },
     });
+  });
+
+  it("listens only for new traces in the chosen project and replaces the example rows on arrival", async () => {
+    setup();
+    vi.spyOn(api.projects, "projectsList").mockResolvedValue({
+      count: 2,
+      results: [
+        { id: "other", name: "Other" },
+        { id: "selected", name: "Support" },
+      ],
+    } as never);
+    const checks: { project: string | null; since: number }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!String(url).includes("ListTraces")) throw new Error("Unexpected request");
+      const raw =
+        typeof init.body === "string"
+          ? init.body
+          : new TextDecoder().decode(init.body as Uint8Array);
+      checks.push({
+        project: new Headers(init.headers).get("X-Project-Id"),
+        since: Number(JSON.parse(raw).receivedAtMsGte),
+      });
+      if (checks.length === 1) return Response.json({ rows: [], totalCount: "0" });
+      return Response.json({
+        rows: [
+          {
+            span: {
+              durationNs: "115000000",
+              name: "support.query",
+              startTimeNs: "1000000000",
+              statusCode: 2,
+              traceId: "abc",
+            },
+          },
+        ],
+        totalCount: "1",
+      });
+    });
+    const start = Date.now();
+    mount("/onboarding?step=tracing&projectId=selected");
+    expect(await screen.findByText("Listening for new traces")).toBeTruthy();
+    expect(screen.getByText("Example data")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Open in Codex" }) as HTMLAnchorElement;
+    expect(new URL(link.href).searchParams.get("prompt")).toContain("project selected");
+    await waitFor(() => expect(checks).toHaveLength(1));
+    expect(checks[0].project).toBe("selected");
+    expect(checks[0].since).toBeGreaterThanOrEqual(start);
+    await act(async () => {
+      await getContext().queryClient.refetchQueries({ queryKey: ["collector-traces", "selected"] });
+    });
+    expect(await screen.findByText("1 trace received")).toBeTruthy();
+    expect(screen.getByText("support.query")).toBeTruthy();
+    expect(screen.getByText("Error")).toBeTruthy();
+    expect(screen.queryByText("Example data")).toBeNull();
+    expect(checks[1]).toEqual(checks[0]);
   });
 
   it("keeps the current step when saving fails and lets the user retry", async () => {
     const save = setup();
     save.mockRejectedValueOnce(new Error("offline"));
-    const { router } = mount("/onboarding?step=mcp");
+    const { router } = mount("/onboarding?step=tracing");
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Finish" }).hasAttribute("disabled")).toBe(false)
     );
@@ -291,13 +354,32 @@ describe("onboarding flow", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
   });
 
-  it("reopens completed onboarding at integrations", async () => {
+  it("reopens completed onboarding at the path chooser", async () => {
     setup();
     vi.spyOn(api.auth, "authOnboardingRetrieve").mockResolvedValue({
       status: "completed",
       step: "mcp",
     } as never);
     mount("/onboarding");
-    expect(await screen.findByRole("heading", { name: "Connect your integrations" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "CLI" })).toBeTruthy();
+  });
+
+  it("adds the CLI install step before integrations and preserves the path going back", async () => {
+    setup();
+    auth.onboardingComplete = false;
+    mount("/onboarding");
+    async function press(name: string) {
+      const button = await screen.findByRole("button", { name });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(button);
+    }
+    await press("CLI");
+    expect(await screen.findByRole("button", { name: "Copy install command" })).toBeTruthy();
+    await press("Continue");
+    expect(await screen.findByRole("heading", { name: "Connect your stack" })).toBeTruthy();
+    await press("Back");
+    expect(await screen.findByRole("button", { name: "Copy install command" })).toBeTruthy();
+    await press("Back");
+    expect(await screen.findByRole("button", { name: "Chat UI" })).toBeTruthy();
   });
 });

@@ -20,9 +20,14 @@ def readback(operation, identifier, result, arguments):
             "action": result["id"],
             **{
                 k: params[k]
-                for k in ("offset", "limit", "value_path", "value_offset")
-                if k in params
+                for k in ("offset", "limit", "value_path", "value_offset", "output_reference")
+                if params.get(k) is not None
             },
+            **(
+                {"output_reference": result["inspection"]["reference"]}
+                if result.get("inspection", {}).get("reference")
+                else {}
+            ),
             **(
                 {"value_path": "/rows/0"}
                 if params.get("limit") == 1 and (result.get("page") or {}).get("rows")
@@ -32,6 +37,7 @@ def readback(operation, identifier, result, arguments):
                 {"value_path": ""}
                 if isinstance(result.get("page"), dict)
                 and not result["page"].get("rows")
+                and "next_receipt_offset" not in result["page"]
                 and size(result["page"]) > 4200
                 else {}
             ),
@@ -43,21 +49,38 @@ def readback(operation, identifier, result, arguments):
 
 def row_observation(value, limit, reference, field):
     rows = value[field]
+    start = reference.get("offset", 0)
     preview = {
         "compacted": True,
-        "returned_rows": len(rows),
+        "returned_rows": value.get("returned_rows", len(rows)),
         "inspect_receipt": {**reference, "limit": 1},
         field: [],
     }
+    for key, cursor in value.items():
+        if key.startswith("next_") and key != "next_receipt_offset":
+            preview[key] = cursor
     if size(preview) > limit:
         return None
     for row in rows:
-        if not isinstance(row, dict):
-            break
-        if size({**preview, field: [*preview[field], row]}) <= limit:
-            preview[field].append(row)
+        seen = [*preview[field], row]
+        candidate = {**preview, field: seen}
+        offset = (
+            start + len(seen)
+            if len(seen) < preview["returned_rows"]
+            else value.get("next_receipt_offset")
+        )
+        if offset is not None:
+            candidate["inspect_receipt"] = {
+                "action": reference["action"],
+                "offset": offset,
+                "limit": len(seen),
+            }
+        else:
+            candidate["inspect_receipt"] = reference
+        if size(candidate) <= limit:
+            preview = candidate
             continue
-        if preview[field]:
+        if preview[field] or not isinstance(row, dict):
             break
         fields = {}
         for key, item in sorted(row.items(), key=lambda pair: size(pair[1])):
@@ -76,6 +99,9 @@ def row_observation(value, limit, reference, field):
         break
     for key in (
         "cell",
+        "trace_id",
+        "total",
+        "score_count",
         "fingerprint",
         "has_more",
         "columns",
@@ -87,10 +113,163 @@ def row_observation(value, limit, reference, field):
     return preview
 
 
-def observed(value, limit, reference=None):
+def fit_text(text, limit, render):
+    # A character cursor must advance by exactly the prefix that survived JSON escaping.
+    low, high = 0, min(len(text), limit)
+    while low < high:
+        end = (low + high + 1) // 2
+        if size(render(text[:end])) <= limit:
+            low = end
+        else:
+            high = end - 1
+    return render(text[:low]) if low else None
+
+
+def content_observation(value, limit):
+    content = value.get("content")
+    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
+        for field in ("result", "page", "current_resource"):
+            if isinstance(value.get(field), dict):
+                envelope = {key: value[key] for key in ("id", "operation", "state") if key in value}
+                envelope.update({field: {}, "compacted": True})
+                reduced = content_observation(value[field], limit - size(envelope))
+                if reduced is not None:
+                    return {**envelope, field: reduced}
+        return None
+    if not all(key in content for key in ("offset", "next_offset", "total_chars", "readback")):
+        return None
+    content = {
+        **content,
+        "readback": {**content["readback"], "parameters": dict(content["readback"]["parameters"])},
+    }
+    reduced = {
+        key: value[key]
+        for key in (
+            "reference",
+            "action",
+            "sha256",
+            "size",
+            "kind",
+            "name",
+            "state",
+            "media_type",
+            "execution",
+            "error",
+            "reason",
+            "code",
+        )
+        if key in value
+    }
+    reduced.update(content=content, compacted=True)
+    if size(reduced) <= limit:
+        return reduced
+
+    original = dict(content["readback"]["parameters"])
+
+    def render(prefix):
+        content["text"] = prefix
+        content["next_offset"] = content["offset"] + len(prefix)
+        params = content["readback"]["parameters"]
+        reduced["continue_read"] = {
+            "operation": content["readback"]["operation"],
+            "parameters": {**original, "offset": content["next_offset"]},
+        }
+        params["limit"] = len(prefix)
+        return reduced
+
+    if fitted := fit_text(content["text"], limit, render):
+        return fitted
+    content["readback"]["parameters"] = original
+    handle = {"compacted": True, "readback": content["readback"]}
+    for key in ("state", "error", "reason", "execution"):
+        if key in reduced:
+            item = compact(reduced[key], text_limit=240, items=2)
+            if size({**handle, key: item}) <= limit:
+                handle[key] = item
+    return handle if size(handle) <= limit else {"compacted": True}
+
+
+def observed(value, limit, reference=None, *, operation=None):
+    if (
+        operation == "inspect_task_context"
+        and isinstance(value.get("content"), str)
+        and size(value) > limit
+    ):
+
+        def section(prefix):
+            return {
+                **value,
+                "content": prefix,
+                "next_offset": value["offset"] + len(prefix),
+                "compacted": True,
+            }
+
+        if part := fit_text(value["content"], limit, section):
+            return part
+    if (
+        operation == "inspect_receipt"
+        and isinstance(reference, dict)
+        and isinstance(value, dict)
+        and isinstance(value.get("value_chunk"), str)
+    ):
+        selected = {
+            k: v
+            for k, v in value.items()
+            if k not in {"page", "current_resource", "inspect_receipt"}
+        }
+        if size(selected) <= limit:
+            return selected
+
+        def fragment(prefix):
+            offset = selected["value_offset"] + len(prefix)
+            return {
+                **selected,
+                "value_chunk": prefix,
+                "next_value_offset": offset,
+                "inspect_receipt": {
+                    **reference,
+                    "value_path": selected["value_path"],
+                    "value_offset": offset,
+                },
+                "compacted": True,
+            }
+
+        if fitted := fit_text(selected["value_chunk"], limit, fragment):
+            return fitted
+        value = selected
     if size(value) <= limit:
         return value
+    if isinstance(value, dict):
+        reduced = content_observation(value, limit)
+        if reduced is not None:
+            return reduced
     if isinstance(reference, dict) and isinstance(value, dict):
+        from overbae.services.platform_operations import (
+            OPERATIONS,
+        )  # Native readers use these projections.
+
+        name = value.get("operation") if operation == "inspect_receipt" else operation
+        reader = OPERATIONS.get(name)
+        collection = reader.receipt_collection if reader else None
+        page = value.get("page", value)
+        if (
+            collection
+            and isinstance(page, dict)
+            and page.get(collection)
+            and isinstance(page[collection], list)
+        ):
+            envelope = (
+                {k: value[k] for k in ("id", "operation", "state") if k in value}
+                if page is not value
+                else {}
+            )
+            budget = limit - size({**envelope, "page": {}}) if envelope else limit
+            preview = row_observation(page, budget, reference, collection)
+            if preview is not None:
+                if envelope:
+                    handle = preview.pop("inspect_receipt")
+                    return {**envelope, "page": preview, "inspect_receipt": handle}
+                return preview
         for field in ("rows", "preview_rows"):
             if isinstance(value.get(field), list):
                 preview = row_observation(value, limit, reference, field)
@@ -222,9 +401,23 @@ def read_progress(action, parameters, result):
             "parameters": {k: v for k, v in capture["parameters"].items() if k != "selection"},
         }
     version = action.run.packet["version"]
-    request = fingerprint(
-        [version, action.operation, action.arguments.get("validated_parameters", parameters)]
-    )
+    selected = action.arguments.get("validated_parameters", parameters)
+    if action.operation in {"inspect_task_context", "inspect_handoff"}:
+        transport = {"limit"}
+        if action.operation == "inspect_task_context":
+            transport.update(
+                {"fingerprint", "task_version", "authority_revision", "plan_revision", "item_limit"}
+            )
+        selected = {key: value for key, value in selected.items() if key not in transport}
+        if action.operation == "inspect_handoff" and evidence.get("next_read"):
+            handle = evidence["next_read"]
+            evidence["next_read"] = {
+                **handle,
+                "parameters": {
+                    key: value for key, value in handle["parameters"].items() if key != "limit"
+                },
+            }
+    request = fingerprint([version, action.operation, selected])
     signature = fingerprint(evidence)
     history = type(action).objects.filter(
         run__task_id=action.run.task_id, state="succeeded", run__step__lt=action.run.step
@@ -246,11 +439,9 @@ def read_progress(action, parameters, result):
     recent = last.get("recent_revisits", []) if last.get("version") == version else []
     progress = {
         "version": version,
+        "batch_unchanged": unchanged and streak >= action.run.call_metrics.get("call_index", 0),
         "request": request,
         "signature": signature,
-        "consecutive": last.get("consecutive", 1) + 1
-        if unchanged and previous["run__step"] == action.run.step - 1
-        else 1,
         "unchanged_reads": streak + 1 if unchanged else 0,
         "recent_revisits": [*recent[-5:], unchanged],
     }
@@ -273,7 +464,9 @@ def compact_operations(descriptors, budget):
         optional = descriptor.get(
             "optional", [key for key in descriptor.get("parameters", {}) if key not in required]
         )
-        entry = {"name": descriptor["name"], "required": required}
+        entry = {"name": descriptor["name"]}
+        if "required" in descriptor or "parameters" in descriptor:
+            entry["required"] = required
         if optional:
             entry["optional"] = optional
         entries.append(entry)
@@ -390,7 +583,15 @@ def compact_plan(plan, budget):
     for field, item in entries:
         minimal = {
             key: item[key]
-            for key in ("key", "revision", "state", "required", "output_kind")
+            for key in (
+                "key",
+                "revision",
+                "state",
+                "required",
+                "output_kind",
+                "dependency",
+                "last_validation",
+            )
             if key in item
         }
         result[field].append(minimal)
@@ -408,8 +609,28 @@ def compact_plan(plan, budget):
     return result
 
 
-def compact_packet(context, limit=PACKET_BYTES):
-    if size(context) <= limit:
+def resolve_action(row, expand):
+    if expand is not None and "result" not in row:
+        row["result"] = expand(row["id"])
+    return row
+
+
+def fits(context, limit, expand):
+    total = size(context)
+    if expand is None or total > limit:
+        return total <= limit
+    for row in reversed(context.get("actions", ())):
+        if "result" not in row:
+            resolve_action(row, expand)
+            # On a nonempty JSON object the member separator replaces the two braces.
+            total += size({"result": row["result"]})
+            if total > limit:
+                return False
+    return True
+
+
+def compact_packet(context, limit=PACKET_BYTES, *, expand=None):
+    if fits(context, limit, expand):
         return context
     # Protect the control fields and available tools while shrinking each independent history.
     result = {}
@@ -446,7 +667,7 @@ def compact_packet(context, limit=PACKET_BYTES):
     if (
         latest.get("operation") in {"search_tools", "describe_operation"}
         and latest.get("state") == "succeeded"
-        and not latest["result"].get("unavailable")
+        and not resolve_action(latest, expand)["result"].get("unavailable")
     ):
         # A schema excerpt is already paged. Keep its cursor and bytes together on a retry.
         page = latest["result"]
@@ -463,7 +684,7 @@ def compact_packet(context, limit=PACKET_BYTES):
                     prior.get("operation") not in callable_names
                     or prior.get("operation") == "search_tools"
                     or prior.get("state") != "succeeded"
-                    or prior.get("result", {}).get("unavailable")
+                    or resolve_action(prior, expand).get("result", {}).get("unavailable")
                 ):
                     continue
                 handle = {"operation": prior["operation"], "id": prior["id"]}
@@ -501,6 +722,8 @@ def compact_packet(context, limit=PACKET_BYTES):
         values = context[key]
         items = []
         for item in reversed(values):
+            if key == "actions":
+                resolve_action(item, expand)
             row_limit = min(budget, max(256, budget // 3))
             if key == "actions" and not items:
                 row_limit = min(budget, max(row_limit, 4600))
@@ -523,7 +746,25 @@ def compact_packet(context, limit=PACKET_BYTES):
                     and "inspect_receipt" in callable_names
                     else None
                 )
-                row = observed(item, row_limit, reference)
+                if reference and size(item) > row_limit:
+                    identity = {k: item[k] for k in ("id", "operation", "state") if k in item}
+                    start = readback(
+                        item["operation"],
+                        item["id"],
+                        item["result"],
+                        {"parameters": item.get("parameters") or {}},
+                    )
+                    reduced = observed(
+                        item["result"],
+                        row_limit - size({**identity, "result": {}}),
+                        start,
+                        operation=item["operation"],
+                    )
+                    row = {**identity, "result": reduced}
+                    if size(row) > row_limit:
+                        row = {**identity, "inspect_receipt": start}
+                else:
+                    row = observed(item, row_limit, reference)
             if (
                 key == "actions"
                 and item.get("operation") == "discover"
@@ -558,70 +799,268 @@ def compact_packet(context, limit=PACKET_BYTES):
     return result
 
 
-def packet(context, limit=PACKET_BYTES):
-    if size(context) <= limit:
-        return context
-    continuation = context.get("continuation")
-    if continuation is None:
-        return compact_packet(context, limit)
+class ContextCapacityError(ValueError):
+    def __init__(self, required, limit, round_id):
+        self.required = required
+        self.limit = limit
+        self.round_id = round_id
+        super().__init__(f"Decision context requires {required} bytes, {limit} available")
+
+
+def distinct_results(rows):
+    seen = {}
+    entries = []
+    for row in reversed(rows):
+        key = fingerprint([row["operation"], row.get("parameters"), row["state"], row["result"]])
+        if key in seen:
+            row = {**row, "result": {"same_result_as": seen[key]}}
+        else:
+            seen[key] = row["id"]
+        entries.append(row)
+    return entries[::-1]
+
+
+def round_preview(rows, budget, names):
+    # Spend the cheapest shares first. Unused bytes then go to the larger siblings.
+    projected = [{**row, "result": {}} for row in rows]
+    remaining = budget - size(projected)
+    for count, index in enumerate(sorted(range(len(rows)), key=lambda i: size(rows[i]["result"]))):
+        row = rows[index]
+        allowance = remaining // (len(rows) - count) + 2
+        result, operation = row["result"], row["operation"]
+        if size(result) > allowance:
+            if operation in {"search_tools", "describe_operation"} and "input_schema" in result:
+                result = {
+                    "tools": [
+                        {"id": f"native:{result['name']}", "input_schema": result["input_schema"]}
+                    ]
+                }
+            if operation in {"search_tools", "describe_operation"} and "tools" in result:
+                result = tool_lookup(result, allowance)
+            else:
+                handle = None
+                if (
+                    operation in names
+                    and "inspect_receipt" in names
+                    and row["state"] == "succeeded"
+                ):
+                    handle = readback(operation, row["id"], result, row)
+                result = observed(result, allowance, handle, operation=operation)
+            if not result or set(result) == {"compacted"}:
+                return None
+        projected[index]["result"] = result
+        remaining -= size(result) - 2
+    return projected if remaining >= 0 else None
+
+
+def record_page(page):
+    rows = page.get("records")
+    if not rows or len(rows) < 2 or "row_schema" in page:
+        return page
+    first = rows[0]
+    if not isinstance(first, dict) or not first.get("reference") or not first.get("resource_type"):
+        return page
+    schema = {"resource_type": first["resource_type"]}
+    if "id" in first:
+        schema["id"] = "suffix of reference"
+    if first.get("manifest_read"):
+        read = first["manifest_read"]
+        schema["manifest_read"] = {
+            **read,
+            "parameters": {**read["parameters"], "reference": "<row.reference>"},
+        }
+    if "related" in first:
+        schema["related"] = {}
+        for field, ref in first["related"].items():
+            if not isinstance(ref, str) or ":" not in ref:
+                return page
+            schema["related"][field] = ref.partition(":")[0] + ":<facts." + field + ">"
+    items = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("reference"), str):
+            return page
+        item = {key: value for key, value in row.items() if key not in schema}
+        if expand_record(item, schema) != row:
+            return page
+        items.append(item)
+    reduced = {**page, "row_schema": schema, "records": items}
+    return reduced if size(reduced) < size(page) else page
+
+
+def expand_record(item, schema):
+    row = {**item, "resource_type": schema["resource_type"]}
+    if "id" in schema:
+        row["id"] = item["reference"].partition(":")[2]
+    if "manifest_read" in schema:
+        read = schema["manifest_read"]
+        row["manifest_read"] = {
+            **read,
+            "parameters": {**read["parameters"], "reference": item["reference"]},
+        }
+    if "related" in schema:
+        facts = item.get("facts") or {}
+        if any(key not in facts for key in schema["related"]):
+            return None
+        row["related"] = {
+            key: ref.partition(":")[0] + ":" + str(facts[key])
+            for key, ref in schema["related"].items()
+        }
+    return row
+
+
+def restore_pages(rows, history, available):
+    # A shortened page advertises another read. Reuse spare space after all sections have had a share.
+    sources = {row["id"]: row.get("result") for row in history if "id" in row}
+    seen = set()
+    for row in reversed(rows):
+        preview = row.get("result")
+        if not isinstance(preview, dict) or not isinstance(preview.get("content"), dict):
+            continue
+        identity = preview.get("reference") or preview.get("action")
+        if identity:
+            if identity in seen:
+                continue
+            seen.add(identity)
+        source = sources.get(row.get("id"))
+        if not preview.get("continue_read") or not source:
+            continue
+        delta = size(source) - size(preview)
+        if 0 < delta <= available:
+            row["result"] = source
+            available -= delta
+
+
+def packet(context, limit=PACKET_BYTES, *, expand=None):
     inputs = context.get("inputs", {})
-    protected_inputs = {key: inputs[key] for key in ("offered_ids", "high_water", "has_more")}
-    protected = {"continuation": continuation, "inputs": protected_inputs}
-    if context.get("read_recovery"):
-        protected["read_recovery"] = context["read_recovery"]
-    if context.get("shared_plan"):
-        protected["shared_plan"] = compact_plan(context["shared_plan"], min(450, limit // 4))
+    if "continuation" in context:
+        inputs = {**inputs, "delivered_ids": [item["id"] for item in inputs.get("items", [])]}
+        context = {**context, "inputs": inputs}
+    if fits(context, limit, expand):
+        return context
+    if "continuation" not in context:
+        return compact_packet(context, limit, expand=expand)
+
     actions = context.get("actions", [])
-    latest = actions[-1] if actions else {}
-    if (
-        latest.get("operation") in {"search_tools", "describe_operation"}
-        and latest.get("state") == "succeeded"
-        and not latest["result"].get("unavailable")
+    last = actions[-1].get("round") if actions else None
+    tail = [resolve_action(row, expand) for row in actions if last and row.get("round") == last]
+    background = {**context, "actions": actions[: -len(tail)] if tail else actions}
+    offered = {key: inputs[key] for key in ("offered_ids", "high_water", "has_more")}
+    offered.update(delivered_ids=[], items=[])
+    protected = {"continuation": context["continuation"], "inputs": offered, "compacted": True}
+    if context.get("objective"):
+        protected["objective"] = observed(context["objective"], max(100, min(4000, limit // 6)))
+    for key in (
+        "actor",
+        "remaining_calls",
+        "decision_feedback",
+        "read_recovery",
+        "result_readbacks",
     ):
-        page = latest["result"]
-        if latest["operation"] == "describe_operation":
-            page = {
-                "tools": [{"id": f"native:{page['name']}", "input_schema": page["input_schema"]}]
-            }
-        protected["actions"] = [
-            {
-                "operation": latest["operation"],
-                "result": tool_lookup(page, min(limit // 3, limit - size(protected) - 400)),
-            }
-        ]
-        callable_names = {op["name"] for op in context.get("operations", [])}
-        if "inspect_receipt" in callable_names:
-            prior = next(
-                (
-                    row
-                    for row in reversed(actions[:-1])
-                    if row.get("operation") in callable_names
-                    and row.get("operation") not in {"search_tools", "describe_operation"}
-                    and row.get("state") == "succeeded"
-                    and not row.get("result", {}).get("unavailable")
-                ),
-                None,
+        if context.get(key) and size({**protected, key: context[key]}) <= limit * 0.6:
+            protected[key] = context[key]
+    for item in inputs.get("items", []):
+        if size(protected) + size(item) + 32 <= limit * 0.65:
+            offered["items"].append(item)
+            offered["delivered_ids"].append(item["id"])
+    if context.get("shared_plan"):
+        plan = compact_plan(context["shared_plan"], limit // 5)
+        if plan and size({**protected, "shared_plan": plan}) <= limit * 0.75:
+            protected["shared_plan"] = plan
+
+    if tail:
+        budget = limit - size(protected) - 16
+        names = {op["name"] for op in context.get("operations", [])}
+        if size(tail) > budget:
+            tail = distinct_results(tail)
+        if (
+            len(tail) == 1
+            and tail[0]["operation"] == "search_tools"
+            and size(tail) + 120 > budget
+            and tail[0]["result"].get("tools")
+        ):
+            # Keep an already-paged schema and the preceding source handle on a small retry.
+            excerpt = {"tools": tail[0]["result"]["tools"]}
+            if len(excerpt["tools"]) == 1 and "schema_chunk" in excerpt["tools"][0]:
+                protected.pop("shared_plan", None)
+                protected.pop("actor", None)
+                source = next(
+                    (
+                        row
+                        for row in reversed(background["actions"])
+                        if row["state"] == "succeeded"
+                        and row["operation"] in names
+                        and row["operation"] != "search_tools"
+                    ),
+                    None,
+                )
+                if source and "inspect_receipt" in names:
+                    tail = [
+                        {"id": source["id"], "operation": source["operation"]},
+                        {**tail[0], "result": excerpt},
+                    ]
+                    if size(tail) + size(protected) + 16 <= limit:
+                        return {**protected, "actions": tail}
+                    excerpt_row = {
+                        k: v
+                        for k, v in tail[-1].items()
+                        if k not in {"parameters", "read_progress"}
+                    }
+                    minimal = {**protected, "actions": [tail[0], excerpt_row]}
+                    if size(minimal) <= limit:
+                        return minimal
+                    tail = tail[1:]
+                budget = limit - size(protected) - 16
+        batch = tail if size(tail) <= budget else round_preview(tail, budget, names)
+        if (
+            batch is None
+            and len(tail) == 1
+            and tail[0]["operation"] == "inspect_task_context"
+            and tail[0]["result"].get("selection")
+        ):
+            page = tail[0]["result"]
+            row = {key: tail[0][key] for key in ("id", "operation", "state")}
+            row["result"] = observed(
+                page, budget - size([row]) - 14, operation="inspect_task_context"
             )
-            if prior:
-                protected["actions"].insert(0, {"id": prior["id"], "operation": prior["operation"]})
+            if row["result"].get("content") and row["result"].get("selection"):
+                batch = [row]
+        if batch is None:
+            reader = context["continuation"]["readback"]
+            protected["result_index"] = {
+                "count": len(tail),
+                "failed": sum(row["state"] == "failed" for row in tail),
+                "round_id": last,
+                "readback": {
+                    "operation": reader["operation"],
+                    "parameters": {
+                        **reader["parameters"],
+                        "section": "results",
+                        "round_id": last,
+                        "item_limit": 1,
+                    },
+                },
+            }
+            batch = []
+        protected["actions"] = batch
     reserved = size(protected)
-    if reserved + 300 > limit:
-        raise ValueError("Decision context limit cannot fit its protected continuation")
-    preview = {key: value for key, value in context.items() if key not in protected}
-    preview["input_previews"] = inputs.get("items", [])
-    result = compact_packet(preview, limit - reserved - 4)
+    if reserved > limit:
+        raise ContextCapacityError(reserved, limit, last)
+    if limit - reserved < 300:
+        return protected
+    preview = {
+        key: value for key, value in background.items() if key not in protected or key == "actions"
+    }
+    result = compact_packet(preview, limit - reserved - 4, expand=expand)
+    older = result.get("actions", [])
     result.update(protected)
-    result["compacted"] = True
-    for key in sorted(
-        (key for key in result if key not in protected and key not in {"objective", "compacted"}),
-        key=lambda key: size(result[key]),
-        reverse=True,
-    ):
+    if tail and older:
+        result["actions"] = [*older, *protected["actions"]]
+    if size(result) > limit and tail:
+        result["actions"] = protected["actions"]
+    for key in sorted(set(result) - set(protected), key=lambda k: size(result[k]), reverse=True):
         if size(result) <= limit:
             break
-        result.pop(key)
-    if size(result) > limit:
-        result.pop("objective", None)
-    if size(result) > limit:
-        raise ValueError("Decision context limit cannot fit its protected continuation")
+        del result[key]
+    if available := limit - size(result):
+        restore_pages(result.get("actions", []), background["actions"], available)
     return result

@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import BigIntegerField, Exists, F, OuterRef, Q
+from django.db.models import BigIntegerField, Exists, OuterRef, Q
 from django.db.models.functions import Cast
 from django.utils import timezone
 from pydantic import ValidationError
@@ -19,6 +19,7 @@ from overbae.models import (
     ProjectMembership,
 )
 from overbae.services import context_graph
+from overbae.services.agents import activity
 from overbae.services.agents.contracts import ObjectiveGrant, SourceBindings, WaitConditions
 
 TERMINAL = {"completed", "cancelled"}
@@ -172,9 +173,7 @@ def record_input(objective, *, task, key, kind, payload, recipient_key=None):
     )
 
 
-def offered_inputs(task, *, limit=20):
-    from overbae.services.agents import receipts  # Receipt access uses objective authority.
-
+def pending_inputs(task):
     handled = (
         AgentTaskEvent.objects.filter(
             objective_record_id=task.objective_record_id,
@@ -201,7 +200,18 @@ def offered_inputs(task, *, limit=20):
         .select_related("task")
         .order_by("id")
     )
-    page = list(query[: limit + 1])
+    if task.assignment_key:
+        query = query.filter(
+            Q(payload__input__recipient__revision__isnull=True)
+            | Q(payload__input__recipient__revision=task.assignment_revision)
+        )
+    return query
+
+
+def offered_inputs(task, *, limit=20):
+    from overbae.services.agents import receipts  # Receipt access uses objective authority.
+
+    page = list(pending_inputs(task)[: limit + 1])
     offered = page[:limit]
     return {
         "offered_ids": [item.pk for item in offered],
@@ -221,9 +231,11 @@ def validate_acknowledgement(action, identifiers):
         raise InputValidationError("The action no longer owns its input acknowledgement")
     offered = action.run.packet.get("context", {}).get("inputs", {})
     if len(set(identifiers)) != len(identifiers) or not set(identifiers).issubset(
-        offered.get("offered_ids", [])
+        offered.get("delivered_ids", [])
     ):
-        raise InputValidationError("Acknowledge only distinct inputs offered to this decision")
+        raise InputValidationError(
+            "Acknowledge only distinct inputs offered and delivered to this decision. Read missing inputs with inspect_task_context, section inputs and input_id"
+        )
     events = list(objective.events.filter(pk__in=identifiers, recipient_key=task.assignment_key))
     if len(events) != len(identifiers) or any(
         event.pk > offered.get("high_water", 0) for event in events
@@ -258,7 +270,7 @@ def acknowledge_inputs(action, identifiers):
         )
 
 
-def revoke(objective):
+def revoke(objective, *, reason, source, **details):
     now = timezone.now()
     AgentRun.objects.filter(
         task__objective_record=objective,
@@ -273,8 +285,12 @@ def revoke(objective):
     ).update(
         state="failed", result={"state": "not_authorized", "error": "Objective authority revoked"}
     )
-    objective.tasks.exclude(state__in=["succeeded", "failed", "cancelled"]).update(
-        state="cancelled", completed_at=now, version=F("version") + 1
+    activity.cancel_tasks(
+        objective.tasks.all(),
+        reason=reason,
+        source=source,
+        authority_revision=objective.authority_revision,
+        **details,
     )
     AgentAction.objects.filter(
         run__task__objective_record=objective,
@@ -297,7 +313,11 @@ def pause_lost_owner(objective):
                 "reason": "owner_access_lost",
                 **({"task": str(waiting_task)} if waiting_task else {}),
             }
-            revoke(objective)
+            revoke(
+                objective,
+                reason="The objective owner lost project access",
+                source="owner_access_lost",
+            )
             objective.save(
                 update_fields=[
                     "state",
@@ -531,7 +551,13 @@ def control(project, actor, objective_id, operation, expected_revision, request_
             raise InputValidationError(
                 "Reconcile the retained decision before resuming this objective"
             )
-        revoke(objective)
+        revoke(
+            objective,
+            reason=f"Objective {operation}",
+            source="objective_control",
+            **payload,
+            request_key=request_key,
+        )
         objective.state = "waiting"
     else:
         if operation == "pause" and objective.state == "paused":
@@ -539,7 +565,13 @@ def control(project, actor, objective_id, operation, expected_revision, request_
         objective.state = "cancelled" if operation == "cancel" else "paused"
         objective.active_episode = None
         objective.completed_at = timezone.now() if operation == "cancel" else None
-        revoke(objective)
+        revoke(
+            objective,
+            reason=f"Objective {operation}",
+            source="objective_control",
+            **payload,
+            request_key=request_key,
+        )
     objective.authority_revision += 1
     objective.save(
         update_fields=[

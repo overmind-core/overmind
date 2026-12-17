@@ -19,6 +19,7 @@ from overbae.models import (
     WorkshopTask,
 )
 from overbae.services import research_effects
+from overbae.services.agents import provider_messages
 from overbae.services.overwatch_privacy import report_text
 
 
@@ -188,10 +189,10 @@ def attributes(project_id, spans, *, include_retained=False):
             continue
         decision = run.response or None
         messages = []
-        if run.packet.get("system_prompt"):
-            messages.append({"role": "system", "content": run.packet["system_prompt"]})
         if "context" in run.packet:
-            messages.append({"role": "user", "content": run.packet["context"]})
+            messages = provider_messages.messages(run.packet)
+            if not run.packet.get("system_prompt"):
+                messages = messages[1:]
         put(
             "turn",
             run.pk,

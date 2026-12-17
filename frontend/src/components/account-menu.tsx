@@ -51,9 +51,9 @@ export function AccountMenu({ onFeedback }: { onFeedback: () => void }) {
               width={20}
             />
           ) : user ? (
-            <Icon.user className="!size-[17px]" />
+            <Icon.user />
           ) : (
-            <Icon.settings className="!size-[17px]" />
+            <Icon.settings />
           )}
           <span className="min-w-0 flex-1 truncate text-xs group-data-[collapsible=icon]:hidden">
             {name}

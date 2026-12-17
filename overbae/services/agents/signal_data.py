@@ -18,8 +18,6 @@ from overbae.services.platform_operations import lifecycle as native_lifecycle
 def propose(action, parameters):
     task = action.run.task
     tasks.require_active(task)
-    if not task.agent_id:
-        raise InputValidationError("Delegate signal data preparation to a bot")
     if not isinstance(parameters, dict) or parameters.keys() - {"signal_event", "limit"}:
         raise InputValidationError("Supply a signal_event and optional trace limit")
     event = parameters.get("signal_event")
@@ -64,7 +62,7 @@ def manifest_source(action, selection, additional=(), trace_ids=None, model_acti
     task = action.run.task
     ids, fingerprints, cases = set(), {}, {}
     if model_actions is not None:
-        if trace_ids or not task.agent_id:
+        if trace_ids:
             raise InputValidationError(
                 "Capture exact model calls using authorized workload receipts"
             )
@@ -141,8 +139,6 @@ def manifest_source(action, selection, additional=(), trace_ids=None, model_acti
             raise InputValidationError("Choose a retained trace selection")
         ids.update(source.retained["trace_ids"])
         fingerprints[str(source.pk)] = source.retained["fingerprint"]
-    if not task.agent_id:
-        raise InputValidationError("Delegate dataset capture to a bot")
     primary = next(iter(fingerprints))
     if cases:
         if ids or trace_ids is not None:

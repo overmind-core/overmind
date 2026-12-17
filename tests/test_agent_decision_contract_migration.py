@@ -136,7 +136,9 @@ def test_opaque_decision_cutover_preserves_effects_and_recovers_unapplied_work(
                 reconciliation.reconcile(run.pk)
                 assert task.runs.count() == 2
                 replacement = task.runs.get(replacement_of=run)
-                assert replacement.packet["decision_contract"]
+                prepared = runtime.claim(task.pk)
+                assert prepared.pk == replacement.pk and prepared.packet["decision_contract"]
+                assert prepared.call_started_at is None
                 run.refresh_from_db()
                 assert run.packet["spend_hold"] == packet["spend_hold"] and not run.response
                 assert run.packet["late_response"]["text"] == "Late opaque answer"

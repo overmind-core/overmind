@@ -23,28 +23,36 @@ def compact(value, *, text_limit=3000, items=12):
     return value
 
 
+def stream_text(output):
+    fragments = []
+    for line in output.splitlines(keepends=True):
+        try:
+            item = json.loads(line)
+            if not isinstance(item, dict) or not isinstance(item.get("content"), dict):
+                fragments.append(line)
+                continue
+            content = item["content"]
+            if isinstance(content.get("text"), str):
+                fragments.append(content["text"])
+                continue
+            fragment = content.get("data", {}).get("text/plain") or "\n".join(
+                content.get("traceback", [])
+            )
+            if fragment:
+                if fragments and not fragments[-1].endswith("\n"):
+                    fragments.append("\n")
+                fragments.append(fragment + ("" if fragment.endswith("\n") else "\n"))
+        except (ValueError, AttributeError, TypeError):
+            fragments.append(line)
+    return "".join(fragments)
+
+
 def observation(result, receipt, *, tool):
     value = dict(result) if isinstance(result, dict) else {"items": result}
     if tool == "python" and isinstance(value.get("output"), str):
-        fragments = []
-        for line in value["output"].splitlines():
-            try:
-                item = json.loads(line)
-                if not isinstance(item, dict) or not isinstance(item.get("content"), dict):
-                    fragments.append(line)
-                    continue
-                content = item["content"]
-                fragment = (
-                    content.get("text")
-                    or content.get("data", {}).get("text/plain")
-                    or "\n".join(content.get("traceback", []))
-                )
-                fragments.append(fragment if isinstance(fragment, str) else line)
-            except (ValueError, AttributeError, TypeError):
-                fragments.append(line)
         value = {
             key: value[key] for key in ("state", "exit_code", "error", "timed_out") if key in value
-        } | {"output": "\n".join(fragments)}
+        } | {"output": stream_text(value["output"])}
     # Explicit reads are the escape hatch: preserve the requested page verbatim.
     reduced = value if tool == "read" else compact(value)
     rendered = json.dumps(reduced, ensure_ascii=False)

@@ -61,7 +61,7 @@ describe("Workspace navigation", () => {
     fireEvent.keyDown(screen.getByRole("tab", { name: "Evaluation" }), { key: "Home" });
     expect(home.getAttribute("aria-selected")).toBe("true");
   });
-  it("marks a job tab that has not been opened", () => {
+  it("exposes running and unread states without changing the tab title", () => {
     render(
       <TooltipProvider>
         <SessionTabs
@@ -71,17 +71,14 @@ describe("Workspace navigation", () => {
           onSelect={() => {}}
           sessions={[
             { id: "home", pinned: true, title: "Home" },
-            { id: "run", title: "Training run", unseen: true },
+            { id: "run", running: true, title: "Training run", unseen: true },
           ]}
         />
       </TooltipProvider>
     );
-    expect(
-      screen
-        .getByRole("tab", { name: "Training run" })
-        .closest("[data-unseen]")
-        ?.getAttribute("data-unseen")
-    ).toBe("true");
+    const tab = screen.getByRole("tab", { name: "Training run" });
+    expect(tab.closest("[data-unseen]")?.getAttribute("data-unseen")).toBe("true");
+    expect(tab.getAttribute("aria-description")).toBe("Running, Unread");
   });
   it("renames a tab in place only when the tab accepts a new title", () => {
     const onRename = vi.fn();
@@ -151,6 +148,10 @@ describe("Workspace navigation", () => {
     expect(visitWorkspaceTab([list], detail)).toEqual([detail]);
     expect(visitWorkspaceTab([list], { ...detail, id: explicit.workspaceTab })).toHaveLength(2);
     expect(workspaceTabId("/", {})).toBe("home");
+    expect(workspaceTabId("/", { chat: "saved" })).not.toBe("home");
+    expect(workspaceTabId("/", { chat: "saved", workspace: "one" })).toBe(
+      workspaceTabId("/", { workspace: "one" })
+    );
     expect(workspaceTabId("/", { workspace: "one" })).not.toBe("home");
     expect(nextSessionTab(initial, "missing")).toBeUndefined();
   });

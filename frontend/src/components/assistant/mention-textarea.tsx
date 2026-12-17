@@ -10,31 +10,119 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import HuggingFace from "@lobehub/icons/es/HuggingFace/components/Color";
+
 import { ChatCitationDraft } from "@/components/ai-components/chat-inline-citation";
+import { getModelProviderInfo, getProviderIcon } from "@/components/model-provider-chip";
 import { AgentIdentityIcon } from "@/components/research/agent-icon";
+import { integrationLogo } from "@/components/traces/trace-source-chip";
 import { Icon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { useMentionEntities } from "@/hooks/use-mention-entities";
-import { editMentionRanges, type MentionEntity, type MentionRange } from "@/lib/entity-mentions";
+import {
+  editMentionRanges,
+  type MentionEntity,
+  type MentionRange,
+  type SourceGroup,
+  sourceGroups,
+} from "@/lib/entity-mentions";
+import { entityTones } from "@/lib/entity-tones";
 import { cn } from "@/lib/utils";
 
 const entityIcons = {
   Agents: Icon.agent,
   Benchmarks: Icon.trophy,
-  Capabilities: Icon.capability,
+  Capabilities: Icon.gitBranch,
   Datasets: Icon.dataset,
+  "Deployed models": Icon.inference,
   Evaluations: Icon.eval,
+  Integrations: Icon.integrations,
+  Observability: Icon.observability,
+  "Training runs": Icon.training,
 };
 
-const agentStatusLabel: Record<string, string> = {
-  blocked: "Blocked",
-  failed: "Failed",
-  paused: "Paused",
-  queued: "Queued",
-  ready: "Ready",
-  running: "Running",
-  waiting: "Waiting",
+const tones = {
+  Agents: entityTones.agent,
+  Benchmarks: entityTones.benchmark,
+  Capabilities: entityTones.capability,
+  Datasets: entityTones.dataset,
+  "Deployed models": entityTones.model,
+  Evaluations: entityTones.evalRun,
+  Integrations: entityTones.integration,
+  Observability: entityTones.trace,
+  "Training runs": entityTones.job,
 };
+
+export function SourceIcon({
+  group,
+  entity,
+}: {
+  group: keyof typeof entityIcons;
+  entity: MentionEntity | null;
+}) {
+  const Glyph = entityIcons[group];
+  const Provider = entity?.model && getProviderIcon(getModelProviderInfo(entity.model).id);
+  const source = entity?.source;
+  const brand =
+    source === "huggingface" ? (
+      <HuggingFace size={16} />
+    ) : source === "slack" ? (
+      <img
+        alt=""
+        className="size-4"
+        src="https://a.slack-edge.com/80588/marketing/img/icons/icon_slack_hash_colored.png"
+      />
+    ) : source ? (
+      integrationLogo(source, "size-4")
+    ) : null;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid size-6 shrink-0 place-items-center rounded-sm",
+        brand || Provider ? "bg-foreground/5 text-foreground" : tones[group]
+      )}
+    >
+      {brand ??
+        (Provider ? (
+          <Provider size={16} />
+        ) : entity?.icon ? (
+          <AgentIdentityIcon className="size-4" name={entity.icon} />
+        ) : (
+          <Glyph className="size-4" />
+        ))}
+    </span>
+  );
+}
+
+const skills = [
+  {
+    group: "Observability",
+    label: "Investigate traces",
+    prompt: "Investigate recurring failures in recent traces and identify the affected requests. ",
+  },
+  {
+    group: "Datasets",
+    label: "Prepare data",
+    prompt: "Prepare and validate a dataset from the following sources: ",
+  },
+  {
+    group: "Benchmarks",
+    label: "Build a benchmark",
+    prompt: "Build a benchmark with representative cases and scoring criteria for ",
+  },
+  {
+    group: "Evaluations",
+    label: "Compare models",
+    prompt: "Compare candidate models against the current model on the same held-out data for ",
+  },
+  { group: "Training runs", label: "Train a model", prompt: "Train a candidate model using " },
+] as const;
+
+type Option =
+  | { kind: "group"; group: SourceGroup }
+  | { kind: "source"; group: SourceGroup; entity: MentionEntity }
+  | { kind: "skill"; skill: (typeof skills)[number] };
 
 export function MentionTextarea({
   projectId,
@@ -62,19 +150,44 @@ export function MentionTextarea({
   const [caret, setCaret] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [active, setActive] = useState(0);
-  const [position, setPosition] = useState({ bottom: 0, left: 0, width: 0 });
+  const [position, setPosition] = useState({ bottom: 0, left: 0, maxHeight: 360, width: 0 });
   const pending = useRef<number | null>(null);
   const id = useId();
-  const match = caret === null ? null : /(?:^|\s)@([^@\n]*)$/.exec(value.slice(0, caret));
-  const start = match && caret !== null ? caret - match[1].length - 1 : -1;
+  const [group, setGroup] = useState<SourceGroup | null>(null);
+  const prefix = value.slice(0, caret ?? 0);
+  const trigger = Array.from(prefix.matchAll(/(?:^|\s)([@/])/g)).at(-1);
+  const start = trigger ? (trigger.index ?? 0) + trigger[0].length - 1 : -1;
+  const isSkill = trigger?.[1] === "/";
+  const raw = prefix.slice(start + 1);
+  const query = raw.trim();
   const open =
     !props.disabled &&
-    !!match &&
+    !!trigger &&
+    !raw.includes("\n") &&
     start !== dismissed &&
     !references.some((r) => start >= r.start && start < r.end);
-  const catalogue = useMentionEntities(projectId, open ? match![1] : null);
-  const rows = catalogue.sections.flatMap((section) => section.items);
+  const browse = !isSkill && !group && !query;
+  const catalogue = useMentionEntities(
+    projectId,
+    open && !isSkill && !browse ? query : null,
+    group
+  );
+  const rows: Option[] = isSkill
+    ? skills
+        .filter((s) => s.label.toLowerCase().includes(query.toLowerCase()))
+        .map((skill) => ({ kind: "skill", skill }))
+    : browse
+      ? sourceGroups.map((group) => ({ group, kind: "group" }))
+      : catalogue.sections.flatMap((section) =>
+          section.items.map((entity) => ({ entity, group: section.group, kind: "source" as const }))
+        );
   const selected = Math.max(0, Math.min(active, rows.length - 1));
+  useLayoutEffect(() => {
+    if (!open) {
+      setGroup(null);
+      setActive(0);
+    }
+  }, [open]);
   useLayoutEffect(() => {
     if (pending.current !== null) {
       field.current?.setSelectionRange(pending.current, pending.current);
@@ -83,18 +196,25 @@ export function MentionTextarea({
   });
   useLayoutEffect(() => {
     if (!open || !field.current) return;
+    const frame = field.current.closest("[data-slot=prompt-input-frame]") ?? field.current;
     const place = () => {
-      const box = field.current!.getBoundingClientRect();
+      const box = frame.getBoundingClientRect();
+      const width = Math.min(box.width, 352, window.innerWidth - 16);
       setPosition({
         bottom: window.innerHeight - box.top + 8,
-        left: Math.min(box.left, window.innerWidth - Math.min(box.width, 320) - 8),
-        width: Math.min(box.width, 320),
+        left: Math.max(8, Math.min(box.left, window.innerWidth - width - 8)),
+        maxHeight: Math.min(360, Math.max(0, box.top - 16)),
+        width,
       });
     };
     place();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(frame);
+    if (frame.parentElement?.parentElement) observer?.observe(frame.parentElement.parentElement);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
@@ -118,12 +238,24 @@ export function MentionTextarea({
     setCaret(pending.current);
     field.current?.focus();
   };
-  const pick = (entity: MentionEntity) => {
-    replace(start, caret!, `@${entity.label} `, entity);
+  const pick = (row: Option) => {
+    if (row.kind === "group") {
+      setGroup(row.group);
+      setActive(0);
+      return;
+    }
+    if (row.kind === "skill") {
+      replace(start, caret!, row.skill.prompt);
+      return;
+    }
+    const { entity } = row;
+    const end = caret!;
+    replace(start, value[end] === " " ? end + 1 : end, `@${entity.label} `, entity);
     setDismissed(start);
     onMention?.(entity);
   };
-  const inputClass = cn(className, references.length > 0 && "leading-6");
+  const hasMentions = references.length > 0;
+  const inputClass = cn(className, hasMentions && "leading-6");
   return (
     <div className="relative min-w-0">
       <ChatCitationDraft className={inputClass} ranges={references} ref={mirror} text={value} />
@@ -133,6 +265,7 @@ export function MentionTextarea({
         aria-autocomplete="list"
         aria-controls={open ? id : undefined}
         aria-expanded={open}
+        autoCorrect={hasMentions ? "off" : props.autoCorrect}
         className={cn(
           inputClass,
           "relative text-transparent caret-foreground selection:bg-info/20"
@@ -154,6 +287,12 @@ export function MentionTextarea({
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
+          if (open && group && !query && (event.key === "Backspace" || event.key === "ArrowLeft")) {
+            event.preventDefault();
+            setGroup(null);
+            setActive(sourceGroups.indexOf(group));
+            return;
+          }
           if (open && event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -167,9 +306,13 @@ export function MentionTextarea({
             );
             return;
           }
-          if (open && ["Enter", "Tab"].includes(event.key)) {
+          if (
+            open &&
+            (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey && rows.length > 0))
+          ) {
             event.preventDefault();
-            if (rows.length) pick(rows[selected]);
+            event.stopPropagation();
+            if (!event.repeat && rows.length) pick(rows[selected]);
             return;
           }
           const node = event.currentTarget;
@@ -201,90 +344,126 @@ export function MentionTextarea({
         }}
         ref={field}
         role="combobox"
+        spellCheck={hasMentions ? false : props.spellCheck}
         value={value}
       />
       {open &&
         createPortal(
           <div
-            aria-label="Mention an entity"
-            className="fixed z-[100] max-h-[min(320px,45vh)] overflow-y-auto rounded-md border border-border bg-popover p-1.5 text-popover-foreground"
+            aria-label={isSkill ? "Skills" : "Sources"}
+            className="fixed z-[100] overflow-y-auto overscroll-contain rounded-md border border-border bg-popover p-1.5 text-popover-foreground"
             id={id}
             onMouseDown={(event) => event.preventDefault()}
             role="listbox"
             style={position}
           >
-            {catalogue.sections.map((section) => (
-              <div aria-label={section.group} key={section.group} role="group">
-                {(section.items.length > 0 || section.error) && (
-                  <p className="px-2 pt-2 pb-1 text-xs text-muted-foreground">{section.group}</p>
-                )}
-                {section.items.map((entity) => {
-                  const index = rows.indexOf(entity);
-                  const EntityIcon =
-                    entityIcons[entity.group as keyof typeof entityIcons] ?? Icon.link;
-                  return (
-                    <button
-                      aria-label={`${entity.label}, ${entity.group}, ${entity.status ?? entity.id.slice(0, 8)}`}
-                      aria-selected={selected === index}
-                      className={cn(
-                        "flex w-full items-center h-7 gap-2 rounded-sm px-2 text-left text-xs",
-                        selected === index && "bg-accent"
-                      )}
-                      id={`${id}-${index}`}
-                      key={`${entity.group}:${entity.id}`}
-                      onClick={() => pick(entity)}
-                      onMouseMove={() => setActive(index)}
-                      role="option"
-                      tabIndex={-1}
-                      type="button"
-                    >
-                      {entity.group === "Agents" && entity.icon ? (
-                        <AgentIdentityIcon
-                          className="size-4 shrink-0 text-foreground"
-                          name={entity.icon}
-                        />
-                      ) : (
-                        <EntityIcon className="size-4 shrink-0 text-info" />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{entity.label}</span>
-                      {entity.group === "Agents" ? (
+            <div className="sticky top-0 z-10 flex h-7 items-center gap-1 bg-popover px-2 text-xs font-medium text-muted-foreground">
+              {group && !isSkill ? (
+                <button
+                  aria-label="All sources"
+                  className="flex items-center gap-1 hover:text-foreground"
+                  onClick={() => {
+                    setGroup(null);
+                    setActive(0);
+                  }}
+                  type="button"
+                >
+                  <Icon.chevronLeft className="size-3.5" />
+                  {group}
+                </button>
+              ) : isSkill ? (
+                "Skills"
+              ) : (
+                "Sources"
+              )}
+              {catalogue.loading && <Spinner className="ml-auto" size="sm" />}
+            </div>
+            {rows.map((row, index) => {
+              const entity = row.kind === "source" ? row.entity : null;
+              const category = row.kind === "skill" ? row.skill.group : row.group;
+              const label =
+                row.kind === "skill"
+                  ? row.skill.label
+                  : row.kind === "group"
+                    ? row.group
+                    : row.entity.label;
+              const previous = rows[index - 1];
+              const heading =
+                row.kind === "source" &&
+                !group &&
+                (previous?.kind !== "source" || previous.group !== row.group);
+              const detail =
+                entity?.status ??
+                (entity?.id === entity?.source ? undefined : entity?.id.slice(0, 8));
+              return (
+                <div key={entity?.href ?? label}>
+                  {heading && (
+                    <p className="px-2 pt-2 pb-1 text-xs text-muted-foreground">{row.group}</p>
+                  )}
+                  <button
+                    aria-label={
+                      entity ? [label, entity.group, detail].filter(Boolean).join(", ") : label
+                    }
+                    aria-selected={index === selected}
+                    className={cn(
+                      "flex h-8.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-sm",
+                      selected === index && "bg-foreground/10"
+                    )}
+                    id={`${id}-${index}`}
+                    onClick={() => pick(row)}
+                    onMouseMove={() => setActive(index)}
+                    role="option"
+                    tabIndex={-1}
+                    title={label}
+                    type="button"
+                  >
+                    <SourceIcon entity={entity} group={category} />
+                    <span className="min-w-0 flex-1 truncate">{label}</span>
+                    {row.kind === "group" && row.group === "Integrations" && (
+                      <span aria-hidden="true" className="flex items-center gap-2">
+                        {integrationLogo("langfuse", "size-4")}
+                        {integrationLogo("langsmith", "size-3.5 text-cat-2")}
+                        <HuggingFace size={16} />
+                      </span>
+                    )}
+                    {row.kind === "group" ? (
+                      <Icon.chevronRight className="size-3.5 text-muted-foreground" />
+                    ) : (
+                      detail && (
                         <span
                           className={cn(
-                            "inline-flex shrink-0 items-center gap-1 text-xs",
-                            (entity.status === "running" || entity.status === "queued") &&
-                              "text-info",
-                            (entity.status === "blocked" || entity.status === "failed") &&
-                              "text-warning",
-                            (!entity.status ||
-                              entity.status === "ready" ||
-                              entity.status === "paused") &&
-                              "text-muted-foreground"
+                            "text-xs text-muted-foreground",
+                            entity?.status && "capitalize"
                           )}
                         >
-                          {(entity.status === "running" || entity.status === "queued") && (
-                            <Spinner size="sm" />
-                          )}
-                          {agentStatusLabel[entity.status ?? "ready"] ?? entity.status}
+                          {detail}
                         </span>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {entity.id.slice(0, 8)}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-                {section.error && (
-                  <p className="px-2 text-xs text-destructive">
+                      )
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+            {!isSkill &&
+              !browse &&
+              catalogue.sections
+                .filter((section) => section.error)
+                .map((section) => (
+                  <p className="p-2 text-xs text-destructive" key={section.group}>
                     Couldn’t load {section.group.toLowerCase()}.
                   </p>
-                )}
-              </div>
-            ))}
-            {catalogue.loading && <p className="p-2 text-xs text-muted-foreground">Searching…</p>}
-            {!rows.length && !catalogue.loading && (
-              <p className="p-2 text-xs text-muted-foreground">No matching entities</p>
-            )}
+                ))}
+            {!rows.length &&
+              !catalogue.loading &&
+              !catalogue.sections.some((section) => section.error) && (
+                <p className="p-2 text-xs text-muted-foreground">
+                  {group === "Integrations" && !query
+                    ? "No active integrations"
+                    : isSkill
+                      ? "No matching skills"
+                      : "No matching sources"}
+                </p>
+              )}
           </div>,
           document.body
         )}

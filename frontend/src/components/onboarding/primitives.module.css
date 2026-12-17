@@ -374,3 +374,62 @@
     animation: none;
   }
 }
+
+.pathPanel {
+  position: relative;
+  display: grid;
+  gap: 20px;
+  width: min(900px, calc(100% - 48px));
+  padding: 24px;
+  margin: auto;
+  outline: none;
+}
+
+.pathPreview .demo {
+  height: 236px;
+  min-height: 0;
+  border: 0;
+}
+.pathPreview .demoCanvas {
+  top: 24px;
+  left: 24px;
+  width: calc(100% - 8px);
+  height: calc(100% + 16px);
+}
+
+@media (max-width: 760px) {
+  .pathPanel {
+    width: min(480px, calc(100% - 24px));
+    padding: 16px;
+    margin-block: auto;
+  }
+  .pathPreview .demo {
+    height: 198px;
+  }
+  .pathPreview .demoCanvas {
+    top: 16px;
+    left: 16px;
+  }
+}
+
+@media (max-width: 760px) {
+  .cliStep .previewStage,
+  .cliStep .demo {
+    min-height: 270px;
+  }
+  .cliStep .panel {
+    gap: 32px;
+    height: auto;
+  }
+}
+
+@media (max-width: 760px) {
+  .traceStep .previewStage,
+  .traceStep .demo {
+    min-height: 288px;
+  }
+  .traceStep .panel {
+    gap: 20px;
+    height: auto;
+  }
+}

@@ -13,7 +13,7 @@ from agent_runtime.tool_contract import argument_limits
 from overbae.core.errors import DatasetError, InputValidationError, InvalidFieldError
 from overbae.services import context_graph
 from overbae.services.agent_specialties import SPECIALTIES
-from overbae.services.agents import decisions
+from overbae.services.agents import decisions, receipts
 
 
 def reference_identifier(*kinds):
@@ -45,7 +45,7 @@ class OperationArgumentsError(InvalidFieldError):
 
 
 class Arguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
 
 class Result(BaseModel):
@@ -119,6 +119,7 @@ class Operation:
     check_acceptance: Callable | None = None
     inspection_stamps: Callable | None = None
     inspect_output: Callable | None = None
+    output_reader: str | None = None
 
     # First field identifies a receipt with a published artifact; the rest feed its output extractor.
     artifact_fields: tuple[str, ...] = ()
@@ -165,6 +166,8 @@ class Operation:
             return self.project_saved_read(caller, result)
         except InputValidationError as error:
             return {"unavailable": True, "reason": str(error)[:512]}
+        except OSError:
+            return {"unavailable": True, "reason": "The retained source could not be read"}
 
     def allowed(self, caller):
         if self.audience == "catalogue":
@@ -187,7 +190,33 @@ class Operation:
             return self.effect == "read"
         if caller.task is None:
             return False
-        return self.audience == "task" or caller.task.agent_id is not None
+        return (
+            self.audience == "task"
+            or caller.task.agent_id is not None
+            or self.name in (caller.task.grant.get("operations") or ())
+        )
+
+    def dependencies(self, action):
+        return set(self.requires_operations).union(
+            self.authority_operations(action) if self.authority_operations else ()
+        )
+
+    def output_readers(self, action):
+        # Linked files retain their input permissions. Independent publications have their own scope.
+        readers = self.dependencies(action) if self.output_reader else set(self.requires_operations)
+        readers.add(self.output_reader or "read_project_records")
+        return sorted(readers)
+
+    def missing_output_readers(self, caller, action, *, readers=None):
+        from overbae.services.platform_operations import OPERATIONS  # Registry owns the readers.
+
+        if readers is None:
+            readers = self.output_readers(action)
+        return sorted(
+            name
+            for name in readers
+            if name not in OPERATIONS or not OPERATIONS[name].allowed(caller)
+        )
 
     def contract(self):
         from overbae.services.agents import findings  # Findings resolve the operation registry.
@@ -199,6 +228,7 @@ class Operation:
             "receipt_fields": self.receipt_fields or self.evidence_fields,
             "receipt_collection": self.receipt_collection,
             "workspace_input": self.workspace_source is not None,
+            **({"output_reader": self.output_reader} if self.output_reader else {}),
             **({"source_kinds": self.source_kinds} if self.source_kinds else {}),
             **({"source_evidence": False} if not self.source_evidence else {}),
             "acceptance_validators": [
@@ -216,6 +246,8 @@ class Operation:
             "name": self.name,
             "description": self.description,
             "effect": self.effect,
+            **({"workspace_input": True} if self.workspace_source else {}),
+            **({"output_reader": self.output_reader} if self.output_reader else {}),
             "acceptance_validators": list(self.acceptance_validators),
             **({"output_kinds": list(self.output_kinds)} if self.output_kinds else {}),
             "required": [f.alias or key for key, f in fields.items() if f.is_required()],
@@ -267,7 +299,8 @@ class Operation:
                 caller.action.save(update_fields=["arguments"])
         with nullcontext() if self.remote_read else transaction.atomic():
             try:
-                result = self.handler(caller, args)
+                with receipts.receipt_projection() if self.effect == "read" else nullcontext():
+                    result = self.handler(caller, args)
                 if self.start_action:
                     result = decisions.admit_plan(caller.task, caller.action, self, result["plan"])
             except DatasetError as error:

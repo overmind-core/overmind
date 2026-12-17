@@ -86,6 +86,9 @@ def advance(task, worker):
 @activity.defn(name="agent_task_advance")
 async def advance_activity(task: str) -> dict:
     info = activity.info()
+    entered = timezone.now()
+    scheduled = info.current_attempt_scheduled_time
+    started = info.started_time
     return await asyncio.to_thread(
         advance,
         task,
@@ -94,5 +97,18 @@ async def advance_activity(task: str) -> dict:
             "workflow_run_id": info.workflow_run_id,
             "activity_id": info.activity_id,
             "attempt": info.attempt,
+            "scheduled_at": scheduled.isoformat(),
+            "started_at": started.isoformat(),
+            "entered_at": entered.isoformat(),
+            **(
+                {"queue_ms": (started - scheduled).total_seconds() * 1000}
+                if started >= scheduled
+                else {}
+            ),
+            **(
+                {"entry_ms": (entered - started).total_seconds() * 1000}
+                if entered >= started
+                else {}
+            ),
         },
     )

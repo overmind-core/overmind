@@ -57,6 +57,8 @@ class ToolEntry(TypedDict):
     evidence_fields: NotRequired[tuple[str, ...]]
     receipt_fields: NotRequired[tuple[str, ...]]
     receipt_collection: NotRequired[str | None]
+    workspace_input: NotRequired[bool]
+    output_reader: NotRequired[str]
     cost_class: NotRequired[str]
     async_mode: NotRequired[str]
     procedures: NotRequired[list[dict]]
@@ -195,7 +197,7 @@ def delegation_candidates(caller):
                 ),
             ),
         )
-        for agent in tasks.delegation_targets(caller.task).order_by("pk")[:25]
+        for agent in tasks.delegation_targets(caller.task).only("id", "specialty").order_by("pk")
     ]
 
 

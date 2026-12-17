@@ -138,7 +138,7 @@ export function WhatsNewDialog({
                   </span>
                   <span className="flex size-7 shrink-0 items-center justify-center">
                     {active && (
-                      <span className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none" />
+                      <span className="size-1.5 animate-pulse rounded-sm bg-primary motion-reduce:animate-none" />
                     )}
                   </span>
                 </motion.div>
@@ -148,7 +148,7 @@ export function WhatsNewDialog({
         </div>
         <div className="flex flex-col gap-4 p-3">
           <div className="flex flex-col gap-3">
-            <div className="flex h-6 items-center gap-2">
+            <div className="flex min-h-8 items-center gap-2">
               <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10">
                 <img alt="" className="size-4" src="/exclamation-square-filled.svg" />
               </span>

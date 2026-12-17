@@ -308,7 +308,7 @@ def task_invoke(payload, context):
         if payload.operation != "inspect":
             decisions.authorize(task, context.user)
         if payload.operation == "cancel":
-            tasks.stop_task(task)
+            tasks.stop_task(task, actor=context.user)
         elif payload.operation == "reconcile":
             reconciliation.inspect(task)
         elif payload.operation == "recover":

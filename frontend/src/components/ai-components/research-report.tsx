@@ -135,7 +135,7 @@ export function ResearchReport({
       </header>
 
       <div className="px-4 pt-3 pb-5 sm:px-5" data-slot="research-report-title-band">
-        <h2 className="m-0 text-base leading-6 font-medium tracking-[-0.01em] text-balance text-foreground">
+        <h2 className="m-0 text-base leading-6 font-medium text-balance text-foreground">
           <RefText projectId={root.project} refs={refs} text={title} />
         </h2>
       </div>

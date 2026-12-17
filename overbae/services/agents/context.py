@@ -1,10 +1,74 @@
+import re
+from urllib.parse import parse_qs
+from uuid import UUID
+
 from django.db.models import Q
 
 from overbae.core.errors import InputValidationError, SourceReadError
 from overbae.core.utils import fingerprint
-from overbae.models import ContextInterpretation
+from overbae.models import AgentAction, ContextInterpretation
 from overbae.services import graph_memory
 from overbae.services.agents import objectives, plans, procedures, receipts
+
+# These are user-supplied locators, never evidence or grants. Tool reads still check visibility.
+LINK_PATHS = {
+    "/datasets": "dataset",
+    "/capabilities": "capability",
+    "/evaluations/runs": "evaluation_run",
+    "/inference": "deployment",
+}
+LINK_QUERIES = {
+    "/bots": ("bot", "bot"),
+    "/evaluations": ("evalSet", "evaluation_set"),
+    "/integrations": ("connector", "connector"),
+    "/training": ("groupId", "training_group"),
+}
+
+
+def user_mentions(caller, messages, *, read_records):
+    task = caller.task
+    texts = [m["text"] for m in messages if m["role"] == "user"]
+    if task.event.source in {"chat", "direct", "request"}:
+        texts.append(task.objective_record.goal)
+    references = {}
+    groups = set()
+    for text in texts:
+        for path, query in re.findall(r"\]\((/[\w/-]+)\?([^\s()]+)\)", text):
+            params = parse_qs(query)
+            if params.get("projectId") != [str(task.project_id)]:
+                continue
+            prefix, _, identifier = path.rpartition("/")
+            if prefix in LINK_PATHS:
+                kind = LINK_PATHS[prefix]
+            elif path in LINK_QUERIES:
+                key, kind = LINK_QUERIES[path]
+                if path == "/integrations" and key not in params:
+                    provider = params.get("provider", [""])[0]
+                    if provider in {"slack", "huggingface"}:
+                        references[f"integration:{provider}"] = None
+                    continue
+                identifier = params.get(key, [""])[0]
+            else:
+                continue
+            try:
+                identifier = UUID(identifier)
+                if kind == "training_group" and read_records:
+                    groups.add(identifier)
+                    continue
+                references[f"{kind}:{identifier}"] = None
+                if kind == "dataset" and "cell" in params:
+                    references[f"cell:{UUID(params['cell'][0])}"] = None
+            except ValueError:
+                continue
+    if groups:
+        from overbae.services.platform_operations import records  # Record readers import context.
+
+        jobs = records.visible(caller, "training_run").filter(
+            Q(group_id__in=groups) | Q(group_id__isnull=True, pk__in=groups)
+        )
+        for job in jobs.order_by("pk").values_list("pk", flat=True):
+            references[f"training_run:{job}"] = None
+    return list(references)
 
 
 def versions(task):
@@ -14,6 +78,11 @@ def versions(task):
         "authority_revision": task.objective_record.authority_revision,
         "plan_revision": task.objective_record.plan_revision,
     }
+
+
+def is_current(task, packet):
+    handle = packet["context"]["continuation"]
+    return all(handle[key] == value for key, value in versions(task).items())
 
 
 def checkpoint(task):
@@ -59,7 +128,7 @@ def declared_sources(caller):
         candidates.extend(assignment.scope.sources)
     candidates.extend(
         value["reference"]
-        for value in task.grant.get("accepted_inputs", {}).values()
+        for value in plans.accepted_inputs(task)["bindings"].values()
         if isinstance(value, dict) and value.get("reference")
     )
     return list(dict.fromkeys(candidates))
@@ -94,6 +163,10 @@ def source_bindings(caller, *, cache=None):
 
 
 def entity_sources(caller, *, cache):
+    from overbae.services.platform_operations import (
+        OPERATIONS,
+    )  # Context is itself a native reader.
+
     task = caller.task
     candidates = declared_sources(caller)
     reads = (
@@ -108,13 +181,13 @@ def entity_sources(caller, *, cache):
         .order_by("-created_at", "-pk")[:16]
     )
     for action in reads:
-        visible = receipts.display(action, task)
-        if visible.get("unavailable"):
+        if not OPERATIONS[action.operation].allowed(caller):
             continue
+        # Revalidate each reference below, without rerunning a historical search.
         if action.operation == "read_project_records":
-            candidates.extend(row["reference"] for row in visible.get("records", [])[:16])
-        elif (visible.get("selection") or {}).get("reference"):
-            candidates.append(visible["selection"]["reference"])
+            candidates.extend(row["reference"] for row in action.result.get("records", [])[:16])
+        elif (action.result.get("selection") or {}).get("reference"):
+            candidates.append(action.result["selection"]["reference"])
     visible = []
     for reference in list(dict.fromkeys(candidates))[:32]:
         binding = observed_binding(caller, reference, cache)
@@ -225,6 +298,132 @@ def protected(caller):
     }
 
 
+def delivery_state(task, continuation):
+    state = (
+        task.runs.filter(state="accepted", packet__has_key="delivery")
+        .order_by("-step")
+        .values_list("packet__delivery", flat=True)
+        .first()
+    )
+    scope = fingerprint(
+        [continuation["readback"]["parameters"], task.grant, task.assignment_revision]
+    )
+    if state and state["scope"] == scope:
+        return state
+    return {"scope": scope, "results": {}, "ranges": {}}
+
+
+def track_delivery(packet, offered, state):
+    from overbae.services.platform_operations.catalogue import (
+        encoded_at,
+    )  # Catalogue includes task context.
+
+    anchors = state["results"]
+    if index := packet.get("result_index"):
+        anchors.setdefault(index["round_id"], {"count": index["count"], "completed": []})
+    ranges = state["ranges"]
+    for row in packet.get("actions", []):
+        if row.get("operation") != "inspect_task_context" or row.get("state") != "succeeded":
+            continue
+        page = row.get("result") or {}
+        selection = page.get("selection") or {}
+        if (
+            selection.get("value_path")
+            or not isinstance(page.get("content"), str)
+            or "total_chars" not in page
+        ):
+            continue
+        if selection.get("section") not in {"results", "inputs"}:
+            continue
+        stamp = page["fingerprint"]
+        end = page["offset"] + len(page["content"])
+        spans = ranges.setdefault(stamp, [])
+        spans.append([page["offset"], end])
+        merged = []
+        for start, stop in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], stop)
+            else:
+                merged.append([start, stop])
+        ranges[stamp] = merged
+        if merged == [[0, page["total_chars"]]] and (
+            anchor := anchors.get(selection.get("round_id"))
+        ):
+            start = selection["item_offset"]
+            stop = page["next_item_offset"] or page["total_items"]
+            anchor["completed"] = sorted(set(anchor["completed"]) | set(range(start, stop)))
+            if len(anchor["completed"]) == anchor["count"]:
+                del anchors[selection["round_id"]]
+    if ranges:
+
+        def complete(value):
+            encoded = encoded_at(value, "")
+            return ranges.get(fingerprint(encoded)) == [[0, len(encoded)]]
+
+        if complete(offered):
+            packet["inputs"]["delivered_ids"] = offered["offered_ids"]
+        else:
+            shown = packet["inputs"]["delivered_ids"]
+            for item in offered["items"]:
+                if item["id"] not in shown and complete(item):
+                    shown.append(item["id"])
+
+
+def result_page(caller, round_id, offset, limit):
+    from overbae.services.agents import decision_contracts  # Contracts include context readers.
+
+    task = caller.task
+    records = AgentAction.objects.filter(
+        run__task=task, state__in=["succeeded", "failed"], retained__has_key="round"
+    ).order_by("run__step")
+    if round_id is None:
+        anchors = list(dict.fromkeys(records.values_list("retained__round", flat=True)))
+        total = len(anchors)
+        items = [{"round_id": key} for key in anchors[offset : offset + limit]]
+    else:
+        origin = task.runs.filter(pk=round_id, state="accepted").first()
+        if origin is None:
+            raise InputValidationError("This result round is unavailable to the current task")
+        response = decision_contracts.retained_decision(origin)
+        rows = records.filter(retained__round=str(round_id)).select_related("run")
+        total = rows.count()
+        if not total or offset >= total:
+            raise InputValidationError("The selected result range is unavailable")
+        items = []
+        for row in rows[offset : offset + limit]:
+            index = row.run.call_metrics.get("call_index", 0)
+            if (
+                index >= len(response["calls"])
+                or row.retained.get("tool_call_id") != response["tool_call_ids"][index]
+                or row.operation != response["calls"][index]["operation"]
+            ):
+                raise InputValidationError("The retained tool round changed")
+            if row.state == "failed":
+                result = receipts.diagnostics(row)
+            elif row.operation == "inspect_task_context":
+                result = {
+                    "readback": {"operation": row.operation, "parameters": row.result["selection"]}
+                }
+            else:
+                result = receipts.display(row, task)
+            items.append(
+                {
+                    "id": str(row.pk),
+                    "tool_call_id": row.retained["tool_call_id"],
+                    "operation": row.operation,
+                    "state": row.state,
+                    "result": result,
+                }
+            )
+    end = offset + len(items)
+    return items, {
+        "round_id": round_id,
+        "total_items": total,
+        "item_offset": offset,
+        "next_item_offset": end if end < total else None,
+    }
+
+
 def section(caller, name, *, item_offset=0, item_limit=50):
     from overbae.services.platform_operations import OPERATIONS
 
@@ -241,7 +440,7 @@ def section(caller, name, *, item_offset=0, item_limit=50):
             "limits": {
                 key: value
                 for key, value in task.grant.items()
-                if key not in {"accepted_inputs", "shared_reads"}
+                if key not in {"accepted_inputs", "shared_reads", "bound_outputs"}
             },
         }
     if name == "inputs":
@@ -263,16 +462,13 @@ def section(caller, name, *, item_offset=0, item_limit=50):
         }
     if name == "procedures":
         return loaded_procedures(caller)
-    plan = plans.context(task)["shared_plan"]
+    if name == "accepted_inputs":
+        return plans.accepted_inputs(task)
+    plan = plans.context(task, include_evidence=False)["shared_plan"]
     if name == "assignment":
         return {
             "assignments": plan["assignments"],
             "sources": task.objective_record.source_bindings,
             "source_bindings": source_bindings(caller),
-        }
-    if name == "accepted_inputs":
-        return {
-            "bindings": task.grant.get("accepted_inputs", {}),
-            "acceptances": plan["accepted_prerequisites"],
         }
     return plan["obligations"]

@@ -205,7 +205,7 @@ const sortValue = (
 
 /** One height, border and type size for every chip the table shows. */
 const TABLE_CHIP =
-  "inline-flex h-5 max-w-full min-w-0 items-center gap-1.5 rounded-sm border border-border/70 bg-transparent px-1.5 py-0 text-xs text-foreground";
+  "inline-flex h-5 max-w-full min-w-0 items-center gap-1.5 rounded-compact border border-border/70 bg-transparent px-1.5 py-0 text-xs text-foreground";
 
 function Chip({ children, title }: { children: ReactNode; title?: string | null }) {
   if (!title) return <span className={TABLE_CHIP}>{children}</span>;

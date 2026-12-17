@@ -3,7 +3,7 @@ from uuid import UUID
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db.models import Value
 from django.utils import timezone
-from pydantic import Field, model_validator
+from pydantic import Field
 
 from overbae.core.errors import InputValidationError, SourceReadError
 from overbae.models import AgentAction
@@ -22,12 +22,29 @@ def bind_source(caller, reference):
     reference = context_graph.canonical_record_reference(reference)
     kind = reference.partition(":")[0]
     owner = next((op for op in OPERATIONS.values() if kind in op.source_kinds), None)
-    if owner is None or not owner.allowed(caller):
-        raise InputValidationError("Source binding is unavailable to this task")
     try:
+        if kind == "cell" and OPERATIONS["query_dataset_version"].allowed(caller):
+            from overbae.services.platform_operations import (
+                preparation,
+            )  # Dataset readers use receipt bindings.
+
+            cell = preparation.source(caller.project, UUID(reference.partition(":")[2]), None)
+            return {
+                "reference": f"cell:{cell.pk}",
+                "fingerprint": cell.fingerprint,
+                "readback": {
+                    "operation": "query_dataset_version",
+                    "parameters": {"cell": str(cell.pk), "fingerprint": cell.fingerprint},
+                },
+                "related": [f"dataset:{cell.dataset_id}"],
+            }
+        if owner is None or not owner.allowed(caller):
+            raise InputValidationError("Source binding is unavailable to this task")
         return owner.bind_source(caller, reference)
     except otel_collector.CollectorError as error:
         raise SourceReadError(str(error), retryable=error.retryable) from error
+    except InputValidationError:
+        raise
     except (ValidationError, ValueError) as error:
         raise InputValidationError("Source binding is not a valid typed reference") from error
 
@@ -55,49 +72,23 @@ class Receipt(Arguments):
     action: ActionID
     output_reference: findings.Reference | None = Field(
         default=None,
-        description="Inspect one supported native output in full using its exact typed reference. This read returns substantive output facts and their verified identity.",
+        description="Inspect a native output by typed reference. For a fragment use value_path and value_offset. Nondefault offset/limit page the output JSON by character.",
     )
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=25, ge=1, le=100)
     value_path: str | None = Field(
         default=None,
         max_length=600,
-        description="Field name or JSON Pointer inside the visible page, e.g. /rows/0/input. An empty pointer reads the whole page.",
+        description="Field name or JSON Pointer inside the visible page or shared outputs, e.g. /rows/0/input or /outputs/artifact/0. An empty pointer reads the full visible selection.",
     )
     value_offset: int = Field(
         default=0, ge=0, description="Character offset in the selected JSON value."
     )
 
-    @model_validator(mode="after")
-    def whole_output(self):
-        if self.output_reference is not None and (
-            self.offset or self.limit != 25 or self.value_path is not None or self.value_offset
-        ):
-            raise ValueError("An output inspection cannot be paged or sliced")
-        return self
-
 
 def inspect_receipt(caller, args):
     action = receipts.readable(caller, args.action)
-    result = receipt_details(caller, args, action)
-    if (
-        caller.action
-        and result.get("inspection")
-        and "page" in result
-        and args.value_path is None
-        and not args.offset
-        and args.limit == 25
-    ):
-        caller.action.retained = {
-            **caller.action.retained,
-            "output_inspection": {
-                "origin": result["id"],
-                **result["inspection"],
-                "projection": result["page"],
-            },
-        }
-        caller.action.save(update_fields=["retained"])
-    return result
+    return receipt_details(caller, args, action, retain_for=caller.action)
 
 
 def pin_receipt(caller, identifier):
@@ -128,9 +119,8 @@ def pin_receipt(caller, identifier):
         "id": str(action.pk),
         "operation": operation.name,
         "fingerprint": findings.read_stamp(action),
-        "contract": context_graph.fingerprint(operation.contract()),
         "hops": hops,
-        "value_fingerprint": context_graph.fingerprint(trace_payloads.scrub(saved)),
+        "value_fingerprint": context_graph.fingerprint(trace_payloads.scrub(action.result)),
     }
 
 
@@ -142,9 +132,19 @@ def validate_pinned_receipt(caller, pin):
         not operation
         or not operation.allowed(caller)
         or not operation.workspace_source
-        or context_graph.fingerprint(operation.contract()) != pin["contract"]
+        or operation.effect != "read"
     ):
         raise InputValidationError("The pinned source reader is unavailable")
+    snapshot = receipts.current_projection.get()
+    if snapshot is not None:
+        key = (
+            caller.project.pk,
+            caller.task and caller.task.pk,
+            caller.as_of,
+            context_graph.fingerprint(pin),
+        )
+        if key in snapshot:
+            return snapshot[key]
     action = None
     for item in [*pin["hops"], pin]:
         action = AgentAction.objects.filter(
@@ -153,9 +153,15 @@ def validate_pinned_receipt(caller, pin):
         if action is None or findings.read_stamp(action) != item["fingerprint"]:
             raise InputValidationError("The pinned receipt changed or is unavailable")
     saved = operation.workspace_source(caller, action)
-    value = trace_payloads.scrub(saved)
-    if saved.get("unavailable") or context_graph.fingerprint(value) != pin["value_fingerprint"]:
+    value = trace_payloads.scrub(action.result)
+    if (
+        saved.get("unavailable")
+        or not receipts.confirms_observation(saved, action.result)
+        or context_graph.fingerprint(value) != pin["value_fingerprint"]
+    ):
         raise InputValidationError("The pinned receipt sources changed or are unavailable")
+    if snapshot is not None:
+        snapshot[key] = value
     return value
 
 
@@ -209,16 +215,23 @@ def shared_receipt_outputs(caller, action):
         and (names := caller.task.grant.get("operations")) is not None
     ):
         shared_preview = action.operation in names
-    if caller.task and operation and not operation.allowed(caller) and not shared_preview:
-        if operation.audience == "bot" and operation.outputs:
+    if caller.task and operation and not shared_preview:
+        if (
+            action.state == "succeeded"
+            and operation.outputs
+            and action.run.task_id != caller.task.pk
+            and any(operation.outputs(action.result).values())
+        ):
             outputs = records.shared_action_outputs(caller, operation, action)
-            if outputs:
-                return outputs
-        raise InputValidationError("The originating operation is unavailable")
+            if not outputs:
+                raise InputValidationError("The originating outputs are unavailable")
+            return outputs
+        if not operation.allowed(caller):
+            raise InputValidationError("The originating operation is unavailable")
     return None
 
 
-def receipt_details(caller, args, action):
+def receipt_details(caller, args, action, *, retain_for=None):
     # An inspection is a handle. Every hop must still be readable by the current caller.
     retained = action.retained.get("output_inspection") if not args.output_reference else None
     saved_inspection = action.result if retained else None
@@ -237,27 +250,43 @@ def receipt_details(caller, args, action):
             raise InputValidationError(
                 "This receipt does not support substantive output inspection"
             )
-        findings.require_read_scope(caller)
+        findings.require_read_scope(caller, action)
         reference = args.output_reference or retained["reference"]
+        receipts.require_output(caller.task, action.pk, reference)
         try:
             inspected = operation.inspect_output(caller, action, reference)
         except (ObjectDoesNotExist, rows.RowStoreError, OSError) as error:
             raise InputValidationError("The selected output is unavailable") from error
-        if retained:
-            if inspected.model_dump(mode="json") != {
-                key: retained[key] for key in ("reference", "fingerprint", "projection")
-            }:
-                raise InputValidationError("The previously inspected output changed")
-            return project_value(dict(saved_inspection), args)
-        return {
+        if retained and inspected.model_dump(mode="json") != {
+            key: retained[key] for key in ("reference", "fingerprint", "projection")
+        }:
+            raise InputValidationError("The previously inspected output changed")
+        full = {
             "id": str(action.pk),
+            "reference": inspected.reference,
             "operation": action.operation,
             "task": str(action.run.task_id),
-            "observed_at": timezone.now().isoformat(),
+            "observed_at": saved_inspection["observed_at"]
+            if retained
+            else timezone.now().isoformat(),
             "state": action.state,
             "inspection": inspected.model_dump(exclude={"projection"}),
             "page": inspected.projection,
         }
+        if args.value_path is None and (args.offset or args.limit != 25):
+            args = args.model_copy(
+                update={"value_path": "", "value_offset": args.value_offset or args.offset}
+            )
+        result = project_value(
+            full, args, width=args.limit if args.limit != 25 else observations.PACKET_BYTES
+        )
+        if retain_for:
+            retain_for.retained = {
+                **retain_for.retained,
+                "output_inspection": {"origin": result["id"], **inspected.model_dump(mode="json")},
+            }
+            retain_for.save(update_fields=["retained"])
+        return result
     if action.state == "succeeded" and action.operation == "finish":
         producer = action.run.task
         if caller.task and not receipts.shareable_result(producer, caller.task):
@@ -305,32 +334,28 @@ def receipt_details(caller, args, action):
 
     operation = platform_operations.OPERATIONS.get(action.operation)
     outputs = shared_receipt_outputs(caller, action)
+    if (
+        outputs is None
+        and operation
+        and operation.outputs
+        and action.state == "succeeded"
+        and (args.value_path == "/outputs" or (args.value_path or "").startswith("/outputs/"))
+    ):
+        outputs = records.shared_action_outputs(caller, operation, action)
+        if not outputs:
+            raise InputValidationError("The originating outputs are unavailable")
     if outputs is not None:
-        if args.value_path is not None or args.value_offset:
-            raise InputValidationError("The originating operation is unavailable")
         result["outputs"] = outputs
         if partitions := records.output_partitions(caller, outputs):
             result["partitions"] = partitions
         if (cell := action.result.get("cell")) and f"cell:{cell}" in outputs.get("artifact", ()):
             result["resource"] = f"cell:{cell}"
-        return result
+        return project_value(result, args, field="outputs")
     saved = action.result
     if native := receipts.native_execution(action):
         result["native_execution"] = native
     if action.state == "failed":
-        result["page"] = {
-            k: saved[k]
-            for k in (
-                "error",
-                "error_type",
-                "reason",
-                "summary",
-                "state",
-                "workshop",
-                "workshop_state",
-            )
-            if k in saved
-        }
+        result["page"] = receipts.diagnostics(action)
         return project_value(result, args)
     if (
         operation
@@ -367,21 +392,23 @@ def receipt_details(caller, args, action):
     return project_value(result, args)
 
 
-def project_value(result, args):
+def project_value(result, args, *, width=observations.PACKET_BYTES, field=None):
     if args.value_path is not None:
         path = args.value_path
-        if "page" in result:
-            page = result.pop("page")
-        elif "current_resource" in result:
-            page = result.pop("current_resource")
-            if path == "/current_resource" or path.startswith("/current_resource/"):
-                path = path[len("/current_resource") :]
-        else:
+        field = field or ("page" if "page" in result else "current_resource")
+        if field not in result:
             raise InputValidationError("This receipt has no readable data page")
+        page = result.pop(field)
+        # Accept pointers copied from the visible envelope as well as page-relative pointers.
+        prefix = f"/{field}"
+        if (path == prefix or path.startswith(prefix + "/")) and not (
+            isinstance(page, dict) and field in page
+        ):
+            path = path[len(prefix) :]
         if path and not path.startswith("/") and isinstance(page, dict) and path in page:
             path = "/" + path.replace("~", "~0").replace("/", "~1")
         encoded = encoded_at(page, path)
-        end = args.value_offset + 768
+        end = args.value_offset + width
         result.update(
             value_path=args.value_path,
             value_offset=args.value_offset,

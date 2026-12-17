@@ -406,7 +406,13 @@ def _do_openai_completion(
                 stopped.wait(timeout=1)
             raise
         if on_received is not None:
-            on_received(*_extract_llm_response(response, completion_kwargs["model"]))
+            on_received(
+                *_extract_llm_response(
+                    response,
+                    completion_kwargs["model"],
+                    tools_required=request_kwargs.get("tool_choice") == "required",
+                )
+            )
         return response
     finally:
         if _is_openrouter(client):
@@ -483,7 +489,7 @@ def _response_identity(requested, served, generation):
     }
 
 
-def _extract_llm_response(response, requested) -> tuple[str, dict]:
+def _extract_llm_response(response, requested, *, tools_required=False) -> tuple[str, dict]:
     message = response.choices[0].message
     content = message.content
     tool_calls = getattr(message, "tool_calls", None)
@@ -492,13 +498,17 @@ def _extract_llm_response(response, requested) -> tuple[str, dict]:
             {"content": content, "tool_calls": [tc.model_dump() for tc in tool_calls]}
         )
     elif content is None:
-        if getattr(response.choices[0], "finish_reason", None) in INCOMPLETE_FINISH_REASONS:
+        if (
+            tools_required
+            or getattr(response.choices[0], "finish_reason", None) in INCOMPLETE_FINISH_REASONS
+        ):
             content = ""
         else:
             raise ValueError("No content or tool calls received from LLM")
 
     usage = getattr(response, "usage", None)
     stats: dict = {
+        **({"has_tool_calls": True} if tool_calls else {}),
         **_response_identity(
             requested, getattr(response, "model", None), getattr(response, "id", None)
         ),
@@ -673,7 +683,11 @@ def call_llm(
             response = _do_openai_completion(
                 client, completion_kwargs, request_kwargs, retry_deadline, max_attempts, on_received
             )
-            return _extract_llm_response(response, completion_kwargs["model"])
+            return _extract_llm_response(
+                response,
+                completion_kwargs["model"],
+                tools_required=request_kwargs.get("tool_choice") == "required",
+            )
 
         selected_model_name = normalize_model_name(model) if model else _get_default_model()
         selected_model = openrouter_slug(selected_model_name)
@@ -720,7 +734,11 @@ def call_llm(
         response = _do_openai_completion(
             client, completion_kwargs, request_kwargs, retry_deadline, max_attempts, on_received
         )
-        return _extract_llm_response(response, completion_kwargs["model"])
+        return _extract_llm_response(
+            response,
+            completion_kwargs["model"],
+            tools_required=request_kwargs.get("tool_choice") == "required",
+        )
 
     except (
         IncompleteCompletionError,

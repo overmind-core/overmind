@@ -182,6 +182,10 @@ def test_agent_sidebar_and_execution_history_follow_durable_calls():
     def execution():
         return client.get("/api/agent-tasks/executions/", selected).data["results"][0]
 
+    for query, expected in [("RELEASE", 1), ("monitor", 1), ("missing", 0)]:
+        response = client.get("/api/agent-tasks/executions/", {**selected, "search": query})
+        assert response.data["count"] == expected
+
     assert card()["activity_state"] == "queued"
     assert execution()["decision_cost_usd"] is None
     now = timezone.now()
@@ -247,3 +251,74 @@ def test_installed_specialists_share_task_runtime_with_distinct_write_authority(
         "configure_agent", {"agent": agents["training"]["id"], "goal": "Benchmark instead"}, context
     )
     assert refused.isError
+
+
+def test_board_groups_specialists_under_the_run_and_credits_the_agent_creator():
+    client, body = setup()
+    agent = client.post("/api/managed-agents/", body, format="json").data
+    route = f"/api/managed-agents/{agent['id']}/tasks/"
+    lead, child = [
+        client.post(route, {"text": goal, "request_key": goal}, format="json").data["id"]
+        for goal in ("Assess quality", "Check traces")
+    ]
+    creator = ManagedAgent.objects.select_related("created_by").get(pk=agent["id"]).created_by
+    creator.first_name = "Maya"
+    creator.avatar_url = "https://example.com/maya.png"
+    creator.save()
+    specialist = AgentTask.objects.get(pk=child)
+    specialist.agent_id = agent["id"]
+    specialist.root_id = specialist.parent_id = lead
+    specialist.created_by = make_user(first_name="Another")
+    specialist.save()
+    specialist.activity.create(
+        objective_record=specialist.objective_record,
+        key="inspection",
+        kind="action",
+        payload={
+            "operation": "inspect_trace",
+            "state": "succeeded",
+            "arguments": {"private": True},
+        },
+    )
+    endpoint = "/api/agent-tasks/board/"
+    params = {"project": body["project"]}
+    response = client.get(endpoint, params)
+    assert response.status_code == 200, response.data
+    first = response.data["results"][0]
+    assert first["run"] == lead
+    assert first["task"] == child
+    assert first["owner"] == "Maya"
+    assert first["owner_avatar"] == creator.avatar_url
+    assert first["operation"] == "inspect_trace"
+    assert "private" not in str(first)
+    assert client.get(endpoint).status_code == 400
+    stranger, _ = setup()
+    assert stranger.get(endpoint, params).data["results"] == []
+
+
+def test_board_cursor_keeps_earlier_activity_stable_when_a_new_event_arrives():
+    client, body = setup()
+    agent = client.post("/api/managed-agents/", body, format="json").data
+    task_id = client.post(
+        f"/api/managed-agents/{agent['id']}/tasks/",
+        {"text": "Review signal", "request_key": "signal"},
+        format="json",
+    ).data["id"]
+    task = AgentTask.objects.get(pk=task_id)
+    task.objective = '{"signalType":"tool_loop","serviceName":"search"}'
+    task.agent = None
+    task.save()
+    for i in range(80):
+        task.activity.create(
+            objective_record=task.objective_record, kind="action", key=f"check-{i}"
+        )
+    first = client.get("/api/agent-tasks/board/", {"project": body["project"]}).data
+    latest = first["results"][0]
+    assert latest["title"] == "Tool loop in search"
+    assert latest["system_owned"] and latest["name"] == "Overmind"
+    task.activity.create(objective_record=task.objective_record, kind="finished", key="newer")
+    second = client.get(first["next"]).data
+    seen = [event["id"] for event in first["results"] + second["results"]]
+    assert seen == list(
+        task.activity.filter(pk__lte=latest["id"]).order_by("-id").values_list("id", flat=True)
+    )

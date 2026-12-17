@@ -63,6 +63,7 @@ models/ActivitySeenRequest.ts
 models/ActivitySeenResult.ts
 models/AgentAction.ts
 models/AgentActivity.ts
+models/AgentBoardEntry.ts
 models/AgentCard.ts
 models/AgentDecisionRequest.ts
 models/AgentDecisionResponseRequest.ts
@@ -356,6 +357,7 @@ models/Package.ts
 models/PackageFile.ts
 models/PackageSource.ts
 models/PaginatedAPITokenMetadataList.ts
+models/PaginatedAgentBoardEntryList.ts
 models/PaginatedAgentCardList.ts
 models/PaginatedAgentExecutionList.ts
 models/PaginatedAgentSubscriptionList.ts

@@ -12,7 +12,7 @@ from agent_fixtures import (
     select_operation,
 )
 from asgiref.sync import async_to_sync
-from conftest import frozen_dataset
+from conftest import frozen_dataset, import_version
 from django.utils import timezone
 from mcp_fixtures import call_tool, mcp_context
 from pydantic import BaseModel, Field, JsonValue
@@ -40,45 +40,34 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("mcp-surface")]
 
 def test_retained_decision_contract_rejects_unselected_and_malformed_invocations():
     operation = platform_operations.OPERATIONS["read_project_records"]
-    model = decision_contracts.response_model([operation])
     contract = decision_contracts.retain([operation], "Read current records")
-    response = model.model_validate(
-        {
-            "decision": {
-                "kind": operation.name,
-                "parameters": {"kind": "dataset", "limit": 2},
-            }
-        }
-    ).model_dump(mode="json")
+    response = decision_response(
+        operation=operation.name, parameters={"kind": "dataset", "limit": 2}
+    )
     parsed = decision_contracts.decode(json.loads(json.dumps(contract)), response)
-    assert parsed["operation"] == operation.name and parsed["parameters"]["limit"] == 2
-    encoded = json.dumps(response)
-    for value in (
-        encoded.replace('"limit": 2', '"limit": 2, "limit": 3'),
+    assert parsed["calls"][0] == {
+        "operation": operation.name,
+        "parameters": {"kind": "dataset", "limit": 2},
+    }
+    for name, arguments in [
+        (operation.name, '{"kind":"dataset","limit":2,"limit":3}'),
         *(
-            encoded.replace('"limit": 2', f'"limit": {number}')
+            (operation.name, '{"kind":"dataset","limit":' + number + "}")
             for number in ("NaN", "Infinity", "-Infinity", "1e999")
         ),
-    ):
-        with pytest.raises(decision_contracts.InvalidDecisionError):
-            decision_contracts.decode(contract, value)
-    for change in (
-        {"kind": "inspect_signals"},
-        {"parameters": {**response["decision"]["parameters"], "limit": -1}},
-        {"parameters": {**response["decision"]["parameters"], "unrecognized": True}},
-    ):
+        ("inspect_signals", "{}"),
+        (operation.name, '{"kind":"dataset","unrecognized":true}'),
+    ]:
         invalid = deepcopy(response)
-        invalid["decision"].update(change)
+        invalid["tool_calls"][0]["function"].update(name=name, arguments=arguments)
         with pytest.raises(decision_contracts.InvalidDecisionError):
             decision_contracts.decode(contract, invalid)
-    invalid = deepcopy(response)
-    invalid["decision"]["parameters"]["limit"] = -1
+    invalid = decision_response(
+        operation=operation.name, parameters={"kind": "dataset", "limit": -1}
+    )
     with pytest.raises(decision_contracts.InvalidDecisionError) as rejected:
         decision_contracts.decode(contract, invalid)
-    assert rejected.value.diagnostic == {
-        "code": "minimum",
-        "field": "/decision/parameters/limit",
-    }
+    assert rejected.value.diagnostic == {"code": "minimum", "field": "/limit"}
     modified = deepcopy(contract)
     modified["instructions"] = "Changed after dispatch"
     with pytest.raises(InputValidationError, match="retained decision contract"):
@@ -125,7 +114,13 @@ def test_retained_decision_contract_rejects_unselected_and_malformed_invocations
 def test_coordination_wire_contract_rejects_actions_without_required_work(decision):
     contract = decision_contracts.retain([], "Coordinate the objective")
     with pytest.raises(decision_contracts.InvalidDecisionError):
-        decision_contracts.decode(contract, {"decision": decision})
+        decision_contracts.decode(
+            contract,
+            decision_response(
+                operation=decision["kind"],
+                parameters={k: v for k, v in decision.items() if k != "kind"},
+            ),
+        )
 
 
 def search(ctx, **parameters):
@@ -481,6 +476,46 @@ def test_role_or_goal_similarity_cannot_recall_unbound_nested_work():
     assert not runtime.packet(child(second, agents[1], "next-data"))["prior_artifacts"]
 
 
+def test_catalogue_distinguishes_the_selected_version_from_the_latest_cell():
+    ctx = mcp_context()
+    dataset = frozen_dataset(ctx.project, name="Versioned")
+    source = dataset.active_cell
+    newer = import_version(
+        dataset, [{"source_row": 0, "input": "one", "output": "two"}], name="Development"
+    )
+
+    def read(**filters):
+        result = call_tool(
+            "read_project_operation",
+            {
+                "operation": "read_project_records",
+                "parameters": {"reference": f"dataset:{dataset.pk}", **filters},
+            },
+            ctx,
+        )
+        assert not result.isError, result.structuredContent
+        return result.structuredContent["result"]["records"][0]
+
+    dataset.active_id = None
+    dataset.save(update_fields=["active"])
+    assert read()["active_version"] == {
+        "reference": f"cell:{newer.pk}",
+        "title": newer.title,
+        "rows": 1,
+        "fingerprint": newer.fingerprint,
+    }
+    dataset.active_id = source.pk
+    dataset.save(update_fields=["active"])
+    record = read()
+    assert (
+        record["active_version"]["reference"]
+        == record["related"]["active_id"]
+        == f"cell:{source.pk}"
+    )
+    assert record["active_version"]["rows"] == source.rows
+    assert "active_version" not in read(fields=["name"])
+
+
 def test_record_relationship_can_be_followed_and_foreign_targets_are_hidden():
     ctx = mcp_context()
     feature = Capability.objects.create(project=ctx.project, name="Product", slug="product")
@@ -598,7 +633,7 @@ def test_exact_lookup_exposes_invocation_arguments_in_first_packet(fake_llm, ope
         **(
             {"parameters": {"tool_id": "native:evaluate"}}
             if operation == "search_tools"
-            else {"text": "evaluate"}
+            else {"text": "native:evaluate"}
         ),
     )
     runtime.advance(task.pk)
@@ -841,16 +876,13 @@ def test_native_registry_extension_uses_exact_selected_contract_and_retained_tra
         runtime.advance(task.pk)
         run = task.runs.latest("step")
         assert run.action.result == {"count": 1} and run.action.state == "succeeded"
-        assert (
-            run.packet["decision_contract"]["response_format"]
-            == fake_llm.requests[-1].body["response_format"]
-        )
+        assert run.packet["decision_contract"]["tools"] == fake_llm.requests[-1].body["tools"]
         assert (
             run.action.dispatch_snapshot["decision_contract_fingerprint"]
             == run.packet["decision_contract"]["fingerprint"]
         )
         assert task.runs.count() == 2
-        assert run.action.arguments["parameters"] == {"minimum": 0}
+        assert run.action.arguments["validated_parameters"] == {"minimum": 0}
     finally:
         del platform_operations.OPERATIONS[operation.name]
         del platform_operations.DOMAINS[operation.name]
@@ -879,20 +911,22 @@ def test_strict_map_transport_preserves_native_keys_values_and_nested_json():
             },
         )
         canonical = decision_contracts.decode(contract, response)
-        assert canonical["parameters"]["values"] == {
+        assert canonical["calls"][0]["parameters"]["values"] == {
             "null": None,
             "object": {},
             "array": [],
             "nested": [{"answer": True}],
         }
-        assert "absent" not in canonical["parameters"]["values"]
+        assert "absent" not in canonical["calls"][0]["parameters"]["values"]
         for replacement in (
-            [{"key": "unknown", "value": "string"}],
-            [{"key": "label", "value": "boolean"}],
-            [{"key": "label", "value": "string"}, {"key": "label", "value": "number"}],
+            '{"unknown":"string"}',
+            '{"label":"boolean"}',
+            '{"label":"string","label":"number"}',
         ):
             invalid = deepcopy(response)
-            invalid["decision"]["parameters"]["columns"]["entries"] = replacement
+            invalid["tool_calls"][0]["function"]["arguments"] = (
+                '{"values":{},"columns":' + replacement + "}"
+            )
             with pytest.raises(decision_contracts.InvalidDecisionError):
                 decision_contracts.decode(contract, invalid)
         del platform_operations.OPERATIONS[operation.name]

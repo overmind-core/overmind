@@ -277,7 +277,7 @@ def trace_summary(trace_id, spans):
                     else None
                 ),
             }
-            for s in errors[:8]
+            for s in errors
         ],
         "trajectory": next(
             (
@@ -634,6 +634,8 @@ class TraceEvidence(Result):
     models: dict[str, int] | None = None
     operations: dict[str, int] | None = None
     errors: list[dict] | None = None
+    assignment_boundaries: list[dict] | None = None
+    trajectory: object | None = None
     span_id: str | None = None
     field: str | None = None
     available: bool | None = None
@@ -650,7 +652,14 @@ def workspace_evidence(caller, action):
     result = trace_details(
         source, TraceDetails.model_validate(action.arguments["validated_parameters"])
     )
+    # Summary examples can grow independently of the exact error count and recorded prefix.
+    if "errors" in action.result and "errors" in result:
+        result["errors"] = result["errors"][: len(action.result["errors"])]
     return TraceEvidence.model_validate(result).model_dump(mode="json", exclude_unset=True)
+
+
+def workspace_trace(caller, action):
+    return trace(caller, Trace.model_validate(action.arguments["validated_parameters"]))
 
 
 OPERATIONS = (
@@ -695,16 +704,8 @@ OPERATIONS = (
         bind_source=bind_source,
         project_saved_read=trace_models.visible_request_outcomes,
         workspace_source=workspace_evidence,
-        receipt_fields=(
-            "trace_id",
-            "span_id",
-            "field",
-            "available",
-            "spans",
-            "error_spans",
-            "root_io",
-            "models",
-            "next_request_offset",
+        receipt_fields=tuple(
+            name for name in TraceEvidence.model_fields if name != "request_outcomes"
         ),
         receipt_collection="request_outcomes",
         remote_read=True,
@@ -745,6 +746,7 @@ OPERATIONS = (
         Trace,
         trace,
         TracePage,
+        workspace_source=workspace_trace,
         receipt_fields=("trace_id", "total", "next_offset", "score_count", "scores"),
         receipt_collection="spans",
         remote_read=True,

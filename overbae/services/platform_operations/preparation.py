@@ -244,7 +244,8 @@ def source(project, identifier, fingerprint):
     )
     if cell is None or (fingerprint is not None and cell.fingerprint != fingerprint):
         raise InputValidationError("The source version or fingerprint is unavailable")
-    partition_plans.refuse_sealed([cell])
+    if str(cell.pk) in context_graph.sealed(project):
+        raise partition_plans.SealedHoldoutError("The source version is a sealed holdout")
     return cell
 
 

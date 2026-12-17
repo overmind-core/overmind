@@ -1408,8 +1408,10 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
             if host == "agent-artifacts":
                 args = workspaces.Artifact(
                     artifact=uuid_reference(segments[0]),
+                    value_path=params.get("value_path", [""])[0],
                     offset=int(params.get("offset", [0])[0]),
-                    limit=int(params.get("limit", [12000])[0]),
+                    limit=int(params.get("limit", [2000])[0]),
+                    view=params.get("view", ["text"])[0],
                 )
                 return workspaces.inspect_artifact(caller, args)
             return workspaces.inspect(
@@ -1417,7 +1419,8 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
                 workspaces.ExecutionPage(
                     action=uuid_reference(segments[0]),
                     offset=int(params.get("offset", [0])[0]),
-                    limit=int(params.get("limit", [12000])[0]),
+                    limit=int(params.get("limit", [2000])[0]),
+                    view=params.get("view", ["text"])[0],
                 ),
             )
         except (InputValidationError, ValueError) as error:
@@ -1797,7 +1800,7 @@ def resource_templates() -> list[types.ResourceTemplate]:
         (
             "agent-artifact",
             "overmind://agent-artifacts/{id}",
-            "Retained artifact bytes; optional offset and limit",
+            "Retained artifact content; optional view (text, json or bytes), value_path, offset and limit",
         ),
         (
             "agent-workspace",

@@ -32,21 +32,21 @@ export function TrainingInsights(props: {
         <ButtonGroup aria-label="Training insights" className="shrink-0">
           <Button
             aria-pressed={view === "summary"}
-            className={view === "summary" ? "bg-control" : "text-muted-foreground"}
+            className={view === "summary" ? "bg-control-hover" : "text-muted-foreground"}
             onClick={() => setView("summary")}
             size="xs"
             type="button"
-            variant="ghost"
+            variant="secondary"
           >
             Summary
           </Button>
           <Button
             aria-pressed={view === "activity"}
-            className={view === "activity" ? "bg-control" : "text-muted-foreground"}
+            className={view === "activity" ? "bg-control-hover" : "text-muted-foreground"}
             onClick={() => setView("activity")}
             size="xs"
             type="button"
-            variant="ghost"
+            variant="secondary"
           >
             <ThinkingEye blinking={runActive && !reduceMotion} />
             Agent activity

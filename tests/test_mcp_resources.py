@@ -56,11 +56,11 @@ def test_agent_artifact_resource_reconstructs_exact_bytes_with_project_scoping(
     lifecycle.reconcile(action.pk)
     artifact = action.artifacts.get(name="report.txt")
 
-    async def read(context, offset=0):
+    async def read(context, offset=0, view="bytes"):
         with bind_context(context):
             contents = list(
                 await read_resource(
-                    f"overmind://agent-artifacts/{artifact.pk}?offset={offset}&limit=7"
+                    f"overmind://agent-artifacts/{artifact.pk}?offset={offset}&limit=7&view={view}"
                 )
             )
         return json.loads(contents[0].content)
@@ -72,6 +72,17 @@ def test_agent_artifact_resource_reconstructs_exact_bytes_with_project_scoping(
         offset = page["next_offset"]
     assert hashlib.sha256(data).hexdigest() == artifact.sha256
     assert data == b"The answer is 42"
+    text = async_to_sync(read)(ctx, view="text")
+    assert text["content"]["text"] == "The ans" and text["content"]["next_offset"] == 7
+    native = call_tool(
+        "read_project_operation",
+        {
+            "operation": "inspect_agent_artifact",
+            "parameters": {"artifact": str(artifact.pk), "view": "text", "limit": 7},
+        },
+        ctx,
+    ).structuredContent["result"]
+    assert native == text
     with pytest.raises(McpError):
         async_to_sync(read)(mcp_context())
     records = call_tool(

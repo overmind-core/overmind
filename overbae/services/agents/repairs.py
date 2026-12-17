@@ -57,7 +57,7 @@ def attempts(task):
                 "code": code,
                 "field": field,
                 "previous": previous,
-                "disposition": "blocked" if previous else "repair",
+                "disposition": "repeated" if previous else "repair",
                 "diagnostic": detail,
             }
         )

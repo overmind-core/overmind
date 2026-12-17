@@ -121,7 +121,7 @@ export function TracePanelNavigationHeader() {
               size="icon-sm"
               variant="ghost"
             >
-              <Icon.pin />
+              {pinned ? <Icon.pinned /> : <Icon.pin />}
             </Button>
           </TooltipTrigger>
           <TooltipContent>{pinned ? "Unpin trace panel" : "Pin trace panel"}</TooltipContent>

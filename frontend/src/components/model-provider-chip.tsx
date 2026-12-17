@@ -38,6 +38,7 @@ import Zhipu from "@lobehub/icons/es/Zhipu/components/Color";
 import { getModelProviderInfo, type ProviderId } from "@/components/model-provider";
 import { Badge } from "@/components/ui/badge";
 import { Icon as SystemIcon } from "@/components/ui/icons";
+import { entityTones } from "@/lib/entity-tones";
 import { cn } from "@/lib/utils";
 
 export { getModelProviderInfo } from "@/components/model-provider";
@@ -197,7 +198,8 @@ export function ModelProviderChip({
   return (
     <Badge
       className={cn(
-        "inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden border-border bg-wash-raised px-1.5 py-0.5 text-xs font-medium text-foreground",
+        "inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden border-current/30 px-1.5 py-0.5 text-xs font-medium",
+        entityTones.model,
         compact ? "h-6" : "h-7",
         className
       )}
@@ -216,9 +218,7 @@ export function ModelProviderChip({
       ) : (
         <SystemIcon.model className="size-3.5 shrink-0 text-cat-4" />
       )}
-      {showModelId && (
-        <span className="min-w-0 truncate text-muted-foreground">{info.modelLabel}</span>
-      )}
+      {showModelId && <span className="min-w-0 truncate">{info.modelLabel}</span>}
       {children}
     </Badge>
   );

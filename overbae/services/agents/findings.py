@@ -10,7 +10,7 @@ from django.db.models import Q
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import InputValidationError, SourceReadError
 from overbae.models import AgentAction, AgentRun, AgentTaskEvent, Cell, Project
 from overbae.services import context_graph
 from overbae.services.agents.contracts import NativePermit
@@ -22,6 +22,7 @@ OutputKind = Literal["read", "artifact", "execution", "review", "product_verdict
 ValidatorID = Literal[
     "receipt.read.v1",
     "artifact.retained.v1",
+    "artifact.file.v1",
     "execution.completed.v1",
     "review.coverage.v1",
     "product.comparison.v1",
@@ -36,8 +37,29 @@ class ReadParameters(EvidenceContract):
     pass
 
 
+class SourceStamp(EvidenceContract):
+    reference: Reference
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+FileKind = Literal["report", "table", "json", "code", "binary"]
+
+
+class FileParameters(EvidenceContract):
+    content_kind: FileKind
+    sources: list[SourceStamp] = Field(
+        default_factory=list,
+        description="Required input provenance, including transitive sources. These are not output references.",
+    )
+
+
 class ArtifactParameters(EvidenceContract):
-    artifact_kind: str | None = Field(default=None, min_length=1, max_length=64)
+    artifact_kind: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="Output record prefix such as cell, checkpoint or agent_artifact. Use artifact.file.v1 for file content kinds such as report or json.",
+    )
 
 
 class ExecutionParameters(EvidenceContract):
@@ -68,12 +90,11 @@ class ReviewOutput(EvidenceContract):
 class ReviewDeclaration(EvidenceContract):
     reviewer_task: UUID
     declaration_action: UUID
-    coverage: list[ReviewOutput] = Field(min_length=1, max_length=100)
+    coverage: list[ReviewOutput] = Field(min_length=1)
 
 
 class ReviewParameters(EvidenceContract):
     targets: list[EvidenceTarget] = Field(
-        max_length=12,
         description="Exact obligations to inspect. An empty set is unresolved and cannot be accepted.",
     )
 
@@ -86,6 +107,7 @@ class ComparisonParameters(EvidenceContract):
 ValidatorParameters = (
     ReadParameters
     | ArtifactParameters
+    | FileParameters
     | ExecutionParameters
     | ReviewParameters
     | ComparisonParameters
@@ -94,6 +116,7 @@ ValidatorParameters = (
 PARAMETER_MODELS = {
     "receipt.read.v1": ReadParameters,
     "artifact.retained.v1": ArtifactParameters,
+    "artifact.file.v1": FileParameters,
     "execution.completed.v1": ExecutionParameters,
     "review.coverage.v1": ReviewParameters,
     "product.comparison.v1": ComparisonParameters,
@@ -105,6 +128,12 @@ DEFAULT_VALIDATORS = {
     "execution": "execution.completed.v1",
     "review": "review.coverage.v1",
     "product_verdict": "product.comparison.v1",
+}
+
+
+VALIDATOR_OUTPUTS = {
+    **{validator: kind for kind, validator in DEFAULT_VALIDATORS.items()},
+    "artifact.file.v1": "artifact",
 }
 
 
@@ -120,7 +149,7 @@ def validator_parameters(identifier, parameters):
 class OutputSelection(EvidenceContract):
     validator: ValidatorID
     validator_parameters: ValidatorParameters = Field(default_factory=ReadParameters)
-    references: list[Reference] = Field(default_factory=list, max_length=100)
+    references: list[Reference] = Field(default_factory=list)
     validity: Literal["pinned_snapshot", "revalidate"]
 
     @model_validator(mode="before")
@@ -138,7 +167,7 @@ class OutputSelection(EvidenceContract):
 
 class AcceptanceRequest(EvidenceTarget, OutputSelection):
     objective: UUID
-    actions: list[UUID] = Field(min_length=1, max_length=100)
+    actions: list[UUID] = Field(min_length=1)
     review: ReviewDeclaration | None = None
     cause: str = Field(min_length=1, max_length=128)
 
@@ -170,11 +199,6 @@ def inspected_output(reference, checked, projection):
     )
 
 
-class SourceStamp(EvidenceContract):
-    reference: Reference
-    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class AcceptanceReason(EvidenceContract):
     code: str = Field(min_length=1, max_length=64)
     reference: Reference | None = None
@@ -183,10 +207,11 @@ class AcceptanceReason(EvidenceContract):
 
 class CheckedEvidence(EvidenceContract):
     status: Literal["accepted", "rejected", "unavailable"]
-    source_stamps: list[SourceStamp] = Field(default_factory=list, max_length=100)
-    outputs: list[Reference] = Field(default_factory=list, max_length=100)
-    reasons: list[AcceptanceReason] = Field(default_factory=list, max_length=100)
-    measurements: dict[str, JsonValue] = Field(default_factory=dict, max_length=100)
+    source_stamps: list[SourceStamp] = Field(default_factory=list)
+    outputs: list[Reference] = Field(default_factory=list)
+    executions: list[Reference] = Field(default_factory=list)
+    reasons: list[AcceptanceReason] = Field(default_factory=list)
+    measurements: dict[str, JsonValue] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def disposition(self):
@@ -197,7 +222,7 @@ class CheckedEvidence(EvidenceContract):
         stamps = {item.reference: item.fingerprint for item in self.source_stamps}
         if len(stamps) != len(self.source_stamps):
             raise ValueError("Evidence source stamps must be distinct")
-        if self.status == "accepted" and not set(self.outputs).issubset(stamps):
+        if self.status == "accepted" and not {*self.outputs, *self.executions}.issubset(stamps):
             raise ValueError("Every accepted output needs an exact source stamp")
         return self
 
@@ -270,9 +295,7 @@ def native_evidence(action, *, identity=None):
 
 
 def certify_outputs(action, request, outputs, stamps, *, measurements=None):
-    kind = next(
-        key for key, validator in DEFAULT_VALIDATORS.items() if validator == request.validator
-    )
+    kind = VALIDATOR_OUTPUTS[request.validator]
     available = outputs.get(kind, [])
     selected = request.references or available
     if not selected or not set(selected).issubset(available):
@@ -300,10 +323,15 @@ def certify_outputs(action, request, outputs, stamps, *, measurements=None):
     )
 
 
-def require_read_scope(caller):
+def require_read_scope(caller, action=None):
     from overbae.services import platform_operations  # Registry includes dataset publishers.
 
-    if not platform_operations.OPERATIONS["read_project_records"].allowed(caller):
+    operations = platform_operations.OPERATIONS
+    if action is None:
+        denied = not operations["read_project_records"].allowed(caller)
+    else:
+        denied = operations[action.operation].missing_output_readers(caller, action)
+    if denied:
         raise InputValidationError("Published evidence is outside the current read scope")
 
 
@@ -376,11 +404,13 @@ def cell_stamps(caller, members, *, references=(), sealed_publication=False):
 
 
 def completed_native(caller, action, request, observation, outputs, *, stamps=None, identity=None):
-    require_read_scope(caller)
+    require_read_scope(caller, action)
     permit = native_evidence(action, identity=identity)
     if action.native_state != "succeeded" or observation.state != "succeeded":
         return unavailable("execution_incomplete", "The native execution has not completed")
-    if not isinstance(request.validator_parameters, (ArtifactParameters, ExecutionParameters)):
+    if not isinstance(
+        request.validator_parameters, (ArtifactParameters, FileParameters, ExecutionParameters)
+    ):
         return unavailable(
             "validator_unavailable", "This native checker cannot validate that output"
         )
@@ -393,7 +423,10 @@ def completed_native(caller, action, request, observation, outputs, *, stamps=No
                 "completion": observation.model_dump(mode="json"),
             }
         )
-    return certify_outputs(action, request, outputs, source_stamps)
+    checked = certify_outputs(action, request, outputs, source_stamps)
+    if checked.status == "accepted" and VALIDATOR_OUTPUTS[request.validator] == "artifact":
+        checked.executions = outputs.get("execution", [])
+    return checked
 
 
 def check_operation(caller, operation, action, request):
@@ -401,6 +434,29 @@ def check_operation(caller, operation, action, request):
         return CheckedEvidence.model_validate(operation.check_acceptance(caller, action, request))
     except (InputValidationError, ObjectDoesNotExist, rows.RowStoreError, OSError) as error:
         return unavailable("source_unavailable", str(error)[:512])
+
+
+def can_reuse_artifacts(task, request, source):
+    from overbae.services.agents import plans  # Assignment contracts use evidence validators.
+
+    if not request.references or VALIDATOR_OUTPUTS[request.validator] != "artifact":
+        return False
+    # A lead can nominate an objective's files. A revised producer must explicitly pin its prior outputs.
+    if request.assignment_key is None:
+        return True
+    if (
+        source.assignment_key != request.assignment_key
+        or source.assignment_revision >= request.assignment_revision
+    ):
+        return False
+    plan = plans.snapshot(task)
+    return any(
+        assignment.key == request.assignment_key
+        and assignment.revision == request.assignment_revision
+        and assignment.owns_work
+        and set(request.references).issubset(assignment.scope.sources)
+        for assignment in plan.assignments
+    )
 
 
 def operation_evidence(caller, request, obligation):
@@ -414,28 +470,26 @@ def operation_evidence(caller, request, obligation):
             action = receipts.reachable(caller.task, identifier)
         except InputValidationError:
             return unavailable("source_unavailable", "The source receipt is no longer accessible")
-        if (
-            action.run.task.objective_record_id != request.objective
-            or action.run.task.assignment_key != request.assignment_key
-            or action.run.task.assignment_revision != request.assignment_revision
-        ):
-            return unavailable("wrong_producer", "The receipt does not belong to this assignment")
+        source = action.run.task
+        if source.objective_record_id != request.objective:
+            return unavailable("wrong_producer", "The receipt belongs to a different objective")
+        if (source.assignment_key, source.assignment_revision) != (
+            request.assignment_key,
+            request.assignment_revision,
+        ) and not can_reuse_artifacts(caller.task, request, source):
+            return unavailable(
+                "wrong_producer",
+                "Use the producing assignment or nominate named artifacts on the objective",
+            )
         if action.retained.get("native_migration", {}).get("disposition") == "unavailable":
             return unavailable(
                 "historical_authority_unavailable", "Historical authority cannot certify new work"
             )
         operation = platform_operations.OPERATIONS.get(action.operation)
-        native_execution = (
-            obligation.operation is None
-            and request.validator == "execution.completed.v1"
-            and operation is not None
-            and operation.check_acceptance is not None
-            and action.native_state == "succeeded"
-        )
         if (
             operation is None
             or not operation.check_acceptance
-            or (request.validator not in operation.acceptance_validators and not native_execution)
+            or request.validator not in operation.acceptance_validators
         ):
             return unavailable(
                 "validator_unavailable", "This operation has no checker for the requested evidence"
@@ -488,6 +542,7 @@ def operation_evidence(caller, request, obligation):
     return CheckedEvidence(
         status="accepted",
         outputs=selected,
+        executions=list(dict.fromkeys(ref for _, item in checked for ref in item.executions)),
         source_stamps=[
             SourceStamp(reference=reference, fingerprint=value)
             for reference, value in stamps.items()
@@ -496,9 +551,29 @@ def operation_evidence(caller, request, obligation):
     )
 
 
+def confirms_acceptance(caller, request, obligation, retained):
+    try:
+        current = VALIDATORS[request.validator].validate(caller, request, obligation)
+    except (
+        InputValidationError,
+        SourceReadError,
+        ObjectDoesNotExist,
+        rows.RowStoreError,
+        OSError,
+        ValidationError,
+    ):
+        return False
+    return (
+        current.status == retained.status == "accepted"
+        and current.source_stamps == retained.source_stamps
+        and current.outputs == retained.outputs
+    )
+
+
 def review_evidence(caller, request, obligation):
     from overbae.services import platform_operations  # Registry imports evidence contracts.
-    from overbae.services.agents import plans, receipts
+    from overbae.services.agents import decision_contracts, plans, receipts
+    from overbae.services.platform_operations.contracts import Caller
 
     if not request.validator_parameters.targets:
         return unavailable("review_targets_missing", "The review has no declared output targets")
@@ -526,7 +601,7 @@ def review_evidence(caller, request, obligation):
         or action.operation not in {"finish", "send_feedback", "validate_outputs"}
         or action.run.state not in {"answered", "accepted"}
         or action.arguments.get("review_coverage") != coverage
-        or action.run.response.get("review_coverage") != coverage
+        or decision_contracts.selected_decision(action.run).get("review_coverage") != coverage
     ):
         return unavailable(
             "review_declaration_mismatch",
@@ -559,14 +634,8 @@ def review_evidence(caller, request, obligation):
             if original.validator == "review.coverage.v1":
                 return unavailable("recursive_review", "A review must inspect producing evidence")
             _, target_obligation = plans.acceptance_scope(caller.task, original)
-            current = operation_evidence(caller, original, target_obligation)
             retained = AcceptanceResult.model_validate(event.payload["result"])
-            if (
-                current.status != "accepted"
-                or retained.status != "accepted"
-                or current.source_stamps != retained.source_stamps
-                or current.outputs != retained.outputs
-            ):
+            if not confirms_acceptance(caller, original, target_obligation, retained):
                 return unavailable(
                     "changed_review_target", "The reviewed output no longer matches its acceptance"
                 )
@@ -606,7 +675,10 @@ def review_evidence(caller, request, obligation):
             return unavailable(
                 "inspection_unavailable", "The declaration lacks a readable inspection"
             )
-        current_inspection = receipts.display(inspection, reviewer)
+        reviewer_scope = Caller(reviewer.project, reviewer.event.created_at, task=reviewer)
+        if not operation.allowed(reviewer_scope):
+            return unavailable("inspection_unavailable", "The reviewer's inspection access changed")
+        current_inspection = receipts.display(inspection, caller.task)
         if (
             operation.inspection_stamps(inspection, current_inspection).get(item.reference)
             != item.fingerprint
@@ -687,12 +759,15 @@ VALIDATORS = {
         AcceptanceResult,
         review_evidence if kind == "review" else operation_evidence,
     )
-    for kind, identifier in DEFAULT_VALIDATORS.items()
+    for identifier, kind in VALIDATOR_OUTPUTS.items()
 }
 
 
 def resolve_acceptance(caller, request):
-    from overbae.services.agents import objectives, plans  # Plans import evidence contracts.
+    from overbae.services import (
+        platform_operations,
+    )  # Registry and plans import evidence contracts.
+    from overbae.services.agents import objectives, plans, receipts
 
     if caller.task is None:
         raise InputValidationError("Acceptance requires an authorized objective task")
@@ -723,6 +798,22 @@ def resolve_acceptance(caller, request):
         fence = acceptance_fence(caller.task, objective, plan, obligation, request)
     try:
         checked = VALIDATORS[request.validator].validate(caller, request, obligation)
+        # A consumer revalidates the full prerequisite internally but can only nominate its own subset.
+        if checked.status == "accepted" and VALIDATOR_OUTPUTS[request.validator] == "artifact":
+            for identifier in request.actions:
+                allowed = receipts.bound_outputs(caller.task, identifier)
+                if allowed is not None:
+                    source = receipts.reachable(caller.task, identifier)
+                    outputs = (
+                        platform_operations.OPERATIONS[source.operation]
+                        .outputs(source.result)
+                        .get("artifact", ())
+                    )
+                    if set(checked.outputs).intersection(outputs).difference(allowed):
+                        checked = unavailable(
+                            "source_unavailable", "The selected outputs are outside the assignment"
+                        )
+                        break
     except (
         InputValidationError,
         ObjectDoesNotExist,

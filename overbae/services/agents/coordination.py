@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 from django.db import transaction
 from pydantic import Field
 
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import InputValidationError, InvalidFieldError
 from overbae.models import AgentTask, Project
 from overbae.services import context_graph
 from overbae.services.agents import findings, objectives, plans, scheduling, tasks
@@ -15,17 +15,27 @@ from overbae.services.platform_operations.contracts import Caller
 
 class Nomination(findings.EvidenceContract):
     obligation: plans.AssignmentRef
-    actions: list[UUID] = Field(min_length=1, max_length=100)
-    references: list[findings.Reference] = Field(default_factory=list, max_length=100)
+    actions: list[UUID] = Field(min_length=1)
+    references: list[findings.Reference] = Field(
+        default_factory=list,
+        description="Exact output references selected from these actions, not input sources. Select each required file explicitly when an action publishes several files.",
+    )
     review: findings.ReviewDeclaration | None = None
 
 
 class Feedback(findings.EvidenceContract):
     recipient: plans.AssignmentRef | None
     outcome: Literal["delivered", "dependency_needed", "premise_invalidated", "execution_failed"]
-    obligations: list[plans.AssignmentRef] = Field(default_factory=list, max_length=plans.MAX_STEPS)
-    actions: list[UUID] = Field(default_factory=list, max_length=100)
-    limitations: list[str] = Field(default_factory=list, max_length=8)
+    obligations: list[plans.AssignmentRef] = Field(default_factory=list)
+    actions: list[UUID] = Field(
+        default_factory=list,
+        description="Share exact action IDs for diagnostics. The recipient can reopen cited reads within its own permissions. Use files to attach retained artifacts. These IDs do not certify an outcome.",
+    )
+    files: list[findings.Reference] = Field(
+        default_factory=list,
+        description="Attach exact agent_artifact:UUID files to an active assignment you control. Mentioning a file in text does not transfer access. Use a plan prerequisite for required outputs.",
+    )
+    limitations: list[str] = Field(default_factory=list)
     required_input: str | None = Field(default=None, max_length=1024)
     retryable: bool | None = None
     acknowledgement: Literal["not_submitted", "unknown", "acknowledged"] | None = None
@@ -146,7 +156,7 @@ def validate_outputs(action, nominations, *, closeout=False):
     }
 
 
-def verify_closeout(task, validation):
+def verify_closeout(task, validation, *, optional=False):
     if validation is None or validation["fence"] != closeout_fence(task):
         raise InputValidationError("Revalidate outputs against the current plan and authority")
     required = {item.key for item in required_obligations(task, plans.snapshot(task))}
@@ -155,6 +165,8 @@ def verify_closeout(task, validation):
         for item in validation["acceptances"]
         if item["result"]["status"] == "accepted"
     }
+    if optional:
+        return bool(required) and required <= accepted
     if required - accepted:
         raise InputValidationError(
             "Completion needs accepted obligations: " + ", ".join(sorted(required - accepted))
@@ -169,7 +181,9 @@ def validation_observation(validation):
                 "obligation": item["request"]["obligation_key"],
                 "revision": item["request"]["obligation_revision"],
                 "result": {
-                    key: item["result"][key] for key in findings.CheckedEvidence.model_fields
+                    key: item["result"][key]
+                    for key in findings.CheckedEvidence.model_fields
+                    if key in item["result"]
                 },
             }
             for item in validation["acceptances"]
@@ -178,7 +192,7 @@ def validation_observation(validation):
 
 
 @transaction.atomic
-def route_feedback(task, event):
+def route_input(task, event):
     Project.objects.lock(task.project_id)
     objective = task.objective_record
     objective.refresh_from_db()
@@ -233,7 +247,7 @@ def assignment_interrupted(task, *, cause):
     key = objectives.input_key("assignment_interrupted", {"task": str(task.pk), "cause": cause})
     event = task.objective_record.events.filter(objective_key=key).first()
     if event is not None:
-        route_feedback(task, event)
+        route_input(task, event)
         return
     previous = plans.snapshot(task)
     original = None
@@ -288,7 +302,7 @@ def assignment_interrupted(task, *, cause):
             "pending_inputs": objectives.offered_inputs(task)["offered_ids"],
         },
     )
-    route_feedback(task, event)
+    route_input(task, event)
 
 
 def assignment_finished(task, state, result, cause):
@@ -324,7 +338,7 @@ def assignment_finished(task, state, result, cause):
             "unresolved": result.get("unresolved", result.get("missing_inputs", [])),
         },
     )
-    route_feedback(task, event)
+    route_input(task, event)
 
 
 @transaction.atomic
@@ -348,13 +362,21 @@ def send_feedback(action, feedback, summary):
                 "Send feedback to the lead, your parent or a controlled assignment"
             )
     if not summary.strip():
-        raise InputValidationError("Describe the handoff outcome")
+        raise InvalidFieldError("Describe the handoff outcome", field="text", code="missing")
     if feedback.outcome == "dependency_needed" and not feedback.required_input:
-        raise InputValidationError("Name the required input")
+        raise InvalidFieldError(
+            "Name the required input", field="feedback.required_input", code="missing"
+        )
     if feedback.outcome == "execution_failed" and (
         feedback.retryable is None or feedback.acknowledgement is None
     ):
-        raise InputValidationError("Report retryability and acknowledgement state")
+        raise InvalidFieldError(
+            "Report retryability and acknowledgement state",
+            field="feedback.retryable"
+            if feedback.retryable is None
+            else "feedback.acknowledgement",
+            code="missing",
+        )
     owned = (
         list(own.obligation_ids)
         if own
@@ -370,9 +392,24 @@ def send_feedback(action, feedback, summary):
     if recipient is not None:
         owned.extend(recipient.obligation_ids)
     if any(item not in owned for item in feedback.obligations):
-        raise InputValidationError("Feedback must identify your current obligations")
+        raise InputValidationError(
+            "Feedback must identify your or your recipient's current obligations"
+        )
     for identifier in feedback.actions:
-        receipts.accessible(task, identifier)
+        receipts.diagnostic_action(task, identifier)
+    attachments = []
+    if feedback.files:
+        if (
+            not recipient
+            or recipient.key not in plans.controlled_keys(task, plan=plan)
+            or not recipient.task_id
+        ):
+            raise InputValidationError("Attach files to an active assignment you control")
+        receiving_task = AgentTask.objects.get(pk=recipient.task_id, objective_record=objective)
+        objectives.require_task(receiving_task)
+        attachments = scheduling.file_bindings(
+            Caller(task.project, task.event.created_at, task=task), recipient, feedback.files
+        )
     event = objectives.record_input(
         objective,
         task=task,
@@ -380,12 +417,17 @@ def send_feedback(action, feedback, summary):
         kind="feedback_received",
         recipient_key=recipient.key if recipient else None,
         payload={
-            **feedback.model_dump(mode="json"),
+            **feedback.model_dump(mode="json", exclude={"files"}),
+            **(
+                {"attachments": attachments, "receiver_task": str(recipient.task_id)}
+                if attachments
+                else {}
+            ),
             "objective": str(objective.pk),
             "assignment": {"key": own.key, "revision": own.revision} if own else None,
             "producer_task": str(task.pk),
             "summary": summary,
         },
     )
-    route_feedback(task, event)
+    route_input(task, event)
     return {"event": event.pk, "outcome": feedback.outcome}

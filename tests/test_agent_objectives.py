@@ -84,6 +84,9 @@ def assignment(root, key, *, allowance=8):
 
 def test_pause_resume_retries_keep_one_successor_and_do_not_replay_native_work():
     root, objective = root_task()
+    prior = {"reason": "prior_interruption", "summary": "Measured inputs", "evidence": ["retained"]}
+    root.result = prior
+    root.save(update_fields=["result"])
     run = AgentRun.objects.create(task=root, step=1, lease_until=timezone.now(), state="applied")
     action = AgentAction.objects.create(
         run=run,
@@ -96,6 +99,11 @@ def test_pause_resume_retries_keep_one_successor_and_do_not_replay_native_work()
     control(objective, "pause", "pause")
     root.refresh_from_db()
     assert root.state == "cancelled" and root.version == 1
+    cause = root.result["cancellation"]
+    assert cause["source"] == "objective_control" and cause["operation"] == "pause"
+    assert cause["actor"] == str(objective.created_by_id)
+    assert {key: root.result[key] for key in prior} == prior
+    assert objective.events.get(task=root, kind="cancelled").payload == cause
     objective.refresh_from_db()
     revision = objective.authority_revision
     first = objectives.control(
@@ -105,6 +113,8 @@ def test_pause_resume_retries_keep_one_successor_and_do_not_replay_native_work()
         objective.project, objective.created_by, objective.pk, "resume", revision, "resume"
     )
     assert again == first
+    root.refresh_from_db()
+    assert root.result["cancellation"] == cause
     successor = AgentTask.objects.get(pk=first["task"])
     assert successor.pk != root.pk and successor.objective_record_id == objective.pk
     assert objective.tasks.count() == 2

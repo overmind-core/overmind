@@ -1,6 +1,6 @@
 import json
 
-from jsonschema import Draft202012Validator
+from pydantic_core import to_jsonable_python
 
 from overbae.services import platform_operations
 from overbae.services.agents import decision_contracts, plans, runtime, tasks
@@ -97,55 +97,23 @@ def admit_assignment(controller, definition, *, obligations=()):
 
 
 def decision_response(*, operation, parameters=None, calls=None, **fields):
-    invocation = platform_operations.OPERATIONS.get(operation)
-    if calls or invocation:
-        if not calls:
-            calls = [{"operation": operation, "parameters": parameters or {}}]
-        model = decision_contracts.response_model(
-            [platform_operations.OPERATIONS[item["operation"]] for item in calls]
-        )
-        value = {
-            "kind": "calls",
-            "calls": [
-                {"kind": item["operation"], "parameters": item.get("parameters") or {}}
-                for item in calls
-            ],
-            **fields,
+    calls = calls or [{"operation": operation, "parameters": parameters or {}}]
+    result = []
+    for index, item in enumerate(calls):
+        name = item["operation"]
+        arguments = {
+            **(fields if index == 0 else {}),
+            **item.get("parameters", {}),
+            **{k: v for k, v in item.items() if k not in ("operation", "parameters")},
         }
-    else:
-        model = decision_contracts.response_model([])
-        value = {"kind": operation, **fields}
-    native = model.model_validate({"decision": value}).model_dump(mode="json", by_alias=True)
-    schema = model.model_json_schema(by_alias=True)
-    schema["$defs"]["DecisionJSONValue"] = decision_contracts.JSON_VALUE
-
-    def encode(schema, value):
-        while isinstance(schema, dict) and "$ref" in schema:
-            schema = definitions[schema["$ref"].rsplit("/", 1)[-1]]
-        if schema is True or schema == {}:
-            schema = decision_contracts.JSON_VALUE
-        if "anyOf" in schema:
-            choice = next(
-                choice
-                for choice in schema["anyOf"]
-                if Draft202012Validator({**choice, "$defs": definitions}).is_valid(value)
-            )
-            return encode(choice, value)
-        if schema.get("type") == "object":
-            if "properties" not in schema and schema.get("additionalProperties") is not False:
-                return {
-                    "entries": [
-                        {"key": key, "value": encode(schema.get("additionalProperties", {}), item)}
-                        for key, item in value.items()
-                    ]
-                }
-            return {key: encode(schema["properties"][key], item) for key, item in value.items()}
-        if schema.get("type") == "array":
-            return [encode(schema["items"], item) for item in value]
-        return value
-
-    definitions = schema["$defs"]
-    return encode(schema, native)
+        result.append(
+            {
+                "id": f"call_{index}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(to_jsonable_python(arguments))},
+            }
+        )
+    return {"content": None, "tool_calls": result}
 
 
 def select_operation(fake_llm, task, operation):
@@ -154,8 +122,8 @@ def select_operation(fake_llm, task, operation):
     }:
         return
     fake_llm.on(
-        lambda request: request.schema_name == "AgentDecision",
-        json.dumps(decision_response(operation="describe_operation", text=operation)),
+        lambda request: request.is_agent_turn,
+        decision_response(operation="describe_operation", text=operation),
     )
     runtime.advance(task.pk)
     assert task.runs.latest("step").action.state == "succeeded"

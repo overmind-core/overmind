@@ -399,7 +399,7 @@ export function RunsTable({
   const toolbar = (
     <ListToolbar
       actions={toolbarEnd}
-      className="shrink-0 overflow-x-auto [&>div]:flex-nowrap"
+      className="shrink-0"
       filters={
         <>
           <Select

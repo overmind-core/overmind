@@ -63,7 +63,7 @@ def descriptions(caller):
 
 
 def describe(name, caller):
-    operation = OPERATIONS.get(name)
+    operation = OPERATIONS.get(name.strip().removeprefix("native:"))
     if operation is None or not operation.allowed(caller):
         raise InputValidationError("Choose an available operation")
     return {**operation.describe(), **operation.contract()}
