@@ -35,11 +35,14 @@ def test_a_capability_lists_its_traces_and_an_unreachable_collector_leaves_them_
     project = make_project(member=user)
     busy, quiet = make_capability(project, "Busy"), make_capability(project, "Quiet")
     root = make_span(project, capability=busy)
+    named_by_its_process = make_span(
+        project, resource_attrs={"overmind.capability.id": str(busy.pk)}
+    )
     store_spans(
         project,
         root,
         make_span(project, trace_id=root.trace_id, capability=busy),
-        make_span(project, capability=busy),
+        named_by_its_process,
     )
     client = api_key_client(user, project)
 

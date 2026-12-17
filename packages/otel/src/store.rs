@@ -406,6 +406,11 @@ const CONNECTOR_AGENT: &str =
 const CONNECTOR_CAPABILITY: &str =
     "COALESCE(json_extract_string(attributes, '$.\"overmind.capability.id\"'), '')";
 
+/// The span's own capability, else the one its process named on the resource.
+pub(crate) const CAPABILITY: &str = "COALESCE(\
+     NULLIF(json_extract_string(attributes, '$.\"overmind.capability.id\"'), ''), \
+     NULLIF(json_extract_string(resource_attrs, '$.\"overmind.capability.id\"'), ''))";
+
 /// Imported spans that share an agent, a name and a capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorSpanGroup {
@@ -959,7 +964,7 @@ impl Store {
         let cap_clause = if capability_id.is_empty() {
             "TRUE"
         } else {
-            "json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?"
+            &format!("{CAPABILITY} = ?")
         };
         let sql = format!(
             "SELECT
@@ -999,7 +1004,7 @@ impl Store {
                  WHERE source_type = 'span' AND created_at_ms >= ?
                    AND (? = '' OR source_id IN (
                        SELECT span_id FROM spans
-                       WHERE json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?
+                       WHERE {CAPABILITY} = ?
                    ))
                  QUALIFY row_number() OVER (
                      PARTITION BY source_type, source_id ORDER BY created_at_ms DESC
@@ -1063,7 +1068,7 @@ impl Store {
         let cap = if capability_id.is_empty() {
             "TRUE"
         } else {
-            "json_extract_string(s.attributes, '$.\"overmind.capability.id\"') = ?"
+            &format!("{CAPABILITY} = ?")
         };
         let (join, metrics, failed) = if has_evals {
             (
@@ -1157,29 +1162,38 @@ impl Store {
         credential_id: &str,
         groups: &[ConnectorSpanGroup],
     ) -> Result<i64> {
+        if groups.is_empty() {
+            return Ok(0);
+        }
         let mut conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
         let tx = conn.transaction()?;
-        let mut changed = 0;
+        let mut args: Vec<SqlValue> = Vec::with_capacity(groups.len() * 4 + 1);
         for group in groups {
             // A null removes the key.
             let capability = Some(&group.capability_id).filter(|id| !id.is_empty());
             let patch = serde_json::json!({ "overmind.capability.id": capability }).to_string();
-            changed += tx.execute(
-                &format!(
-                    "UPDATE spans
-                     SET attributes = json_merge_patch(attributes, ?::JSON)
-                     WHERE {CONNECTOR_CREDENTIAL} = ? AND name = ? AND {CONNECTOR_AGENT} = ?
-                       AND {CONNECTOR_CAPABILITY} <> ?"
-                ),
-                params![
-                    patch,
-                    credential_id,
-                    group.span_name,
-                    group.agent_key,
-                    group.capability_id
-                ],
-            )?;
+            for value in [
+                &group.span_name,
+                &group.agent_key,
+                &group.capability_id,
+                &patch,
+            ] {
+                args.push(SqlValue::Text(value.clone()));
+            }
         }
+        args.push(SqlValue::Text(credential_id.to_string()));
+        let rows =
+            vec!["(?::VARCHAR, ?::VARCHAR, ?::VARCHAR, ?::VARCHAR)"; groups.len()].join(", ");
+        let changed = tx.execute(
+            &format!(
+                "UPDATE spans
+                 SET attributes = json_merge_patch(attributes, wanted.patch::JSON)
+                 FROM (VALUES {rows}) AS wanted(span_name, agent, capability, patch)
+                 WHERE {CONNECTOR_CREDENTIAL} = ? AND name = wanted.span_name
+                   AND {CONNECTOR_AGENT} = wanted.agent AND {CONNECTOR_CAPABILITY} <> wanted.capability"
+            ),
+            params_from_iter(args),
+        )?;
         tx.commit()?;
         Ok(changed as i64)
     }
@@ -2843,19 +2857,18 @@ impl ListFilters {
             f.span_args
                 .extend(req.service_names.iter().map(|s| text(s)));
         }
-        let cap = "json_extract_string(attributes, '$.\"overmind.capability.id\"')";
         if !req.capability_id.is_empty() {
             if req.all_spans {
-                f.span(&format!("{cap} = ?"), Some(text(&req.capability_id)));
+                f.span(&format!("{CAPABILITY} = ?"), Some(text(&req.capability_id)));
             } else {
                 f.trace.push(format!(
-                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {cap} = ?)"
+                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {CAPABILITY} = ?)"
                 ));
                 f.trace_args.push(text(&req.capability_id));
             }
         }
         if req.unbound_only {
-            f.span(&format!("COALESCE({cap}, '') = ''"), None);
+            f.span(&format!("{CAPABILITY} IS NULL"), None);
         }
         if !req.conversation_id.is_empty() {
             f.span(

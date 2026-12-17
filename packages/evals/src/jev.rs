@@ -33,7 +33,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 20;
 /// The written answer, and room for the hidden reasoning that counts against the same limit.
 const EXPLAIN_MAX_TOKENS: u32 = 1_000 + REASONING_HEADROOM;
 const REASONING_HEADROOM: u32 = 12_000;
-/// The provider account's limits; requests are paced below them.
+/// The defaults of `JEV_REQUESTS_PER_MINUTE` and `JEV_TOKENS_PER_SECOND`, as the backend has them.
 const REQUESTS_PER_MINUTE: f64 = 1_200.0;
 const TOKENS_PER_SECOND: f64 = 250_000.0;
 /// An explanation is written by a reasoning model, which takes longer than a decision.
@@ -314,6 +314,17 @@ pub struct JevClientConfig {
     pub decision_model: String,
     pub explanation_models: Vec<String>,
     pub timeout: Duration,
+    /// The provider account's limits.
+    pub requests_per_minute: f64,
+    pub tokens_per_second: f64,
+}
+
+fn limit_from_env(key: &str, default: f64) -> f64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|limit| *limit > 0.0)
+        .unwrap_or(default)
 }
 
 impl JevClientConfig {
@@ -360,6 +371,8 @@ impl JevClientConfig {
             decision_model,
             explanation_models,
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            requests_per_minute: limit_from_env("JEV_REQUESTS_PER_MINUTE", REQUESTS_PER_MINUTE),
+            tokens_per_second: limit_from_env("JEV_TOKENS_PER_SECOND", TOKENS_PER_SECOND),
         }
     }
 
@@ -439,9 +452,9 @@ struct Pace {
 
 impl Pace {
     /// How long this request waits for the ones before it. A token is at least one byte.
-    fn reserve(&mut self, now: Instant, bytes: usize) -> Duration {
+    fn reserve(&mut self, now: Instant, bytes: usize, limits: &JevClientConfig) -> Duration {
         let start = self.next.map_or(now, |next| next.max(now));
-        let cost = (60.0 / REQUESTS_PER_MINUTE).max(bytes as f64 / TOKENS_PER_SECOND);
+        let cost = (60.0 / limits.requests_per_minute).max(bytes as f64 / limits.tokens_per_second);
         self.next = Some(start + Duration::from_secs_f64(cost));
         start - now
     }
@@ -622,7 +635,7 @@ impl DecisionBackend for OpenRouterJevClient {
                 .pace
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .reserve(Instant::now(), body.len());
+                .reserve(Instant::now(), body.len(), &self.config);
             tokio::time::sleep(wait).await;
 
             let url = format!("{}/systemone", self.config.base_url);
@@ -950,6 +963,7 @@ mod tests {
             decision_model: "typesafe/jev-1.13".into(),
             explanation_models: vec!["openai/gpt-5-mini".into()],
             timeout: Duration::from_secs(10),
+            ..JevClientConfig::from_env()
         })
         .unwrap();
 

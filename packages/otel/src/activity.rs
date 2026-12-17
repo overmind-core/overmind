@@ -9,17 +9,17 @@ use trace_types::classify_span_type;
 
 use crate::{
     pb::{ListSessionsRequest, SessionOrder},
-    store::{Store, UsageTotals},
+    store::{CAPABILITY, Store, UsageTotals},
 };
 
 const ROOT: &str = "(parent_span_id IS NULL OR parent_span_id = '')";
-const CAPABILITY: &str =
-    "NULLIF(json_extract_string(attributes, '$.\"overmind.capability.id\"'), '')";
 const CONVERSATION: &str = "COALESCE(NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
      NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''))";
 /// Attributes that decide a span's type, in the order they are selected.
-const TYPE_KEYS: [&str; 4] = [
+const TYPE_KEYS: [&str; 6] = [
     "overmind.span.type",
+    "overmind.span_type",
+    "type",
     "openinference.span.kind",
     "gen_ai.operation.name",
     "gen_ai.tool.name",
@@ -281,9 +281,9 @@ impl Store {
             let name: String = row.get(0)?;
             let model: Option<String> = row.get(1)?;
             let attributes = type_attributes(row, 2)?;
-            let (calls, errors): (i64, i64) = (row.get(6)?, row.get(7)?);
-            usage.input_tokens += row.get::<_, i64>(8)?;
-            usage.output_tokens += row.get::<_, i64>(9)?;
+            let (calls, errors): (i64, i64) = (row.get(8)?, row.get(9)?);
+            usage.input_tokens += row.get::<_, i64>(10)?;
+            usage.output_tokens += row.get::<_, i64>(11)?;
             let span_type = classify_span_type(&name, &attributes);
             let count = |names: &mut BTreeMap<String, (i64, i64)>, name: String| {
                 let entry = names.entry(name).or_default();

@@ -14,6 +14,7 @@ use evals::{
     DecisionError, EvalMatrixRow, EvalRowType, JudgeOption, OpenRouterJevClient, Output, PastEval,
     SpanEvalState, SpendQueue, output::RETRY_DELAY, score_output,
 };
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::{
@@ -35,6 +36,8 @@ const KEEP_RESULT: Duration = Duration::from_secs(15 * 60);
 #[derive(Debug, Clone)]
 pub struct ScoringProject(pub String);
 
+/// The project, and the SHA-256 of the request.
+type ScoringKey = (String, [u8; 32]);
 type Scoring = watch::Receiver<Option<ScoreOutputResponse>>;
 
 /// Scoring runs apart from the request that asked for it, so a dropped connection loses neither
@@ -43,7 +46,7 @@ type Scoring = watch::Receiver<Option<ScoreOutputResponse>>;
 pub struct EvalServer {
     judges: Arc<OpenRouterJevClient>,
     pool: Arc<ProjectStorePool>,
-    scorings: Arc<Mutex<HashMap<(String, Vec<u8>), (Instant, Scoring)>>>,
+    scorings: Arc<Mutex<HashMap<ScoringKey, (Instant, Scoring)>>>,
 }
 
 impl EvalServer {
@@ -64,8 +67,7 @@ impl EvalServer {
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
     }
 
-    fn join(&self, project_id: String, request: ScoreOutputRequest) -> Scoring {
-        let key = (project_id.clone(), request.encode_to_vec());
+    fn join(&self, key: ScoringKey, request: ScoreOutputRequest) -> Scoring {
         let mut scorings = self.scorings.lock().unwrap_or_else(|p| p.into_inner());
         scorings.retain(|_, (started, scoring)| {
             started.elapsed() < KEEP_RESULT || scoring.borrow().is_none()
@@ -74,21 +76,25 @@ impl EvalServer {
             return running.clone();
         }
         let (finished, scoring) = watch::channel(None);
-        scorings.insert(key.clone(), (Instant::now(), scoring.clone()));
+        let project_id = key.0.clone();
+        scorings.insert(key, (Instant::now(), scoring.clone()));
         let server = self.clone();
         tokio::spawn(async move {
             let response = server.score(&project_id, request).await;
-            if !response.error.is_empty() {
-                // A failed scoring starts again when it is asked for again.
-                server
-                    .scorings
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&key);
-            }
             let _ = finished.send(Some(response));
         });
         scoring
+    }
+
+    /// A failed scoring starts again when it is asked for again, once a caller has its charges.
+    fn forget(&self, key: &ScoringKey, failed: &Scoring) {
+        let mut scorings = self.scorings.lock().unwrap_or_else(|p| p.into_inner());
+        if scorings
+            .get(key)
+            .is_some_and(|(_, kept)| kept.same_channel(failed))
+        {
+            scorings.remove(key);
+        }
     }
 
     async fn score(&self, project_id: &str, request: ScoreOutputRequest) -> ScoreOutputResponse {
@@ -132,10 +138,18 @@ impl EvalService for EvalServer {
                 format!("unknown criterion type: {}", unknown.r#type),
             ));
         }
-        let mut scoring = self.join(project_id, request);
-        let finished = tokio::time::timeout(ANSWER_WITHIN, scoring.wait_for(Option::is_some)).await;
+        let key = (project_id, Sha256::digest(request.encode_to_vec()).into());
+        let mut scoring = self.join(key.clone(), request);
+        let finished = tokio::time::timeout(ANSWER_WITHIN, scoring.wait_for(Option::is_some))
+            .await
+            .map(|result| result.map(|response| response.clone().unwrap_or_default()));
         match finished {
-            Ok(Ok(result)) => Response::ok(result.clone().unwrap_or_default()),
+            Ok(Ok(response)) => {
+                if !response.error.is_empty() {
+                    self.forget(&key, &scoring);
+                }
+                Response::ok(response)
+            }
             Ok(Err(_)) => Err(ConnectError::new(ErrorCode::Internal, "scoring stopped")),
             Err(_) => Err(ConnectError::new(
                 ErrorCode::Unavailable,

@@ -91,12 +91,13 @@ pub fn is_root(span: &SpanRecord) -> bool {
         .is_none_or(str::is_empty)
 }
 
+/// The span's own capability, else the one its process named on the resource.
 pub fn capability_id(span: &SpanRecord) -> Option<String> {
-    attrs_map(span)
-        .and_then(|a| a.get("overmind.capability.id"))
-        .and_then(Value::as_str)
+    [&span.attributes, &span.resource_attrs]
+        .into_iter()
+        .filter_map(|attributes| attributes.get("overmind.capability.id")?.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .find(|id| !id.is_empty())
         .map(ToString::to_string)
 }
 

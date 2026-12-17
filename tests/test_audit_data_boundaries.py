@@ -3,6 +3,7 @@ import uuid
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from factories import (
     make_capability,
     make_connector,
@@ -14,7 +15,7 @@ from factories import (
 
 from collector import store_spans
 from overbae.management.commands.seed_demo import SLUG, reset_demo_billing
-from overbae.models import BillingTelemetry, Capability, Cell, Dataset
+from overbae.models import BillingTelemetry, Capability, Cell, ConnectorSyncConfig, Dataset
 from overbae.services import otel_collector
 from overbae.services.connectors.capabilities import relabel_connector_capabilities
 from overbae.services.connectors.schema import (
@@ -86,6 +87,30 @@ def test_a_new_mapping_moves_the_imported_spans_and_no_others():
         "named": agent,
         "of another connector": agent,
     }
+
+
+@pytest.mark.usefixtures("trace_collector")
+@pytest.mark.covers("tenancy")
+def test_a_new_mapping_names_the_capabilities_of_the_project_that_holds_the_spans():
+    user = make_user()
+    own, target = make_project(member=user), make_project(member=user)
+    for project in (own, target):
+        make_capability(project, "Bot", slug="bot")
+    credential = make_connector("langsmith", project=own)
+    ConnectorSyncConfig.objects.create(
+        credential=credential, target_project=target, version=2, effective_from=timezone.now()
+    )
+    span = make_span(
+        target,
+        attributes={CONNECTOR_CAPABILITY_KEY_ATTR: "bot"},
+        resource_attrs={CONNECTOR_CREDENTIAL_ID_ATTR: str(credential.pk)},
+    )
+    store_spans(target, span)
+    credential.capability_mapping = {"assignments": {"bot": "bot"}}
+
+    assert relabel_connector_capabilities(credential) == 1
+    (stored,) = otel_collector.fetch_traces(target.pk, [span.trace_id])[span.trace_id]
+    assert stored.capability == target.capabilities.get(slug="bot")
 
 
 @pytest.mark.covers("capacity")

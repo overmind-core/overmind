@@ -446,6 +446,24 @@ impl EvalStore {
     /// Keeps finished scores from before this store. A score given here since then stays.
     pub fn import_past(&self, evals: &[PastEval]) -> Result<usize> {
         let mut conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        // A live scoring that never finished gives way to the past score.
+        drop_unfinished(
+            &conn,
+            "span_evals",
+            "span_id",
+            "has_score",
+            evals.iter().map(|e| &e.span_id),
+        )?;
+        drop_unfinished(
+            &conn,
+            "trajectory_evals",
+            "trace_id",
+            "has_trajectory",
+            evals
+                .iter()
+                .filter(|e| e.evaluation.get("trajectory").is_some())
+                .map(|e| &e.trace_id),
+        )?;
         let tx = conn.transaction()?;
         let mut spans = held(
             &tx,
@@ -638,6 +656,24 @@ impl EvalStore {
     }
 }
 
+fn drop_unfinished<'a>(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    finished: &str,
+    ids: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let ids: Vec<&String> = ids.collect();
+    if !ids.is_empty() {
+        let marks = vec!["?"; ids.len()].join(", ");
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE NOT {finished} AND {column} IN ({marks})"),
+            params_from_iter(ids),
+        )?;
+    }
+    Ok(())
+}
+
 /// Those of `ids` that the table has.
 fn held<'a>(
     conn: &Connection,
@@ -707,4 +743,40 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_past_score_replaces_an_unfinished_one_and_never_a_final_one() {
+        let store = EvalStore::open_in_memory().unwrap();
+        let past = |span: &str, trace: &str, score: f64| PastEval {
+            span_id: span.into(),
+            trace_id: trace.into(),
+            evaluation: json!({
+                "score": score,
+                "metrics": {},
+                "trajectory": { "score": score, "span_count": 1, "metrics": {} },
+            }),
+            at_ms: 1,
+        };
+        store.claim_span("claimed", "trace-1", "").unwrap();
+
+        let first = [past("claimed", "trace-1", 0.7), past("new", "trace-2", 0.4)];
+        assert_eq!(store.import_past(&first).unwrap(), 2);
+        assert_eq!(
+            store.import_past(&[past("new", "trace-2", 0.9)]).unwrap(),
+            0
+        );
+
+        let score = |span: &str| store.get_span_eval(span).unwrap().unwrap().score;
+        assert_eq!((score("claimed"), score("new")), (Some(0.7), Some(0.4)));
+        assert_eq!(store.scored_span_ids().unwrap().len(), 2);
+        let trajectory = store.get_trajectory_eval("trace-1").unwrap().unwrap();
+        assert_eq!(trajectory.score, Some(0.7));
+    }
 }

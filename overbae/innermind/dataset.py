@@ -114,12 +114,16 @@ def score_row(
 ) -> bool:
     row = generation.prepared(row)
     seed = generation.row_seed(row)
+    expected = generation.reference_of(row, run.mode)
+    if run.mode == EvalRun.Mode.RECORDED and run_row.output == row.expected_output:
+        # The recorded answer is the reference itself, so it cannot be judged against it.
+        expected = None
     request = {
         "rowId": f"{run_row.row_index:016x}",
         "intent": run.judge_context["intent"],
         "input": as_text(seed.messages or row.input),
         "output": as_text(run_row.output),
-        "expected": as_text(generation.reference_of(row, run.mode)),
+        "expected": as_text(expected),
         "criteria": matrix,
         "decisionModel": run.judge_context["decision_model"],
         "explanationModels": run.judge_context["explanation_models"],

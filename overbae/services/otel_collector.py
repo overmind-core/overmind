@@ -93,12 +93,14 @@ def _headers(project_id: Any, token: str | None) -> dict[str, str]:
     return headers
 
 
-def _client(project_id: Any, token_type: str = "access") -> httpx.Client:
+def _client(
+    project_id: Any, token_type: str = "access", timeout: float = _TIMEOUT_SECONDS
+) -> httpx.Client:
     token = _token_for_project(project_id, token_type)
     return httpx.Client(
         base_url=_base_url(),
         headers=_headers(project_id, token),
-        timeout=_TIMEOUT_SECONDS,
+        timeout=timeout,
         limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
     )
 
@@ -649,11 +651,15 @@ _RPC_REBUILD_GRAPH = "/api.v1.GraphService/RebuildGraph"
 
 
 def _call(
-    project_id: Any, path: str, body: dict[str, Any] | None = None, token_type: str = "access"
+    project_id: Any,
+    path: str,
+    body: dict[str, Any] | None = None,
+    token_type: str = "access",
+    timeout: float = _TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     if not enabled():
         raise CollectorError("Trace collector is not configured.")
-    with _client(project_id, token_type) as client:
+    with _client(project_id, token_type, timeout) as client:
         return _rpc(client, path, body or {}, project_id=project_id) or {}
 
 
@@ -782,8 +788,12 @@ def connector_span_groups(project_id: Any, credential_id: str) -> list[dict[str,
 def relabel_connector_spans(
     project_id: Any, credential_id: str, groups: list[dict[str, Any]]
 ) -> int:
+    # One update over every span of the project. The load balancer waits 60 seconds.
     data = _call(
-        project_id, _RPC_RELABEL_CONNECTOR, {"credentialId": credential_id, "groups": groups}
+        project_id,
+        _RPC_RELABEL_CONNECTOR,
+        {"credentialId": credential_id, "groups": groups},
+        timeout=55,
     )
     return int(data.get("updated") or 0)
 

@@ -88,9 +88,15 @@ impl Backfill {
             if *self.stop.borrow() {
                 break;
             }
-            if self.pool.has_database(&project.to_string()) {
-                let ctx = self.open(project).await?;
-                trace_days::record(&self.pg, &ctx).await?;
+            if !self.pool.has_database(&project.to_string()) {
+                continue;
+            }
+            let counted = match self.open(project).await {
+                Ok(ctx) => trace_days::record(&self.pg, &ctx).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = counted {
+                tracing::error!(project_id = %project, ?error, "counting a quiet project failed");
             }
         }
         Ok(())

@@ -24,13 +24,16 @@ def capability_alias(capability_id) -> str:
 
 
 def observed_capability_model(capability: Capability) -> str:
-    """The model most often seen in this capability's LLM spans, or ``""``."""
-    page = otel_collector.list_trace_page(
-        capability.project_id,
-        filters={"capability": str(capability.pk), "has_model": "true"},
-        page_size=OBSERVED_MODEL_WINDOW,
-        all_spans=True,
-    )
+    """The model most often seen in this capability's LLM spans, or ``""`` when none is known."""
+    try:
+        page = otel_collector.list_trace_page(
+            capability.project_id,
+            filters={"capability": str(capability.pk), "has_model": "true"},
+            page_size=OBSERVED_MODEL_WINDOW,
+            all_spans=True,
+        )
+    except otel_collector.CollectorError:
+        return ""
     recent = [
         model.strip()
         for row in page.get("rows", [])

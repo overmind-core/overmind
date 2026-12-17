@@ -310,20 +310,22 @@ def _observed_capability(project, capability_name: str):
 def relabel_connector_capabilities(credential) -> int:
     """Give the connector's imported spans the capabilities that its current
     ``capability_mapping`` names. Returns the number of spans that changed."""
+    from overbae.models import Project
+
     mapping = credential.capability_mapping or {}
     credential_id = str(credential.pk)
     updated = 0
-    for project_id in import_projects(credential):
+    for project in Project.objects.filter(pk__in=import_projects(credential)):
         groups = []
-        for group in otel_collector.connector_span_groups(project_id, credential_id):
+        for group in otel_collector.connector_span_groups(project.pk, credential_id):
             agent_key, name = group.get("agentKey", ""), group.get("spanName", "")
-            capability = resolve_capability(agent_key or None, mapping, credential.project)
+            capability = resolve_capability(agent_key or None, mapping, project)
             if capability is None and name:
                 # Sync falls back to a name match for spans the mapping leaves unassigned.
-                capability = identity.lookup(credential.project_id, name)
+                capability = identity.lookup(project.pk, name)
             target = str(capability.pk) if capability else ""
             if target != group.get("capabilityId", ""):
                 groups.append({"agentKey": agent_key, "spanName": name, "capabilityId": target})
         if groups:
-            updated += otel_collector.relabel_connector_spans(project_id, credential_id, groups)
+            updated += otel_collector.relabel_connector_spans(project.pk, credential_id, groups)
     return updated

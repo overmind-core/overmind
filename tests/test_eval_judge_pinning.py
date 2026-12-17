@@ -49,6 +49,8 @@ def test_relaunched_run_scores_with_the_judges_and_intent_it_was_created_with(sc
     assert call.json["decisionModel"] == "typesafe/jev-1.14"
     assert "haiku" in call.json["explanationModels"][0]
     assert call.json["intent"] == "Answer billing questions."
+    # The recorded answer is the row's reference, so it is not judged against itself.
+    assert (call.json["output"], call.json["expected"]) == ("a", "")
     assert run.scores.get().metrics["Tone"]["reason"] == "Rude."
     charged = BillingTelemetry.objects.get(provider_ref="gen-1")
     assert (charged.cause_kind, charged.cause_id) == ("eval_run", str(run.pk))

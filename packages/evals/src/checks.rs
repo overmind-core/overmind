@@ -410,6 +410,66 @@ fn check_contains(span: &SpanRecord, constants: &HashMap<String, Value>) -> Chec
     }
 }
 
+/// The pattern, when this engine surely reads it as Python's `re` does for this text. Syntax that
+/// only one of them knows, or that they read differently, goes to the script.
+fn python_regex(pattern: &str, text: &str) -> Option<Regex> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let (mut i, mut in_class) = (0, false);
+    while let Some(c) = at(i) {
+        match c {
+            '\\' => {
+                i += 1;
+                match at(i)? {
+                    // The engines know different letters and digits beyond ASCII.
+                    'd' | 'D' | 'w' | 'W' | 's' | 'S' if text.is_ascii() => {}
+                    'b' | 'B' if text.is_ascii() && !in_class => {}
+                    'n' | 'r' | 't' => {}
+                    '<' | '>' => return None,
+                    escaped if escaped.is_ascii_punctuation() => {}
+                    _ => return None,
+                }
+            }
+            '[' if in_class => return None,
+            '[' => {
+                in_class = true;
+                if at(i + 1) == Some('^') {
+                    i += 1;
+                }
+                if at(i + 1) == Some(']') {
+                    return None;
+                }
+            }
+            ']' => in_class = false,
+            '&' | '-' | '~' if in_class && at(i + 1) == Some(c) => return None,
+            _ if in_class => {}
+            '(' if at(i + 1) == Some('?') => {
+                if at(i + 2) != Some(':') {
+                    return None;
+                }
+                i += 2;
+            }
+            '{' => {
+                let end = i + chars[i..].iter().position(|c| *c == '}')?;
+                let bounds: String = chars[i + 1..end].iter().collect();
+                let (low, high) = bounds.split_once(',').unwrap_or((&bounds, ""));
+                let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+                if low.is_empty() || !number(low) || !number(high) || at(end + 1) == Some('+') {
+                    return None;
+                }
+                i = end;
+            }
+            '}' => return None,
+            '*' | '+' | '?' if at(i + 1) == Some('+') => return None,
+            // Python's `$` also matches before a last line break.
+            '$' if text.ends_with('\n') => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    Regex::new(pattern).ok()
+}
+
 fn check_regex(span: &SpanRecord, constants: &HashMap<String, Value>) -> CheckOutcome {
     let pattern = constants
         .get("PATTERN")
@@ -423,9 +483,8 @@ fn check_regex(span: &SpanRecord, constants: &HashMap<String, Value>) -> CheckOu
     if pattern.is_empty() || output.is_empty() {
         return CheckOutcome::Abstained;
     }
-    let re = match Regex::new(pattern) {
-        Ok(r) => r,
-        Err(_) => return CheckOutcome::AskScript,
+    let Some(re) = python_regex(pattern, &output) else {
+        return CheckOutcome::AskScript;
     };
     let found = re.is_match(&output);
     if found == must_match {
@@ -571,16 +630,18 @@ fn values_of<'a>(parsed: &'a Value, name: &str) -> Vec<&'a Value> {
     }
 }
 
-fn field_violation(value: &Value, rules: &Map<String, Value>) -> Option<String> {
+struct AskScript;
+
+fn field_violation(value: &Value, rules: &Map<String, Value>) -> Result<Option<String>, AskScript> {
     if value.is_null() {
         return if rules
             .get("nullable")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            None
+            Ok(None)
         } else {
-            Some("null but not nullable".to_string())
+            Ok(Some("null but not nullable".to_string()))
         };
     }
 
@@ -595,7 +656,7 @@ fn field_violation(value: &Value, rules: &Map<String, Value>) -> Option<String> 
             _ => true,
         };
         if !ok {
-            return Some(format!("expected {expected_type}"));
+            return Ok(Some(format!("expected {expected_type}")));
         }
     }
 
@@ -609,7 +670,7 @@ fn field_violation(value: &Value, rules: &Map<String, Value>) -> Option<String> 
             .collect();
         if !allowed.contains(&s.trim().to_lowercase()) {
             let formatted: Vec<String> = allowed.iter().map(|a| format!("'{a}'")).collect();
-            return Some(format!("'{s}' not in [{}]", formatted.join(", ")));
+            return Ok(Some(format!("'{s}' not in [{}]", formatted.join(", "))));
         }
     }
 
@@ -617,25 +678,25 @@ fn field_violation(value: &Value, rules: &Map<String, Value>) -> Option<String> 
         if let Some(low) = rules.get("min").and_then(Value::as_f64)
             && num < low
         {
-            return Some(format!("{num} below minimum {low}"));
+            return Ok(Some(format!("{num} below minimum {low}")));
         }
         if let Some(high) = rules.get("max").and_then(Value::as_f64)
             && num > high
         {
-            return Some(format!("{num} above maximum {high}"));
+            return Ok(Some(format!("{num} above maximum {high}")));
         }
     }
 
     if let Some(pattern) = rules.get("pattern").and_then(Value::as_str)
         && !pattern.is_empty()
         && let Some(s) = value.as_str()
-        && let Ok(re) = Regex::new(pattern)
-        && !re.is_match(s)
     {
-        return Some(format!("'{s}' does not match '{pattern}'"));
+        if !python_regex(pattern, s).ok_or(AskScript)?.is_match(s) {
+            return Ok(Some(format!("'{s}' does not match '{pattern}'")));
+        }
     }
 
-    None
+    Ok(None)
 }
 
 fn check_schema_field_conformance(
@@ -665,8 +726,15 @@ fn check_schema_field_conformance(
             continue;
         }
         checked += 1;
-        if let Some(reason) = values.iter().find_map(|v| field_violation(v, rules)) {
-            failures.push(format!("{name}: {reason}"));
+        for value in values {
+            match field_violation(value, rules) {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    failures.push(format!("{name}: {reason}"));
+                    break;
+                }
+                Err(AskScript) => return CheckOutcome::AskScript,
+            }
         }
     }
     if checked == 0 {
@@ -1074,10 +1142,8 @@ impl<'a> PyParser<'a> {
                     b'\\' => bytes.push(b'\\'),
                     b'\'' => bytes.push(b'\''),
                     b'"' => bytes.push(b'"'),
-                    other => {
-                        bytes.push(b'\\');
-                        bytes.push(other);
-                    }
+                    // Python decodes more escapes than these, so the script reads them.
+                    _ => return None,
                 }
                 self.pos += 1;
             } else {
@@ -1244,6 +1310,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_constant_with_an_escape_only_python_decodes_goes_to_the_script() {
+        let row = row(BuiltinCheck::Contains, &[("NEEDLE", "'10\\xa0EUR'")]);
+        assert!(native(&row).is_none());
+        let metric = evaluate_deterministic(&row, &output("Total 10\u{a0}EUR"), &[]).await;
+        assert_eq!(metric.score, Some(1.0));
+    }
+
+    #[tokio::test]
     async fn the_native_version_scores_as_the_shipped_script() {
         use BuiltinCheck as B;
         let trace = agent_trace();
@@ -1301,6 +1375,29 @@ mod tests {
                 order.clone(),
             ),
             (row(B::Regex, &[("PATTERN", "r'('")]), order.clone()),
+            // The engines read these two differently.
+            (
+                row(
+                    B::Regex,
+                    &[("PATTERN", "r'\\<b\\>'"), ("MUST_MATCH", "False")],
+                ),
+                output("plan b is ready"),
+            ),
+            (
+                row(B::Regex, &[("PATTERN", "r'^\\w+$'")]),
+                output("e\u{301}te\u{301}"),
+            ),
+            (
+                row(B::Regex, &[("PATTERN", "r'^[a-z ]{4,20}(?:ready|done)$'")]),
+                output("plan b is ready"),
+            ),
+            (
+                row(
+                    B::SchemaFieldConformance,
+                    &[("FIELDS", "{'code': {'pattern': '^(?!TEST)[A-Z]+$'}}")],
+                ),
+                output(r#"{"code": "TESTX"}"#),
+            ),
             (
                 row(
                     B::GoalStateMatch,
