@@ -71,7 +71,11 @@ def test_a_session_lists_a_trace_whose_root_does_not_name_it():
     project = make_project()
     root, child = _trace(project, "deep")
     root.attributes = {}
+    # Older SDK builds send this key.
+    child.attributes = {"overmind.conversation.id": "deep"}
     store_spans(project, root, child)
+    (session,) = otel_collector.list_sessions(project.pk, conversation_id="deep")
+    assert int(session["traceCount"]) == 1
     page = otel_collector.list_trace_page(project.pk, filters={"session": "deep"})
     assert [row["span"]["spanId"] for row in page["rows"]] == [root.span_id]
 

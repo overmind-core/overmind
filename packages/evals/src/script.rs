@@ -146,10 +146,11 @@ fn ask(request: &[u8]) -> Result<Value, String> {
 
 /// Never fails: a script's failure is the metric, because it fails the same way on a retry.
 pub async fn evaluate(name: &str, source: &str, span: &SpanRecord, trace: &[SpanRecord]) -> Metric {
-    let request = payload(source, span, trace).to_string().into_bytes();
     let Ok(_slot) = SLOTS.acquire().await else {
         return Metric::errored(name, "script runner is closed");
     };
+    // Only a running script holds a copy of its trace.
+    let request = payload(source, span, trace).to_string().into_bytes();
     match tokio::task::spawn_blocking(move || ask(&request)).await {
         Ok(Ok(answer)) => metric(name, &answer),
         Ok(Err(reason)) => Metric::errored(name, reason),

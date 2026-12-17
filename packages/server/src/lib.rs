@@ -353,6 +353,7 @@ async fn ingest_traces(
             Err(err) => return http_error(err),
         };
     ctx.mark_ingested();
+    state.pool.note_change(&ctx.project_id);
     // Connector cursors advance only after the imported rows are durably queryable.
     if headers
         .get("x-overmind-ingest-sync")
@@ -418,6 +419,9 @@ async fn dispatch_rpc(
         Ok(ctx) => ctx,
         Err(err) => return connect_error(err),
     };
+    if access == ProjectAccess::Write {
+        state.pool.note_change(&ctx.project_id);
+    }
     match ctx.rpc_service.clone().oneshot(req).await {
         Ok(resp) => resp,
         Err(infallible) => match infallible {},

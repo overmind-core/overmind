@@ -133,8 +133,6 @@ def score_row(
     except otel_collector.CollectorError as exc:
         _row_failed(run_row, task_id, f"scoring failed: {exc}")
         return False
-    # The database proxy drops a connection that waits this long.
-    connections.close_all()
     _settle(result.get("charges", []))
     if error := result.get("error"):
         _row_failed(run_row, task_id, f"scoring failed: Jev {error}")

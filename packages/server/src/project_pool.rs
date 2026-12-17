@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex, RwLock,
         atomic::{AtomicI64, AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
@@ -123,7 +123,6 @@ pub struct ProjectContext {
     last_ingested_ms: AtomicI64,
     last_signals_seq: AtomicU64,
     last_graph_seq: AtomicU64,
-    last_days_seq: AtomicU64,
 }
 
 impl ProjectContext {
@@ -172,17 +171,6 @@ impl ProjectContext {
         }
     }
 
-    pub fn days_need_count(&self) -> Option<u64> {
-        let seq = self.ingest_seq.load(Ordering::Acquire);
-        (seq != self.last_days_seq.load(Ordering::Acquire)).then_some(seq)
-    }
-
-    pub fn mark_days_counted(&self, seq: u64) {
-        if self.can_advance_worker_watermark() {
-            self.last_days_seq.store(seq, Ordering::Release);
-        }
-    }
-
     fn can_advance_worker_watermark(&self) -> bool {
         if self.ingest_queue.is_none() {
             return true;
@@ -203,6 +191,9 @@ pub struct ProjectStorePool {
     config: ProjectPoolConfig,
     open: RwLock<HashMap<String, Arc<ProjectContext>>>,
     open_gate: Mutex<()>,
+    /// Projects whose spans changed since their days were counted, and when they last did. It
+    /// outlives a project's eviction.
+    changed: Mutex<HashMap<String, Instant>>,
 }
 
 impl ProjectStorePool {
@@ -212,6 +203,29 @@ impl ProjectStorePool {
             config,
             open: RwLock::new(HashMap::new()),
             open_gate: Mutex::new(()),
+            changed: Mutex::default(),
+        }
+    }
+
+    pub fn note_change(&self, project_id: &str) {
+        let mut changed = self.changed.lock().unwrap_or_else(|p| p.into_inner());
+        changed.insert(project_id.to_string(), Instant::now());
+    }
+
+    pub fn changed_projects(&self) -> Vec<String> {
+        let changed = self.changed.lock().unwrap_or_else(|p| p.into_inner());
+        changed.keys().cloned().collect()
+    }
+
+    /// A request may still be writing what it noted, so a project counts once more until it has
+    /// been quiet for `settle`.
+    pub fn note_counted(&self, project_id: &str, settle: Duration) {
+        let mut changed = self.changed.lock().unwrap_or_else(|p| p.into_inner());
+        if changed
+            .get(project_id)
+            .is_some_and(|at| at.elapsed() >= settle)
+        {
+            changed.remove(project_id);
         }
     }
 
@@ -338,7 +352,6 @@ impl ProjectStorePool {
             last_ingested_ms: AtomicI64::new(0),
             last_signals_seq: AtomicU64::new(0),
             last_graph_seq: AtomicU64::new(0),
-            last_days_seq: AtomicU64::new(0),
         });
 
         let evicted = {

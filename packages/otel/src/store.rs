@@ -411,9 +411,13 @@ pub(crate) const CAPABILITY: &str = "COALESCE(\
      NULLIF(json_extract_string(attributes, '$.\"overmind.capability.id\"'), ''), \
      NULLIF(json_extract_string(resource_attrs, '$.\"overmind.capability.id\"'), ''))";
 
+/// Older SDK builds send `overmind.conversation.id`.
 pub(crate) const CONVERSATION: &str = "COALESCE(\
      NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
-     NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''))";
+     NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''), \
+     NULLIF(json_extract_string(attributes, '$.\"overmind.conversation.id\"'), ''), \
+     NULLIF(json_extract_string(resource_attrs, '$.\"gen_ai.conversation.id\"'), ''), \
+     NULLIF(json_extract_string(resource_attrs, '$.\"conversation.id\"'), ''))";
 
 /// Imported spans that share an agent, a name and a capability.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -644,6 +644,10 @@ fn field_violation(value: &Value, rules: &Map<String, Value>) -> Result<Option<S
     }
 
     if let Some(expected_type) = rules.get("type").and_then(Value::as_str) {
+        if expected_type == "integer" && value.is_f64() {
+            // Python keeps an integer of any size, and serde_json turns a large one into a float.
+            return Err(AskScript);
+        }
         let ok = match expected_type {
             "number" => value.is_number(),
             "integer" => value.is_i64() || value.is_u64(),
@@ -1404,6 +1408,13 @@ mod tests {
                     &[("FIELDS", "{'code': {'pattern': '^(?!TEST)[A-Z]+$'}}")],
                 ),
                 output(r#"{"code": "TESTX"}"#),
+            ),
+            (
+                row(
+                    B::SchemaFieldConformance,
+                    &[("FIELDS", "{'code': {'type': 'integer'}}")],
+                ),
+                output(r#"{"code": 123456789012345678901}"#),
             ),
             (
                 row(

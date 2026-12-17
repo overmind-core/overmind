@@ -16,6 +16,7 @@ from uuid import UUID
 import httpx
 import jwt
 from django.conf import settings
+from django.db import connections
 from django.utils.dateparse import parse_datetime
 
 from overbae.api import overmind_attrs as oc_attrs
@@ -800,12 +801,14 @@ def relabel_connector_spans(
 
 def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
     """One output's score. The collector goes on scoring when a connection drops, and gives an
-    identical request the same result, so asking again costs nothing."""
+    identical request the same result, so asking again costs nothing. It waits on a thread of
+    its own, whose database connections it closes: the proxy drops one that is idle this long."""
     if not enabled():
         raise CollectorError("Trace collector is not configured.")
     deadline = time.monotonic() + _SCORE_SECONDS
     while True:
         headers = _headers(project_id, _token_for_project(project_id, "service"))
+        connections.close_all()
         try:
             response = httpx.post(
                 _base_url() + _RPC_SCORE_OUTPUT, headers=headers, json=request, timeout=60

@@ -153,7 +153,10 @@ impl EvalService for EvalServer {
                 }
                 Response::ok(response)
             }
-            Ok(_) => Err(ConnectError::new(ErrorCode::Internal, "scoring stopped")),
+            Ok(_) => {
+                self.forget(&key, &scoring);
+                Err(ConnectError::new(ErrorCode::Internal, "scoring stopped"))
+            }
             Err(_) => Err(ConnectError::new(
                 ErrorCode::Unavailable,
                 "scoring is still running",
