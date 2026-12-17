@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from statistics import median
 from time import monotonic
@@ -171,7 +171,11 @@ def _received(member: OuterRef) -> QuerySet[TraceDay]:
 
 
 def _trace_days(queryset: QuerySet[TraceDay], field: str) -> list[dict[str, Any]]:
-    return _daily(queryset.filter(**{f"{field}__gt": 0}), "first_received_at", Sum(field))
+    days = queryset.order_by("day").values_list("day").annotate(value=Sum(field))
+    return [
+        {"day": datetime.combine(day, time.min, UTC), "value": value}
+        for day, value in days.filter(value__gt=0)
+    ]
 
 
 def _reached() -> dict[str, Exists]:

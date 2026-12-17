@@ -5,10 +5,11 @@ import uuid
 from datetime import timedelta
 
 import pytest
+from factories import make_span
 from job_queue import land_sources
 from mcp_fixtures import call_tool
 
-from collector import seed_trace_rows
+from collector import store_spans
 from overbae.models import (
     APIToken,
     Capability,
@@ -16,7 +17,6 @@ from overbae.models import (
     Dataset,
     Project,
     ProjectMembership,
-    Span,
     User,
 )
 from overbae.services.datasets import paths, store
@@ -226,10 +226,10 @@ def test_list_and_inspect_map_legacy_ft_intent():
 
 
 def _llm_span(project, capability, text="hello"):
-    return Span.objects.create(
+    span = make_span(
+        project,
         span_id=uuid.uuid4().hex[:16],
         trace_id=uuid.uuid4().hex,
-        project=project,
         capability=capability,
         span_type="llm_call",
         name="llm_call",
@@ -244,6 +244,8 @@ def _llm_span(project, capability, text="hello"):
         },
         usage={"genai.model": "openai/gpt-5-mini"},
     )
+    store_spans(project, span)
+    return span
 
 
 @pytest.mark.usefixtures("trace_collector")
@@ -271,7 +273,6 @@ def test_llm_call_creation_lands_one_row_per_call():
     context = _context()
     capability = Capability.objects.create(project=context.project, name="Support", slug="support")
     _llm_span(context.project, capability, text="recorded")
-    seed_trace_rows(context.project)
     result = _call(
         "create_dataset_from_llm_calls",
         {

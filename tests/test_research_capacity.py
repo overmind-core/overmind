@@ -1,12 +1,15 @@
+import time
 from datetime import timedelta
 
 import pytest
+import time_machine
 from django.db import close_old_connections, connection
 from django.utils import timezone
 from factories import make_capability, make_span
 from test_research_experiments import setup_experiment, start
 from test_research_triggers import occurrence, payload, settings_for, subscription
 
+from collector import store_spans, stored_spans
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     ResearchAssignment,
@@ -14,7 +17,6 @@ from overbae.models import (
     ResearchExperimentTrigger,
     ResearchTriggerEvent,
     ResearchTriggerFire,
-    Span,
 )
 from overbae.services import (
     experiment_checkpoints,
@@ -44,6 +46,13 @@ def failure_subscription(experiment, user):
     return ResearchExperimentTrigger.objects.get(pk=response["id"]), capability
 
 
+def after_window(project, spans):
+    """The moment at which the six-hour window starts with the first of these spans."""
+    kept = {span.span_id for span in spans}
+    first = min(span.received_at for span in stored_spans(project) if span.span_id in kept)
+    return time_machine.travel(first + timedelta(hours=6), tick=False)
+
+
 def scan_to_completion(trigger):
     ResearchExperimentTrigger.objects.filter(pk=trigger.pk).update(
         next_at=timezone.now() - timedelta(seconds=1)
@@ -58,10 +67,10 @@ def scan_to_completion(trigger):
 def test_large_healthy_source_makes_bounded_progress_without_starving_another_project():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)
-    for index in range(601):
-        make_span(
-            experiment.project, trace_id=f"{index:032x}", capability=capability, status_code=0
-        )
+    store_spans(
+        experiment.project,
+        *(make_span(experiment.project, capability=capability, status_code=0) for _ in range(601)),
+    )
     other, other_user, _ = setup_experiment()
     cold, _ = subscription(other, other_user, kind="api")
     research_triggers.receive(other, other_user, payload("cold-project"))
@@ -115,10 +124,13 @@ def test_finite_burst_over_two_pages_drains_and_does_not_starve_a_cold_project()
 def test_large_retained_manifest_pages_exact_evidence_and_suppresses_a_subset():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)
-    for index in range(405):
-        make_span(
-            experiment.project, trace_id=f"{index:032x}", capability=capability, status_code=2
-        )
+    failing = [
+        make_span(experiment.project, capability=capability, status_code=2) for _ in range(405)
+    ]
+    old, recent = failing[:205], failing[205:]
+    store_spans(experiment.project, *old)
+    time.sleep(0.01)
+    store_spans(experiment.project, *recent)
     first = scan_to_completion(trigger)
     assert first.evidence["failing"] == 405 and "manifest" not in first.evidence
     cursor, entries = 0, []
@@ -133,9 +145,8 @@ def test_large_retained_manifest_pages_exact_evidence_and_suppresses_a_subset():
     other, _, _ = setup_experiment()
     with pytest.raises(InputValidationError):
         research_triggers.inspect(other, evidence_fire=first.pk)
-    old = [entry["span"] for entry in entries[:205]]
-    Span.objects.filter(pk__in=old).update(received_at=timezone.now() - timedelta(hours=7))
-    subset = scan_to_completion(trigger)
+    with after_window(experiment.project, recent):
+        subset = scan_to_completion(trigger)
     assert subset.pk != first.pk and subset.evidence["failing"] == 200
     assert research_triggers.admit(first.pk).state == "admitted"
     assert research_triggers.admit(subset.pk).reason_code == "unchanged_evidence"
@@ -144,7 +155,9 @@ def test_large_retained_manifest_pages_exact_evidence_and_suppresses_a_subset():
 def test_corrupt_oldest_manifest_fails_without_blocking_other_projects():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)
-    make_span(experiment.project, trace_id="a" * 32, capability=capability, status_code=2)
+    store_spans(
+        experiment.project, make_span(experiment.project, capability=capability, status_code=2)
+    )
     damaged = occurrence(trigger)
     trigger.scans.get().chunks.update(entries={})
     other, other_user, _ = setup_experiment()
@@ -181,27 +194,26 @@ def test_healthy_page_boundaries_do_not_create_another_failure_occurrence():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)
     failing_ids = {f"{index:016x}" for index in (1, 402)}
-    Span.objects.bulk_create(
-        [
-            Span(
-                span_id=f"{index:016x}",
-                trace_id=f"{index:032x}",
-                project=experiment.project,
-                capability=capability,
-                status_code=2 if f"{index:016x}" in failing_ids else 0,
-            )
-            for index in range(1, 404)
-        ]
-    )
+    healthy, failing = [], []
+    for index in range(1, 404):
+        span_id = f"{index:016x}"
+        span = make_span(
+            experiment.project,
+            span_id=span_id,
+            capability=capability,
+            status_code=2 if span_id in failing_ids else 0,
+        )
+        (failing if span_id in failing_ids else healthy).append(span)
+    store_spans(experiment.project, *healthy)
+    time.sleep(0.01)
+    store_spans(experiment.project, *failing)
     first_fire = scan_to_completion(trigger)
     first = trigger.scans.get()
     assert first.total == 403 and first.failing == 2 and first.pages == 3
     assert set(first.chunks.get(ordinal=0).entries) == {f"{1:016x}"}
     assert set(first.chunks.get(ordinal=2).entries) == {f"{402:016x}"}
-    Span.objects.filter(project=experiment.project).exclude(pk__in=failing_ids).update(
-        received_at=timezone.now() - timedelta(hours=7)
-    )
-    assert scan_to_completion(trigger).pk == first_fire.pk
+    with after_window(experiment.project, failing):
+        assert scan_to_completion(trigger).pk == first_fire.pk
     second = trigger.scans.exclude(pk=first.pk).get()
     assert second.total == 2 and second.failing == 2 and second.pages == 1
     assert set(second.chunks.get().entries) == failing_ids
@@ -212,8 +224,10 @@ def test_healthy_page_boundaries_do_not_create_another_failure_occurrence():
     assert research_triggers.admit(first_fire.pk).assignment_id == trigger.fires.get().assignment_id
     trigger.refresh_from_db()
     assert trigger.sends == 1
-    Span.objects.filter(pk=f"{402:016x}").update(eval_attributes={"score": 0.1})
-    changed = scan_to_completion(trigger)
+    failing[1].eval_attributes = {"score": 0.1}
+    store_spans(experiment.project, failing[1])
+    with after_window(experiment.project, failing):
+        changed = scan_to_completion(trigger)
     assert changed.pk != first_fire.pk and trigger.fires.count() == 2
     assert changed.evidence["failing"] == 2
     assert trigger.scans.exclude(pk__in=[first.pk, second.pk]).get().measurement_fingerprint != (

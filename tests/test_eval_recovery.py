@@ -7,8 +7,9 @@ import pytest
 from conftest import frozen_dataset
 from django.db import IntegrityError
 from django.utils import timezone
-from factories import make_matrix_row, make_project
+from factories import make_matrix_row
 
+from collector import make_project
 from overbae.innermind import dataset, generation, runs
 from overbae.models import EvalMatrix, EvalRun, EvalScore
 from overbae.tasks.innermind import follow_eval_run
@@ -48,6 +49,7 @@ def silence(run):
     )
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_a_lost_scorer_is_replaced_and_keeps_the_scores_it_saved():
     run = scored_run()
     lost = handed(run)
@@ -77,6 +79,7 @@ def test_a_lost_scorer_is_replaced_and_keeps_the_scores_it_saved():
     )
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_a_row_that_failed_scoring_is_scored_by_the_next_scorer():
     run = scored_run()
     lost = handed(run)

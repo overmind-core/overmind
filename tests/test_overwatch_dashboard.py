@@ -11,7 +11,6 @@ from factories import (
     auth_client,
     make_capability,
     make_project,
-    make_span,
     make_user,
 )
 from rest_framework.test import APIClient
@@ -24,6 +23,7 @@ from overbae.models import (
     EvalRun,
     FinetuningJob,
     ProjectMembership,
+    TraceDay,
     User,
 )
 
@@ -43,16 +43,28 @@ def overwatch_client(token: str = TOKEN) -> APIClient:
     return client
 
 
+def record_trace_day(project, *, at=None, spans=1, traces=1):
+    """What the collector counts for one day."""
+    at = at or timezone.now()
+    return TraceDay.objects.create(
+        project=project,
+        day=at.date(),
+        spans=spans,
+        traces=traces,
+        first_received_at=at,
+        last_received_at=at,
+    )
+
+
 @pytest.fixture
 def accounts():
     guest = make_user(email="guest@example.com", is_guest=True)
     guest_project = make_project(member=guest)
-    make_span(guest_project, trace_id="a" * 32)
+    record_trace_day(guest_project)
 
     active = make_user(email="active@example.com")
     project = make_project(member=active)
-    make_span(project, trace_id="b" * 32)
-    make_span(project, trace_id="b" * 32, parent_span_id="c" * 16)
+    record_trace_day(project, spans=2, traces=1)
     capability = make_capability(project)
     dataset = Dataset.objects.create(project=project, name="Train", intent="train")
     EvalRun.objects.create(project=project, name="Eval", status=EvalRun.Status.COMPLETED)

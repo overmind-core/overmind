@@ -85,6 +85,7 @@ from overbae.models import (
 from overbae.services import (
     experiment_conversation,
     native_evaluation,
+    otel_collector,
     research,
     research_experiments,
     research_tools,

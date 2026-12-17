@@ -324,6 +324,40 @@ class _TranslatedQuery:
         )
 
 
+# What ``_translate_selection`` reads.
+SELECTION_FILTERS = (
+    "project",
+    "capability",
+    "conversation",
+    "trace_id",
+    "kind",
+    "span_type",
+    "status_code",
+    "service_name",
+    "name",
+    "operation",
+    "signal_event",
+    "service_name__in",
+    "duration_ns__gte",
+    "duration_ns__lte",
+    "min_duration_ms",
+    "max_duration_ms",
+    "start_time_ns__gte",
+    "start_time_ns__lte",
+    "received_at__gte",
+    "received_at__lte",
+    "has_error",
+    "total_tokens__gte",
+    "total_tokens__lte",
+    "total_cost__gte",
+    "total_cost__lte",
+    "session",
+    "model",
+    "has_model",
+    "unbound",
+)
+
+
 def _translate_selection(
     project_id: Any,
     filters: Mapping[str, Any],

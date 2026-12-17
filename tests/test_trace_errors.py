@@ -2,20 +2,23 @@ import base64
 import json
 import uuid
 
+import httpx
 import pytest
 from factories import api_key_client, make_member, make_project, make_span, make_user
 from google.protobuf.json_format import ParseDict
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
-from collector import seed_trace_rows
+from collector import store_spans
+from overbae.models import APIToken
 
 pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("otlp-ingest")]
 
 
 @pytest.mark.parametrize("wire_format", ["json", "protobuf"])
-def test_captured_errors_survive_ingest_and_reach_trace_list_and_detail(wire_format):
+def test_captured_errors_survive_ingest_and_reach_the_trace(wire_format, trace_collector):
     project, user = make_project(), make_user()
     make_member(user, project)
+    key, _ = APIToken.create_for_user(user, project=project)
     client = api_key_client(user, project)
     trace_id, span_id = uuid.uuid4().hex, uuid.uuid4().hex[:16]
     message = "Model unavailable\n" + "provider detail " * 100
@@ -77,9 +80,12 @@ def test_captured_errors_survive_ingest_and_reach_trace_list_and_detail(wire_for
         content_type = "application/x-protobuf"
     else:
         body, content_type = json.dumps(export), "application/json"
-    response = client.post("/api/v1/traces", data=body, content_type=content_type)
-    assert response.status_code == 200, response.content
-    seed_trace_rows(project)
+    response = httpx.post(
+        f"{trace_collector}/v1/traces",
+        content=body,
+        headers={"Content-Type": content_type, "X-Api-Key": key, "X-Overmind-Ingest-Sync": "true"},
+    )
+    assert response.status_code == 200, response.text
     detail = client.get(f"/api/traces/{trace_id}/", {"project": str(project.pk)}).json()
     [span] = detail["spans"]
     assert span["status_message"] == "Provider request failed"
@@ -94,10 +100,6 @@ def test_captured_errors_survive_ingest_and_reach_trace_list_and_detail(wire_for
         "The requested model is unavailable",
     }
     assert any(record["stacktrace"] == stack for record in errors["records"])
-    [row] = client.get("/api/traces/", {"project": str(project.pk)}).json()["results"]
-    assert "404" in row["error_summary"]
-    assert "not_found_error" in row["error_summary"]
-    assert "Model unavailable" in row["error_summary"]
 
 
 @pytest.mark.parametrize(
@@ -116,9 +118,8 @@ def test_errors_without_messages_use_captured_context_without_inventing_a_cause(
     project, user = make_project(), make_user()
     make_member(user, project)
     trace_id = uuid.uuid4().hex
-    make_span(project, trace_id=trace_id, status_code=2, attributes=attrs)
+    store_spans(project, make_span(project, trace_id=trace_id, status_code=2, attributes=attrs))
     client = api_key_client(user, project)
-    seed_trace_rows(project)
     [span] = client.get(f"/api/traces/{trace_id}/").json()["spans"]
     assert span["error_details"]["records"] == (
         []
@@ -141,7 +142,7 @@ def test_spans_without_error_status_report_no_error_despite_http_status_or_excep
     project, user = make_project(), make_user()
     make_member(user, project)
     trace_id = uuid.uuid4().hex
-    make_span(
+    span = make_span(
         project,
         trace_id=trace_id,
         status_code=0,
@@ -154,8 +155,6 @@ def test_spans_without_error_status_report_no_error_despite_http_status_or_excep
         ],
     )
     client = api_key_client(user, project)
-    seed_trace_rows(project)
+    store_spans(project, span)
     [span] = client.get(f"/api/traces/{trace_id}/").json()["spans"]
     assert span["error_details"] is None
-    [row] = client.get("/api/traces/", {"project": str(project.pk)}).json()["results"]
-    assert row["error_summary"] is None

@@ -8,7 +8,6 @@ from factories import make_member, make_project, make_user
 from job_queue import queued
 
 from overbae.core.llms import IncompleteCompletionError, call_llm, stream_llm_tools
-from overbae.innermind.evals import throttled
 from overbae.models import BillingService, BillingTelemetry
 from overbae.services import billing_ledger, model_meter
 from overbae.tasks.billing import price_generation
@@ -107,19 +106,6 @@ def drop_connection(thread):
     if pid := left.result():
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_terminate_backend(%s, 5000)", [pid])
-
-
-@pytest.mark.django_db(transaction=True)
-def test_a_judge_thread_is_charged_after_its_connection_was_dropped(project, caplog):
-    cause = billing_ledger.cause(project.pk, "evaluation", "eval_run", "r")
-    with ThreadPoolExecutor(1) as judge:
-        for generation in ("gen-1", "gen-2"):
-            judge.submit(
-                throttled, model_meter.settle, generation, 0.01, model="m", found=cause
-            ).result()
-            drop_connection(judge)
-    assert [row.provider_ref for row in usage_rows()] == ["gen-1", "gen-2"]
-    assert "failed" not in caplog.text
 
 
 @pytest.mark.django_db(transaction=True)

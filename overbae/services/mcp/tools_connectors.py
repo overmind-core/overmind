@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from asgiref.sync import sync_to_async
-from django.db import connection, transaction
+from django.db import transaction
 
 from overbae.api.serializers import ConnectorCapabilityMappingWriteSerializer
 from overbae.core.errors import InputValidationError
 from overbae.models import Capability, ConnectorCredential
+from overbae.services import otel_collector
 from overbae.services.connectors import (
     capabilities_for,
     capability_source_error,
@@ -351,16 +352,20 @@ def _apply_pending_mapping(connector: ConnectorCredential) -> None:
     connector.capability_mapping = connector.pending_capability_mapping or {}
     connector.pending_capability_mapping = {}
     connector.capability_mapping_confirmed = True
-    connector.save(
-        update_fields=[
-            "capability_mapping",
-            "pending_capability_mapping",
-            "capability_mapping_confirmed",
-            "updated_at",
-        ]
-    )
-    if connection.features.supports_json_field_contains:
-        relabel_connector_capabilities(connector)
+    try:
+        # The mapping and the labels it gives to imported spans change together.
+        with transaction.atomic():
+            connector.save(
+                update_fields=[
+                    "capability_mapping",
+                    "pending_capability_mapping",
+                    "capability_mapping_confirmed",
+                    "updated_at",
+                ]
+            )
+            relabel_connector_capabilities(connector)
+    except otel_collector.CollectorError as exc:
+        raise MCPError("collector_unavailable", "Trace collector is unavailable.") from exc
 
 
 def _safe_provider_data(

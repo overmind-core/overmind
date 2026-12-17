@@ -15,11 +15,12 @@ import httpx
 import pytest
 from asgiref.sync import sync_to_async
 from django.db import connection, transaction
+from factories import make_span
 from mcp_fixtures import EXPECTED_TOOL_NAMES, MAX_MANIFEST_BYTES, asgi_db
 from starlette.testclient import TestClient
 
-from collector import seed_trace_rows
-from overbae.models import APIToken, Capability, Project, ProjectMembership, Span, User
+from collector import store_spans
+from overbae.models import APIToken, Capability, Project, ProjectMembership, User
 from overbae.services.mcp.server import create_mcp_application
 from overbae.services.mcp.tools_projects import accessible_projects
 
@@ -321,10 +322,10 @@ def test_tool_call_exposes_complete_json_and_resource_links_to_text_only_clients
         slug=f"support-{uuid.uuid4().hex[:8]}",
     )
     trace_id = uuid.uuid4().hex
-    root = Span.objects.create(
+    root = make_span(
+        token.project,
         span_id=uuid.uuid4().hex[:16],
         trace_id=trace_id,
-        project=token.project,
         capability=capability,
         name="support request",
         start_time_ns=1,
@@ -332,15 +333,15 @@ def test_tool_call_exposes_complete_json_and_resource_links_to_text_only_clients
         duration_ns=1,
         status_code=1,
     )
-    Span.objects.create(
+    child = make_span(
+        token.project,
         span_id=uuid.uuid4().hex[:16],
         trace_id=trace_id,
         parent_span_id=root.span_id,
-        project=token.project,
         attributes={"genai.total_tokens": 8, "genai.cost": 0.005},
     )
 
-    seed_trace_rows(token.project)
+    store_spans(token.project, root, child)
 
     with TestClient(_application()) as client:
         response = _post(

@@ -7,11 +7,12 @@ import uuid
 
 import pytest
 from conftest import EVAL_ROWS, import_version
+from factories import make_span
 from job_queue import land_sources
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from collector import seed_trace_rows
+from collector import store_spans
 from overbae.models import (
     Capability,
     Dataset,
@@ -19,7 +20,6 @@ from overbae.models import (
     EvalRun,
     Project,
     ProjectMembership,
-    Span,
     User,
 )
 from overbae.services.datasets import paths, store, use
@@ -67,18 +67,19 @@ def test_create_from_traces_validates_the_selection_before_creating():
     project = _project()
     client = _client(project)
     trace = uuid.uuid4().hex
-    Span.objects.create(
-        span_id=uuid.uuid4().hex[:16],
-        trace_id=trace,
-        project=project,
-        span_type="entry_point",
-        name="run",
-        start_time_ns=1,
-        end_time_ns=2,
-        duration_ns=1,
+    store_spans(
+        project,
+        make_span(
+            project,
+            span_id=uuid.uuid4().hex[:16],
+            trace_id=trace,
+            span_type="entry_point",
+            name="run",
+            start_time_ns=1,
+            end_time_ns=2,
+            duration_ns=1,
+        ),
     )
-
-    seed_trace_rows(project)
 
     def post(traces):
         return client.post(

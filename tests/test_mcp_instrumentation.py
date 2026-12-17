@@ -3,10 +3,11 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from factories import make_matrix_row
+from factories import make_matrix_row, make_span
 from mcp_fixtures import call_tool, mcp_context
 
-from overbae.models import Capability, Span
+from collector import store_spans
+from overbae.models import Capability
 from overbae.services.mcp.context import MCPContext
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("sdk-wire")]
@@ -79,6 +80,7 @@ def test_verify_reports_malformed_spans_and_rejects_a_json_string():
     assert encoded.structuredContent["error"]["code"] == "invalid_input"
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_verify_grades_an_ingested_trace_beyond_the_caller_bound():
     context = mcp_context()
     capability = _capability(context)
@@ -92,9 +94,7 @@ def test_verify_grades_an_ingested_trace_beyond_the_caller_bound():
         _span(trace_id=trace_id, parent_span_id=root["span_id"], span_type="function")
         for _ in range(150)
     ]
-    Span.objects.bulk_create(
-        [Span(project=context.project, duration_ns=1_000_000, **row) for row in rows]
-    )
+    store_spans(context.project, *(make_span(context.project, **row) for row in rows))
 
     result = _call("verify_instrumentation", context, {"trace_id": trace_id})
     foreign = _call("verify_instrumentation", mcp_context(), {"trace_id": trace_id})

@@ -1,10 +1,21 @@
+import uuid
+
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from factories import make_connector, make_project, make_span, make_user, member_client
+from factories import (
+    make_capability,
+    make_connector,
+    make_project,
+    make_span,
+    make_user,
+    member_client,
+)
 
+from collector import store_spans
 from overbae.management.commands.seed_demo import SLUG, reset_demo_billing
 from overbae.models import BillingTelemetry, Capability, Cell, Dataset
+from overbae.services import otel_collector
 from overbae.services.connectors.capabilities import relabel_connector_capabilities
 from overbae.services.connectors.schema import (
     CONNECTOR_CAPABILITY_KEY_ATTR,
@@ -38,43 +49,43 @@ def test_demo_reset_preserves_real_owner_ledger():
     assert set(BillingTelemetry.objects.values_list("pk", flat=True)) == set(keep) | initial
 
 
+@pytest.mark.usefixtures("trace_collector")
 @pytest.mark.covers("vendor-connectors")
-def test_relabel_clears_removed_assignments_and_handles_missing_agent_keys():
+def test_a_new_mapping_moves_the_imported_spans_and_no_others():
     project = make_project()
-    capability = Capability.objects.create(project=project, name="Agent", slug="agent")
+    agent, other = (make_capability(project, name) for name in ("Agent", "Other"))
     credential = make_connector("langsmith", project=project)
-    for attributes in [
-        {CONNECTOR_CAPABILITY_KEY_ATTR: "agent"},
-        {},
-        {CONNECTOR_CAPABILITY_KEY_ATTR: None},
-    ]:
-        make_span(
+
+    def imported(name="run", key=None, owner=credential.pk, capability=agent):
+        return make_span(
             project,
-            trace_id="trace",
+            name=name,
             capability=capability,
-            attributes=attributes,
-            resource_attrs={CONNECTOR_CREDENTIAL_ID_ATTR: str(credential.pk)},
+            attributes={CONNECTOR_CAPABILITY_KEY_ATTR: key} if key else {},
+            resource_attrs={CONNECTOR_CREDENTIAL_ID_ATTR: str(owner)},
         )
+
+    spans = {
+        "assigned": imported(key="bot"),
+        "unassigned": imported(key="gone"),
+        "without a key": imported(),
+        # Sync falls back to a name match, so a remap keeps it.
+        "named": imported(name="Agent", key="unmapped"),
+        "of another connector": imported(key="bot", owner=uuid.uuid4()),
+    }
+    store_spans(project, *spans.values())
+    credential.capability_mapping = {"assignments": {"bot": str(other.pk)}}
+
     assert relabel_connector_capabilities(credential) == 3
-    assert not project.spans.filter(capability__isnull=False).exists()
-
-
-@pytest.mark.covers("vendor-connectors")
-def test_relabel_keeps_name_matched_capabilities_without_a_mapping():
-    project = make_project()
-    capability = Capability.objects.create(project=project, name="Agent", slug="agent")
-    credential = make_connector("langsmith", project=project)
-    span = make_span(
-        project,
-        trace_id="trace",
-        name="Agent",
-        capability=capability,
-        attributes={CONNECTOR_CAPABILITY_KEY_ATTR: "unmapped"},
-        resource_attrs={CONNECTOR_CREDENTIAL_ID_ATTR: str(credential.pk)},
-    )
     assert relabel_connector_capabilities(credential) == 0
-    span.refresh_from_db()
-    assert span.capability_id == capability.pk
+    traces = otel_collector.fetch_traces(project.pk, [span.trace_id for span in spans.values()])
+    assert {name: traces[span.trace_id][0].capability for name, span in spans.items()} == {
+        "assigned": other,
+        "unassigned": None,
+        "without a key": None,
+        "named": agent,
+        "of another connector": agent,
+    }
 
 
 @pytest.mark.covers("capacity")

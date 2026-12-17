@@ -1680,15 +1680,20 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         credential.capability_mapping = mapping
         credential.pending_capability_mapping = {}
         credential.capability_mapping_confirmed = True
-        credential.save(
-            update_fields=[
-                "capability_mapping",
-                "pending_capability_mapping",
-                "capability_mapping_confirmed",
-                "updated_at",
-            ]
-        )
-        relabeled = relabel_connector_capabilities(credential)
+        try:
+            # The mapping and the labels it gives to imported spans change together.
+            with transaction.atomic():
+                credential.save(
+                    update_fields=[
+                        "capability_mapping",
+                        "pending_capability_mapping",
+                        "capability_mapping_confirmed",
+                        "updated_at",
+                    ]
+                )
+                relabeled = relabel_connector_capabilities(credential)
+        except otel_collector.CollectorError:
+            return Response({"detail": "Trace collector is unavailable."}, status=503)
         return Response(
             {"capability_mapping": credential.capability_mapping, "relabeled_span_count": relabeled}
         )

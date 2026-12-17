@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from unittest.mock import patch
 
 import pytest
 from rest_framework.test import APIClient
@@ -73,14 +72,6 @@ def test_invalid_provenance_does_not_replace_project_snapshot(client, project):
     assert response.status_code == 400
     project.refresh_from_db()
     assert not project.settings.get("last_synced_at")
-
-
-@pytest.fixture(autouse=True)
-def _quiet_side_effects():
-    with (
-        patch("overbae.services.sync.identity.enqueue_rebind"),
-    ):
-        yield
 
 
 @pytest.mark.covers("authentication")

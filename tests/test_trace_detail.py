@@ -1,208 +1,196 @@
+"""``GET /api/traces/{trace_id}/``: one trace from the collector."""
+
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import time_machine
 from django.utils import timezone
-from rest_framework.test import APIClient
-from rest_framework_simplejwt.tokens import RefreshToken
+from factories import make_capability, make_project, make_span, member_client
 
-from collector import seed_trace_rows
-from overbae.models import (
-    Project,
-    ProjectMembership,
-    Span,
-    User,
-)
+from collector import store_spans
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("live-console")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("live-console")]
 
-TRACES_URL = "/api/traces/"
+# Prices are looked up at the span's start time, so a fixed date keeps them stable.
+PRICED_AT_NS = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1e9)
 
 
-def _client_and_project() -> tuple[APIClient, Project]:
-    user = User.objects.create_user(
-        email=f"u-{uuid.uuid4().hex[:6]}@example.com",
-        password="test-pass-123",
-        clerk_user_id=f"clerk_{uuid.uuid4().hex}",
-    )
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
-    ProjectMembership.objects.create(user=user, project=project)
-    client = APIClient()
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
-    return client, project
+def _detail(project, *spans) -> dict:
+    store_spans(project, *spans)
+    response = member_client(project).get(f"/api/traces/{spans[0].trace_id}/")
+    assert response.status_code == 200, response.content
+    return response.json()
 
 
-def _span(project, *, trace_id, parent=None, capability=None, start_ns=0, attributes=None) -> Span:
-    return Span.objects.create(
-        span_id=uuid.uuid4().hex[:16],
-        trace_id=trace_id,
-        parent_span_id=parent,
-        project=project,
-        capability=capability,
-        start_time_ns=start_ns,
-        attributes=attributes or {},
-    )
-
-
-def _age(span: Span, minutes: int) -> None:
-    Span.objects.filter(pk=span.pk).update(received_at=timezone.now() - timedelta(minutes=minutes))
-
-
-def _rows(client, **params) -> list[dict]:
-    response = client.get(TRACES_URL, params)
-    assert response.status_code == 200
-    return response.data["results"]
-
-
-def test_rootless_trace_listed_live_by_earliest_span():
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    early = _span(project, trace_id=trace_id, parent="a" * 16, start_ns=1)
-    _span(project, trace_id=trace_id, parent="a" * 16, start_ns=2)
-
-    rows = _rows(client, project=str(project.id))
-    assert [r["trace_id"] for r in rows] == [trace_id]
-    assert rows[0]["span_id"] == early.span_id
-    assert rows[0]["trace_status"] == "live"
-
-
-def test_rootless_trace_reads_interrupted_past_settle_window(settings):
+def test_a_trace_is_live_until_its_root_arrives_and_interrupted_once_it_goes_quiet(settings):
     settings.TRACE_SETTLE_SECONDS = 60
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    span = _span(project, trace_id=trace_id, parent="a" * 16)
-    _age(span, minutes=5)
+    project = make_project()
+    child = make_span(project, parent_span_id="a" * 16, start_ns=5)
 
-    rows = _rows(client, project=str(project.id))
-    assert rows[0]["trace_status"] == "interrupted"
-
-
-def test_root_arrival_completes_trace_and_rekeys_row():
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    _span(project, trace_id=trace_id, parent="a" * 16, start_ns=5)
-
-    root = _span(project, trace_id=trace_id, start_ns=1)
-    rows = _rows(client, project=str(project.id))
-    assert rows[0]["span_id"] == root.span_id
-    assert rows[0]["trace_status"] == "completed"
-
-
-def test_all_spans_false_lists_same_heads():
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    _span(project, trace_id=trace_id, parent="a" * 16)
-
-    rows = _rows(client, project=str(project.id), all_spans="false")
-    assert [r["trace_id"] for r in rows] == [trace_id]
-
-
-def _statuses_on_every_read_path(client, project, trace_id) -> set[str]:
-    statuses = {
-        r["trace_status"]
-        for r in _rows(client, project=str(project.id))
-        if r["trace_id"] == trace_id
-    }
-    all_span_rows = _rows(client, project=str(project.id), all_spans="true")
-    statuses |= {r["trace_status"] for r in all_span_rows if r["trace_id"] == trace_id}
-    detail = client.get(f"{TRACES_URL}{trace_id}/")
-    assert detail.status_code == 200
-    statuses.add(detail.data["trace_status"])
-    return statuses
-
-
-def test_rooted_trace_reads_completed_on_every_path(trace_collector):
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    root = _span(project, trace_id=trace_id, start_ns=1)
-    _span(project, trace_id=trace_id, parent=root.span_id, start_ns=2)
-    _span(project, trace_id=trace_id, parent=root.span_id, start_ns=3)
-
-    seed_trace_rows(project)
-    assert _statuses_on_every_read_path(client, project, trace_id) == {"completed"}
-
-
-def test_rootless_fresh_trace_reads_live_on_every_path(trace_collector):
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    _span(project, trace_id=trace_id, parent="a" * 16, start_ns=1)
-    _span(project, trace_id=trace_id, parent="a" * 16, start_ns=2)
-
-    seed_trace_rows(project)
-    assert _statuses_on_every_read_path(client, project, trace_id) == {"live"}
-
-
-def test_rootless_stale_trace_reads_interrupted_on_every_path(settings, trace_collector):
-    settings.TRACE_SETTLE_SECONDS = 60
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    for span in (
-        _span(project, trace_id=trace_id, parent="a" * 16, start_ns=1),
-        _span(project, trace_id=trace_id, parent="a" * 16, start_ns=2),
-    ):
-        _age(span, minutes=5)
-
-    seed_trace_rows(project)
+    assert _detail(project, child)["trace_status"] == "live"
     with time_machine.travel(timezone.now() + timedelta(minutes=5), tick=True):
-        assert _statuses_on_every_read_path(client, project, trace_id) == {"interrupted"}
+        assert _detail_status(project, child.trace_id) == "interrupted"
+
+    root = make_span(project, trace_id=child.trace_id, start_ns=1)
+    detail = _detail(project, root)
+    assert detail["trace_status"] == "completed"
+    assert (detail["root"]["span_id"], detail["span_count"]) == (root.span_id, 2)
 
 
-def test_list_page_batches_status_into_one_query(django_assert_num_queries):
-    from overbae.api.serializers import RootSpanListSerializer
-
-    _, project = _client_and_project()
-    spans = []
-    for _ in range(3):
-        trace_id = uuid.uuid4().hex[:32]
-        root = _span(project, trace_id=trace_id, start_ns=1)
-        spans += [root, _span(project, trace_id=trace_id, parent=root.span_id, start_ns=2)]
-
-    with django_assert_num_queries(1):
-        rows = RootSpanListSerializer(spans, many=True).data
-    assert {r["trace_status"] for r in rows} == {"completed"}
+def _detail_status(project, trace_id) -> str:
+    return member_client(project).get(f"/api/traces/{trace_id}/").json()["trace_status"]
 
 
-def test_serializer_derives_status_without_any_view_context():
-    from overbae.api.serializers import RootSpanListSerializer
-
-    _, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    root = _span(project, trace_id=trace_id, start_ns=1)
-    child = _span(project, trace_id=trace_id, parent=root.span_id, start_ns=2)
-
-    assert RootSpanListSerializer(child).data["trace_status"] == "completed"
+@pytest.mark.covers("tenancy")
+def test_a_trace_of_another_project_is_not_found():
+    project = make_project()
+    span = make_span(project)
+    store_spans(project, span)
+    assert member_client(make_project()).get(f"/api/traces/{span.trace_id}/").status_code == 404
 
 
-def test_has_model_filter_matches_rootless_trace():
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    _span(project, trace_id=trace_id, parent="a" * 16, start_ns=1)
-    _span(
-        project,
-        trace_id=trace_id,
-        parent="a" * 16,
-        start_ns=2,
-        attributes={"genai.model": "gpt-5-nano"},
+@pytest.mark.covers("identity")
+def test_a_span_belongs_to_the_current_capability_whose_id_it_carries():
+    project = make_project()
+    process_wide, scoped = make_capability(project), make_capability(project)
+    retired = make_capability(project, status="leftover")
+    key = "overmind.capability.id"
+    trace_id = uuid.uuid4().hex
+    resource = {key: str(process_wide.pk)}
+    named = {
+        "scoped": make_span(
+            project, trace_id=trace_id, attributes={key: str(scoped.pk)}, resource_attrs=resource
+        ),
+        "process": make_span(project, trace_id=trace_id, resource_attrs=resource),
+        "by name": make_span(project, trace_id=trace_id, attributes={key: scoped.name}),
+        "retired": make_span(project, trace_id=trace_id, attributes={key: str(retired.pk)}),
+        "unknown": make_span(project, trace_id=trace_id, attributes={key: str(uuid.uuid4())}),
+    }
+    spans = {span["span_id"]: span for span in _detail(project, *named.values())["spans"]}
+    assert {name: spans[span.span_id]["capability"] for name, span in named.items()} == {
+        "scoped": str(scoped.pk),
+        "process": str(process_wide.pk),
+        "by name": None,
+        "retired": None,
+        "unknown": None,
+    }
+
+
+@pytest.mark.covers("metrics-math")
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        pytest.param(
+            # 800 fresh x $2.50/M + 200 cached x $1.25/M + 500 out x $10/M
+            {
+                "gen_ai.system": "openai",
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": 1000,
+                "gen_ai.usage.cache_read.input_tokens": 200,
+                "gen_ai.usage.output_tokens": 500,
+            },
+            0.00725,
+            id="priced from tokens",
+        ),
+        pytest.param(
+            {
+                "gen_ai.request.model": "openai/gpt-4o",
+                "gen_ai.usage.input_tokens": 1000,
+                "gen_ai.usage.output_tokens": 500,
+            },
+            0.0075,
+            id="routed slug",
+        ),
+        pytest.param(
+            # 100 fresh x $3/M + 1000 cached x $0.30/M + 50 out x $15/M
+            {
+                "gen_ai.system": "anthropic",
+                "gen_ai.request.model": "claude-sonnet-4-5",
+                "gen_ai.usage.input_tokens": 100,
+                "gen_ai.usage.cache_read_input_tokens": 1000,
+                "gen_ai.usage.output_tokens": 50,
+            },
+            0.00135,
+            id="cache reads outside the input",
+        ),
+        pytest.param(
+            {
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": 1000,
+                "gen_ai.usage.cost": 0.42,
+            },
+            0.42,
+            id="reported cost is kept",
+        ),
+        pytest.param(
+            {"gen_ai.request.model": "overmind/ft-support", "gen_ai.usage.input_tokens": 1000},
+            None,
+            id="unpriced model",
+        ),
+    ],
+)
+def test_a_call_and_its_trace_carry_one_cost(attributes, expected):
+    project = make_project()
+    detail = _detail(project, make_span(project, start_ns=PRICED_AT_NS, attributes=attributes))
+    cost = None if expected is None else pytest.approx(expected)
+    assert detail["spans"][0]["attributes"].get("genai.cost") == cost
+    assert detail["usage"]["total_cost"] == cost
+
+
+@pytest.mark.parametrize(
+    ("attributes", "input_attribute", "output_attribute"),
+    [
+        (
+            {"gen_ai.input.messages": "[]", "gen_ai.output.messages": "[]"},
+            "gen_ai.input.messages",
+            "gen_ai.output.messages",
+        ),
+        (
+            {"gen_ai.tool.call.arguments": '{"q": "w"}', "gen_ai.tool.call.result": "Result"},
+            "gen_ai.tool.call.arguments",
+            "gen_ai.tool.call.result",
+        ),
+        (
+            {"gen_ai.tool.call.arguments": '{"q": "w"}', "anthropic.tool_result.content": "[]"},
+            "gen_ai.tool.call.arguments",
+            "anthropic.tool_result.content",
+        ),
+        (
+            {"gen_ai.prompt": '{"messages": []}', "gen_ai.completion": '{"completion": "A"}'},
+            "gen_ai.input.messages",
+            "gen_ai.output.messages",
+        ),
+        ({"user_prompt": "Who won?"}, "user_prompt", None),
+        (
+            {"tool_input": '{"query": "w"}', "response.model_output": "Team A."},
+            "tool_input",
+            "response.model_output",
+        ),
+        (
+            {"overmind.input.data": "q", "gen_ai.input.messages": "[]"},
+            "overmind.input.data",
+            None,
+        ),
+    ],
+    ids=[
+        "genai messages (Claude API)",
+        "genai tool span",
+        "Claude API tool span",
+        "single-attribute prompt (OpenRouter)",
+        "Claude Code prompt",
+        "Claude Code detailed",
+        "native payload wins",
+    ],
+)
+def test_a_span_names_the_attributes_holding_its_input_and_output(
+    attributes, input_attribute, output_attribute
+):
+    project = make_project()
+    (span,) = _detail(project, make_span(project, attributes=attributes))["spans"]
+    assert (span["input_attribute"], span["output_attribute"]) == (
+        input_attribute,
+        output_attribute,
     )
-
-    rows = _rows(client, project=str(project.id), has_model="true")
-    assert [r["trace_id"] for r in rows] == [trace_id]
-
-
-def test_trace_detail_reports_status(trace_collector):
-    client, project = _client_and_project()
-    trace_id = uuid.uuid4().hex[:32]
-    _span(project, trace_id=trace_id, parent="a" * 16)
-
-    seed_trace_rows(project)
-    response = client.get(f"{TRACES_URL}{trace_id}/")
-    assert response.status_code == 200
-    assert response.data["trace_status"] == "live"
-
-    _span(project, trace_id=trace_id)
-    seed_trace_rows(project)
-    response = client.get(f"{TRACES_URL}{trace_id}/")
-    assert response.data["trace_status"] == "completed"

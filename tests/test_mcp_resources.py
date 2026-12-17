@@ -5,16 +5,16 @@ import uuid
 
 import pytest
 from asgiref.sync import async_to_sync
+from factories import make_span
 from mcp import types
 from mcp_fixtures import asgi_db, call_tool
 from starlette.testclient import TestClient
 
-from collector import seed_trace_rows
+from collector import store_spans
 from overbae.models import (
     APIToken,
     Capability,
     Cell,
-    Conversation,
     Dataset,
     DeployedModel,
     EvalMatrix,
@@ -23,7 +23,6 @@ from overbae.models import (
     FinetuningJob,
     Project,
     ProjectMembership,
-    Span,
     User,
 )
 from overbae.services.mcp.context import MCPContext, bind_context
@@ -286,18 +285,20 @@ def test_static_resource_manifest_includes_checkpoint_download_guidance():
 def test_resource_reads_are_json_and_project_scoped():
     project, _ = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
-    session = Conversation.objects.create(project=project, external_id="session-1", name="Session")
-    Span.objects.create(
-        span_id="0123456789abcdef",
-        trace_id="a" * 32,
-        project=project,
-        capability=capability,
-        conversation=session,
-        name="request",
-        start_time_ns=1,
-        end_time_ns=2,
-        duration_ns=1,
-        status_code=1,
+    store_spans(
+        project,
+        make_span(
+            project,
+            span_id="0123456789abcdef",
+            trace_id="a" * 32,
+            capability=capability,
+            attributes={"conversation.id": "session-1"},
+            name="request",
+            start_time_ns=1,
+            end_time_ns=2,
+            duration_ns=1,
+            status_code=1,
+        ),
     )
     dataset = Dataset.objects.create(project=project, name="Eval")
     eval_run = EvalRun.objects.create(project=project, name="Run", dataset=dataset)
@@ -315,7 +316,7 @@ def test_resource_reads_are_json_and_project_scoped():
         "overmind://project/current",
         f"overmind://capabilities/{capability.id}",
         f"overmind://traces/{'a' * 32}",
-        f"overmind://sessions/{session.id}",
+        "overmind://sessions/session-1",
         f"overmind://datasets/{dataset.id}",
         f"overmind://eval-runs/{eval_run.id}",
         f"overmind://finetunes/{finetune.id}",
@@ -330,7 +331,6 @@ def test_resource_reads_are_json_and_project_scoped():
                 assert contents[0].mime_type == "application/json"
                 assert '"uri":' in contents[0].content
 
-    seed_trace_rows(project)
     async_to_sync(read_all)()
 
 
@@ -340,23 +340,23 @@ def test_trace_resource_uses_the_verifier_span_limit(span_count, truncated):
     project, _ = _project()
     trace_id = f"{span_count:032d}"
     root_id = f"{span_count:03d}{0:013d}"
-    Span.objects.bulk_create(
-        [
-            Span(
+    store_spans(
+        project,
+        *[
+            make_span(
+                project,
                 span_id=f"{span_count:03d}{index:013d}",
                 trace_id=trace_id,
                 parent_span_id=None if index == 0 else root_id,
-                project=project,
                 name="run" if index == 0 else "step",
                 start_time_ns=index,
                 end_time_ns=index + 1,
                 duration_ns=1,
             )
             for index in range(span_count)
-        ]
+        ],
     )
 
-    seed_trace_rows(project)
     resource = _read(project, f"overmind://traces/{trace_id}")
 
     assert resource["span_count"] == span_count
@@ -369,18 +369,20 @@ def test_trace_resource_preserves_resource_attrs_for_verification():
     project, _ = _project()
     trace_id = "3" * 32
     resource_attrs = {"overmind.capability.id": str(uuid.uuid4())}
-    Span.objects.create(
-        span_id="0123456789abcdef",
-        trace_id=trace_id,
-        project=project,
-        name="run",
-        start_time_ns=1,
-        end_time_ns=2,
-        duration_ns=1,
-        resource_attrs=resource_attrs,
+    store_spans(
+        project,
+        make_span(
+            project,
+            span_id="0123456789abcdef",
+            trace_id=trace_id,
+            name="run",
+            start_time_ns=1,
+            end_time_ns=2,
+            duration_ns=1,
+            resource_attrs=resource_attrs,
+        ),
     )
 
-    seed_trace_rows(project)
     resource = _read(project, f"overmind://traces/{trace_id}")
 
     assert resource["spans"][0]["resource_attrs"].items() >= resource_attrs.items()

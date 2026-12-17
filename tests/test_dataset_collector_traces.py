@@ -14,7 +14,7 @@ from django.test import override_settings
 from factories import make_project, make_user
 from rest_framework.test import APIClient
 
-from overbae.models import Capability, Dataset, ProjectMembership, Span
+from overbae.models import Capability, Dataset, ProjectMembership
 from overbae.services.datasets import land, paths, selection
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
@@ -121,8 +121,6 @@ def test_explicit_trace_ids_count_create_and_land_from_collector(scripted):
         return _json_response({"rows": [], "totalCount": "0"})
 
     api = scripted(COLLECTOR).then(handle)
-
-    assert Span.objects.filter(project=project).count() == 0
 
     client = APIClient()
     client.force_authenticate(user=user)
@@ -245,39 +243,6 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
         selection.TraceSource.parse({"filters": {"received_at__gte": "yesterday"}}).count(
             project.id
         )
-
-
-@override_settings(OTEL_URL=COLLECTOR)
-def test_postgres_rows_do_not_resurrect_traces_absent_from_the_collector(scripted):
-    project = make_project()
-    trace = uuid.uuid4().hex
-    Span.objects.create(
-        span_id=uuid.uuid4().hex[:16],
-        trace_id=trace,
-        project=project,
-        span_type="entry_point",
-        name="legacy.run",
-        start_time_ns=NS,
-        end_time_ns=NS + 1_000_000_000,
-        duration_ns=1_000_000_000,
-        status_code=1,
-    )
-
-    scripted(COLLECTOR).then(
-        lambda call: (
-            _json_response({"code": "not_found"}, status=404)
-            if call.path.endswith("/GetTrace")
-            else _json_response({"rows": [], "totalCount": "0"})
-        )
-    )
-
-    source = selection.TraceSource.parse({"filters": {"project": str(project.id)}})
-    assert source.count(project.id) == 0
-    assert list(source.iter_trace_ids(project.id)) == []
-
-    dataset = Dataset.objects.create(project=project, name="legacy")
-    with pytest.raises(land.LandError):
-        land.land_traces(dataset, {"trace_ids": [trace]})
 
 
 @override_settings(OTEL_URL=COLLECTOR)

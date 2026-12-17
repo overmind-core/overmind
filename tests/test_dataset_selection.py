@@ -8,8 +8,8 @@ import uuid
 import pytest
 from factories import make_member, make_project, make_user
 
-from overbae.services.datasets.selection import TraceSource, TraceSourceError, allowed_filters
-from overbae.services.otel_collector import ingest_spans
+from overbae.services.datasets.selection import TraceSource, TraceSourceError
+from overbae.services.otel_collector import SELECTION_FILTERS, ingest_spans
 
 pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("data-logic")]
 
@@ -52,7 +52,7 @@ def test_parse_refuses_unknown_filters_and_names_the_allowed_ones():
         TraceSource.parse({"filters": {"capability_name": "x", "has_error": "true"}})
     assert "capability_name" in str(exc.value)
     assert "has_error" in str(exc.value)
-    assert "all_spans" not in allowed_filters()
+    assert "all_spans" not in SELECTION_FILTERS
 
 
 @pytest.mark.parametrize(

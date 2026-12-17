@@ -24,11 +24,11 @@ from overbae.models import (
     DeployedModel,
     EvalRun,
     FinetuningJob,
+    InferenceCall,
     NativeEvaluationPlan,
     Project,
     ProjectMembership,
     Prompt,
-    Span,
     TrainingCampaign,
     User,
 )
@@ -295,7 +295,7 @@ def test_cross_project_references_are_neither_traversed_nor_snapshotted():
 
 
 @pytest.mark.covers("privacy")
-def test_training_view_keeps_evaluation_results_out_and_does_not_index_span_payloads():
+def test_training_view_keeps_evaluation_results_out():
     project, capability, prompt, cell, job, deployment = lineage()
     run = EvalRun.objects.create(
         project=project,
@@ -304,17 +304,10 @@ def test_training_view_keeps_evaluation_results_out_and_does_not_index_span_payl
         name="Final",
         summary={"sealed_label": "private-label", "score": 0.9},
     )
-    Span.objects.create(
-        project=project,
-        capability=capability,
-        span_id="0123456789abcdef",
-        trace_id="a" * 32,
-        attributes={"authorization": "private-token", "input": "private-label"},
-    )
     context_graph.refresh(project)
     graph = context_graph.inspect(project, purpose="training")
     text = context_graph.canonical(graph)
-    assert "private-label" not in text and "private-token" not in text
+    assert "private-label" not in text
     inspected = context_graph.inspect(
         project, roots=[f"evaluation_run:{run.pk}"], purpose="inspection"
     )
@@ -394,27 +387,23 @@ def test_context_mcp_and_rest_share_records_and_enforce_project_access():
     assert call_tool("refresh_context_graph", {}, readonly).isError
 
 
-def test_operational_refresh_preserves_trace_links_and_agent_snapshots_exclude_raw_trace_fanout():
-    project, capability, prompt, cell, job, _ = lineage()
-    span = Span.objects.create(
-        project=project,
-        capability=capability,
-        span_id="0123456789abcdef",
-        trace_id="a" * 32,
-        name="Observed call",
-    )
+def test_operational_refresh_preserves_telemetry_links_and_agent_snapshots_exclude_it():
+    project, capability, prompt, cell, job, deployment = lineage()
+    call = InferenceCall.objects.create(project=project, deployed_model=deployment)
     context_graph.refresh(project)
-    previous = context_graph.inspect(project, roots=[f"span:{span.pk}"])
+    previous = context_graph.inspect(project, roots=[f"inference:{call.pk}"])
     capability.description = "Updated contract"
     capability.save(update_fields=["description"])
     context_graph.refresh_operational(project)
-    current = context_graph.inspect(project, roots=[f"span:{span.pk}"])
+    current = context_graph.inspect(project, roots=[f"inference:{call.pk}"])
     assert current["edges"] == previous["edges"]
     snapshot = context_graph.capture(
         project, roots=[f"training_run:{job.pk}"], purpose="training", request_key="bounded"
     )
-    assert not any(node["reference"].startswith("span:") for node in snapshot.manifest["nodes"])
-    assert snapshot.manifest["project_coverage"]["span"] == 1
+    assert not any(
+        node["reference"].startswith("inference:") for node in snapshot.manifest["nodes"]
+    )
+    assert snapshot.manifest["project_coverage"]["inference"] == 1
     assert any(
         node["facts"].get("description") == "Updated contract"
         for node in snapshot.manifest["nodes"]
@@ -422,15 +411,9 @@ def test_operational_refresh_preserves_trace_links_and_agent_snapshots_exclude_r
 
 
 def test_a_query_brings_what_it_reads_up_to_date():
-    project, capability, *_ = lineage()
+    project, capability, *_, deployment = lineage()
     context_graph.refresh(project)
-    span = Span.objects.create(
-        project=project,
-        capability=capability,
-        span_id="fedcba9876543210",
-        trace_id="b" * 32,
-        name="Observed after the last refresh",
-    )
+    call = InferenceCall.objects.create(project=project, deployed_model=deployment)
     capability.description = "Updated contract"
     capability.save(update_fields=["description"])
     nodes = ContextNode.objects.filter(project=project)
@@ -438,8 +421,8 @@ def test_a_query_brings_what_it_reads_up_to_date():
         project, Explore(operation="read", reference=f"capability:{capability.pk}")
     )
     assert nodes.get(kind="capability").facts["description"] == "Updated contract"
-    context_query.execute(project, Explore(operation="read", reference=f"span:{span.pk}"))
-    assert nodes.filter(kind="span", object_id=str(span.pk)).exists()
+    context_query.execute(project, Explore(operation="read", reference=f"inference:{call.pk}"))
+    assert nodes.filter(kind="inference", object_id=str(call.pk)).exists()
 
 
 def view(snapshot):
@@ -514,19 +497,13 @@ def test_a_training_read_shows_a_cell_sealed_since_the_last_refresh_as_final_dat
     assert exposures[f"cell:{cell.pk}"] == "final_data"
 
 
-def test_the_first_capture_in_a_project_reads_a_span_root():
-    project, capability, *_ = lineage()
-    span = Span.objects.create(
-        project=project,
-        capability=capability,
-        span_id="0123456789abcdef",
-        trace_id="c" * 32,
-        name="Before any graph",
-    )
+def test_the_first_capture_in_a_project_reads_a_telemetry_root():
+    project, *_, deployment = lineage()
+    call = InferenceCall.objects.create(project=project, deployed_model=deployment)
     snapshot = context_graph.capture(
-        project, roots=[f"span:{span.pk}"], purpose="inspection", request_key="first", depth=0
+        project, roots=[f"inference:{call.pk}"], purpose="inspection", request_key="first", depth=0
     )
-    assert [node["reference"] for node in snapshot.manifest["nodes"]] == [f"span:{span.pk}"]
+    assert [node["reference"] for node in snapshot.manifest["nodes"]] == [f"inference:{call.pk}"]
 
 
 def test_a_targeted_observation_leaves_unrelated_records_as_they_were():
