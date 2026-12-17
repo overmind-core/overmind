@@ -210,7 +210,7 @@ def record(
 
 def record_first_traces():
     """The collector receives every trace and tells the backend about it only by counting days."""
-    key = Concat(Value("first-trace:"), Cast("project_id", TextField()))
+    key = Concat(Value("first-trace:"), Cast("project_id", TextField()), output_field=TextField())
     days = (
         TraceDay.objects.annotate(key=key)
         .filter(~Exists(Activity.objects.filter(key=OuterRef("key"))))
