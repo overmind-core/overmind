@@ -7,12 +7,15 @@ use connectrpc::{
 };
 use tokio::sync::Semaphore;
 
+use crate::activity;
 use crate::cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 use crate::pb::{
     DeleteConnectorSpansRequest, DeleteConnectorSpansResponse, DemoScore, DemoSignalEvent,
     FailureRow, GetCapabilityHealthRequest, GetCapabilityHealthResponse,
-    GetProjectTraceStatsRequest, GetProjectTraceStatsResponse, GetSessionRequest,
-    GetSessionResponse, GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest,
+    GetCapabilityUsageRequest, GetCapabilityUsageResponse, CapabilityActivity,
+    CapabilityTransition, ListCapabilityActivityRequest, ListCapabilityActivityResponse,
+    ListRootOutcomesRequest, ListRootOutcomesResponse, ListSessionsRequest, ListSessionsResponse,
+    NamedCount, RootOutcome, Session, GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest,
     GetTraceResponse, HealthMetric, HistogramBucketSummary, ImportDemoStateRequest,
     ImportDemoStateResponse, ListEventsRequest, ListEventsResponse, ListFailuresRequest,
     ListFailuresResponse, ListLogsRequest, ListLogsResponse, ListMetricsRequest,
@@ -38,6 +41,8 @@ pub struct TraceServer {
     list_traces_cache: ReadCache<ListTracesResponse>,
     telemetry_metrics_cache: ReadCache<GetTelemetryMetricsResponse>,
     query_metrics_cache: ReadCache<QueryMetricsResponse>,
+    sessions_cache: ReadCache<ListSessionsResponse>,
+    capability_activity_cache: ReadCache<ListCapabilityActivityResponse>,
 }
 
 impl TraceServer {
@@ -55,6 +60,8 @@ impl TraceServer {
             list_traces_cache: ReadCache::new(ttl),
             telemetry_metrics_cache: ReadCache::new(ttl),
             query_metrics_cache: ReadCache::new(ttl),
+            sessions_cache: ReadCache::new(ttl),
+            capability_activity_cache: ReadCache::new(ttl),
         }
     }
 }
@@ -496,49 +503,145 @@ impl TraceService for TraceServer {
         })
     }
 
-    async fn get_project_trace_stats(
+    async fn list_sessions(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, GetProjectTraceStatsRequest>,
-    ) -> ServiceResult<GetProjectTraceStatsResponse> {
+        request: ServiceRequest<'_, ListSessionsRequest>,
+    ) -> ServiceResult<ListSessionsResponse> {
+        let req = request.to_owned_message();
+        let (offset, limit) = pagination(req.page_size, &req.page_token)?;
+        let key = req.encode_to_vec();
         let store = self.store.clone();
-        let stats = blocking(move || store.project_trace_stats()).await?;
-        Response::ok(GetProjectTraceStatsResponse {
-            span_count: stats.span_count,
-            trace_count: stats.trace_count,
-            error_traces: stats.error_traces,
-            last_start_time_ns: stats.last_start_time_ns,
+        let response = self
+            .sessions_cache
+            .get_or_load(&self.read_semaphore, key, move || async move {
+                let (rows, total_count) =
+                    blocking(move || store.sessions(&req, offset, limit)).await?;
+                Ok::<_, ConnectError>(ListSessionsResponse {
+                    next_page_token: next_token(offset, rows.len(), total_count),
+                    total_count,
+                    sessions: rows
+                        .into_iter()
+                        .map(|row| Session {
+                            conversation_id: row.conversation_id,
+                            capability_id: row.capability_id,
+                            trace_count: row.trace_count,
+                            span_count: row.span_count,
+                            start_time_ns: row.start_time_ns,
+                            end_time_ns: row.end_time_ns,
+                            score: row.score,
+                            usage: Some(usage_to_pb(row.usage)).into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            })
+            .await?;
+        Response::ok(response)
+    }
+
+    async fn list_capability_activity(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, ListCapabilityActivityRequest>,
+    ) -> ServiceResult<ListCapabilityActivityResponse> {
+        let store = self.store.clone();
+        let response = self
+            .capability_activity_cache
+            .get_or_load(&self.read_semaphore, Vec::new(), move || async move {
+                let (traces, transitions) = blocking(move || store.capability_activity()).await?;
+                Ok::<_, ConnectError>(ListCapabilityActivityResponse {
+                    capabilities: traces
+                        .into_iter()
+                        .map(|(capability_id, trace_count)| CapabilityActivity {
+                            capability_id,
+                            trace_count,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    transitions: transitions
+                        .into_iter()
+                        .map(|(from, to, count)| CapabilityTransition {
+                            from_capability_id: from,
+                            to_capability_id: to,
+                            count,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            })
+            .await?;
+        Response::ok(response)
+    }
+
+    async fn get_capability_usage(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, GetCapabilityUsageRequest>,
+    ) -> ServiceResult<GetCapabilityUsageResponse> {
+        let req = request.to_owned_message();
+        let store = self.store.clone();
+        let usage = blocking(move || {
+            store.capability_usage(&req.capability_id, req.start_time_ns_gte)
+        })
+        .await?;
+        let counts = |names: Vec<activity::NamedCount>| {
+            names
+                .into_iter()
+                .map(|item| NamedCount {
+                    name: item.name,
+                    calls: item.calls,
+                    errors: item.errors,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        Response::ok(GetCapabilityUsageResponse {
+            runs: usage.runs,
+            error_runs: usage.error_runs,
+            avg_duration_ms: usage.avg_duration_ms,
+            p95_duration_ms: usage.p95_duration_ms,
+            llm_calls: usage.llm_calls,
+            tool_calls: usage.tool_calls,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            models: counts(usage.models),
+            tools: counts(usage.tools),
+            span_types: usage.span_types,
             ..Default::default()
         })
     }
 
-    async fn get_session(
+    async fn list_root_outcomes(
         &self,
         _ctx: RequestContext,
-        request: ServiceRequest<'_, GetSessionRequest>,
-    ) -> ServiceResult<GetSessionResponse> {
+        request: ServiceRequest<'_, ListRootOutcomesRequest>,
+    ) -> ServiceResult<ListRootOutcomesResponse> {
         let req = request.to_owned_message();
-        if req.conversation_id.is_empty() {
-            return Err(ConnectError::new(
-                ErrorCode::InvalidArgument,
-                "conversation_id is required",
-            ));
-        }
-        let conversation_id = req.conversation_id.clone();
         let store = self.store.clone();
-        let summary = blocking(move || store.session_summary(&conversation_id)).await?;
-        let Some(summary) = summary else {
-            return Err(ConnectError::new(
-                ErrorCode::NotFound,
-                format!("session {} not found", req.conversation_id),
-            ));
-        };
-        Response::ok(GetSessionResponse {
-            conversation_id: req.conversation_id,
-            span_count: summary.span_count,
-            trace_count: summary.trace_count,
-            start_time_ns: summary.start_time_ns,
-            end_time_ns: summary.end_time_ns,
+        let rows = blocking(move || {
+            store.root_outcomes(
+                &req.capability_id,
+                req.received_at_ms_gte..req.received_at_ms_lt,
+                &req.after_span_id,
+                i64::from(req.limit.clamp(1, 1_000)),
+            )
+        })
+        .await?;
+        Response::ok(ListRootOutcomesResponse {
+            outcomes: rows
+                .into_iter()
+                .map(|row| RootOutcome {
+                    span_id: row.span_id,
+                    trace_id: row.trace_id,
+                    status_code: row.status_code,
+                    evaluated: row.evaluated,
+                    score: row.score,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         })
     }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::{Router, extract::DefaultBodyLimit, routing::post};
 use tower_http::cors::CorsLayer;
 
+pub mod activity;
 pub mod cache;
 pub mod codec;
 pub mod ingest;

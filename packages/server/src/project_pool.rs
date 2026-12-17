@@ -123,6 +123,7 @@ pub struct ProjectContext {
     last_ingested_ms: AtomicI64,
     last_signals_seq: AtomicU64,
     last_graph_seq: AtomicU64,
+    last_days_seq: AtomicU64,
 }
 
 impl ProjectContext {
@@ -168,6 +169,17 @@ impl ProjectContext {
     pub fn mark_graph_ran(&self, seq: u64) {
         if self.can_advance_worker_watermark() {
             self.last_graph_seq.store(seq, Ordering::Release);
+        }
+    }
+
+    pub fn days_need_count(&self) -> Option<u64> {
+        let seq = self.ingest_seq.load(Ordering::Acquire);
+        (seq != self.last_days_seq.load(Ordering::Acquire)).then_some(seq)
+    }
+
+    pub fn mark_days_counted(&self, seq: u64) {
+        if self.can_advance_worker_watermark() {
+            self.last_days_seq.store(seq, Ordering::Release);
         }
     }
 
@@ -320,6 +332,7 @@ impl ProjectStorePool {
             last_ingested_ms: AtomicI64::new(0),
             last_signals_seq: AtomicU64::new(0),
             last_graph_seq: AtomicU64::new(0),
+            last_days_seq: AtomicU64::new(0),
         });
 
         let evicted = {

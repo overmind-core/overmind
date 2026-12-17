@@ -1,6 +1,4 @@
-//! Unified span evidence reader, matching `overbae/innermind/evidence.py`,
-//! `overbae/services/transcripts/{chatml,envelope,span_evidence}.py`, and
-//! `overbae/api/otlp.py::_classify_span_type`.
+//! What a span asked, answered and was expected to do.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -78,8 +76,6 @@ const COST_KEYS: &[&str] = &[
 const GENAI_SEMCONV_INPUT_KEY: &str = "gen_ai.input.messages";
 const GENAI_SEMCONV_OUTPUT_KEY: &str = "gen_ai.output.messages";
 
-const TOOL_NAME_HINTS: &[&str] = &["tool", "function_call", "function.call", "execute_tool"];
-
 fn attrs_map(span: &SpanRecord) -> Option<&Map<String, Value>> {
     span.attributes.as_object()
 }
@@ -100,47 +96,11 @@ pub fn capability_id(span: &SpanRecord) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Mirrors `overbae/api/otlp.py::_classify_span_type`.
 pub fn classify_span_type(span: &SpanRecord) -> String {
-    if let Some(attrs) = attrs_map(span) {
-        for key in ["overmind.span.type", "overmind.span_type", "type"] {
-            if let Some(s) = attrs.get(key).and_then(Value::as_str)
-                && !s.is_empty()
-            {
-                return s.to_string();
-            }
-        }
-
-        if let Some(oi_kind) = attrs.get("openinference.span.kind").and_then(Value::as_str) {
-            match oi_kind.trim().to_ascii_lowercase().as_str() {
-                "llm" | "embedding" => return "llm_call".to_string(),
-                "tool" => return "tool_call".to_string(),
-                "retriever" | "reranker" => return "retrieval".to_string(),
-                "chain" | "agent" | "guardrail" | "evaluator" => return "workflow".to_string(),
-                _ => {}
-            }
-        }
-
-        let op = attrs
-            .get("gen_ai.operation.name")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        if op == "execute_tool"
-            || attrs
-                .get("tool.name")
-                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-        {
-            return "tool_call".to_string();
-        }
+    match attrs_map(span) {
+        Some(attributes) => trace_types::classify_span_type(&span.name, attributes),
+        None => trace_types::classify_span_type(&span.name, &Map::new()),
     }
-
-    let name_lower = span.name.to_ascii_lowercase();
-    if TOOL_NAME_HINTS.iter().any(|hint| name_lower.contains(hint)) {
-        return "tool_call".to_string();
-    }
-
-    "llm_call".to_string()
 }
 
 pub fn is_tool_type(span_type: &str) -> bool {

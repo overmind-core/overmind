@@ -16,7 +16,7 @@ pub use migration::{
     PgEvaluation, PgSignalEventRow, PgSignalSubscriptionRow, PgSpanId, PgSpanRow,
 };
 pub use model::{
-    ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, Project, User, VerifiedApiKey,
+    ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, PgTraceDay, Project, User, VerifiedApiKey,
     new_project_id, normalize_uuid, project_db_path,
 };
 pub use store::PgControlPlaneStore;

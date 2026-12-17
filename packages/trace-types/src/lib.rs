@@ -2,6 +2,7 @@ pub mod db_config;
 pub mod model;
 pub mod semconv;
 pub mod source;
+pub mod span_type;
 pub mod usage;
 
 pub use db_config::{
@@ -10,4 +11,5 @@ pub use db_config::{
 };
 pub use model::{LogEntry, MetricPoint, SpanEventRecord, SpanRecord, UsageTotals};
 pub use source::{SpanSource, conversation_id, group_key};
+pub use span_type::classify_span_type;
 pub use usage::SpanUsage;

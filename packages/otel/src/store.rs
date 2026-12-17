@@ -332,7 +332,7 @@ pub struct Store {
     invalidated: Arc<AtomicBool>,
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     conn: Option<Connection>,
     pool: &'a Mutex<Vec<Connection>>,
     max_size: usize,
@@ -397,22 +397,6 @@ pub struct FailureRowData {
     pub summary: String,
     pub tools_json: String,
     pub failed_scores_json: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ProjectTraceStats {
-    pub span_count: i64,
-    pub trace_count: i64,
-    pub error_traces: i64,
-    pub last_start_time_ns: i64,
-}
-
-#[derive(Debug, Clone)]
-pub struct SessionSummary {
-    pub span_count: i64,
-    pub trace_count: i64,
-    pub start_time_ns: i64,
-    pub end_time_ns: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -674,7 +658,7 @@ impl Store {
         }
     }
 
-    fn reader(&self) -> Result<Reader<'_>> {
+    pub(crate) fn reader(&self) -> Result<Reader<'_>> {
         let pooled = lock(&self.readers).pop();
         let conn = match pooled {
             Some(conn) => conn,
@@ -1132,49 +1116,6 @@ impl Store {
         Ok(rows)
     }
 
-    pub fn project_trace_stats(&self) -> Result<ProjectTraceStats> {
-        let conn = self.reader()?;
-        let mut stmt = conn.prepare(
-            "SELECT
-                COUNT(*),
-                COUNT(*) FILTER (WHERE parent_span_id IS NULL),
-                COUNT(*) FILTER (WHERE parent_span_id IS NULL AND status_code = 2),
-                COALESCE(MAX(start_time_ns), 0)
-             FROM spans",
-        )?;
-        Ok(stmt.query_row([], |row| {
-            Ok(ProjectTraceStats {
-                span_count: row.get(0)?,
-                trace_count: row.get(1)?,
-                error_traces: row.get(2)?,
-                last_start_time_ns: row.get(3)?,
-            })
-        })?)
-    }
-
-    pub fn session_summary(&self, conversation_id: &str) -> Result<Option<SessionSummary>> {
-        let conn = self.reader()?;
-        let mut stmt = conn.prepare(
-            "SELECT COUNT(*), COUNT(DISTINCT trace_id), COALESCE(MIN(start_time_ns), 0), COALESCE(MAX(end_time_ns), 0)
-             FROM spans
-             WHERE json_extract_string(attributes, '$.\"conversation.id\"') = ?
-                OR json_extract_string(attributes, '$.\"gen_ai.conversation.id\"') = ?",
-        )?;
-        let summary = stmt.query_row(params![conversation_id, conversation_id], |row| {
-            let spans: i64 = row.get(0)?;
-            Ok(SessionSummary {
-                span_count: spans,
-                trace_count: row.get(1)?,
-                start_time_ns: row.get(2)?,
-                end_time_ns: row.get(3)?,
-            })
-        })?;
-        if summary.span_count == 0 {
-            return Ok(None);
-        }
-        Ok(Some(summary))
-    }
-
     pub fn delete_connector_spans(&self, credential_id: &str) -> Result<i64> {
         let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
         let changed = conn.execute(
@@ -1331,7 +1272,7 @@ impl Store {
         Ok((n_scores, n_events))
     }
 
-    fn table_exists(&self, name: &str) -> Result<bool> {
+    pub(crate) fn table_exists(&self, name: &str) -> Result<bool> {
         let conn = self.reader()?;
         let found: Option<String> = conn
             .query_row(

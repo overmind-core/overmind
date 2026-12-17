@@ -29,6 +29,7 @@ pub mod graph_service;
 pub mod lease;
 pub mod project_pool;
 pub mod service;
+pub mod trace_days;
 
 use auth::attach_auth_context;
 use eval_service::{EvalServer, ScoringProject};

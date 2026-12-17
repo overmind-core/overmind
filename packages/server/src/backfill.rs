@@ -17,7 +17,10 @@ use signals::{SignalDetails, SignalEvent, SignalSeverity, SignalSubscription, ru
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::project_pool::{ProjectContext, ProjectStorePool};
+use crate::{
+    project_pool::{ProjectContext, ProjectStorePool},
+    trace_days,
+};
 
 const ID_PAGE: i64 = 5_000;
 const BATCH_SPANS: usize = 500;
@@ -122,7 +125,10 @@ impl Backfill {
         }
         moved.signals = self.move_signals(project).await?;
         let spans = self.verify(project).await?;
-        self.open(project).await?.mark_ingested();
+        let ctx = self.open(project).await?;
+        trace_days::record(&self.pg, &ctx).await?;
+        // The graph and signal workers run again over what arrived.
+        ctx.mark_ingested();
         self.pg.record_backfill(project, spans).await?;
         Ok(moved)
     }
