@@ -63,12 +63,30 @@ def local_weights_dir(model_path: str | Path, *, local_files_only: bool) -> Path
     return None
 
 
+def _batched_experts_on_b300() -> None:
+    # grouped_mm launch-fails on SM103. The same module's batched_mm path runs.
+    import torch
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (10, 3):
+        return
+    from transformers.integrations import moe
+
+    batched = moe.batched_mm_experts_forward
+    moe.grouped_mm_experts_forward = batched
+    mapping = getattr(getattr(moe, "ExpertsInterface", None), "_global_mapping", None)
+    if isinstance(mapping, dict):
+        mapping["grouped_mm"] = batched
+        mapping["auto"] = batched
+
+
 def _load(model_path: str, adapter_path: str):
     sys.path.insert(0, "/root/sft_assets")
     import torch
     from clef2_release import load_release_model
     from peft import PeftModel
     from safetensors.torch import load_file
+
+    _batched_experts_on_b300()
 
     model, processor = load_release_model(
         model_path,

@@ -8,6 +8,7 @@ export type ProviderId =
   | "anthropic"
   | "baichuan"
   | "baidu"
+  | "baselabs"
   | "bytedance"
   | "cloudflare"
   | "cohere"
@@ -28,12 +29,14 @@ export type ProviderId =
   | "nous"
   | "nvidia"
   | "openai"
+  | "overmind"
   | "openbmb"
   | "openrouter"
   | "perplexity"
   | "qwen"
   | "stepfun"
   | "tencent"
+  | "thinkingmachines"
   | "typesafe"
   | "upstage"
   | "xai"
@@ -95,6 +98,7 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
   anthropic: { id: "anthropic", providerLabel: "Anthropic", providerSlug: "anthropic" },
   baichuan: { id: "baichuan", providerLabel: "Baichuan", providerSlug: "baichuan" },
   baidu: { id: "baidu", providerLabel: "Baidu", providerSlug: "baidu" },
+  baselabs: { id: "baselabs", providerLabel: "Base Labs", providerSlug: "baselabs" },
   bytedance: { id: "bytedance", providerLabel: "ByteDance", providerSlug: "bytedance" },
   claude: { id: "claude", providerLabel: "Claude", providerSlug: "claude" },
   cloudflare: { id: "cloudflare", providerLabel: "Cloudflare", providerSlug: "cloudflare" },
@@ -119,10 +123,16 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
   openai: { id: "openai", providerLabel: "OpenAI", providerSlug: "openai" },
   openbmb: { id: "openbmb", providerLabel: "OpenBMB", providerSlug: "openbmb" },
   openrouter: { id: "openrouter", providerLabel: "OpenRouter", providerSlug: "openrouter" },
+  overmind: { id: "overmind", providerLabel: "Overmind", providerSlug: "overmind" },
   perplexity: { id: "perplexity", providerLabel: "Perplexity", providerSlug: "perplexity" },
   qwen: { id: "qwen", providerLabel: "Qwen", providerSlug: "qwen" },
   stepfun: { id: "stepfun", providerLabel: "StepFun", providerSlug: "stepfun" },
   tencent: { id: "tencent", providerLabel: "Tencent", providerSlug: "tencent" },
+  thinkingmachines: {
+    id: "thinkingmachines",
+    providerLabel: "Thinking Machines",
+    providerSlug: "thinkingmachines",
+  },
   typesafe: { id: "typesafe", providerLabel: "TypeSafe", providerSlug: "typesafe" },
   upstage: { id: "upstage", providerLabel: "Upstage", providerSlug: "upstage" },
   xai: { id: "xai", providerLabel: "xAI", providerSlug: "xai" },
@@ -135,12 +145,14 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
     verified to return an icon from cdn.simpleicons.org (the key 404s). */
 const SIMPLEICONS_SLUG_FIXES: Record<string, string> = {
   fdtnai: "cisco",
+  grafanalabs: "grafana",
 };
 
 /** Vendor labels for prefixes with no lobehub icon and no matching provider
     id, so the fallback badge shows the vendor name rather than the raw slug. */
 const UNKNOWN_PROVIDER_LABELS: Record<string, string> = {
   fdtnai: "Cisco",
+  grafanalabs: "Grafana Labs",
 };
 
 const PROVIDER_ALIASES: Record<string, Exclude<ProviderId, "unknown">> = {
@@ -166,6 +178,7 @@ const PROVIDER_ALIASES: Record<string, Exclude<ProviderId, "unknown">> = {
   moonshotai: "kimi",
   nousresearch: "nous",
   ornithai: "qwen",
+  overmindlab: "overmind",
   palm: "google",
   seed: "bytedance",
   zai: "zhipu",

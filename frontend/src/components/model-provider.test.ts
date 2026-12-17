@@ -101,5 +101,13 @@ describe("getModelProviderInfo", () => {
     expect(prefixed.providerLabel).toBe("Cisco");
     expect(prefixed.providerSlug).toBe("cisco");
     expect(prefixed.modelLabel).toContain("Antares");
+
+    const gavel = getModelProviderInfo("grafanalabs/gavel-1-nano");
+    expect(gavel.id).toBe("unknown");
+    expect(gavel.providerLabel).toBe("Grafana Labs");
+    expect(gavel.providerSlug).toBe("grafana");
+    expect(getModelProviderInfo("thinkingmachines/Inkling-2-Mini").id).toBe("thinkingmachines");
+    expect(getModelProviderInfo("baselabs/joey-1").providerLabel).toBe("Base Labs");
+    expect(getModelProviderInfo("OvermindLab/qwen-3.5-0.8B-decision").id).toBe("overmind");
   });
 });

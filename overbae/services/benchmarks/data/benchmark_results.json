@@ -1,11 +1,14 @@
 {
-  "generated_at": "2026-12-09",
+  "generated_at": "2026-12-17",
   "parser_version": 2,
   "models": {
     "grafanalabs/gavel-1-flash": [
       {
         "benchmark": "judgebench",
-        "skills": ["Faithfulness", "Agentic"],
+        "skills": [
+          "Faithfulness",
+          "Agentic"
+        ],
         "domains": [],
         "raw_score": 64.2,
         "scale": "score_0_100",
@@ -18,7 +21,9 @@
       },
       {
         "benchmark": "s1mb",
-        "skills": ["Faithfulness"],
+        "skills": [
+          "Faithfulness"
+        ],
         "domains": [],
         "raw_score": 63.6,
         "scale": "task_avg_0_100",
@@ -33,7 +38,10 @@
     "grafanalabs/gavel-1-nano": [
       {
         "benchmark": "judgebench",
-        "skills": ["Faithfulness", "Agentic"],
+        "skills": [
+          "Faithfulness",
+          "Agentic"
+        ],
         "domains": [],
         "raw_score": 37.7,
         "scale": "score_0_100",
@@ -46,7 +54,9 @@
       },
       {
         "benchmark": "s1mb",
-        "skills": ["Faithfulness"],
+        "skills": [
+          "Faithfulness"
+        ],
         "domains": [],
         "raw_score": 46.3,
         "scale": "task_avg_0_100",
@@ -8212,12 +8222,12 @@
         ],
         "raw_score": 0.892,
         "scale": "accuracy_0_1",
-        "source": "huggingface",
-        "source_url": "https://huggingface.co/Qwen/Qwen3.8-27B",
-        "observed_at": "2026-08-14",
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/gpqa-diamond.html",
+        "observed_at": "2026-12-17",
         "provenance": "lab_claimed",
-        "percentile": 90.0,
-        "cohort_n": 5
+        "percentile": 82.35,
+        "cohort_n": 34
       },
       {
         "benchmark": "humanitys-last-exam",
@@ -8225,19 +8235,19 @@
           "Reasoning"
         ],
         "domains": [
-          "Medical",
-          "Science",
+          "Humanities",
           "Math",
-          "Humanities"
+          "Medical",
+          "Science"
         ],
         "raw_score": 0.308,
         "scale": "accuracy_0_1",
-        "source": "huggingface",
-        "source_url": "https://huggingface.co/Qwen/Qwen3.8-27B",
-        "observed_at": "2026-08-14",
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/hle.html",
+        "observed_at": "2026-12-17",
         "provenance": "lab_claimed",
-        "percentile": 50.0,
-        "cohort_n": 1
+        "percentile": 72.06,
+        "cohort_n": 34
       },
       {
         "benchmark": "parsebench",
@@ -8273,6 +8283,81 @@
         "provenance": "lab_claimed",
         "percentile": 75.0,
         "cohort_n": 2
+      },
+      {
+        "benchmark": "ifbench",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.795,
+        "scale": "accuracy_0_1",
+        "percentile": 83.33,
+        "cohort_n": 27,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/ifbench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "livecodebench-v6",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math"
+        ],
+        "raw_score": 0.903,
+        "scale": "accuracy_0_1",
+        "percentile": 86.11,
+        "cohort_n": 18,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/livecodebench-v6.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.73,
+        "scale": "accuracy_0_1",
+        "percentile": 85.48,
+        "cohort_n": 31,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/terminal-bench-2-1.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "tau3-bench",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business"
+        ],
+        "raw_score": 0.4804,
+        "scale": "accuracy_0_1",
+        "percentile": 67.31,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/tau3-bench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
       }
     ],
     "ornith-ai/Ornith-1.5-9B": [
@@ -8527,6 +8612,167 @@
         "provenance": "lab_claimed",
         "percentile": 16.67,
         "cohort_n": 3
+      },
+      {
+        "benchmark": "tau3-banking",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business",
+          "Finance"
+        ],
+        "raw_score": 0.047423,
+        "scale": "accuracy_0_1",
+        "percentile": 14.86,
+        "cohort_n": 185,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-hard",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Long Context",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.0,
+        "scale": "accuracy_0_1",
+        "percentile": 5.67,
+        "cohort_n": 326,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.153,
+        "scale": "accuracy_0_1",
+        "percentile": 12.02,
+        "cohort_n": 312,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-10-29",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.0,
+        "scale": "accuracy_0_1",
+        "percentile": 0.25,
+        "cohort_n": 198,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.054,
+        "scale": "accuracy_0_1",
+        "percentile": 36.21,
+        "cohort_n": 493,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-10-29",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": [
+          "Reasoning",
+          "Instruction Following"
+        ],
+        "domains": [
+          "Business",
+          "Legal",
+          "Medical",
+          "Science",
+          "Math",
+          "Humanities"
+        ],
+        "raw_score": 0.523521,
+        "scale": "accuracy_0_1",
+        "percentile": 17.41,
+        "cohort_n": 313,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "aime-2025",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.22,
+        "scale": "accuracy_0_1",
+        "percentile": 25.77,
+        "cohort_n": 227,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.358,
+        "scale": "accuracy_0_1",
+        "percentile": 15.7,
+        "cohort_n": 481,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-3b/",
+        "observed_at": "2026-10-18",
+        "provenance": "measured"
       }
     ],
     "mistralai/Ministral-3-8B-Instruct-2512": [
@@ -8593,6 +8839,167 @@
         "provenance": "lab_claimed",
         "percentile": 50.0,
         "cohort_n": 3
+      },
+      {
+        "benchmark": "tau3-banking",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business",
+          "Finance"
+        ],
+        "raw_score": 0.037113,
+        "scale": "accuracy_0_1",
+        "percentile": 10.54,
+        "cohort_n": 185,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-hard",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Long Context",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.045455,
+        "scale": "accuracy_0_1",
+        "percentile": 33.9,
+        "cohort_n": 326,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.208333,
+        "scale": "accuracy_0_1",
+        "percentile": 17.47,
+        "cohort_n": 312,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.041199,
+        "scale": "accuracy_0_1",
+        "percentile": 11.87,
+        "cohort_n": 198,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.043,
+        "scale": "accuracy_0_1",
+        "percentile": 16.33,
+        "cohort_n": 493,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-10-29",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": [
+          "Reasoning",
+          "Instruction Following"
+        ],
+        "domains": [
+          "Business",
+          "Legal",
+          "Medical",
+          "Science",
+          "Math",
+          "Humanities"
+        ],
+        "raw_score": 0.641539,
+        "scale": "accuracy_0_1",
+        "percentile": 27.32,
+        "cohort_n": 313,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "aime-2025",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.316667,
+        "scale": "accuracy_0_1",
+        "percentile": 35.02,
+        "cohort_n": 227,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.471,
+        "scale": "accuracy_0_1",
+        "percentile": 26.51,
+        "cohort_n": 481,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-8b/",
+        "observed_at": "2026-10-18",
+        "provenance": "measured"
       }
     ],
     "mistralai/Ministral-3-14B-Instruct-2512": [
@@ -8659,6 +9066,167 @@
         "provenance": "lab_claimed",
         "percentile": 83.33,
         "cohort_n": 3
+      },
+      {
+        "benchmark": "tau3-banking",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business",
+          "Finance"
+        ],
+        "raw_score": 0.065979,
+        "scale": "accuracy_0_1",
+        "percentile": 30.54,
+        "cohort_n": 185,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-hard",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Long Context",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.045455,
+        "scale": "accuracy_0_1",
+        "percentile": 34.2,
+        "cohort_n": 326,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.238,
+        "scale": "accuracy_0_1",
+        "percentile": 24.2,
+        "cohort_n": 312,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-10-29",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.097378,
+        "scale": "accuracy_0_1",
+        "percentile": 19.95,
+        "cohort_n": 198,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.046339,
+        "scale": "accuracy_0_1",
+        "percentile": 22.41,
+        "cohort_n": 493,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": [
+          "Reasoning",
+          "Instruction Following"
+        ],
+        "domains": [
+          "Business",
+          "Legal",
+          "Medical",
+          "Science",
+          "Math",
+          "Humanities"
+        ],
+        "raw_score": 0.693235,
+        "scale": "accuracy_0_1",
+        "percentile": 35.3,
+        "cohort_n": 313,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "aime-2025",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.3,
+        "scale": "accuracy_0_1",
+        "percentile": 33.26,
+        "cohort_n": 227,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.572,
+        "scale": "accuracy_0_1",
+        "percentile": 37.73,
+        "cohort_n": 481,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/ministral-3-14b/",
+        "observed_at": "2026-10-18",
+        "provenance": "measured"
       }
     ],
     "mistralai/Devstral-Small-2-24B-Instruct-2512": [
@@ -8719,6 +9287,167 @@
         "provenance": "lab_claimed",
         "percentile": 12.5,
         "cohort_n": 4
+      },
+      {
+        "benchmark": "tau3-banking",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business",
+          "Finance"
+        ],
+        "raw_score": 0.107216,
+        "scale": "accuracy_0_1",
+        "percentile": 46.22,
+        "cohort_n": 185,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-10-18",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-hard",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Long Context",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.166667,
+        "scale": "accuracy_0_1",
+        "percentile": 61.81,
+        "cohort_n": 326,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.324,
+        "scale": "accuracy_0_1",
+        "percentile": 38.3,
+        "cohort_n": 312,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-10-29",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.29588,
+        "scale": "accuracy_0_1",
+        "percentile": 41.67,
+        "cohort_n": 198,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.035,
+        "scale": "accuracy_0_1",
+        "percentile": 3.35,
+        "cohort_n": 493,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-10-29",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": [
+          "Reasoning",
+          "Instruction Following"
+        ],
+        "domains": [
+          "Business",
+          "Legal",
+          "Medical",
+          "Science",
+          "Math",
+          "Humanities"
+        ],
+        "raw_score": 0.677776,
+        "scale": "accuracy_0_1",
+        "percentile": 32.43,
+        "cohort_n": 313,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "aime-2025",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.343333,
+        "scale": "accuracy_0_1",
+        "percentile": 35.9,
+        "cohort_n": 227,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-06-10",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.532323,
+        "scale": "accuracy_0_1",
+        "percentile": 33.78,
+        "cohort_n": 481,
+        "source": "benchmarklist",
+        "source_url": "https://benchmarklist.com/models/devstral-small-2/",
+        "observed_at": "2026-07-21",
+        "provenance": "measured"
       }
     ],
     "zai-org/GLM-4.7-Flash": [
@@ -9281,6 +10010,267 @@
         "provenance": "lab_claimed",
         "percentile": 50.0,
         "cohort_n": 1
+      },
+      {
+        "benchmark": "di-bfcl",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9758,
+        "scale": "case exact accuracy",
+        "percentile": 76.11,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-api-bank",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.8504,
+        "scale": "accuracy",
+        "percentile": 77.81,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-when2call",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9077,
+        "scale": "accuracy",
+        "percentile": 81.59,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-toolret",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6653,
+        "scale": "nDCG@10",
+        "percentile": 58.36,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-home-appliance-simulator",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9659,
+        "scale": "case exact accuracy",
+        "percentile": 77.68,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.301,
+        "scale": "accuracy",
+        "percentile": 21.41,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.5696,
+        "scale": "accuracy",
+        "percentile": 25.2,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu-pro",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.3654,
+        "scale": "accuracy",
+        "percentile": 27.02,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-bbh",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.8841,
+        "scale": "accuracy",
+        "percentile": 83.94,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gsm8k",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.4488,
+        "scale": "accuracy (4- and 10-choice)",
+        "percentile": 43.21,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-hle",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.1677,
+        "scale": "accuracy",
+        "percentile": 89.69,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-musr",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.8311,
+        "scale": "accuracy",
+        "percentile": 94.13,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-arc-challenge",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.7935,
+        "scale": "accuracy",
+        "percentile": 25.85,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-cruxeval",
+        "skills": [
+          "Coding"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.7509,
+        "scale": "accuracy",
+        "percentile": 68.28,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-ragtruth",
+        "skills": [
+          "Faithfulness"
+        ],
+        "domains": [],
+        "raw_score": 0.8139,
+        "scale": "F1 on hallucinated class",
+        "percentile": 69.32,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-banking77",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.9253,
+        "scale": "macro-F1",
+        "percentile": 88.25,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-clinc150oos",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.9584,
+        "scale": "macro-F1",
+        "percentile": 88.51,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
       }
     ],
     "baselabs/elephant-1": [
@@ -9299,6 +10289,267 @@
         "provenance": "lab_claimed",
         "percentile": 96.62,
         "cohort_n": 208
+      },
+      {
+        "benchmark": "di-bfcl",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9829,
+        "scale": "case exact accuracy",
+        "percentile": 96.08,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-api-bank",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.8898,
+        "scale": "accuracy",
+        "percentile": 96.34,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-when2call",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9146,
+        "scale": "accuracy",
+        "percentile": 89.03,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-toolret",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6765,
+        "scale": "nDCG@10",
+        "percentile": 68.15,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-home-appliance-simulator",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 1.0,
+        "scale": "case exact accuracy",
+        "percentile": 91.78,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.4439,
+        "scale": "accuracy",
+        "percentile": 52.87,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.8443,
+        "scale": "accuracy",
+        "percentile": 70.37,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu-pro",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.6462,
+        "scale": "accuracy",
+        "percentile": 65.14,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-bbh",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9515,
+        "scale": "accuracy",
+        "percentile": 98.83,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gsm8k",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.7604,
+        "scale": "accuracy (4- and 10-choice)",
+        "percentile": 78.98,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-hle",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.1697,
+        "scale": "accuracy",
+        "percentile": 90.86,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-musr",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.8777,
+        "scale": "accuracy",
+        "percentile": 96.74,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-arc-challenge",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9659,
+        "scale": "accuracy",
+        "percentile": 68.8,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-cruxeval",
+        "skills": [
+          "Coding"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.9123,
+        "scale": "accuracy",
+        "percentile": 92.82,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-ragtruth",
+        "skills": [
+          "Faithfulness"
+        ],
+        "domains": [],
+        "raw_score": 0.8526,
+        "scale": "F1 on hallucinated class",
+        "percentile": 93.34,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-banking77",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.9292,
+        "scale": "macro-F1",
+        "percentile": 89.82,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-clinc150oos",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.9734,
+        "scale": "macro-F1",
+        "percentile": 98.96,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
       }
     ],
     "baselabs/mammoth-1": [
@@ -9317,6 +10568,267 @@
         "provenance": "lab_claimed",
         "percentile": 100.0,
         "cohort_n": 208
+      },
+      {
+        "benchmark": "di-bfcl",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9823,
+        "scale": "case exact accuracy",
+        "percentile": 95.04,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-api-bank",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.8898,
+        "scale": "accuracy",
+        "percentile": 96.34,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-when2call",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9168,
+        "scale": "accuracy",
+        "percentile": 90.99,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-toolret",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.7042,
+        "scale": "nDCG@10",
+        "percentile": 86.81,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-home-appliance-simulator",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 1.0,
+        "scale": "case exact accuracy",
+        "percentile": 91.78,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.5918,
+        "scale": "accuracy",
+        "percentile": 93.6,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9002,
+        "scale": "accuracy",
+        "percentile": 95.82,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu-pro",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.7495,
+        "scale": "accuracy",
+        "percentile": 91.78,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-bbh",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9624,
+        "scale": "accuracy",
+        "percentile": 99.61,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gsm8k",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.8851,
+        "scale": "accuracy (4- and 10-choice)",
+        "percentile": 93.86,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-hle",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.1956,
+        "scale": "accuracy",
+        "percentile": 95.56,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-musr",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9189,
+        "scale": "accuracy",
+        "percentile": 99.09,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-arc-challenge",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9761,
+        "scale": "accuracy",
+        "percentile": 88.38,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-cruxeval",
+        "skills": [
+          "Coding"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.9544,
+        "scale": "accuracy",
+        "percentile": 96.74,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-ragtruth",
+        "skills": [
+          "Faithfulness"
+        ],
+        "domains": [],
+        "raw_score": 0.8582,
+        "scale": "F1 on hallucinated class",
+        "percentile": 96.48,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-banking77",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.9391,
+        "scale": "macro-F1",
+        "percentile": 96.61,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-clinc150oos",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.976,
+        "scale": "macro-F1",
+        "percentile": 99.35,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
       }
     ],
     "baselabs/bison-1": [
@@ -9740,7 +11252,9 @@
     "Cloudflare/clef-2": [
       {
         "benchmark": "bfcl",
-        "skills": ["Tool Use"],
+        "skills": [
+          "Tool Use"
+        ],
         "domains": [],
         "raw_score": 99.4,
         "scale": "score_0_100",
@@ -9753,7 +11267,9 @@
       },
       {
         "benchmark": "api-bank",
-        "skills": ["Tool Use"],
+        "skills": [
+          "Tool Use"
+        ],
         "domains": [],
         "raw_score": 94.9,
         "scale": "score_0_100",
@@ -9766,7 +11282,9 @@
       },
       {
         "benchmark": "mmlu",
-        "skills": ["Reasoning"],
+        "skills": [
+          "Reasoning"
+        ],
         "domains": [],
         "raw_score": 97.6,
         "scale": "score_0_100",
@@ -9779,7 +11297,9 @@
       },
       {
         "benchmark": "gpqa-diamond",
-        "skills": ["Reasoning"],
+        "skills": [
+          "Reasoning"
+        ],
         "domains": [],
         "raw_score": 71.9,
         "scale": "score_0_100",
@@ -9792,7 +11312,9 @@
       },
       {
         "benchmark": "gsm8k",
-        "skills": ["Reasoning"],
+        "skills": [
+          "Reasoning"
+        ],
         "domains": [],
         "raw_score": 84.2,
         "scale": "score_0_100",
@@ -9805,7 +11327,9 @@
       },
       {
         "benchmark": "bbh",
-        "skills": ["Reasoning"],
+        "skills": [
+          "Reasoning"
+        ],
         "domains": [],
         "raw_score": 95.7,
         "scale": "score_0_100",
@@ -9818,7 +11342,9 @@
       },
       {
         "benchmark": "mmlu-pro",
-        "skills": ["Reasoning"],
+        "skills": [
+          "Reasoning"
+        ],
         "domains": [],
         "raw_score": 91.0,
         "scale": "score_0_100",
@@ -9828,6 +11354,1792 @@
         "provenance": "lab_claimed",
         "percentile": 87.5,
         "cohort_n": 4
+      },
+      {
+        "benchmark": "di-bfcl",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9935,
+        "scale": "case exact accuracy",
+        "percentile": 99.87,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-api-bank",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9429,
+        "scale": "accuracy",
+        "percentile": 99.61,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-when2call",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9685,
+        "scale": "accuracy",
+        "percentile": 98.56,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-toolret",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6548,
+        "scale": "nDCG@10",
+        "percentile": 48.17,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-home-appliance-simulator",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.8977,
+        "scale": "case exact accuracy",
+        "percentile": 71.54,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.7245,
+        "scale": "accuracy",
+        "percentile": 98.17,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9751,
+        "scale": "accuracy",
+        "percentile": 99.87,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu-pro",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9096,
+        "scale": "accuracy",
+        "percentile": 99.09,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-bbh",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9573,
+        "scale": "accuracy",
+        "percentile": 99.35,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gsm8k",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.8438,
+        "scale": "accuracy (4- and 10-choice)",
+        "percentile": 87.86,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-hle",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.4591,
+        "scale": "accuracy",
+        "percentile": 98.56,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-musr",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9481,
+        "scale": "accuracy",
+        "percentile": 99.61,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-arc-challenge",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9966,
+        "scale": "accuracy",
+        "percentile": 99.61,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-cruxeval",
+        "skills": [
+          "Coding"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.9491,
+        "scale": "accuracy",
+        "percentile": 96.48,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-ragtruth",
+        "skills": [
+          "Faithfulness"
+        ],
+        "domains": [],
+        "raw_score": 0.7768,
+        "scale": "F1 on hallucinated class",
+        "percentile": 50.65,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-banking77",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.9605,
+        "scale": "macro-F1",
+        "percentile": 99.87,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-clinc150oos",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.9905,
+        "scale": "macro-F1",
+        "percentile": 99.87,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      }
+    ],
+    "jaredpalmer/kev-0.8b": [
+      {
+        "benchmark": "di-bfcl",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.7048,
+        "scale": "case exact accuracy",
+        "percentile": 8.75,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-api-bank",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.437,
+        "scale": "accuracy",
+        "percentile": 25.07,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-when2call",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.4324,
+        "scale": "accuracy",
+        "percentile": 9.01,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-toolret",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.5166,
+        "scale": "nDCG@10",
+        "percentile": 9.53,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-home-appliance-simulator",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.0,
+        "scale": "case exact accuracy",
+        "percentile": 14.23,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.3316,
+        "scale": "accuracy",
+        "percentile": 26.5,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.4574,
+        "scale": "accuracy",
+        "percentile": 16.58,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu-pro",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.2229,
+        "scale": "accuracy",
+        "percentile": 15.01,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-bbh",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.4142,
+        "scale": "accuracy",
+        "percentile": 11.36,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gsm8k",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.1895,
+        "scale": "accuracy (4- and 10-choice)",
+        "percentile": 8.62,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-hle",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.1377,
+        "scale": "accuracy",
+        "percentile": 60.44,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-musr",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.4894,
+        "scale": "accuracy",
+        "percentile": 9.01,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-arc-challenge",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.6331,
+        "scale": "accuracy",
+        "percentile": 15.8,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-cruxeval",
+        "skills": [
+          "Coding"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.3772,
+        "scale": "accuracy",
+        "percentile": 14.1,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-ragtruth",
+        "skills": [
+          "Faithfulness"
+        ],
+        "domains": [],
+        "raw_score": 0.4615,
+        "scale": "F1 on hallucinated class",
+        "percentile": 12.66,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-banking77",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.7765,
+        "scale": "macro-F1",
+        "percentile": 53.0,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-clinc150oos",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.1496,
+        "scale": "macro-F1",
+        "percentile": 0.52,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      }
+    ],
+    "jaredpalmer/kev-4b": [
+      {
+        "benchmark": "di-bfcl",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9309,
+        "scale": "case exact accuracy",
+        "percentile": 35.38,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-api-bank",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.5335,
+        "scale": "accuracy",
+        "percentile": 26.63,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-when2call",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.667,
+        "scale": "accuracy",
+        "percentile": 22.58,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-toolret",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6098,
+        "scale": "nDCG@10",
+        "percentile": 23.89,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-home-appliance-simulator",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.1477,
+        "scale": "case exact accuracy",
+        "percentile": 32.11,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.3776,
+        "scale": "accuracy",
+        "percentile": 36.03,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.7102,
+        "scale": "accuracy",
+        "percentile": 36.95,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu-pro",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.5068,
+        "scale": "accuracy",
+        "percentile": 41.64,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-bbh",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.6248,
+        "scale": "accuracy",
+        "percentile": 27.81,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gsm8k",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.4647,
+        "scale": "accuracy (4- and 10-choice)",
+        "percentile": 43.99,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-hle",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.1018,
+        "scale": "accuracy",
+        "percentile": 11.36,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-musr",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.5625,
+        "scale": "accuracy",
+        "percentile": 28.07,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-arc-challenge",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9027,
+        "scale": "accuracy",
+        "percentile": 36.16,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-cruxeval",
+        "skills": [
+          "Coding"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.4807,
+        "scale": "accuracy",
+        "percentile": 35.12,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-ragtruth",
+        "skills": [
+          "Faithfulness"
+        ],
+        "domains": [],
+        "raw_score": 0.6752,
+        "scale": "F1 on hallucinated class",
+        "percentile": 26.5,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-banking77",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.8287,
+        "scale": "macro-F1",
+        "percentile": 58.22,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-clinc150oos",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.75,
+        "scale": "macro-F1",
+        "percentile": 50.65,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      }
+    ],
+    "jaredpalmer/kev-9b": [
+      {
+        "benchmark": "di-bfcl",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.9522,
+        "scale": "case exact accuracy",
+        "percentile": 43.47,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-api-bank",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6535,
+        "scale": "accuracy",
+        "percentile": 50.13,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-when2call",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6071,
+        "scale": "accuracy",
+        "percentile": 18.41,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-toolret",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6379,
+        "scale": "nDCG@10",
+        "percentile": 37.99,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-home-appliance-simulator",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.1136,
+        "scale": "case exact accuracy",
+        "percentile": 31.2,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.3776,
+        "scale": "accuracy",
+        "percentile": 36.03,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.7608,
+        "scale": "accuracy",
+        "percentile": 44.91,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-mmlu-pro",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.5653,
+        "scale": "accuracy",
+        "percentile": 49.74,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-bbh",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.6626,
+        "scale": "accuracy",
+        "percentile": 33.55,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-gsm8k",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.5444,
+        "scale": "accuracy (4- and 10-choice)",
+        "percentile": 50.78,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-hle",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.1098,
+        "scale": "accuracy",
+        "percentile": 22.32,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-musr",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.5652,
+        "scale": "accuracy",
+        "percentile": 29.63,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-arc-challenge",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.9386,
+        "scale": "accuracy",
+        "percentile": 44.78,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-cruxeval",
+        "skills": [
+          "Coding"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.5544,
+        "scale": "accuracy",
+        "percentile": 43.73,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-ragtruth",
+        "skills": [
+          "Faithfulness"
+        ],
+        "domains": [],
+        "raw_score": 0.7057,
+        "scale": "F1 on hallucinated class",
+        "percentile": 30.42,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-banking77",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.8327,
+        "scale": "macro-F1",
+        "percentile": 58.75,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      },
+      {
+        "benchmark": "di-clinc150oos",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.771,
+        "scale": "macro-F1",
+        "percentile": 51.17,
+        "cohort_n": 383,
+        "source": "decision-index",
+        "source_url": "https://huggingface.co/datasets/multimodalart/decision-index-leaderboard",
+        "observed_at": "2026-12-12",
+        "provenance": "measured"
+      }
+    ],
+    "Qwen/Qwen4-35B-A3B": [
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.869,
+        "scale": "accuracy_0_1",
+        "percentile": 66.18,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/gpqa-diamond.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.111,
+        "scale": "accuracy_0_1",
+        "percentile": 33.82,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/hle.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      }
+    ],
+    "openbmb/MiniCPM5-15B-A2.5B": [
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.844,
+        "scale": "accuracy_0_1",
+        "percentile": 51.47,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/gpqa-diamond.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": [
+          "Reasoning",
+          "Instruction Following"
+        ],
+        "domains": [
+          "Business",
+          "Legal",
+          "Medical",
+          "Science",
+          "Math",
+          "Humanities"
+        ],
+        "raw_score": 0.835,
+        "scale": "accuracy_0_1",
+        "percentile": 80.77,
+        "cohort_n": 13,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/mmlu-pro.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "ifbench",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.643,
+        "scale": "accuracy_0_1",
+        "percentile": 20.37,
+        "cohort_n": 27,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/ifbench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "livecodebench-v6",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math"
+        ],
+        "raw_score": 0.821,
+        "scale": "accuracy_0_1",
+        "percentile": 63.89,
+        "cohort_n": 18,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/livecodebench-v6.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.435,
+        "scale": "accuracy_0_1",
+        "percentile": 67.31,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/scicode.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.08,
+        "scale": "accuracy_0_1",
+        "percentile": 13.24,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/hle.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "swe-bench-verified",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.684,
+        "scale": "accuracy_0_1",
+        "percentile": 44.64,
+        "cohort_n": 28,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/swe-bench-verified.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.502,
+        "scale": "accuracy_0_1",
+        "percentile": 43.55,
+        "cohort_n": 31,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/terminal-bench-2-1.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "bfcl-v4",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.651,
+        "scale": "accuracy_0_1",
+        "percentile": 65.62,
+        "cohort_n": 16,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/bfcl-v4.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "tau3-bench",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business"
+        ],
+        "raw_score": 0.7303,
+        "scale": "accuracy_0_1",
+        "percentile": 98.08,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/tau3-bench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      }
+    ],
+    "ibm-granite/granite-4.2-30b": [
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.6641,
+        "scale": "accuracy_0_1",
+        "percentile": 16.18,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/gpqa-diamond.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": [
+          "Reasoning",
+          "Instruction Following"
+        ],
+        "domains": [
+          "Business",
+          "Legal",
+          "Medical",
+          "Science",
+          "Math",
+          "Humanities"
+        ],
+        "raw_score": 0.776,
+        "scale": "accuracy_0_1",
+        "percentile": 34.62,
+        "cohort_n": 13,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/mmlu-pro.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "ifbench",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.7717,
+        "scale": "accuracy_0_1",
+        "percentile": 75.93,
+        "cohort_n": 27,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/ifbench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "livecodebench-v6",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math"
+        ],
+        "raw_score": 0.7577,
+        "scale": "accuracy_0_1",
+        "percentile": 36.11,
+        "cohort_n": 18,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/livecodebench-v6.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.3876,
+        "scale": "accuracy_0_1",
+        "percentile": 48.08,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/scicode.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "swe-bench-verified",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.57,
+        "scale": "accuracy_0_1",
+        "percentile": 19.64,
+        "cohort_n": 28,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/swe-bench-verified.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.2924,
+        "scale": "accuracy_0_1",
+        "percentile": 24.19,
+        "cohort_n": 31,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/terminal-bench-2-1.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "bfcl-v4",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.6139,
+        "scale": "accuracy_0_1",
+        "percentile": 34.38,
+        "cohort_n": 16,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/bfcl-v4.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "tau3-bench",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business"
+        ],
+        "raw_score": 0.62,
+        "scale": "accuracy_0_1",
+        "percentile": 86.54,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/tau3-bench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      }
+    ],
+    "ibm-granite/granite-4.2-8b": [
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.6414,
+        "scale": "accuracy_0_1",
+        "percentile": 10.29,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/gpqa-diamond.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": [
+          "Reasoning",
+          "Instruction Following"
+        ],
+        "domains": [
+          "Business",
+          "Legal",
+          "Medical",
+          "Science",
+          "Math",
+          "Humanities"
+        ],
+        "raw_score": 0.7404,
+        "scale": "accuracy_0_1",
+        "percentile": 19.23,
+        "cohort_n": 13,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/mmlu-pro.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "ifbench",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.7933,
+        "scale": "accuracy_0_1",
+        "percentile": 79.63,
+        "cohort_n": 27,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/ifbench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "livecodebench-v6",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math"
+        ],
+        "raw_score": 0.7324,
+        "scale": "accuracy_0_1",
+        "percentile": 25.0,
+        "cohort_n": 18,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/livecodebench-v6.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.3609,
+        "scale": "accuracy_0_1",
+        "percentile": 36.54,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/scicode.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "swe-bench-verified",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.4767,
+        "scale": "accuracy_0_1",
+        "percentile": 8.93,
+        "cohort_n": 28,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/swe-bench-verified.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.2056,
+        "scale": "accuracy_0_1",
+        "percentile": 8.06,
+        "cohort_n": 31,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/terminal-bench-2-1.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "bfcl-v4",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.5239,
+        "scale": "accuracy_0_1",
+        "percentile": 15.62,
+        "cohort_n": 16,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/bfcl-v4.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "tau3-bench",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business"
+        ],
+        "raw_score": 0.5806,
+        "scale": "accuracy_0_1",
+        "percentile": 82.69,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/tau3-bench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      }
+    ],
+    "LiquidAI/LFM3-1.7B": [
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.6337,
+        "scale": "accuracy_0_1",
+        "percentile": 7.35,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/gpqa-diamond.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "ifbench",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.7303,
+        "scale": "accuracy_0_1",
+        "percentile": 50.0,
+        "cohort_n": 27,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/ifbench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "livecodebench-v6",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math"
+        ],
+        "raw_score": 0.7346,
+        "scale": "accuracy_0_1",
+        "percentile": 30.56,
+        "cohort_n": 18,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/livecodebench-v6.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.2847,
+        "scale": "accuracy_0_1",
+        "percentile": 17.31,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/scicode.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.0717,
+        "scale": "accuracy_0_1",
+        "percentile": 7.35,
+        "cohort_n": 34,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/hle.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "swe-bench-verified",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.434,
+        "scale": "accuracy_0_1",
+        "percentile": 1.79,
+        "cohort_n": 28,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/swe-bench-verified.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.1292,
+        "scale": "accuracy_0_1",
+        "percentile": 4.84,
+        "cohort_n": 31,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/terminal-bench-2-1.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "bfcl-v4",
+        "skills": [
+          "Tool Use"
+        ],
+        "domains": [],
+        "raw_score": 0.7139,
+        "scale": "accuracy_0_1",
+        "percentile": 84.38,
+        "cohort_n": 16,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/bfcl-v4.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
+      },
+      {
+        "benchmark": "tau3-bench",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business"
+        ],
+        "raw_score": 0.6801,
+        "scale": "accuracy_0_1",
+        "percentile": 94.23,
+        "cohort_n": 26,
+        "source": "tinyleague",
+        "source_url": "https://tinyleague.org/benchmarks/tau3-bench.html",
+        "observed_at": "2026-12-17",
+        "provenance": "lab_claimed"
       }
     ]
   },

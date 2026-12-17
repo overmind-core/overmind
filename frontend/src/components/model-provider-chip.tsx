@@ -138,6 +138,66 @@ function Nanbeige({ className, size = "1em" }: { className?: string; size?: numb
   );
 }
 
+/** @lobehub/icons ships no Base Labs mark. */
+function BaseLabs({ className, size = "1em" }: { className?: string; size?: number | string }) {
+  return (
+    <svg
+      aria-hidden
+      className={className}
+      data-testid="logo-baselabs"
+      fill="currentColor"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M4 4h7v7H4V4Zm9 0h7v7h-7V4ZM4 13h7v7H4v-7Zm9 0h7v7h-7v-7Z" />
+    </svg>
+  );
+}
+
+/** @lobehub/icons ships no Overmind mark. */
+function Overmind({ className, size = "1em" }: { className?: string; size?: number | string }) {
+  return (
+    <svg
+      aria-hidden
+      className={className}
+      data-testid="logo-overmind"
+      fill="currentColor"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4a5 5 0 1 1 0 10 5 5 0 0 1 0-10Z" />
+    </svg>
+  );
+}
+
+/** @lobehub/icons ships no Thinking Machines mark. */
+function ThinkingMachines({
+  className,
+  size = "1em",
+}: {
+  className?: string;
+  size?: number | string;
+}) {
+  return (
+    <svg
+      aria-hidden
+      className={className}
+      data-testid="logo-thinkingmachines"
+      fill="currentColor"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M4 5h16v3H4V5Zm0 5.5h10V14H4v-3.5ZM4 16h16v3H4v-3Z" />
+    </svg>
+  );
+}
+
 const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   ai2: Ai2,
   ai21: Ai21,
@@ -145,6 +205,7 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   anthropic: Anthropic,
   baichuan: Baichuan,
   baidu: Baidu,
+  baselabs: BaseLabs,
   bytedance: ByteDance,
   claude: Claude,
   cloudflare: Cloudflare,
@@ -169,10 +230,12 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   openai: OpenAI,
   openbmb: OpenBmb,
   openrouter: OpenRouter,
+  overmind: Overmind,
   perplexity: Perplexity,
   qwen: Qwen,
   stepfun: Stepfun,
   tencent: Tencent,
+  thinkingmachines: ThinkingMachines,
   typesafe: TypeSafe,
   upstage: Upstage,
   xai: XAI,
