@@ -36,6 +36,18 @@
           "tokens_per_second_p50": 321.2,
           "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 15.1,
+          "tokens_per_second_p50": 325.6,
+          "measured_at": "2026-12-16T23:47:28Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 27.4,
+          "tokens_per_second_p50": 329.3,
+          "measured_at": "2026-12-16T23:49:07Z",
+          "runtime": "vllm-0.30.0"
         }
       }
     },
@@ -69,6 +81,62 @@
           "ttft_ms_p50": 42.4,
           "tokens_per_second_p50": 301.2,
           "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 25.0,
+          "tokens_per_second_p50": 378.7,
+          "measured_at": "2026-12-17T09:36:46Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 42.3,
+          "tokens_per_second_p50": 398.3,
+          "measured_at": "2026-12-17T09:37:26Z",
+          "runtime": "vllm-0.33.0"
+        }
+      },
+      "merged_fp8": {
+        "B300": {
+          "ttft_ms_p50": 22.7,
+          "tokens_per_second_p50": 400.4,
+          "measured_at": "2026-12-17T09:36:18Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 41.1,
+          "tokens_per_second_p50": 300.9,
+          "measured_at": "2026-12-17T09:36:55Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 20.5,
+          "tokens_per_second_p50": 374.0,
+          "measured_at": "2026-12-17T09:36:32Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "L40S": {
+          "ttft_ms_p50": 37.7,
+          "tokens_per_second_p50": 81.2,
+          "measured_at": "2026-12-17T09:37:39Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 38.6,
+          "tokens_per_second_p50": 146.9,
+          "measured_at": "2026-12-17T09:37:33Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 47.7,
+          "tokens_per_second_p50": 243.6,
+          "measured_at": "2026-12-17T09:37:29Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "L4": {
+          "ttft_ms_p50": 109.0,
+          "tokens_per_second_p50": 28.9,
+          "measured_at": "2026-12-17T09:39:51Z",
           "runtime": "vllm-0.33.0"
         }
       }
@@ -104,6 +172,56 @@
           "tokens_per_second_p50": 179.9,
           "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "sglang-0.5.22"
+        },
+        "B200": {
+          "ttft_ms_p50": 55.2,
+          "tokens_per_second_p50": 196.4,
+          "measured_at": "2026-12-17T08:48:08Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B300": {
+          "ttft_ms_p50": 48.7,
+          "tokens_per_second_p50": 207.4,
+          "measured_at": "2026-12-17T08:47:49Z",
+          "runtime": "sglang-0.5.22"
+        }
+      },
+      "merged_fp8": {
+        "B200": {
+          "ttft_ms_p50": 16.8,
+          "tokens_per_second_p50": 232.6,
+          "measured_at": "2026-12-17T08:46:20Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "L40S": {
+          "ttft_ms_p50": 55.3,
+          "tokens_per_second_p50": 42.4,
+          "measured_at": "2026-12-17T08:46:57Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 47.8,
+          "tokens_per_second_p50": 81.9,
+          "measured_at": "2026-12-17T08:46:55Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B300": {
+          "ttft_ms_p50": 31.0,
+          "tokens_per_second_p50": 237.2,
+          "measured_at": "2026-12-17T08:47:38Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H100": {
+          "ttft_ms_p50": 42.5,
+          "tokens_per_second_p50": 136.5,
+          "measured_at": "2026-12-17T08:48:13Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H200": {
+          "ttft_ms_p50": 31.5,
+          "tokens_per_second_p50": 174.7,
+          "measured_at": "2026-12-17T08:47:54Z",
+          "runtime": "sglang-0.5.22"
         }
       }
     },
@@ -125,6 +243,18 @@
           "ttft_ms_p50": 52.0,
           "tokens_per_second_p50": 65.3,
           "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B200": {
+          "ttft_ms_p50": 75.4,
+          "tokens_per_second_p50": 77.2,
+          "measured_at": "2026-12-17T08:50:43Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B300": {
+          "ttft_ms_p50": 79.5,
+          "tokens_per_second_p50": 80.0,
+          "measured_at": "2026-12-17T08:51:06Z",
           "runtime": "sglang-0.5.22"
         }
       }
@@ -153,6 +283,18 @@
           "ttft_ms_p50": 44.2,
           "tokens_per_second_p50": 420.7,
           "measured_at": "2026-12-14T00:20:00Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B300": {
+          "ttft_ms_p50": 26.1,
+          "tokens_per_second_p50": 139.8,
+          "measured_at": "2026-12-17T08:46:21Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B200": {
+          "ttft_ms_p50": 56.9,
+          "tokens_per_second_p50": 124.6,
+          "measured_at": "2026-12-17T08:49:03Z",
           "runtime": "sglang-0.5.22"
         }
       }
@@ -183,6 +325,44 @@
           "measured_at": "2026-12-14T00:20:00Z",
           "runtime": "vllm-0.35.0"
         }
+      },
+      "lora_bf16": {
+        "L40S": {
+          "ttft_ms_p50": 50.3,
+          "tokens_per_second_p50": 117.1,
+          "measured_at": "2026-12-17T09:06:56Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 59.8,
+          "tokens_per_second_p50": 165.3,
+          "measured_at": "2026-12-17T09:06:58Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 10.6,
+          "tokens_per_second_p50": 483.5,
+          "measured_at": "2026-12-17T09:07:53Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 66.4,
+          "tokens_per_second_p50": 339.6,
+          "measured_at": "2026-12-17T09:08:13Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 67.6,
+          "tokens_per_second_p50": 339.4,
+          "measured_at": "2026-12-17T09:08:15Z",
+          "runtime": "vllm-0.35.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 13.3,
+          "tokens_per_second_p50": 373.5,
+          "measured_at": "2026-12-17T09:08:14Z",
+          "runtime": "vllm-0.35.0"
+        }
       }
     },
     "grafanalabs/gavel-1-nano": {
@@ -192,6 +372,36 @@
           "latency_ms_p95": 80.4,
           "cold_start_ms": 24925.8,
           "measured_at": "2026-12-14T19:48:00Z",
+          "runtime": "gavel"
+        },
+        "L40S": {
+          "latency_ms_p50": 29.2,
+          "measured_at": "2026-12-17T08:53:34Z",
+          "runtime": "gavel"
+        },
+        "H100": {
+          "latency_ms_p50": 28.9,
+          "measured_at": "2026-12-17T08:53:30Z",
+          "runtime": "gavel"
+        },
+        "H200": {
+          "latency_ms_p50": 38.9,
+          "measured_at": "2026-12-17T08:53:46Z",
+          "runtime": "gavel"
+        },
+        "B200": {
+          "latency_ms_p50": 19.0,
+          "measured_at": "2026-12-17T08:53:35Z",
+          "runtime": "gavel"
+        },
+        "B300": {
+          "latency_ms_p50": 22.4,
+          "measured_at": "2026-12-17T08:53:36Z",
+          "runtime": "gavel"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 46.6,
+          "measured_at": "2026-12-17T08:54:27Z",
           "runtime": "gavel"
         }
       }
@@ -204,6 +414,36 @@
           "cold_start_ms": 12402.6,
           "measured_at": "2026-12-14T19:48:00Z",
           "runtime": "gavel"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 62.0,
+          "measured_at": "2026-12-17T08:54:28Z",
+          "runtime": "gavel"
+        },
+        "H100": {
+          "latency_ms_p50": 66.9,
+          "measured_at": "2026-12-17T08:54:28Z",
+          "runtime": "gavel"
+        },
+        "H200": {
+          "latency_ms_p50": 55.2,
+          "measured_at": "2026-12-17T08:54:14Z",
+          "runtime": "gavel"
+        },
+        "B200": {
+          "latency_ms_p50": 52.0,
+          "measured_at": "2026-12-17T08:54:35Z",
+          "runtime": "gavel"
+        },
+        "B300": {
+          "latency_ms_p50": 40.0,
+          "measured_at": "2026-12-17T08:54:35Z",
+          "runtime": "gavel"
+        },
+        "L4": {
+          "latency_ms_p50": 92.6,
+          "measured_at": "2026-12-17T08:55:33Z",
+          "runtime": "gavel"
         }
       }
     },
@@ -212,6 +452,16 @@
         "H200": {
           "latency_ms_p50": 999.1,
           "measured_at": "2026-12-12T02:58:00Z",
+          "runtime": "clef2"
+        },
+        "B200": {
+          "latency_ms_p50": 126.2,
+          "measured_at": "2026-12-17T08:55:09Z",
+          "runtime": "clef2"
+        },
+        "B300": {
+          "latency_ms_p50": 145.8,
+          "measured_at": "2026-12-17T09:49:59Z",
           "runtime": "clef2"
         }
       }
@@ -310,6 +560,11 @@
           "latency_ms_p50": 323.3,
           "measured_at": "2026-11-20T23:48:00Z",
           "runtime": "sglang-0.5.23"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 48.7,
+          "measured_at": "2026-12-17T08:50:08Z",
+          "runtime": "sglang-0.5.23"
         }
       }
     },
@@ -393,6 +648,12 @@
           "ttft_ms_p50": 45.0,
           "tokens_per_second_p50": 327.6,
           "measured_at": "2026-10-27T15:03:11Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 30.4,
+          "tokens_per_second_p50": 423.8,
+          "measured_at": "2026-12-16T23:46:12Z",
           "runtime": "vllm-0.30.0"
         }
       }
@@ -652,6 +913,12 @@
           "tokens_per_second_p50": 226.5,
           "measured_at": "2026-10-27T15:03:41Z",
           "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 25.2,
+          "tokens_per_second_p50": 380.2,
+          "measured_at": "2026-12-16T23:46:10Z",
+          "runtime": "vllm-0.30.0"
         }
       }
     },
@@ -692,6 +959,12 @@
           "tokens_per_second_p50": 187.3,
           "measured_at": "2026-10-27T15:06:51Z",
           "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 76.6,
+          "tokens_per_second_p50": 305.1,
+          "measured_at": "2026-12-17T08:46:42Z",
+          "runtime": "sglang-0.5.22"
         }
       },
       "lora_bf16": {
@@ -860,6 +1133,62 @@
           "tokens_per_second_p50": 393.0,
           "measured_at": "2026-11-05T01:05:00Z",
           "runtime": "sglang-dev-lfm3"
+        },
+        "B200": {
+          "ttft_ms_p50": 11.4,
+          "tokens_per_second_p50": 636.1,
+          "measured_at": "2026-12-17T09:07:14Z",
+          "runtime": "vllm-0.34.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 21.0,
+          "tokens_per_second_p50": 466.2,
+          "measured_at": "2026-12-17T09:07:37Z",
+          "runtime": "vllm-0.34.0"
+        }
+      },
+      "merged_fp8": {
+        "H100": {
+          "ttft_ms_p50": 16.6,
+          "tokens_per_second_p50": 454.1,
+          "measured_at": "2026-12-17T09:07:00Z",
+          "runtime": "vllm-0.34.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 9.4,
+          "tokens_per_second_p50": 617.6,
+          "measured_at": "2026-12-17T09:07:02Z",
+          "runtime": "vllm-0.34.0"
+        },
+        "L40S": {
+          "ttft_ms_p50": 19.0,
+          "tokens_per_second_p50": 183.1,
+          "measured_at": "2026-12-17T09:07:00Z",
+          "runtime": "vllm-0.34.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 22.1,
+          "tokens_per_second_p50": 252.0,
+          "measured_at": "2026-12-17T09:07:27Z",
+          "runtime": "vllm-0.34.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 14.5,
+          "tokens_per_second_p50": 487.3,
+          "measured_at": "2026-12-17T09:07:18Z",
+          "runtime": "vllm-0.34.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 37.1,
+          "tokens_per_second_p50": 302.8,
+          "measured_at": "2026-12-17T09:07:33Z",
+          "runtime": "vllm-0.34.0"
+        },
+        "L4": {
+          "ttft_ms_p50": 48.7,
+          "tokens_per_second_p50": 69.2,
+          "measured_at": "2026-12-17T09:09:07Z",
+          "runtime": "vllm-0.34.0"
         }
       }
     },
@@ -1118,6 +1447,12 @@
           "tokens_per_second_p50": 88.5,
           "measured_at": "2026-10-27T17:51:07Z",
           "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 42.2,
+          "tokens_per_second_p50": 284.9,
+          "measured_at": "2026-12-17T08:46:08Z",
+          "runtime": "sglang-0.5.22"
         }
       }
     },
@@ -1332,6 +1667,12 @@
           "tokens_per_second_p50": 230.0,
           "measured_at": "2026-10-27T17:23:33Z",
           "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 34.0,
+          "tokens_per_second_p50": 268.2,
+          "measured_at": "2026-12-16T23:46:46Z",
+          "runtime": "vllm-0.30.0"
         }
       },
       "lora_bf16": {
@@ -1460,6 +1801,12 @@
           "tokens_per_second_p50": 408.8,
           "measured_at": "2026-10-27T15:36:33Z",
           "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 52.1,
+          "tokens_per_second_p50": 147.4,
+          "measured_at": "2026-12-17T08:46:08Z",
+          "runtime": "sglang-0.5.22"
         }
       }
     },
@@ -1584,6 +1931,12 @@
           "tokens_per_second_p50": 285.6,
           "measured_at": "2026-10-27T17:23:35Z",
           "runtime": "vllm-0.30.0"
+        },
+        "L4": {
+          "ttft_ms_p50": 161.2,
+          "tokens_per_second_p50": 17.0,
+          "measured_at": "2026-12-16T23:48:45Z",
+          "runtime": "vllm-0.30.0"
         }
       },
       "merged_fp8": {
@@ -1621,6 +1974,12 @@
           "ttft_ms_p50": 110.6,
           "tokens_per_second_p50": 27.8,
           "measured_at": "2026-10-27T18:12:43Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 54.2,
+          "tokens_per_second_p50": 141.9,
+          "measured_at": "2026-12-16T23:46:35Z",
           "runtime": "vllm-0.30.0"
         }
       }
@@ -1896,6 +2255,12 @@
           "tokens_per_second_p50": 24.3,
           "measured_at": "2026-10-27T18:18:52Z",
           "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 54.0,
+          "tokens_per_second_p50": 88.2,
+          "measured_at": "2026-12-17T08:46:24Z",
+          "runtime": "sglang-0.5.22"
         }
       },
       "lora_bf16": {
@@ -2159,6 +2524,38 @@
           "measured_at": "2026-10-27T17:28:57Z",
           "runtime": "vllm-0.30.0"
         }
+      },
+      "merged_fp8": {
+        "H100": {
+          "ttft_ms_p50": 64.1,
+          "tokens_per_second_p50": 171.1,
+          "measured_at": "2026-12-17T10:48:41Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H200": {
+          "ttft_ms_p50": 69.6,
+          "tokens_per_second_p50": 181.1,
+          "measured_at": "2026-12-17T10:48:51Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 62.7,
+          "tokens_per_second_p50": 118.7,
+          "measured_at": "2026-12-17T10:48:46Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B300": {
+          "ttft_ms_p50": 37.4,
+          "tokens_per_second_p50": 399.1,
+          "measured_at": "2026-12-17T10:49:15Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B200": {
+          "ttft_ms_p50": 38.9,
+          "tokens_per_second_p50": 382.5,
+          "measured_at": "2026-12-17T10:49:28Z",
+          "runtime": "sglang-0.5.22"
+        }
       }
     },
     "Qwen/Qwen2.5-32B-Instruct": {
@@ -2247,6 +2644,18 @@
           "ttft_ms_p50": 51.3,
           "tokens_per_second_p50": 53.3,
           "measured_at": "2026-10-27T15:26:10Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 57.1,
+          "tokens_per_second_p50": 42.9,
+          "measured_at": "2026-12-16T23:48:52Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 167.3,
+          "tokens_per_second_p50": 24.4,
+          "measured_at": "2026-12-16T23:50:03Z",
           "runtime": "vllm-0.30.0"
         }
       }
@@ -2405,6 +2814,38 @@
           "measured_at": "2026-10-27T17:32:31Z",
           "runtime": "vllm-0.30.0"
         }
+      },
+      "merged_fp8": {
+        "H100": {
+          "ttft_ms_p50": 81.6,
+          "tokens_per_second_p50": 293.7,
+          "measured_at": "2026-12-17T09:38:14Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 76.6,
+          "tokens_per_second_p50": 350.5,
+          "measured_at": "2026-12-17T09:38:29Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 50.3,
+          "tokens_per_second_p50": 487.9,
+          "measured_at": "2026-12-17T09:38:43Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 56.7,
+          "tokens_per_second_p50": 437.2,
+          "measured_at": "2026-12-17T09:39:41Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 87.0,
+          "tokens_per_second_p50": 183.2,
+          "measured_at": "2026-12-17T09:39:49Z",
+          "runtime": "vllm-0.33.0"
+        }
       }
     },
     "Qwen/Qwen4-35B-A3B": {
@@ -2413,6 +2854,18 @@
           "ttft_ms_p50": 69.0,
           "tokens_per_second_p50": 401.5,
           "measured_at": "2026-12-04T14:32:57Z",
+          "runtime": "sglang-qwen4"
+        },
+        "B200": {
+          "ttft_ms_p50": 56.9,
+          "tokens_per_second_p50": 290.6,
+          "measured_at": "2026-12-17T09:58:13Z",
+          "runtime": "sglang-qwen4"
+        },
+        "B300": {
+          "ttft_ms_p50": 29.9,
+          "tokens_per_second_p50": 317.8,
+          "measured_at": "2026-12-17T10:06:56Z",
           "runtime": "sglang-qwen4"
         }
       }
@@ -2746,6 +3199,18 @@
           "tokens_per_second_p50": 190.1,
           "measured_at": "2026-11-17T02:56:08Z",
           "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 23.0,
+          "tokens_per_second_p50": 252.4,
+          "measured_at": "2026-12-16T23:47:28Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 39.7,
+          "tokens_per_second_p50": 266.9,
+          "measured_at": "2026-12-16T23:49:21Z",
+          "runtime": "vllm-0.30.0"
         }
       }
     },
@@ -2768,6 +3233,18 @@
           "tokens_per_second_p50": 66.5,
           "measured_at": "2026-11-17T03:00:07Z",
           "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 67.1,
+          "tokens_per_second_p50": 93.3,
+          "measured_at": "2026-12-16T23:52:39Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 66.0,
+          "tokens_per_second_p50": 94.5,
+          "measured_at": "2026-12-16T23:52:26Z",
+          "runtime": "vllm-0.30.0"
         }
       }
     },
@@ -2778,6 +3255,18 @@
           "tokens_per_second_p50": 236.2,
           "measured_at": "2026-11-17T02:59:34Z",
           "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 90.1,
+          "tokens_per_second_p50": 290.7,
+          "measured_at": "2026-12-16T23:54:35Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 91.3,
+          "tokens_per_second_p50": 328.5,
+          "measured_at": "2026-12-16T23:54:29Z",
+          "runtime": "vllm-0.30.0"
         }
       }
     },
@@ -2806,6 +3295,650 @@
           "tokens_per_second_p50": 205.2,
           "measured_at": "2026-11-17T11:35:36Z",
           "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 25.0,
+          "tokens_per_second_p50": 239.6,
+          "measured_at": "2026-12-16T23:47:52Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 54.4,
+          "tokens_per_second_p50": 259.5,
+          "measured_at": "2026-12-16T23:50:09Z",
+          "runtime": "vllm-0.30.0"
+        }
+      }
+    },
+    "mistralai/Ministral-3-3B-Instruct-2512": {
+      "lora_bf16": {
+        "L40S": {
+          "ttft_ms_p50": 30.9,
+          "tokens_per_second_p50": 99.0,
+          "measured_at": "2026-12-16T23:47:14Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 16.3,
+          "tokens_per_second_p50": 474.4,
+          "measured_at": "2026-12-16T23:47:06Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 18.3,
+          "tokens_per_second_p50": 514.3,
+          "measured_at": "2026-12-16T23:47:28Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 27.9,
+          "tokens_per_second_p50": 175.5,
+          "measured_at": "2026-12-16T23:48:01Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 31.2,
+          "tokens_per_second_p50": 294.8,
+          "measured_at": "2026-12-16T23:48:08Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 33.7,
+          "tokens_per_second_p50": 352.0,
+          "measured_at": "2026-12-16T23:48:36Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "L4": {
+          "ttft_ms_p50": 74.9,
+          "tokens_per_second_p50": 35.7,
+          "measured_at": "2026-12-16T23:50:00Z",
+          "runtime": "vllm-0.30.0"
+        }
+      }
+    },
+    "mistralai/Ministral-3-8B-Instruct-2512": {
+      "lora_bf16": {
+        "B200": {
+          "ttft_ms_p50": 18.9,
+          "tokens_per_second_p50": 252.7,
+          "measured_at": "2026-12-16T23:47:38Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "L40S": {
+          "ttft_ms_p50": 50.2,
+          "tokens_per_second_p50": 44.7,
+          "measured_at": "2026-12-16T23:48:02Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 48.1,
+          "tokens_per_second_p50": 86.6,
+          "measured_at": "2026-12-16T23:48:16Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 24.1,
+          "tokens_per_second_p50": 200.0,
+          "measured_at": "2026-12-16T23:48:35Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 22.0,
+          "tokens_per_second_p50": 269.0,
+          "measured_at": "2026-12-16T23:48:31Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 36.6,
+          "tokens_per_second_p50": 150.6,
+          "measured_at": "2026-12-16T23:49:32Z",
+          "runtime": "vllm-0.30.0"
+        }
+      }
+    },
+    "mistralai/Ministral-3-14B-Instruct-2512": {
+      "lora_bf16": {
+        "B200": {
+          "ttft_ms_p50": 22.5,
+          "tokens_per_second_p50": 171.3,
+          "measured_at": "2026-12-16T23:47:26Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "L40S": {
+          "ttft_ms_p50": 75.4,
+          "tokens_per_second_p50": 28.2,
+          "measured_at": "2026-12-16T23:48:25Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 27.0,
+          "tokens_per_second_p50": 97.6,
+          "measured_at": "2026-12-16T23:48:57Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 36.9,
+          "tokens_per_second_p50": 133.6,
+          "measured_at": "2026-12-16T23:48:31Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 24.5,
+          "tokens_per_second_p50": 177.7,
+          "measured_at": "2026-12-16T23:49:33Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 63.8,
+          "tokens_per_second_p50": 56.8,
+          "measured_at": "2026-12-16T23:50:48Z",
+          "runtime": "vllm-0.30.0"
+        }
+      }
+    },
+    "mistralai/Devstral-Small-2-24B-Instruct-2512": {
+      "lora_bf16": {
+        "H100": {
+          "ttft_ms_p50": 42.5,
+          "tokens_per_second_p50": 142.7,
+          "measured_at": "2026-12-16T23:49:08Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 33.8,
+          "tokens_per_second_p50": 140.0,
+          "measured_at": "2026-12-16T23:49:17Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 77.6,
+          "tokens_per_second_p50": 181.4,
+          "measured_at": "2026-12-16T23:48:51Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 148.0,
+          "tokens_per_second_p50": 187.6,
+          "measured_at": "2026-12-16T23:52:39Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 143.7,
+          "tokens_per_second_p50": 60.1,
+          "measured_at": "2026-12-16T23:54:39Z",
+          "runtime": "vllm-0.30.0"
+        }
+      }
+    },
+    "Nanbeige/Nanbeige4.3-33B": {
+      "lora_bf16": {
+        "B200": {
+          "ttft_ms_p50": 32.6,
+          "tokens_per_second_p50": 85.8,
+          "measured_at": "2026-12-16T23:52:11Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 31.2,
+          "tokens_per_second_p50": 89.3,
+          "measured_at": "2026-12-16T23:52:24Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 58.1,
+          "tokens_per_second_p50": 57.9,
+          "measured_at": "2026-12-16T23:53:25Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 157.9,
+          "tokens_per_second_p50": 24.8,
+          "measured_at": "2026-12-16T23:54:09Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 60.4,
+          "tokens_per_second_p50": 58.6,
+          "measured_at": "2026-12-16T23:58:05Z",
+          "runtime": "vllm-0.30.0"
+        }
+      }
+    },
+    "zai-org/GLM-4.7-Flash": {
+      "lora_bf16": {
+        "B200": {
+          "ttft_ms_p50": 103.0,
+          "tokens_per_second_p50": 243.8,
+          "measured_at": "2026-12-16T23:53:21Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 105.9,
+          "tokens_per_second_p50": 262.1,
+          "measured_at": "2026-12-16T23:53:47Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 110.7,
+          "tokens_per_second_p50": 114.7,
+          "measured_at": "2026-12-16T23:54:01Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 97.1,
+          "tokens_per_second_p50": 212.9,
+          "measured_at": "2026-12-16T23:54:22Z",
+          "runtime": "vllm-0.30.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 112.3,
+          "tokens_per_second_p50": 181.4,
+          "measured_at": "2026-12-16T23:55:11Z",
+          "runtime": "vllm-0.30.0"
+        }
+      },
+      "merged_fp8": {
+        "A100-80GB": {
+          "ttft_ms_p50": 79.9,
+          "tokens_per_second_p50": 114.8,
+          "measured_at": "2026-12-17T09:37:50Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B200": {
+          "ttft_ms_p50": 32.8,
+          "tokens_per_second_p50": 247.5,
+          "measured_at": "2026-12-17T09:38:09Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 79.3,
+          "tokens_per_second_p50": 181.6,
+          "measured_at": "2026-12-17T09:38:37Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 73.4,
+          "tokens_per_second_p50": 211.9,
+          "measured_at": "2026-12-17T09:38:54Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 61.7,
+          "tokens_per_second_p50": 265.2,
+          "measured_at": "2026-12-17T09:46:57Z",
+          "runtime": "vllm-0.33.0"
+        }
+      }
+    },
+    "Nanbeige/Nanbeige4.3-3B": {
+      "lora_bf16": {
+        "H100": {
+          "ttft_ms_p50": 42.6,
+          "tokens_per_second_p50": 145.5,
+          "measured_at": "2026-12-17T08:46:45Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B200": {
+          "ttft_ms_p50": 25.7,
+          "tokens_per_second_p50": 213.9,
+          "measured_at": "2026-12-17T08:46:15Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "L40S": {
+          "ttft_ms_p50": 48.0,
+          "tokens_per_second_p50": 50.1,
+          "measured_at": "2026-12-17T08:46:34Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 60.6,
+          "tokens_per_second_p50": 83.2,
+          "measured_at": "2026-12-17T08:46:49Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "H200": {
+          "ttft_ms_p50": 55.0,
+          "tokens_per_second_p50": 183.6,
+          "measured_at": "2026-12-17T08:47:13Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "B300": {
+          "ttft_ms_p50": 56.9,
+          "tokens_per_second_p50": 222.2,
+          "measured_at": "2026-12-17T08:47:03Z",
+          "runtime": "sglang-0.5.22"
+        },
+        "L4": {
+          "ttft_ms_p50": 161.4,
+          "tokens_per_second_p50": 18.1,
+          "measured_at": "2026-12-17T08:48:56Z",
+          "runtime": "sglang-0.5.22"
+        }
+      }
+    },
+    "Cloudflare/clef": {
+      "decision": {
+        "B200": {
+          "latency_ms_p50": 39.6,
+          "measured_at": "2026-12-17T08:48:40Z",
+          "runtime": "vllm"
+        },
+        "H100": {
+          "latency_ms_p50": 98.0,
+          "measured_at": "2026-12-17T08:50:44Z",
+          "runtime": "vllm"
+        },
+        "H200": {
+          "latency_ms_p50": 89.2,
+          "measured_at": "2026-12-17T08:52:11Z",
+          "runtime": "vllm"
+        },
+        "B300": {
+          "latency_ms_p50": 81.4,
+          "measured_at": "2026-12-17T08:52:09Z",
+          "runtime": "vllm"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 120.9,
+          "measured_at": "2026-12-17T08:54:52Z",
+          "runtime": "vllm"
+        }
+      }
+    },
+    "OvermindLab/qwen-3.5-0.8B-decision": {
+      "decision": {
+        "H200": {
+          "latency_ms_p50": 43.7,
+          "measured_at": "2026-12-17T08:49:40Z",
+          "runtime": "vllm"
+        },
+        "B200": {
+          "latency_ms_p50": 21.1,
+          "measured_at": "2026-12-17T08:49:18Z",
+          "runtime": "vllm"
+        },
+        "H100": {
+          "latency_ms_p50": 46.7,
+          "measured_at": "2026-12-17T08:49:53Z",
+          "runtime": "vllm"
+        },
+        "B300": {
+          "latency_ms_p50": 39.3,
+          "measured_at": "2026-12-17T08:50:34Z",
+          "runtime": "vllm"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 59.5,
+          "measured_at": "2026-12-17T08:52:01Z",
+          "runtime": "vllm"
+        }
+      }
+    },
+    "baselabs/joey-1": {
+      "decision": {
+        "L40S": {
+          "latency_ms_p50": 72.6,
+          "measured_at": "2026-12-17T08:50:05Z",
+          "runtime": "qev"
+        },
+        "B200": {
+          "latency_ms_p50": 41.3,
+          "measured_at": "2026-12-17T08:50:00Z",
+          "runtime": "qev"
+        },
+        "B300": {
+          "latency_ms_p50": 40.2,
+          "measured_at": "2026-12-17T08:49:50Z",
+          "runtime": "qev"
+        },
+        "H100": {
+          "latency_ms_p50": 106.6,
+          "measured_at": "2026-12-17T08:50:49Z",
+          "runtime": "qev"
+        },
+        "H200": {
+          "latency_ms_p50": 76.6,
+          "measured_at": "2026-12-17T08:50:21Z",
+          "runtime": "qev"
+        },
+        "L4": {
+          "latency_ms_p50": 159.2,
+          "measured_at": "2026-12-17T08:51:27Z",
+          "runtime": "qev"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 101.8,
+          "measured_at": "2026-12-17T08:52:28Z",
+          "runtime": "qev"
+        }
+      }
+    },
+    "Cloudflare/clef-flash": {
+      "decision": {
+        "H100": {
+          "latency_ms_p50": 55.3,
+          "measured_at": "2026-12-17T08:50:27Z",
+          "runtime": "vllm"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 66.8,
+          "measured_at": "2026-12-17T08:51:52Z",
+          "runtime": "vllm"
+        },
+        "H200": {
+          "latency_ms_p50": 50.3,
+          "measured_at": "2026-12-17T08:51:06Z",
+          "runtime": "vllm"
+        },
+        "B200": {
+          "latency_ms_p50": 51.4,
+          "measured_at": "2026-12-17T08:51:12Z",
+          "runtime": "vllm"
+        },
+        "B300": {
+          "latency_ms_p50": 49.7,
+          "measured_at": "2026-12-17T08:50:54Z",
+          "runtime": "vllm"
+        }
+      }
+    },
+    "OvermindLab/qwen-3.5-2B-decision": {
+      "decision": {
+        "B200": {
+          "latency_ms_p50": 23.5,
+          "measured_at": "2026-12-17T08:50:29Z",
+          "runtime": "vllm"
+        },
+        "B300": {
+          "latency_ms_p50": 40.4,
+          "measured_at": "2026-12-17T08:51:02Z",
+          "runtime": "vllm"
+        },
+        "H100": {
+          "latency_ms_p50": 54.0,
+          "measured_at": "2026-12-17T08:51:42Z",
+          "runtime": "vllm"
+        },
+        "H200": {
+          "latency_ms_p50": 40.6,
+          "measured_at": "2026-12-17T08:51:05Z",
+          "runtime": "vllm"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 51.6,
+          "measured_at": "2026-12-17T08:52:17Z",
+          "runtime": "vllm"
+        }
+      }
+    },
+    "baselabs/elephant-1": {
+      "decision": {
+        "B300": {
+          "latency_ms_p50": 93.7,
+          "measured_at": "2026-12-17T08:52:21Z",
+          "runtime": "qev"
+        },
+        "L40S": {
+          "latency_ms_p50": 108.4,
+          "measured_at": "2026-12-17T08:53:01Z",
+          "runtime": "qev"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 133.2,
+          "measured_at": "2026-12-17T08:52:51Z",
+          "runtime": "qev"
+        },
+        "H200": {
+          "latency_ms_p50": 110.7,
+          "measured_at": "2026-12-17T08:53:05Z",
+          "runtime": "qev"
+        },
+        "H100": {
+          "latency_ms_p50": 141.2,
+          "measured_at": "2026-12-17T08:53:53Z",
+          "runtime": "qev"
+        },
+        "B200": {
+          "latency_ms_p50": 113.9,
+          "measured_at": "2026-12-17T08:53:40Z",
+          "runtime": "qev"
+        }
+      }
+    },
+    "baselabs/mammoth-1": {
+      "decision": {
+        "B200": {
+          "latency_ms_p50": 95.0,
+          "measured_at": "2026-12-17T08:52:41Z",
+          "runtime": "qev"
+        },
+        "B300": {
+          "latency_ms_p50": 168.8,
+          "measured_at": "2026-12-17T08:55:59Z",
+          "runtime": "qev"
+        },
+        "H200": {
+          "latency_ms_p50": 220.9,
+          "measured_at": "2026-12-17T08:56:17Z",
+          "runtime": "qev"
+        },
+        "H100": {
+          "latency_ms_p50": 262.8,
+          "measured_at": "2026-12-17T08:56:50Z",
+          "runtime": "qev"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 248.4,
+          "measured_at": "2026-12-17T08:59:01Z",
+          "runtime": "qev"
+        }
+      }
+    },
+    "baselabs/bison-1": {
+      "decision": {
+        "A100-80GB": {
+          "latency_ms_p50": 167.9,
+          "measured_at": "2026-12-17T08:56:41Z",
+          "runtime": "qev"
+        },
+        "B200": {
+          "latency_ms_p50": 126.0,
+          "measured_at": "2026-12-17T08:57:19Z",
+          "runtime": "qev"
+        },
+        "H200": {
+          "latency_ms_p50": 120.7,
+          "measured_at": "2026-12-17T08:58:42Z",
+          "runtime": "qev"
+        },
+        "B300": {
+          "latency_ms_p50": 134.7,
+          "measured_at": "2026-12-17T08:58:45Z",
+          "runtime": "qev"
+        },
+        "H100": {
+          "latency_ms_p50": 207.9,
+          "measured_at": "2026-12-17T08:58:52Z",
+          "runtime": "qev"
+        }
+      }
+    },
+    "baselabs/groundhog-1": {
+      "decision": {
+        "H200": {
+          "latency_ms_p50": 121.7,
+          "measured_at": "2026-12-17T08:57:02Z",
+          "runtime": "qev"
+        },
+        "B200": {
+          "latency_ms_p50": 116.8,
+          "measured_at": "2026-12-17T08:57:09Z",
+          "runtime": "qev"
+        },
+        "A100-80GB": {
+          "latency_ms_p50": 273.0,
+          "measured_at": "2026-12-17T08:57:33Z",
+          "runtime": "qev"
+        },
+        "H100": {
+          "latency_ms_p50": 130.4,
+          "measured_at": "2026-12-17T08:58:34Z",
+          "runtime": "qev"
+        },
+        "B300": {
+          "latency_ms_p50": 149.4,
+          "measured_at": "2026-12-17T11:04:27Z",
+          "runtime": "qev"
+        }
+      }
+    },
+    "CohereLabs/North-Mini-Code-1.0": {
+      "merged_fp8": {
+        "B200": {
+          "ttft_ms_p50": 27.6,
+          "tokens_per_second_p50": 416.0,
+          "measured_at": "2026-12-17T09:37:05Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "B300": {
+          "ttft_ms_p50": 32.5,
+          "tokens_per_second_p50": 445.2,
+          "measured_at": "2026-12-17T09:36:58Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "A100-80GB": {
+          "ttft_ms_p50": 84.6,
+          "tokens_per_second_p50": 164.2,
+          "measured_at": "2026-12-17T09:38:06Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H100": {
+          "ttft_ms_p50": 93.6,
+          "tokens_per_second_p50": 265.8,
+          "measured_at": "2026-12-17T09:37:43Z",
+          "runtime": "vllm-0.33.0"
+        },
+        "H200": {
+          "ttft_ms_p50": 79.5,
+          "tokens_per_second_p50": 320.8,
+          "measured_at": "2026-12-17T09:38:09Z",
+          "runtime": "vllm-0.33.0"
+        }
+      }
+    },
+    "thinkingmachines/Inkling-2-Mini": {
+      "lora_bf16": {
+        "B200": {
+          "ttft_ms_p50": 120.7,
+          "tokens_per_second_p50": 223.0,
+          "measured_at": "2026-12-17T09:38:05Z",
+          "runtime": "sglang-inkling"
+        },
+        "B300": {
+          "ttft_ms_p50": 125.5,
+          "tokens_per_second_p50": 229.5,
+          "measured_at": "2026-12-17T09:37:53Z",
+          "runtime": "sglang-inkling"
         }
       }
     }

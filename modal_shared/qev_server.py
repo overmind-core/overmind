@@ -35,6 +35,32 @@ def _guard(app, api_key: str):
     return Guard()
 
 
+def _gemma4_experts_on_b300(model_path: str) -> None:
+    # grouped_mm resets an SM103 GPU on Gemma 4 MoE. batched_mm is the other
+    # implementation in the same module.
+    import json
+    from pathlib import Path
+
+    import torch
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (10, 3):
+        return
+    try:
+        model_type = json.loads((Path(model_path) / "config.json").read_text()).get("model_type")
+    except (OSError, json.JSONDecodeError):
+        return
+    if not str(model_type or "").startswith("gemma4"):
+        return
+    from transformers.integrations import moe
+
+    batched = moe.batched_mm_experts_forward
+    moe.grouped_mm_experts_forward = batched
+    mapping = getattr(getattr(moe, "ExpertsInterface", None), "_global_mapping", None)
+    if isinstance(mapping, dict):
+        mapping["grouped_mm"] = batched
+        mapping["auto"] = batched
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
@@ -51,6 +77,7 @@ def main() -> None:
     from qev.engine import DecisionEngine
     from qev.server import create_app
 
+    _gemma4_experts_on_b300(args.model)
     engine = DecisionEngine(
         args.model,
         device="cuda:0",
