@@ -39,7 +39,6 @@ export * from './ProjectsApi';
 export * from './PublicApi';
 export * from './ResearchAssignmentsApi';
 export * from './ResearchExperimentsApi';
-export * from './SessionsApi';
 export * from './SlackIntegrationsApi';
 export * from './TracesApi';
 export * from './TrainingCampaignsApi';

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { tracesSearchSchema } from "@/lib/schemas";
 import { buildTracesListRequest } from "./use-traces";
 
-const base = { page: 1, projectId: "proj-1" };
+const base = { page: 1 };
 
 describe("buildTracesListRequest", () => {
   it("sends model, has_model, and the default-lookup service/operation values", () => {

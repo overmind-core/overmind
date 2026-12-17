@@ -40,7 +40,7 @@ import {
 } from "@/components/ui/sheet";
 import type { TraceSelectionSpec } from "@/hooks/use-datasets";
 import { usePersistedState } from "@/hooks/use-persisted-state";
-import { type SessionRow, useSessionDetail, useSessionsList } from "@/hooks/use-sessions";
+import { isSessionOrdering, type SessionRow, useSessionsList } from "@/hooks/use-sessions";
 import { type TraceRef, type TraceRow, UNBOUND_CAPABILITY } from "@/hooks/use-traces";
 import { featureFlags } from "@/lib/feature-flags";
 import { useCollectorTracesList as useTracesList } from "@/lib/otel-rpc/observability-traces";
@@ -48,23 +48,6 @@ import { tracesSearchSchema } from "@/lib/schemas";
 
 const DEFAULT_TRACES_ORDERING = "-start_time_ns";
 const DEFAULT_SESSIONS_ORDERING = "-last_span_ns";
-
-// The shared `ordering` param can carry trace fields this view rejects.
-const SESSION_ORDERING_FIELDS = new Set([
-  "capability",
-  "capability__name",
-  "created_at",
-  "external_id",
-  "first_span_ns",
-  "last_span_ns",
-  "model",
-  "name",
-  "span_count",
-  "timespan",
-  "total_cost",
-  "total_tokens",
-  "trace_count",
-]);
 
 // A cleared sort lands back on the view default; clearing the default column
 // flips its direction instead, so the click is never a no-op.
@@ -241,7 +224,8 @@ function TracesPage() {
 
   const sessionOrdering = useMemo(() => {
     const raw = ordering ?? DEFAULT_SESSIONS_ORDERING;
-    return SESSION_ORDERING_FIELDS.has(raw.replace(/^-/, "")) ? raw : DEFAULT_SESSIONS_ORDERING;
+    // The shared `ordering` param can carry trace fields this view rejects.
+    return isSessionOrdering(raw) ? raw : DEFAULT_SESSIONS_ORDERING;
   }, [ordering]);
 
   const {
@@ -259,8 +243,6 @@ function TracesPage() {
     project_id: projectId!,
     search: searchTerm || undefined,
   });
-
-  const { data: sessionDetail } = useSessionDetail(!isSessionsView ? session : undefined);
 
   const rows = useMemo(() => data?.results ?? [], [data]);
   const activeCount = (isSessionsView ? sessionsData?.count : data?.count) ?? 0;
@@ -478,10 +460,7 @@ function TracesPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="chip-label inline-flex h-7 max-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-primary/40 bg-primary/5 px-2.5 text-xs text-primary">
                   <Icon.session className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    Session:{" "}
-                    {sessionDetail?.name || sessionDetail?.externalId || `${session.slice(0, 8)}…`}
-                  </span>
+                  <span className="truncate">Session: {session}</span>
                   <button
                     aria-label="Clear session filter"
                     className="-mr-1 shrink-0 rounded-sm p-0.5 hover:bg-primary/20"

@@ -298,24 +298,6 @@ export const useEvalRunRowQuery = (id: number | undefined) =>
     queryKey: ["eval-run-row", id],
   });
 
-/** Live trace scores (`sourceType` span/trace/session) and run scores share
- *  the table; `traceId` narrows to one trace's spans. */
-export const useTraceEvalScoresQuery = (
-  projectId: string | undefined,
-  traceId: string | undefined
-) =>
-  useQuery({
-    enabled: !!projectId && !!traceId,
-    queryFn: () =>
-      apiClient.evalScores.evalScoresList({
-        ordering: "-created_at",
-        pageSize: 500,
-        project: projectId,
-        traceId,
-      }),
-    queryKey: ["eval-scores", "trace", projectId, traceId],
-  });
-
 export const useDeleteEvalRunMutation = (projectId: string | undefined) => {
   const qc = useQueryClient();
   return useMutation({

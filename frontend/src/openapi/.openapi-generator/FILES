@@ -37,7 +37,6 @@ apis/ProjectsApi.ts
 apis/PublicApi.ts
 apis/ResearchAssignmentsApi.ts
 apis/ResearchExperimentsApi.ts
-apis/SessionsApi.ts
 apis/SlackIntegrationsApi.ts
 apis/TracesApi.ts
 apis/TrainingCampaignsApi.ts
@@ -402,8 +401,6 @@ models/PaginatedProjectList.ts
 models/PaginatedProjectMemberList.ts
 models/PaginatedPromptList.ts
 models/PaginatedResearchList.ts
-models/PaginatedRootSpanListList.ts
-models/PaginatedSessionList.ts
 models/PaginatedTrainingExperimentList.ts
 models/PaginatedTrainingPlanList.ts
 models/Participant.ts
@@ -471,7 +468,6 @@ models/ResearchResumeRequest.ts
 models/RetainedCheckpoint.ts
 models/RoleEnum.ts
 models/RolesEnum.ts
-models/RootSpanList.ts
 models/RowsPage.ts
 models/RunPipelineModeEnum.ts
 models/RunPipelineRequest.ts
@@ -480,7 +476,6 @@ models/SavePipelineRequest.ts
 models/ScopeEnum.ts
 models/SendMessageRequest.ts
 models/ServingContextPlan.ts
-models/Session.ts
 models/SlackAuthorize.ts
 models/SlackDelivery.ts
 models/SlackRunNotification.ts
@@ -509,7 +504,6 @@ models/TraceProviderEnum.ts
 models/TraceReceiptCall.ts
 models/TraceStatusEnum.ts
 models/TraceUsage.ts
-models/TracesServicesList200Response.ts
 models/TrainFormatEnum.ts
 models/TrainingAgent.ts
 models/TrainingCampaign.ts

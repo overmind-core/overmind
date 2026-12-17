@@ -1,14 +1,11 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { graphClient, signalClient, traceClient } from "@/lib/otel-rpc/connect";
-import type { ListSignalEventsResponse, SignalEvent } from "@/lib/otel-rpc/gen/v1/signals_pb";
-import type {
-  ListMetricsResponse,
-  ListTracesResponse,
-  SpanEvent,
-} from "@/lib/otel-rpc/gen/v1/trace_pb";
+import type { ListSignalEventsResponse } from "@/lib/otel-rpc/gen/v1/signals_pb";
+import type { ListMetricsResponse } from "@/lib/otel-rpc/gen/v1/trace_pb";
 import { getActiveProjectId } from "@/lib/otel-rpc/project";
-import { listRequest, type Range, type TracesSearch } from "@/lib/otel-rpc/search";
+
+type Range = "15m" | "1h" | "24h" | "7d" | "all";
 
 function scopedKey(...parts: unknown[]) {
   return [getActiveProjectId() ?? "", ...parts];
@@ -24,37 +21,6 @@ const RANGE_MS: Record<Exclude<Range, "all">, number> = {
 function sinceNs(range: Range): bigint | undefined {
   if (range === "all") return undefined;
   return BigInt(Date.now() - RANGE_MS[range]) * 1_000_000n;
-}
-
-export function tracesQuery(search: TracesSearch) {
-  const filters: TracesSearch = {
-    asc: search.asc,
-    cost: search.cost,
-    dur: search.dur,
-    llm: search.llm,
-    model: search.model,
-    order: search.order,
-    q: search.q,
-    range: search.range,
-    service: search.service,
-    status: search.status,
-    tok: search.tok,
-  };
-  return infiniteQueryOptions<ListTracesResponse>({
-    getNextPageParam: (page) => page.nextPageToken || undefined,
-    initialPageParam: "",
-    queryFn: ({ pageParam }) => traceClient.listTraces(listRequest(filters, pageParam as string)),
-    queryKey: scopedKey("traces", filters),
-    structuralSharing: false,
-  });
-}
-
-export function traceQuery(traceId: string) {
-  return queryOptions({
-    queryFn: () => traceClient.getTrace({ traceId }),
-    queryKey: scopedKey("trace", traceId),
-    structuralSharing: false,
-  });
 }
 
 export function servicesQuery() {
@@ -95,38 +61,6 @@ export type TelemetryMetricsFilters = {
   model?: string;
   range: MetricsRange;
 };
-
-const SCORE_PAGE_SIZE = 500;
-const SCORE_PAGE_CAP = 8;
-
-export function scoreEventsQuery(filters: TelemetryMetricsFilters) {
-  return queryOptions({
-    queryFn: async () => {
-      const events: SpanEvent[] = [];
-      let pageToken = "";
-      let truncated = false;
-      for (let page = 0; page < SCORE_PAGE_CAP; page++) {
-        const response = await traceClient.listEvents({
-          nameContains: "overmind.score",
-          pageSize: SCORE_PAGE_SIZE,
-          pageToken,
-          serviceNames: filters.service ? [filters.service] : [],
-          startTimeNsGte: metricsSinceNs(filters.range),
-        });
-        events.push(...response.events);
-        if (!response.nextPageToken) {
-          truncated = false;
-          break;
-        }
-        pageToken = response.nextPageToken;
-        truncated = true;
-      }
-      return { events, truncated };
-    },
-    queryKey: scopedKey("score-events", filters),
-    structuralSharing: false,
-  });
-}
 
 export function telemetryMetricsQuery(filters: TelemetryMetricsFilters) {
   return queryOptions({
@@ -201,30 +135,6 @@ export function metricsQuery(filters: MetricsFilters) {
   });
 }
 
-export function traceEventsQuery(traceId: string) {
-  return queryOptions({
-    queryFn: () => traceClient.listEvents({ pageSize: 200, traceId }),
-    queryKey: scopedKey("trace", traceId, "events"),
-    structuralSharing: false,
-  });
-}
-
-export function traceLogsQuery(traceId: string) {
-  return queryOptions({
-    queryFn: () => traceClient.listLogs({ pageSize: 200, traceId }),
-    queryKey: scopedKey("trace", traceId, "logs"),
-    structuralSharing: false,
-  });
-}
-
-export function traceMetricsQuery(traceId: string) {
-  return queryOptions({
-    queryFn: () => traceClient.listMetrics({ pageSize: 200, traceId }),
-    queryKey: scopedKey("trace", traceId, "metrics"),
-    structuralSharing: false,
-  });
-}
-
 export type SignalEventsFilters = {
   serviceName?: string;
   signalType?: string;
@@ -278,31 +188,6 @@ export function signalInsightsQuery(days: number, serviceName?: string) {
         serviceName: serviceName ?? "",
       }),
     queryKey: scopedKey("signals", "insights", days, serviceName ?? ""),
-    structuralSharing: false,
-  });
-}
-
-export function signalDayEventsQuery(day: string, serviceName?: string, signalType?: string) {
-  return queryOptions({
-    queryFn: async (): Promise<SignalEvent[]> => {
-      const startMs = Date.parse(`${day}T00:00:00Z`);
-      const endMs = startMs + 86_400_000;
-      const events: SignalEvent[] = [];
-      let pageToken = "";
-      do {
-        const page = await signalClient.listSignalEvents({
-          pageSize: 200,
-          pageToken,
-          serviceName: serviceName ?? "",
-          signalType: signalType ?? "",
-          sinceMs: BigInt(startMs),
-        });
-        events.push(...page.events.filter((event) => Number(event.occurredAtMs) < endMs));
-        pageToken = page.nextPageToken;
-      } while (pageToken);
-      return events;
-    },
-    queryKey: scopedKey("signals", "day", day, serviceName ?? "", signalType ?? ""),
     structuralSharing: false,
   });
 }

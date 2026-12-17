@@ -1,12 +1,7 @@
-import type { JsonObject, JsonValue } from "@bufbuild/protobuf";
-import type { ListValue } from "@bufbuild/protobuf/wkt";
 import { useQuery } from "@tanstack/react-query";
 
 import apiClient from "@/client";
-import { listJson, structJson } from "@/lib/otel-rpc/format";
-import { INPUT_KEYS, OUTPUT_KEYS } from "@/lib/otel-rpc/genai";
-import { backoffPolling } from "@/lib/poll";
-import type { Span, TraceDetail, TraceErrorDetails, TracesListRequest } from "@/openapi";
+import type { Span, TraceDetail, TraceErrorDetails } from "@/openapi";
 
 export function spanStatusLabel(statusCode: number): string {
   if (statusCode === 2) return "error";
@@ -106,11 +101,6 @@ function extractTrajectoryScore(evalAttributes: unknown): number | null {
     : null;
 }
 
-/** The trace's headline: the trajectory score when the root carries one, else the span score. */
-function extractEvalScore(evalAttributes: unknown): number | null {
-  return extractTrajectoryScore(evalAttributes) ?? finiteOrNull(evalBlock(evalAttributes).score);
-}
-
 function pickNumber(attrs: Record<string, unknown>, ...keys: string[]): number | null {
   for (const key of keys) {
     const value = attrs[key];
@@ -121,7 +111,7 @@ function pickNumber(attrs: Record<string, unknown>, ...keys: string[]): number |
   return null;
 }
 
-// Precedence mirrors the backend's `_model_from_span_attributes`.
+// Precedence mirrors the backend's `services/trace_usage.py`.
 export function pickModel(attrs: Record<string, unknown>): string | null {
   for (const key of [
     "genai.model",
@@ -229,74 +219,6 @@ const transformSpan = (span: Span): SpanRow => {
   };
 };
 
-function firstAttribute(attrs: Record<string, unknown>, keys: string[]): string | null {
-  return keys.find((key) => attrs[key] != null && attrs[key] !== "") ?? null;
-}
-
-function collectorEvents(events: ListValue | undefined): SpanEvent[] {
-  return listJson(events).flatMap((item): SpanEvent[] => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
-    const record = item as Record<string, JsonValue>;
-    const time = record.time_unix_nano;
-    const timeUnixNano =
-      typeof time === "number"
-        ? time
-        : typeof time === "string" && /^\d+$/.test(time)
-          ? Number(time)
-          : undefined;
-    const attributes =
-      record.attributes &&
-      typeof record.attributes === "object" &&
-      !Array.isArray(record.attributes)
-        ? (record.attributes as Record<string, unknown>)
-        : undefined;
-    return [
-      {
-        attributes,
-        name: typeof record.name === "string" ? record.name : "event",
-        timeUnixNano,
-      },
-    ];
-  });
-}
-
-export function spanRowFromCollector(span: {
-  spanId: string;
-  traceId: string;
-  parentSpanId?: string;
-  name: string;
-  startTimeNs: bigint;
-  endTimeNs: bigint;
-  durationNs: bigint;
-  statusCode: number;
-  statusMessage: string;
-  scopeName: string;
-  attributes?: JsonObject;
-  resourceAttributes?: JsonObject;
-  events?: ListValue;
-}): SpanRow {
-  const attrs = structJson(span.attributes) as Record<string, unknown>;
-  const capability = attrs["overmind.capability.id"];
-  return transformSpan({
-    attributes: attrs,
-    capability: typeof capability === "string" ? capability : null,
-    durationNs: Number(span.durationNs),
-    endTimeNs: Number(span.endTimeNs),
-    events: collectorEvents(span.events),
-    inputAttribute: firstAttribute(attrs, INPUT_KEYS),
-    name: span.name,
-    outputAttribute: firstAttribute(attrs, OUTPUT_KEYS),
-    parentSpanId: span.parentSpanId ?? null,
-    resourceAttrs: structJson(span.resourceAttributes),
-    scopeName: span.scopeName,
-    spanId: span.spanId,
-    startTimeNs: Number(span.startTimeNs),
-    statusCode: span.statusCode,
-    statusMessage: span.statusMessage,
-    traceId: span.traceId,
-  } as Span);
-}
-
 export type TraceStatus = "completed" | "live" | "interrupted";
 
 export interface TraceRow {
@@ -326,13 +248,6 @@ export interface TraceRow {
   readonly startTimeNs: number;
 }
 
-interface TracesListResponse {
-  count: number;
-  next?: string | null;
-  previous?: string | null;
-  results: TraceRow[];
-}
-
 export interface TracesListParams {
   project_id: string;
   page?: number;
@@ -343,34 +258,57 @@ export interface TracesListParams {
   enabled?: boolean;
 }
 
+export interface TracesListRequest {
+  page?: number;
+  pageSize?: number;
+  ordering?: string;
+  search?: string;
+  allSpans?: boolean;
+  capability?: string;
+  unbound?: boolean;
+  traceId?: string;
+  spanId?: string;
+  signalEvent?: string;
+  session?: string;
+  spanType?: string;
+  statusCode?: number;
+  name?: string;
+  model?: string;
+  hasModel?: boolean;
+  operation?: string;
+  serviceName?: string;
+  minDurationMs?: number;
+  maxDurationMs?: number;
+  durationNsGte?: number;
+  durationNsLte?: number;
+  totalTokensGte?: number;
+  totalTokensLte?: number;
+  totalCostGte?: number;
+  totalCostLte?: number;
+  hasError?: boolean;
+  receivedAtGte?: Date;
+  receivedAtLte?: Date;
+  startTimeNsGte?: number;
+  startTimeNsLte?: number;
+}
+
 /** Filter value for spans ingest left unbound to any capability. */
 export const UNBOUND_CAPABILITY = "__unbound__";
 
 export type TraceRef = { id: string; capabilityId?: string | null };
 
-function cleanFilterMap(filters?: Record<string, string | undefined>): Record<string, string> {
-  const clean: Record<string, string> = {};
-  if (!filters) return clean;
-  for (const [k, v] of Object.entries(filters)) {
-    if (v !== undefined && v !== "") clean[k] = v;
-  }
-  return clean;
-}
-
 export function buildTracesListRequest(params: {
-  projectId: string;
   page: number;
   pageSize?: number;
   search?: string;
   ordering?: string;
   filters: Record<string, string>;
 }): TracesListRequest {
-  const { projectId, page, pageSize, search, ordering, filters } = params;
+  const { page, pageSize, search, ordering, filters } = params;
   const request: TracesListRequest = {
     ordering,
     page,
     pageSize,
-    project: projectId,
     search,
   };
   if (filters.all_spans) request.allSpans = filters.all_spans === "true";
@@ -379,12 +317,11 @@ export function buildTracesListRequest(params: {
   if (filters.trace_id) request.traceId = filters.trace_id;
   if (filters.signal_event) request.signalEvent = filters.signal_event;
   if (filters.session) request.session = filters.session;
-  if (filters.span_type) request.spanType = filters.span_type as TracesListRequest["spanType"];
+  if (filters.span_type) request.spanType = filters.span_type;
   if (filters.status_code) request.statusCode = Number(filters.status_code);
   if (filters.name) request.name = filters.name;
   if (filters.model) request.model = filters.model;
   if (filters.has_model) request.hasModel = filters.has_model === "true";
-  // The bare backend params already match `icontains`; there is no `__icontains` param.
   const operation = filters.operation__icontains ?? filters.operation;
   if (operation) request.operation = operation;
   const serviceName = filters.service_name__icontains ?? filters.service_name;
@@ -401,92 +338,6 @@ export function buildTracesListRequest(params: {
   if (filters.start_time_ns__gte) request.startTimeNsGte = Number(filters.start_time_ns__gte);
   if (filters.start_time_ns__lte) request.startTimeNsLte = Number(filters.start_time_ns__lte);
   return request;
-}
-
-function mapTraceListRow(row: {
-  receivedAt?: Date | null;
-  startTimeNs?: number | null;
-  statusMessage?: string | null;
-  errorSummary?: string | null;
-  statusCode?: number | null;
-  capability?: string | null;
-  capabilityName?: string | null;
-  name?: string | null;
-  durationNs?: number | null;
-  model?: string | null;
-  operation?: string | null;
-  project?: string | null;
-  serviceName?: string | null;
-  spanId: string;
-  spanType?: string | null;
-  totalCost?: number | null;
-  totalTokens?: number | null;
-  traceId: string;
-  evalAttributes?: unknown;
-  source?: string | null;
-  traceStatus?: string | null;
-}): TraceRow {
-  const createdAt =
-    row.receivedAt instanceof Date ? row.receivedAt.toISOString() : String(row.receivedAt ?? "");
-  const statusMessage = row.statusMessage ?? "";
-  return {
-    applicationName: row.name ?? undefined,
-    capability: row.capability,
-    capabilityName: row.capabilityName ?? null,
-    createdAt,
-    durationNs: row.durationNs ?? undefined,
-    error:
-      row.statusCode === 2
-        ? row.errorSummary || statusMessage || "No error message captured"
-        : null,
-    evaluations: Object.keys(extractTraceScores(row.evalAttributes)).length,
-    model: row.model ?? null,
-    operation: row.operation ?? undefined,
-    parentSpanId: null,
-    project: row.project,
-    score: extractEvalScore(row.evalAttributes) ?? undefined,
-    serviceName: row.serviceName ?? undefined,
-    source: row.source ?? undefined,
-    spanId: row.spanId,
-    spanType: row.spanType ?? undefined,
-    startTimeNs: row.startTimeNs ?? 0,
-    statusCode: row.statusCode ?? undefined,
-    statusMessage,
-    totalCost: row.totalCost ?? null,
-    totalTokens: row.totalTokens ?? null,
-    traceId: row.traceId,
-    traceStatus: (row.traceStatus as TraceStatus | null) ?? undefined,
-  };
-}
-
-export function useTracesList(params: TracesListParams) {
-  const { project_id, page = 1, pageSize, search, ordering, filters, enabled = true } = params;
-  const cleanFilters = cleanFilterMap(filters);
-
-  return useQuery({
-    enabled: enabled && !!project_id,
-    queryFn: async (): Promise<TracesListResponse> => {
-      const raw = await apiClient.traces.tracesList(
-        buildTracesListRequest({
-          filters: cleanFilters,
-          ordering,
-          page,
-          pageSize,
-          projectId: project_id,
-          search,
-        })
-      );
-      return {
-        count: raw.count,
-        next: raw.next,
-        previous: raw.previous,
-        results: (raw.results ?? []).map(mapTraceListRow),
-      };
-    },
-    queryKey: ["traces", project_id, page, search, ordering, cleanFilters, pageSize],
-    refetchInterval: (i) =>
-      backoffPolling(i, !i.state.data?.count || i.state.data.count <= 0 ? 5_000 : 10_000),
-  });
 }
 
 export type TraceDetailView = TraceDetail & { transformedSpans: SpanRow[] };

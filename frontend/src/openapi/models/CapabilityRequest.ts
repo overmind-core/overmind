@@ -57,12 +57,6 @@ export interface CapabilityRequest {
     model?: string;
     /**
      *
-     * @type {string}
-     * @memberof CapabilityRequest
-     */
-    cliVersion?: string;
-    /**
-     *
      * @type {any}
      * @memberof CapabilityRequest
      */
@@ -160,7 +154,6 @@ export function CapabilityRequestFromJSONTyped(json: any, ignoreDiscriminator: b
         'sourcePath': json['source_path'] == null ? undefined : json['source_path'],
         'entrypointFn': json['entrypoint_fn'] == null ? undefined : json['entrypoint_fn'],
         'model': json['model'] == null ? undefined : json['model'],
-        'cliVersion': json['cli_version'] == null ? undefined : json['cli_version'],
         'footprint': json['footprint'] == null ? undefined : json['footprint'],
         'inputSchema': json['input_schema'] == null ? undefined : json['input_schema'],
         'outputFields': json['output_fields'] == null ? undefined : json['output_fields'],
@@ -193,7 +186,6 @@ export function CapabilityRequestToJSONTyped(value?: CapabilityRequest | null, i
         'source_path': value['sourcePath'],
         'entrypoint_fn': value['entrypointFn'],
         'model': value['model'],
-        'cli_version': value['cliVersion'],
         'footprint': value['footprint'],
         'input_schema': value['inputSchema'],
         'output_fields': value['outputFields'],

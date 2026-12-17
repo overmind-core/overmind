@@ -14,7 +14,7 @@
 
 import { mapValues } from '../runtime';
 /**
- * One :func:`trace_usage_totals` bucket — the only usage rollup clients read.
+ * What ``trace_totals`` sums.
  * @export
  * @interface TraceUsage
  */

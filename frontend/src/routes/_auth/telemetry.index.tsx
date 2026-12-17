@@ -1,26 +1,10 @@
-import { createFileRoute, redirect, stripSearchParams } from "@tanstack/react-router";
-
-import { parseTracesSearch } from "@/lib/otel-rpc/search";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/_auth/telemetry/")({
   beforeLoad: ({ search }) => {
-    throw redirect({
-      replace: true,
-      search: { projectId: search.projectId },
-      to: "/observability",
-    });
+    throw redirect({ replace: true, search, to: "/observability" });
   },
-  component: () => null,
-  search: {
-    middlewares: [
-      stripSearchParams({
-        asc: false,
-        llm: false,
-        order: "start",
-        range: "24h",
-        status: "any",
-      }),
-    ],
-  },
-  validateSearch: parseTracesSearch,
+  validateSearch: (search: Record<string, unknown>) => ({
+    projectId: typeof search.projectId === "string" ? search.projectId : undefined,
+  }),
 });

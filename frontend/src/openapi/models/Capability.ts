@@ -109,12 +109,6 @@ export interface Capability {
     model?: string;
     /**
      *
-     * @type {string}
-     * @memberof Capability
-     */
-    cliVersion?: string;
-    /**
-     *
      * @type {CapabilityStatusEnum}
      * @memberof Capability
      */
@@ -193,18 +187,6 @@ export interface Capability {
     improvementMetadata?: any | null;
     /**
      *
-     * @type {any}
-     * @memberof Capability
-     */
-    readonly usageStats: any | null;
-    /**
-     *
-     * @type {Date}
-     * @memberof Capability
-     */
-    readonly lastActivityAt: Date | null;
-    /**
-     *
      * @type {Date}
      * @memberof Capability
      */
@@ -264,8 +246,6 @@ export function instanceOfCapability(value: object): value is Capability {
     if (!('activeModelActivatedAt' in value) || value['activeModelActivatedAt'] === undefined) return false;
     if (!('firstApplicationRequestAt' in value) || value['firstApplicationRequestAt'] === undefined) return false;
     if (!('lastApplicationRequestAt' in value) || value['lastApplicationRequestAt'] === undefined) return false;
-    if (!('usageStats' in value) || value['usageStats'] === undefined) return false;
-    if (!('lastActivityAt' in value) || value['lastActivityAt'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     if (!('updatedAt' in value) || value['updatedAt'] === undefined) return false;
     if (!('project' in value) || value['project'] === undefined) return false;
@@ -294,7 +274,6 @@ export function CapabilityFromJSONTyped(json: any, ignoreDiscriminator: boolean)
         'sourcePath': json['source_path'] == null ? undefined : json['source_path'],
         'entrypointFn': json['entrypoint_fn'] == null ? undefined : json['entrypoint_fn'],
         'model': json['model'] == null ? undefined : json['model'],
-        'cliVersion': json['cli_version'] == null ? undefined : json['cli_version'],
         'status': CapabilityStatusEnumFromJSON(json['status']),
         'observed': json['observed'],
         'footprint': json['footprint'] == null ? undefined : json['footprint'],
@@ -308,8 +287,6 @@ export function CapabilityFromJSONTyped(json: any, ignoreDiscriminator: boolean)
         'firstApplicationRequestAt': (json['first_application_request_at'] == null ? null : new Date(json['first_application_request_at'])),
         'lastApplicationRequestAt': (json['last_application_request_at'] == null ? null : new Date(json['last_application_request_at'])),
         'improvementMetadata': json['improvement_metadata'] == null ? undefined : json['improvement_metadata'],
-        'usageStats': json['usage_stats'],
-        'lastActivityAt': (json['last_activity_at'] == null ? null : new Date(json['last_activity_at'])),
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
         'project': json['project'],
@@ -324,7 +301,7 @@ export function CapabilityToJSON(json: any): Capability {
     return CapabilityToJSONTyped(json, false);
 }
 
-export function CapabilityToJSONTyped(value?: Omit<Capability, 'id'|'activation'|'dataset_size'|'flow'|'slug'|'status'|'observed'|'active_model_activated_at'|'first_application_request_at'|'last_application_request_at'|'usage_stats'|'last_activity_at'|'created_at'|'updated_at'|'previous_active_model'> | null, ignoreDiscriminator: boolean = false): any {
+export function CapabilityToJSONTyped(value?: Omit<Capability, 'id'|'activation'|'dataset_size'|'flow'|'slug'|'status'|'observed'|'active_model_activated_at'|'first_application_request_at'|'last_application_request_at'|'created_at'|'updated_at'|'previous_active_model'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
@@ -337,7 +314,6 @@ export function CapabilityToJSONTyped(value?: Omit<Capability, 'id'|'activation'
         'source_path': value['sourcePath'],
         'entrypoint_fn': value['entrypointFn'],
         'model': value['model'],
-        'cli_version': value['cliVersion'],
         'footprint': value['footprint'],
         'input_schema': value['inputSchema'],
         'output_fields': value['outputFields'],

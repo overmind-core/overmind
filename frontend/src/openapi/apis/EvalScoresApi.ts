@@ -35,7 +35,6 @@ export interface EvalScoresListRequest {
     sourceId?: string;
     sourceIdIn?: Array<string>;
     sourceType?: EvalScoresListSourceTypeEnum;
-    traceId?: string;
 }
 
 export interface EvalScoresRetrieveRequest {
@@ -87,10 +86,6 @@ export class EvalScoresApi extends runtime.BaseAPI {
 
         if (requestParameters['sourceType'] != null) {
             queryParameters['source_type'] = requestParameters['sourceType'];
-        }
-
-        if (requestParameters['traceId'] != null) {
-            queryParameters['trace_id'] = requestParameters['traceId'];
         }
 
         const headerParameters: runtime.HTTPHeaders = {};
