@@ -251,7 +251,7 @@ def test_decision_preparation_creates_the_same_training_identity(settings):
         ],
         contract="train",
     )
-    preparation = begin_preparation(dataset.active_cell, "Cloudflare/clef-flash", 24576, user=user)
+    preparation = begin_preparation(dataset.active_cell, "Cloudflare/clef-flash", 32768, user=user)
     job = preparation.training_jobs.get()
     assert job.status == FinetuningJob.Status.PREPROCESSING
     assert job.decision_job.finetuning_job_id == job.id
@@ -268,7 +268,7 @@ def test_decision_preparation_creates_the_same_training_identity(settings):
         {
             "dataset": str(dataset.id),
             "base_model": "Cloudflare/clef-flash",
-            "context_length": 24576,
+            "context_length": 32768,
         },
         context,
     )
