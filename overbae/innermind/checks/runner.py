@@ -17,7 +17,6 @@ import json
 import re
 import resource
 import sys
-import traceback
 from contextlib import suppress
 from functools import lru_cache
 from types import MappingProxyType, SimpleNamespace
@@ -342,10 +341,12 @@ def run(payload):
         return failure("span not found")
     try:
         return outcome(load_evaluate(payload["source"])(node))
-    except Exception:
-        tb = traceback.format_exc().splitlines()
-        keep = [line for line in tb if ("<script>" in line or not line.startswith("  File"))]
-        return failure((keep[-1] if keep else "script error")[:400])
+    except Exception as exc:
+        kind = type(exc)
+        name = kind.__name__
+        if kind.__module__ != "builtins":
+            name = f"{kind.__module__}.{name}"
+        return failure(f"{name}: {exc}"[:400])
 
 
 def limit(kind, soft, hard):

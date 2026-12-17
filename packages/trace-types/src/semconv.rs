@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(openinference.get(OVERMIND_OUTPUT), Some(&json!("docs")));
         assert_eq!(
             openinference.get(GEN_AI_INPUT_MESSAGES),
-            Some(&json!("[{\"content\":\"hi\",\"role\":\"user\"}]"))
+            Some(&json!("[{\"role\":\"user\",\"content\":\"hi\"}]"))
         );
     }
 

@@ -1,8 +1,12 @@
 //! What a span asked, answered and was expected to do.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io::Write,
+};
 
-use serde_json::{Map, Value, json};
+use serde::Serialize;
+use serde_json::{Map, Value, json, ser::Formatter};
 use sha2::{Digest, Sha256};
 use trace_types::SpanRecord;
 
@@ -228,13 +232,42 @@ pub fn canonicalize_json(value: &Value) -> Value {
     }
 }
 
+/// JSON text as Python writes it, with the sender's key order. Users compare it with text of
+/// their own.
+fn dumps(value: &impl Serialize) -> String {
+    struct Spaced;
+    impl Formatter for Spaced {
+        fn begin_array_value<W: ?Sized + Write>(
+            &mut self,
+            writer: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            writer.write_all(if first { b"" } else { b", " })
+        }
+        fn begin_object_key<W: ?Sized + Write>(
+            &mut self,
+            writer: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            writer.write_all(if first { b"" } else { b", " })
+        }
+        fn begin_object_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+            writer.write_all(b": ")
+        }
+    }
+    let mut text = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut text, Spaced);
+    let _ = value.serialize(&mut serializer);
+    String::from_utf8(text).unwrap_or_default()
+}
+
 pub fn as_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(s) => s.trim().to_string(),
         Value::Array(arr) if arr.is_empty() => String::new(),
         Value::Object(map) if map.is_empty() => String::new(),
-        other => serde_json::to_string(other).unwrap_or_default(),
+        other => dumps(other),
     }
 }
 
@@ -492,7 +525,7 @@ fn parse_semconv_payload(value: &Value) -> Option<Vec<ChatMessage>> {
                         let s = resp
                             .as_str()
                             .map(ToString::to_string)
-                            .unwrap_or_else(|| serde_json::to_string(resp).unwrap_or_default());
+                            .unwrap_or_else(|| dumps(resp));
                         content_chunks.push(s);
                     }
                 }
@@ -618,10 +651,10 @@ fn stringify_content(value: &Value) -> String {
             if !parts.is_empty() {
                 parts.join("\n")
             } else {
-                serde_json::to_string(value).unwrap_or_default()
+                dumps(value)
             }
         }
-        other => serde_json::to_string(other).unwrap_or_default(),
+        other => dumps(other),
     }
 }
 
@@ -632,7 +665,7 @@ fn messages_text(messages: &[ChatMessage]) -> String {
         for tc in &m.tool_calls {
             let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
             let args = tc.get("arguments").unwrap_or(&Value::Null);
-            let args_str = serde_json::to_string(args).unwrap_or_default();
+            let args_str = dumps(args);
             chunks.push(format!("  tool_call {name}({args_str})"));
         }
     }
@@ -652,7 +685,7 @@ fn messages_to_json(messages: &[ChatMessage]) -> String {
             Value::Object(obj)
         })
         .collect();
-    serde_json::to_string(&arr).unwrap_or_default()
+    dumps(&arr)
 }
 
 pub fn read_input(span: &SpanRecord) -> String {
@@ -674,7 +707,7 @@ pub fn read_input(span: &SpanRecord) -> String {
         return s.trim().to_string();
     }
     if !args.is_empty() {
-        return serde_json::to_string(&args).unwrap_or_default();
+        return dumps(&args);
     }
     let (prompt, _) = parse_genai_messages(attrs);
     prompt.map(|m| messages_text(&m)).unwrap_or_default()
