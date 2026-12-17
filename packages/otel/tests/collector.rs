@@ -1483,7 +1483,14 @@ fn long_texts_come_back_as_they_were_sent() {
         stored_span(TRACE_A, 2, json!({ "short": { "$text": [1, 2] }, "$text": [1, 2] })),
         stored_span(TRACE_A, 3, json!({ "$text": [1, 2] })),
         stored_span(TRACE_A, 4, json!({ "b": 1, "a": "x".repeat(600) })),
+        stored_span(TRACE_A, 5, json!({ "$status_message": "mine", "$rest": [1, 2], "z": 1 })),
+        stored_span(TRACE_A, 6, json!({})),
     ];
+    for id in 0..300 {
+        spans[5].attributes[format!("key.{}", id * 7 % 300)] = json!("y".repeat(400));
+    }
+    spans[1].status_message = "{\"$text\":[1,2]}".into();
+    spans[0].status_code = 2;
     spans[0].status_message = format!("failed: {long}");
     spans[0].events = json!([{ "name": "said", "attributes": { "body": long } }]);
     spans[0].links = json!([{ "trace_id": long }]);
@@ -1505,6 +1512,20 @@ fn long_texts_come_back_as_they_were_sent() {
     let listed: Vec<_> = listed.into_iter().map(|(span, _)| span).collect();
     assert_eq!(text(&listed), text(&spans));
     assert_eq!(events_of(&store, &spans[0].span_id), [json!({ "body": long })]);
+
+    let failures = store.list_failures("", 0, 10).unwrap();
+    assert_eq!(failures[0].summary, spans[0].status_message);
+    // No row keeps more than its budget, or a page of them would not fit in memory.
+    let longest: i64 = store
+        .try_clone_connection()
+        .unwrap()
+        .query_row(
+            "SELECT max(strlen(attributes::VARCHAR) + strlen(labels::VARCHAR)) FROM spans",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(longest < 32 * 1024, "{longest}");
 
     // A span that arrives again takes its old texts with it.
     let texts = |store: &Store| -> i64 {
@@ -1590,8 +1611,9 @@ fn rows_of_an_older_layout_move_over_while_the_project_is_in_use() {
                     '[]', '[]', NULL, 1, 0.5, 0, 'm', 10
              FROM range(1200) t(i);
              INSERT INTO span_events VALUES
-                 ('{TRACE_A}', '{:016x}', 'step', 'agent', 'score', 5, '{{\"score\":1}}', 10);",
-            7
+                 ('{TRACE_A}', '{:016x}', 'step', 'agent', 'score', 5, '{{\"score\":1}}', 10),
+                 ('{TRACE_A}', '{:016x}', 'step', 'agent', 'old', 5, '{{}}', 10);",
+            7, 1_190
         ))
         .unwrap();
     }
@@ -1622,6 +1644,9 @@ fn rows_of_an_older_layout_move_over_while_the_project_is_in_use() {
     let mut steps = Steps::default();
     while store.move_old_rows(&mut steps).unwrap() {}
     assert!(store.is_complete());
+    // A moved span arrives again, long after it was first sent.
+    let again = stored_span(TRACE_A, 3, json!({ "overmind.input": format!("{long}3") }));
+    store.insert_spans(vec![again]).unwrap();
     let spans = store.trace_spans(TRACE_A).unwrap();
     assert_eq!(spans.len(), 1_200);
     for span in spans {
@@ -1630,10 +1655,74 @@ fn rows_of_an_older_layout_move_over_while_the_project_is_in_use() {
         assert_eq!(span.attributes["overmind.input"], input);
     }
     assert_eq!(events_of(&store, &format!("{:016x}", 7)), [json!({ "score": 1 })]);
+    assert!(events_of(&store, &format!("{:016x}", 1_190)).is_empty(), "replaced with its span");
     let until = Change::end_of(store.latest_change().unwrap().unwrap());
     let waiting = store.changed(SpanKey::Trace, &Change::default(), &until, 0, 10);
     assert_eq!(waiting.unwrap().len(), 1, "old spans count as changed once");
     drop(store);
     assert!(Store::open(&path).unwrap().is_complete());
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_connector_reaches_its_spans_with_long_texts() {
+    let (store, path) = small_store("connector", 64 << 20);
+    let long = "long ".repeat(10_000);
+    let attributes = json!({ "overmind.input": long, "connector.agent_key": "a", "end": 1 });
+    let mut span = stored_span(TRACE_A, 1, attributes.clone());
+    span.resource_attrs = json!({ "$text": [1, 2], "process": long, "connector.credential_id": "c" });
+    span.events = json!([{ "name": "said", "attributes": { "body": long } }]);
+    store.insert_spans(vec![span.clone()]).unwrap();
+
+    let mut groups = store.connector_span_groups("c").unwrap();
+    assert_eq!((groups.len(), groups[0].spans), (1, 1));
+    let capability = |store: &Store| {
+        let found = store.trace_spans(TRACE_A).unwrap().remove(0);
+        assert_eq!(found.resource_attrs, span.resource_attrs);
+        assert_eq!(found.attributes["overmind.input"], long);
+        found.attributes.get("overmind.capability.id").cloned()
+    };
+    groups[0].capability_id = "mapped".into();
+    assert_eq!(store.relabel_connector_spans("c", &groups).unwrap(), 1);
+    assert_eq!(capability(&store), Some(json!("mapped")));
+    groups[0].capability_id = String::new();
+    assert_eq!(store.relabel_connector_spans("c", &groups).unwrap(), 1);
+    assert_eq!(capability(&store), None);
+
+    assert_eq!(store.delete_connector_spans("c").unwrap(), 1);
+    assert!(events_of(&store, &span.span_id).is_empty());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_log_search_reads_the_body_as_it_was_sent() {
+    let store = Store::in_memory().unwrap();
+    // The word lies across the end of the first part, which starts with a quote.
+    let long = format!("{}needle{}", "x".repeat(16 * 1024 - 4), "y".repeat(20_000));
+    let log = |body: Value| otel::LogEntry {
+        time_ns: 1,
+        observed_time_ns: 1,
+        trace_id: None,
+        span_id: None,
+        severity_number: 9,
+        severity_text: "INFO".into(),
+        body,
+        service_name: "agent".into(),
+        resource_attrs: json!({}),
+        scope_name: String::new(),
+        scope_version: String::new(),
+        attributes: json!({}),
+        received_at_ms: 1,
+    };
+    let bodies = [json!(long), json!({ "said": long }), json!("short needle"), json!("other")];
+    store.insert_logs(bodies.iter().cloned().map(log).collect()).unwrap();
+    let count = |text: &str| {
+        let request = pb::ListLogsRequest {
+            body_contains: text.into(),
+            ..Default::default()
+        };
+        store.list_logs(&request, 0, 10).unwrap().total_count
+    };
+    assert_eq!((count("NEEDLE"), count("other"), count("$text")), (3, 1, 0));
 }

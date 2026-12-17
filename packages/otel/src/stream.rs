@@ -101,7 +101,8 @@ impl Store {
         refs: &[SpanRef],
         visit: &mut dyn FnMut(SpanRecord) -> ControlFlow<()>,
     ) -> Result<()> {
-        read_refs(&*self.reader()?, refs, visit)?;
+        let conn = self.reader()?;
+        read_refs(&*conn.unchecked_transaction()?, refs, visit)?;
         Ok(())
     }
 

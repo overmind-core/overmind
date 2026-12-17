@@ -16,7 +16,7 @@ use crate::pb::{
     GetTelemetryMetricsRequest, ListEventsRequest, ListLogsRequest, ListMetricsRequest,
     ListTracesRequest, OrderField, QueryMetricsRequest,
 };
-use crate::texts::{self, TextWriter, restore_events, restore_logs, restore_spans};
+use crate::texts::{self, TextWriter, restore_events, restore_logs, restore_plain, restore_spans};
 use trace_types::{group_key, span_capability, span_labels, span_session};
 pub use trace_types::{
     LogEntry, MetricPoint, OpenFile, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
@@ -796,16 +796,12 @@ impl Store {
             let _ = conn.execute_batch("ROLLBACK;");
         }
 
-        let colliding_ids: Vec<&str> = if latest.is_empty() {
-            Vec::new()
-        } else {
-            let recent = lock(&self.recent_span_ids);
-            latest
-                .keys()
-                .filter(|id| recent.contains(id))
-                .map(String::as_str)
-                .collect()
-        };
+        let mut colliding_ids = known_span_ids(&conn, latest.keys())?;
+        // The row of one that was deleted since can have left events behind.
+        let recent = lock(&self.recent_span_ids);
+        colliding_ids.extend(latest.keys().filter(|id| recent.contains(id)).cloned());
+        drop(recent);
+        let colliding_ids: Vec<&str> = colliding_ids.iter().map(String::as_str).collect();
 
         let change = self.next_change();
         let result = insert_rows(
@@ -990,7 +986,8 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<FailureRowData>> {
         let has_evals = self.table_exists("span_evals")?;
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let cap = if capability_id.is_empty() {
             "TRUE"
         } else {
@@ -1040,13 +1037,14 @@ impl Store {
                 failed_scores_json: serde_json::json!(failed).to_string(),
             })
         };
-        let rows = if capability_id.is_empty() {
+        let mut rows = if capability_id.is_empty() {
             stmt.query_map(params![since_ns, limit], map)?
                 .collect::<duckdb::Result<Vec<_>>>()?
         } else {
             stmt.query_map(params![since_ns, capability_id, limit], map)?
                 .collect::<duckdb::Result<Vec<_>>>()?
         };
+        restore_plain(&conn, rows.iter_mut().map(|row| &mut row.summary))?;
         Ok(rows)
     }
 
@@ -1063,14 +1061,16 @@ impl Store {
         let mut conn = lock(&self.writer);
         self.check_complete()?;
         let tx = conn.transaction()?;
-        tx.execute(
-            &format!(
-                "DELETE FROM texts WHERE span_id IN (
-                     SELECT span_id FROM spans WHERE {CONNECTOR_CREDENTIAL} = ?
-                 )"
-            ),
-            params![credential_id],
-        )?;
+        for table in ["texts", "span_events"] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE span_id IN (
+                         SELECT span_id FROM spans WHERE {CONNECTOR_CREDENTIAL} = ?
+                     )"
+                ),
+                params![credential_id],
+            )?;
+        }
         let changed = tx.execute(
             &format!("DELETE FROM spans WHERE {CONNECTOR_CREDENTIAL} = ?"),
             params![credential_id],
@@ -1171,7 +1171,8 @@ impl Store {
     pub fn list_spans(&self, req: &ListTracesRequest, offset: i64, limit: i64) -> Result<SpanPage> {
         let filters = ListFilters::new(req);
         let row_where = filters.span.join(" AND ");
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
 
         if req.all_spans {
             let usage_where = filters
@@ -1552,7 +1553,8 @@ impl Store {
         );
 
         let where_sql = clauses.join(" AND ");
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let mut page_args = args.clone();
         page_args.push(SqlValue::BigInt(limit));
         page_args.push(SqlValue::BigInt(offset));
@@ -1596,10 +1598,16 @@ impl Store {
         }
         if !req.body_contains.is_empty() {
             clauses.push(
-                "(strpos(lower(body::VARCHAR), lower(?)) > 0
-                  OR json_extract(body, '$.\"$text\"[0]')::BIGINT IN (
-                      SELECT id FROM texts WHERE span_id IS NULL
-                      AND strpos(lower(body), lower(?)) > 0))"
+                // The end of a match can be in the next part.
+                "CASE WHEN json_extract(body, '$.\"$text\"[0]') IS NULL
+                 THEN strpos(lower(body::VARCHAR), lower(?)) > 0
+                 ELSE json_extract(body, '$.\"$text\"[0]')::BIGINT IN (
+                     SELECT a.id
+                     FROM texts a LEFT JOIN texts b
+                       ON b.span_id IS NULL AND b.id = a.id AND b.part = a.part + 1
+                     WHERE a.span_id IS NULL
+                       AND strpos(lower(a.body || COALESCE(left(b.body, 1000), '')), lower(?)) > 0
+                 ) END"
                     .into(),
             );
             args.extend([(); 2].map(|()| SqlValue::Text(req.body_contains.clone())));
@@ -1618,7 +1626,8 @@ impl Store {
         );
 
         let where_sql = clauses.join(" AND ");
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let mut page_args = args.clone();
         page_args.push(SqlValue::BigInt(limit));
         page_args.push(SqlValue::BigInt(offset));
@@ -1652,7 +1661,8 @@ impl Store {
     }
 
     pub fn first_trace_spans(&self, trace_id: &str, limit: i64) -> Result<Vec<SpanRecord>> {
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPAN_SELECT} FROM spans WHERE trace_id = ? ORDER BY start_time_ns, span_id
              LIMIT ?"
@@ -2296,6 +2306,15 @@ pub fn is_fatal_invalidation_error(err: &anyhow::Error) -> bool {
     lower.contains("database has been invalidated") || lower.contains("fatal error")
 }
 
+/// The length of a span's texts.
+pub(crate) fn span_bytes(span: &SpanRecord) -> usize {
+    [&span.resource_attrs, &span.attributes, &span.events, &span.links]
+        .map(|value| value.to_string().len())
+        .iter()
+        .sum::<usize>()
+        + span.status_message.len()
+}
+
 /// Each span comes with the number of its change.
 pub(crate) fn append_spans<'s>(
     tx: &duckdb::Transaction<'_>,
@@ -2304,13 +2323,11 @@ pub(crate) fn append_spans<'s>(
 ) -> Result<()> {
     let mut appender = tx.appender("spans")?;
     for (s, change_seq) in spans {
-        let payload_bytes: usize = [&s.resource_attrs, &s.attributes, &s.events, &s.links]
-            .map(|value| value.to_string().len())
-            .iter()
-            .sum();
+        let payload_bytes = span_bytes(s);
         let owner = Some(s.span_id.as_str());
         let resource = texts.row_text(owner, &s.resource_attrs)?;
-        let (attributes, status_message) = texts.span_texts(s)?;
+        let attributes = texts.row_text(owner, &s.attributes)?;
+        let status_message = texts.plain_text(&s.span_id, &s.status_message)?;
         let events = texts.row_text(owner, &s.events)?;
         let links = texts.row_text(owner, &s.links)?;
         appender.append_row(params![
@@ -2476,7 +2493,7 @@ pub(crate) fn append_logs(
             log.span_id,
             log.severity_number,
             log.severity_text,
-            texts.row_text(None, &log.body)?,
+            texts.whole_text(None, &log.body)?,
             log.service_name,
             texts.row_text(None, &log.resource_attrs)?,
             log.scope_name,
@@ -2487,6 +2504,22 @@ pub(crate) fn append_logs(
     }
     appender.flush()?;
     Ok(())
+}
+
+/// Those of `ids` that have a row in `spans`.
+pub(crate) fn known_span_ids<'i>(
+    conn: &Connection,
+    ids: impl ExactSizeIterator<Item = &'i String>,
+) -> Result<HashSet<String>> {
+    if ids.len() == 0 {
+        return Ok(HashSet::new());
+    }
+    let marks = vec!["?"; ids.len()].join(", ");
+    let known = conn
+        .prepare(&format!("SELECT span_id FROM spans WHERE span_id IN ({marks})"))?
+        .query_map(params_from_iter(ids), |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    Ok(known)
 }
 
 /// Appends the batch in one transaction, after the rows of `delete_ids`, which it replaces.

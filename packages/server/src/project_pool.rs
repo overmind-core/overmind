@@ -152,9 +152,14 @@ impl ProjectContext {
         self.last_used_ms.load(Ordering::Relaxed)
     }
 
-    /// Moves the rows of an older database into the current layout, for at most `slice`. Do it for
-    /// one project at a time: it borrows memory that belongs to none.
-    pub fn move_old_rows(&self, config: &ProjectPoolConfig, slice: Duration) -> anyhow::Result<()> {
+    /// Moves the rows of an older database into the current layout, for at most `slice`. Returns
+    /// whether all are moved. Do it for one project at a time: it borrows memory that belongs to
+    /// none.
+    pub fn move_old_rows(
+        &self,
+        config: &ProjectPoolConfig,
+        slice: Duration,
+    ) -> anyhow::Result<bool> {
         let set_memory = |bytes: Option<u64>| {
             bytes.map_or(Ok(()), |bytes| self.trace_store.set_memory(bytes))
         };
@@ -170,15 +175,13 @@ impl ProjectContext {
         };
         set_memory(config.move_bytes)?;
         let moved = move_rows();
-        if !matches!(moved, Ok(false))
-            && let Err(error) = set_memory(config.project_bytes)
-        {
+        if let Err(error) = set_memory(config.project_bytes) {
             tracing::warn!(project_id = %self.project_id, ?error, "project keeps its larger memory limit");
         }
-        if moved? {
+        if matches!(moved, Ok(true)) {
             tracing::info!(project_id = %self.project_id, "moved the older rows");
         }
-        Ok(())
+        moved
     }
 
     /// Whether signals or the graph still have to read spans. Nothing does that for a closed

@@ -28,7 +28,7 @@ const BATCH_SPANS: usize = 500;
 const BATCH_BYTES: u64 = 1024 * 1024;
 const OLD_ROWS_WAIT: Duration = Duration::from_secs(1);
 /// Then the other projects get their turn, and this one is tried again later.
-const OLD_ROWS_PATIENCE: Duration = Duration::from_secs(10 * 60);
+const OLD_ROWS_PATIENCE: Duration = Duration::from_secs(60);
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Default, PartialEq, Eq)]

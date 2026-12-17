@@ -371,31 +371,35 @@ fn spawn_unified_worker(
     })
 }
 
-/// Moves the older rows of projects, one project after the other. The signals, graph, scores and
-/// day counts of a project wait for them; nothing else does.
+/// Moves the older rows of projects, a slice of each in turn, so that a small project does not wait
+/// for a large one. The signals, graph, scores and day counts of a project wait for its rows.
 async fn move_old_rows(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
     loop {
+        let mut more = false;
         for pid in pool.open_project_ids() {
-            // Taken again for every slice, so that a deleted project does not wait for its rows.
-            while !*stop.borrow()
-                && let Some(ctx) = pool.peek(&pid)
-                && !ctx.trace_store.is_complete()
-                && !ctx.trace_store.is_invalidated()
-            {
-                let pool = Arc::clone(&pool);
-                let work = move || ctx.move_old_rows(pool.config(), PROJECT_SLICE);
-                let error = match tokio::task::spawn_blocking(work).await {
-                    Ok(Ok(())) => continue,
-                    Ok(Err(error)) => error,
-                    Err(error) => error.into(),
-                };
-                tracing::warn!(project_id = %pid, ?error, "moving older rows failed");
-                break;
+            if *stop.borrow() {
+                return;
+            }
+            let Some(ctx) = pool.peek(&pid) else { continue };
+            if ctx.trace_store.is_complete() || ctx.trace_store.is_invalidated() {
+                continue;
+            }
+            let config = pool.config().clone();
+            let work = move || ctx.move_old_rows(&config, PROJECT_SLICE);
+            match tokio::task::spawn_blocking(work).await.map_err(Into::into).flatten() {
+                // Its days can be counted now.
+                Ok(true) => pool.note_change(&pid),
+                Ok(false) => more = true,
+                Err(error) => {
+                    tracing::warn!(project_id = %pid, ?error, "moving older rows failed");
+                }
             }
         }
-        tokio::select! {
-            _ = stop.changed() => return,
-            () = tokio::time::sleep(MOVE_INTERVAL) => {}
+        if !more {
+            tokio::select! {
+                _ = stop.changed() => return,
+                () = tokio::time::sleep(MOVE_INTERVAL) => {}
+            }
         }
     }
 }

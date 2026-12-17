@@ -5,14 +5,15 @@
 //! the `texts` table in parts of a fixed size, and its place in the row names it.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::atomic::{AtomicI64, Ordering},
 };
 
 use anyhow::{Context, Result};
 use duckdb::{Appender, Connection, Transaction, params};
-use serde_json::{Value, json};
-use trace_types::{LogEntry, SpanEventRecord, SpanRecord, is_label};
+use serde_json::{Map, Value, json};
+use trace_types::{LogEntry, SpanEventRecord, SpanRecord, short_values};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS texts (
@@ -24,21 +25,27 @@ CREATE TABLE IF NOT EXISTS texts (
 );
 ";
 
-/// A JSON column with more text than this gives up its long values.
+/// A column with more text than this keeps only short values.
 const ROW_BYTES: usize = 8 * 1024;
 /// 2,048 of these are 32 MB, which fits several times in the least memory a project gets.
 const PART_BYTES: usize = 16 * 1024;
 /// Texts read together, unless one alone is longer.
 const READ_BYTES: i64 = 4 * 1024 * 1024;
-const REFERENCE: &str = "$text";
-/// Where a span's attributes name its status message when that is long.
-const STATUS_MESSAGE: &str = "$status_message";
+/// `{"$text": [id, bytes]}` in a row stands for a text that is stored apart.
+const TEXT: &str = "$text";
+/// In an object it names the text with the rest of its values, and the order of all its keys.
+const REST: &str = "$rest";
+const TEXT_START: &str = "{\"$text\":";
 
-/// `{"$text": [id, bytes]}` stands for a text that is stored apart.
-fn reference(value: &Value) -> Option<(i64, i64)> {
-    let object = value.as_object().filter(|object| object.len() == 1)?;
-    let pair = object.get(REFERENCE)?.as_array()?;
+fn place(value: &Value) -> Option<(i64, i64)> {
+    let pair = value.as_array()?;
     Some((pair.first()?.as_i64()?, pair.get(1)?.as_i64()?))
+}
+
+/// The text that `value` names.
+fn reference(value: &Value) -> Option<(i64, i64)> {
+    let object = value.as_object()?;
+    object.get(TEXT).or_else(|| object.get(REST)).and_then(place)
 }
 
 /// The longest start of `text` with at most `bytes` bytes.
@@ -64,6 +71,7 @@ impl<'a> TextWriter<'a> {
         })
     }
 
+    /// Stores `text` apart and returns its place.
     fn put(&mut self, span_id: Option<&str>, text: &str) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (mut rest, mut part) = (text, 0);
@@ -73,52 +81,49 @@ impl<'a> TextWriter<'a> {
             rest = &rest[body.len()..];
             part += 1;
         }
-        Ok(json!({ REFERENCE: [id, text.len()] }))
+        Ok(json!([id, text.len()]))
     }
 
-    /// The JSON text for a row: `value`, or for a long one what is left of it. An object keeps its
+    /// The JSON text for a row: `value`, or for a long one what is left of it. An object keeps
     /// short values, so that a query can still read them.
     pub fn row_text(&mut self, span_id: Option<&str>, value: &Value) -> Result<String> {
-        let text = value.to_string();
-        // A value that looks like a reference is stored apart too, so that it comes back as sent.
-        let is_taken = |value: &Value| value.get(REFERENCE).is_some();
-        let Some(object) = value.as_object().filter(|object| !is_taken(value) && !object.is_empty())
-        else {
-            if text.len() <= ROW_BYTES && !is_taken(value) {
-                return Ok(text);
-            }
-            return Ok(self.put(span_id, &text)?.to_string());
+        let Some(object) = value.as_object() else {
+            return self.whole_text(span_id, value);
         };
-        let is_long = text.len() > ROW_BYTES;
-        if !is_long && !object.values().any(is_taken) {
+        let text = value.to_string();
+        let is_reserved = object.contains_key(TEXT) || object.contains_key(REST);
+        if text.len() <= ROW_BYTES && !is_reserved {
             return Ok(text);
         }
-        let mut kept = serde_json::Map::with_capacity(object.len());
-        for (key, value) in object {
-            let kept_value = if is_taken(value) || (is_long && !is_label(value)) {
-                self.put(span_id, &value.to_string())?
-            } else {
-                value.clone()
-            };
-            kept.insert(key.clone(), kept_value);
-        }
+        let mut kept = short_values(object);
+        kept.retain(|key, _| key != TEXT && key != REST);
+        let keys: Vec<&String> = object.keys().collect();
+        let rest: Map<String, Value> = object
+            .iter()
+            .filter(|(key, _)| !kept.contains_key(*key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let rest = self.put(span_id, &json!([keys, rest]).to_string())?;
+        kept.insert(REST.into(), rest);
         Ok(Value::Object(kept).to_string())
     }
 
-    /// The attributes and the status message for the row of `span`.
-    pub fn span_texts<'s>(&mut self, span: &'s SpanRecord) -> Result<(String, &'s str)> {
-        let attributes = self.row_text(Some(&span.span_id), &span.attributes)?;
-        if span.status_message.len() <= ROW_BYTES {
-            return Ok((attributes, &span.status_message));
+    /// The JSON text for a row that keeps nothing of a long value.
+    pub fn whole_text(&mut self, span_id: Option<&str>, value: &Value) -> Result<String> {
+        let text = value.to_string();
+        if text.len() <= ROW_BYTES && reference(value).is_none() {
+            return Ok(text);
         }
-        let mut row: Value = serde_json::from_str(&attributes)?;
-        let message = Value::String(span.status_message.clone()).to_string();
-        let whole = self.put(Some(&span.span_id), &message)?;
-        match row.as_object_mut() {
-            Some(row) => row.insert(STATUS_MESSAGE.into(), whole),
-            None => return Ok((attributes, &span.status_message)),
-        };
-        Ok((row.to_string(), head(&span.status_message, ROW_BYTES)))
+        Ok(json!({ TEXT: self.put(span_id, &text)? }).to_string())
+    }
+
+    /// As `whole_text`, for a column of plain text.
+    pub fn plain_text<'s>(&mut self, span_id: &str, text: &'s str) -> Result<Cow<'s, str>> {
+        if text.len() <= ROW_BYTES && !text.starts_with(TEXT_START) {
+            return Ok(text.into());
+        }
+        let whole = Value::from(text).to_string();
+        Ok(json!({ TEXT: self.put(Some(span_id), &whole)? }).to_string().into())
     }
 
     pub fn finish(mut self) -> Result<()> {
@@ -128,40 +133,59 @@ impl<'a> TextWriter<'a> {
 
 /// Puts the texts that were stored apart back into `values`.
 fn restore(conn: &Connection, values: &mut [&mut Value]) -> Result<()> {
-    let mut wanted = Vec::new();
-    for value in values.iter() {
-        match reference(value) {
-            Some(found) => wanted.push(found),
-            None => wanted.extend(
-                value
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(_, value)| reference(value)),
-            ),
-        }
-    }
+    let mut wanted: Vec<(i64, i64)> = values.iter().filter_map(|v| reference(v)).collect();
     if wanted.is_empty() {
         return Ok(());
     }
     wanted.sort_unstable();
     let mut texts = read(conn, &wanted)?;
-    let mut put_back = |value: &mut Value| -> Result<bool> {
-        let Some((id, _)) = reference(value) else {
-            return Ok(false);
-        };
-        // Missing when the span was deleted between the two reads.
-        let text = texts.remove(&id).unwrap_or_else(|| "null".into());
-        *value = serde_json::from_str(&text).with_context(|| format!("reading text {id}"))?;
-        Ok(true)
-    };
     for value in values {
-        if !put_back(value)?
-            && let Some(object) = value.as_object_mut()
-        {
-            for value in object.values_mut() {
-                put_back(value)?;
+        let Some((id, _)) = reference(value) else {
+            continue;
+        };
+        let text = texts.remove(&id).with_context(|| format!("text {id} is missing"))?;
+        let text = serde_json::from_str(&text).with_context(|| format!("reading text {id}"))?;
+        match value.as_object_mut() {
+            Some(kept) if kept.contains_key(REST) => {
+                let (keys, mut rest): (Vec<String>, Map<String, Value>) =
+                    serde_json::from_value(text)?;
+                let mut kept = std::mem::take(kept);
+                kept.shift_remove(REST);
+                // A change to the row can have removed or added a value.
+                let mut whole: Map<String, Value> = keys
+                    .into_iter()
+                    .filter_map(|key| {
+                        let value = kept.shift_remove(&key).or_else(|| rest.remove(&key))?;
+                        Some((key, value))
+                    })
+                    .collect();
+                whole.extend(kept);
+                **value = Value::Object(whole);
             }
+            _ => **value = text,
+        }
+    }
+    Ok(())
+}
+
+/// Puts texts from a column of plain text back.
+pub(crate) fn restore_plain<'s>(
+    conn: &Connection,
+    texts: impl IntoIterator<Item = &'s mut String>,
+) -> Result<()> {
+    let mut texts: Vec<(&mut String, Value)> = texts
+        .into_iter()
+        .filter(|text| text.starts_with(TEXT_START))
+        .map(|text| {
+            let named = serde_json::from_str(text).unwrap_or_default();
+            (text, named)
+        })
+        .collect();
+    let mut values: Vec<&mut Value> = texts.iter_mut().map(|(_, value)| value).collect();
+    restore(conn, &mut values)?;
+    for (text, value) in texts {
+        if let Value::String(whole) = value {
+            *text = whole;
         }
     }
     Ok(())
@@ -214,15 +238,7 @@ pub(crate) fn restore_spans<'s>(
         ]);
     }
     restore(conn, &mut values)?;
-    for span in spans {
-        if span.status_message.len() > ROW_BYTES - 4
-            && let Some(object) = span.attributes.as_object_mut()
-            && let Some(Value::String(message)) = object.shift_remove(STATUS_MESSAGE)
-        {
-            span.status_message = message;
-        }
-    }
-    Ok(())
+    restore_plain(conn, spans.into_iter().map(|span| &mut span.status_message))
 }
 
 pub(crate) fn restore_events(conn: &Connection, events: &mut [SpanEventRecord]) -> Result<()> {

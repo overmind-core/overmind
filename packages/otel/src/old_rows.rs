@@ -14,14 +14,12 @@ use anyhow::Result;
 use duckdb::{
     Connection, OptionalExt, Row, Transaction, params, params_from_iter, types::Value as SqlValue,
 };
-use serde_json::Value;
 
 use crate::{
     store::{
         EVENT_SELECT, LOG_SELECT, SIMPLE_ROOTS_UNKNOWN, SPAN_COLUMNS, SPAN_SELECT, Store,
-        append_events, append_logs, append_spans, read_event, read_log, read_span,
+        append_events, append_logs, append_spans, known_span_ids, read_event, read_log, read_span,
     },
-    stream::marks,
     texts::TextWriter,
 };
 
@@ -37,6 +35,8 @@ CREATE TABLE IF NOT EXISTS old_rows (
     -- The rows from here on are moved.
     moved_from BIGINT NOT NULL
 );
+-- Spans that arrived again before their old row moved. Their old events stay behind.
+CREATE TABLE IF NOT EXISTS old_replaced (span_id VARCHAR NOT NULL);
 ";
 
 fn old(table: &str) -> String {
@@ -69,7 +69,15 @@ pub(crate) fn set_aside(conn: &Connection) -> Result<bool> {
         if !is_current && !exists(conn, &name)? && exists(conn, table)? {
             conn.execute_batch(&format!("ALTER TABLE {table} RENAME TO {name};"))?;
         }
-        waiting |= exists(conn, &name)?;
+        if exists(conn, &name)? {
+            // It also keeps DuckDB from numbering the rows again, which it does after deletes in a
+            // table without an index.
+            conn.execute_batch(&format!(
+                "CREATE INDEX IF NOT EXISTS {name}_key ON {name} ({});",
+                key(table)
+            ))?;
+            waiting = true;
+        }
     }
     Ok(waiting)
 }
@@ -79,23 +87,6 @@ enum Rows {
     Spans(Vec<(trace_types::SpanRecord, i64)>),
     Events(Vec<trace_types::SpanEventRecord>),
     Logs(Vec<trace_types::LogEntry>),
-}
-
-fn bytes(values: &[&Value]) -> usize {
-    values.iter().map(|value| value.to_string().len()).sum()
-}
-
-impl Rows {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::Spans(rows) => rows
-                .iter()
-                .map(|(s, _)| bytes(&[&s.attributes, &s.events, &s.links, &s.resource_attrs]))
-                .sum(),
-            Self::Events(rows) => rows.iter().map(|e| bytes(&[&e.attributes])).sum(),
-            Self::Logs(rows) => rows.iter().map(|l| bytes(&[&l.body, &l.attributes])).sum(),
-        }
-    }
 }
 
 /// Reads the rows that `filter` finds and that are in `wanted`.
@@ -154,21 +145,24 @@ fn without_known(
     tx: &Transaction<'_>,
     mut spans: Vec<(trace_types::SpanRecord, i64)>,
 ) -> Result<Vec<(trace_types::SpanRecord, i64)>> {
-    if spans.is_empty() {
-        return Ok(spans);
+    let known = known_span_ids(tx, spans.iter().map(|(span, _)| &span.span_id))?;
+    for span_id in &known {
+        tx.execute("INSERT INTO old_replaced VALUES (?)", [span_id])?;
     }
-    let known: HashSet<String> = tx
-        .prepare(&format!(
-            "SELECT span_id FROM spans WHERE span_id IN ({})",
-            marks(spans.len())
-        ))?
-        .query_map(
-            params_from_iter(spans.iter().map(|(span, _)| &span.span_id)),
-            |row| row.get(0),
-        )?
-        .collect::<duckdb::Result<_>>()?;
     spans.retain(|(span, _)| !known.contains(&span.span_id));
     Ok(spans)
+}
+
+fn without_replaced(
+    tx: &Transaction<'_>,
+    mut events: Vec<trace_types::SpanEventRecord>,
+) -> Result<Vec<trace_types::SpanEventRecord>> {
+    let replaced: HashSet<String> = tx
+        .prepare("SELECT span_id FROM old_replaced")?
+        .query_map([], |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    events.retain(|event| !replaced.contains(&event.span_id));
+    Ok(events)
 }
 
 /// The column by which a single row of an old table is found.
@@ -188,20 +182,36 @@ fn read_one(conn: &Connection, table: &str, row: i64) -> Result<Rows> {
     read_rows(conn, table, &format!("{key} = ?"), Some(value), row..row + 1)
 }
 
-/// How a mover goes on from one step to the next.
+/// What a mover knows about the block of rows that it is at.
+#[derive(Default)]
 pub struct Steps {
-    rows: i64,
-    /// From this row on, rows are read one by one, until the mover is past it.
-    single_from: Option<i64>,
+    block: Option<i64>,
+    /// The length of each row's texts, or `None` when the block is too large to unpack.
+    sizes: Option<Vec<usize>>,
 }
 
-impl Default for Steps {
-    fn default() -> Self {
-        Self {
-            rows: 64,
-            single_from: None,
+/// The length of the texts of each row of the block from `start` on.
+fn sizes(conn: &Connection, table: &str, start: i64) -> Result<Vec<usize>> {
+    let columns: &[&str] = match table {
+        "spans" => &["attributes", "events", "links", "resource_attrs", "status_message"],
+        "span_events" => &["attributes"],
+        _ => &["body", "attributes", "resource_attrs"],
+    };
+    let mut sizes = vec![0; STEP_ROWS as usize];
+    // One column at a time needs the least memory.
+    for column in columns {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT rowid, COALESCE(strlen({column}::VARCHAR), 0) FROM {}
+             WHERE rowid >= {start} AND rowid < {}",
+            old(table),
+            start + STEP_ROWS
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            sizes[(row.get::<_, i64>(0)? - start) as usize] += row.get::<_, i64>(1)? as usize;
         }
     }
+    Ok(sizes)
 }
 
 impl Store {
@@ -243,7 +253,7 @@ impl Store {
             ))?;
         }
         let conn = self.idle_writer()?;
-        conn.execute_batch("CHECKPOINT;")?;
+        conn.execute_batch("DELETE FROM old_replaced; CHECKPOINT;")?;
         self.simple_roots
             .store(SIMPLE_ROOTS_UNKNOWN, Ordering::Release);
         self.complete.store(true, Ordering::Release);
@@ -268,34 +278,45 @@ impl Store {
     ) -> Result<()> {
         // DuckDB unpacks whole blocks, so a step stays within one.
         let block = (until - 1) / STEP_ROWS * STEP_ROWS;
-        if steps.single_from.is_some_and(|from| until <= from) {
-            steps.single_from = None;
+        let too_large = |error: anyhow::Error| {
+            if !is_out_of_memory(&error) {
+                return Err(error);
+            }
+            tracing::info!(table, block, "reading large old rows one by one");
+            Ok(())
+        };
+        if steps.block != Some(block) {
+            steps.sizes = match sizes(reader, table, block) {
+                Ok(sizes) => Some(sizes),
+                Err(error) => too_large(error).map(|()| None)?,
+            };
+            steps.block = Some(block);
         }
-        let mut from = (until - steps.rows).max(block);
+        let mut from = until - 1;
         let mut found = None;
-        if steps.single_from.is_none() {
+        if let Some(sizes) = &steps.sizes {
+            let mut bytes = 0;
+            while from > block {
+                bytes += sizes[(from - block) as usize];
+                if bytes + sizes[(from - 1 - block) as usize] > STEP_BYTES {
+                    break;
+                }
+                from -= 1;
+            }
             let range = format!("rowid >= {from} AND rowid < {until}");
             match read_rows(reader, table, &range, None, from..until) {
-                Err(error) if is_out_of_memory(&error) => {
-                    tracing::info!(table, block, "reading large old rows one by one");
-                    self.idle_writer()?.execute_batch(&format!(
-                        "CREATE INDEX IF NOT EXISTS old_{table}_key ON {} ({});",
-                        old(table),
-                        key(table)
-                    ))?;
-                    steps.single_from = Some(block);
+                Ok(rows) => found = Some(rows),
+                Err(error) => {
+                    too_large(error)?;
+                    steps.sizes = None;
+                    from = until - 1;
                 }
-                rows => found = Some(rows?),
             }
         }
         let found = match found {
             Some(found) => found,
-            None => {
-                from = until - 1;
-                read_one(reader, table, from)?
-            }
+            None => read_one(reader, table, from)?,
         };
-        let per_row = found.bytes() / (until - from) as usize + 1;
 
         let mut conn = self.idle_writer()?;
         let tx = conn.transaction()?;
@@ -308,7 +329,9 @@ impl Store {
                 let spans = spans.iter().map(|(span, change)| (span, *change));
                 append_spans(&tx, &mut texts, spans)?;
             }
-            Rows::Events(events) => append_events(&tx, &mut texts, &events)?,
+            Rows::Events(events) => {
+                append_events(&tx, &mut texts, &without_replaced(&tx, events)?)?;
+            }
             Rows::Logs(logs) => append_logs(&tx, &mut texts, &logs)?,
         }
         texts.finish()?;
@@ -316,7 +339,6 @@ impl Store {
         tx.execute("INSERT INTO old_rows VALUES (?, ?)", params![table, from])?;
         tx.commit()?;
         self.last_change.fetch_max(latest, Ordering::AcqRel);
-        steps.rows = ((STEP_BYTES / per_row) as i64).clamp(1, STEP_ROWS);
         Ok(())
     }
 }
