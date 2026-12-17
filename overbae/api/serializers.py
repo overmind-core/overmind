@@ -1874,7 +1874,6 @@ class ConnectorCapabilityMappingWriteSerializer(serializers.Serializer):
 
 class ConnectorCapabilityMappingResponseSerializer(serializers.Serializer):
     capability_mapping = serializers.JSONField()
-    relabeled_span_count = serializers.IntegerField()
 
 
 class ConnectorSyncProgressSerializer(serializers.Serializer):

@@ -67,6 +67,15 @@ def test_a_session_sums_its_traces_in_its_own_project_only():
     assert int(found["traceCount"]) == 1
 
 
+def test_a_session_lists_a_trace_whose_root_does_not_name_it():
+    project = make_project()
+    root, child = _trace(project, "deep")
+    root.attributes = {}
+    store_spans(project, root, child)
+    page = otel_collector.list_trace_page(project.pk, filters={"session": "deep"})
+    assert [row["span"]["spanId"] for row in page["rows"]] == [root.span_id]
+
+
 def test_an_imported_langfuse_session_groups_its_traces(scripted, slept):
     api = scripted("https://cloud.langfuse.com")
     credential = make_connector("langfuse", api_secret="sk")

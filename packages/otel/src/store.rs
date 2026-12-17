@@ -411,6 +411,10 @@ pub(crate) const CAPABILITY: &str = "COALESCE(\
      NULLIF(json_extract_string(attributes, '$.\"overmind.capability.id\"'), ''), \
      NULLIF(json_extract_string(resource_attrs, '$.\"overmind.capability.id\"'), ''))";
 
+pub(crate) const CONVERSATION: &str = "COALESCE(\
+     NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
+     NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''))";
+
 /// Imported spans that share an agent, a name and a capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorSpanGroup {
@@ -2871,13 +2875,17 @@ impl ListFilters {
             f.span(&format!("{CAPABILITY} IS NULL"), None);
         }
         if !req.conversation_id.is_empty() {
-            f.span(
-                "(json_extract_string(attributes, '$.\"conversation.id\"') = ? \
-                 OR json_extract_string(attributes, '$.\"gen_ai.conversation.id\"') = ?)",
-                None,
-            );
-            f.span_args.push(text(&req.conversation_id));
-            f.span_args.push(text(&req.conversation_id));
+            if req.all_spans {
+                f.span(
+                    &format!("{CONVERSATION} = ?"),
+                    Some(text(&req.conversation_id)),
+                );
+            } else {
+                f.trace.push(format!(
+                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {CONVERSATION} = ?)"
+                ));
+                f.trace_args.push(text(&req.conversation_id));
+            }
         }
         if let Some(kind) = req.span_kind {
             f.span("kind = ?", Some(SqlValue::Int(kind)));

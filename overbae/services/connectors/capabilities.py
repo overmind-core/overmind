@@ -309,7 +309,8 @@ def _observed_capability(project, capability_name: str):
 
 def relabel_connector_capabilities(credential) -> int:
     """Give the connector's imported spans the capabilities that its current
-    ``capability_mapping`` names. Returns the number of spans that changed."""
+    ``capability_mapping`` names. Returns the number of spans that changed. Doing it again
+    changes nothing."""
     from overbae.models import Project
 
     mapping = credential.capability_mapping or {}

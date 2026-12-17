@@ -38,7 +38,7 @@ pub struct ScoringProject(pub String);
 
 /// The project, and the SHA-256 of the request.
 type ScoringKey = (String, [u8; 32]);
-type Scoring = watch::Receiver<Option<ScoreOutputResponse>>;
+type Scoring = watch::Receiver<Option<(Instant, ScoreOutputResponse)>>;
 
 /// Scoring runs apart from the request that asked for it, so a dropped connection loses neither
 /// the score nor what its judges cost.
@@ -46,7 +46,7 @@ type Scoring = watch::Receiver<Option<ScoreOutputResponse>>;
 pub struct EvalServer {
     judges: Arc<OpenRouterJevClient>,
     pool: Arc<ProjectStorePool>,
-    scorings: Arc<Mutex<HashMap<ScoringKey, (Instant, Scoring)>>>,
+    scorings: Arc<Mutex<HashMap<ScoringKey, Scoring>>>,
 }
 
 impl EvalServer {
@@ -69,19 +69,22 @@ impl EvalServer {
 
     fn join(&self, key: ScoringKey, request: ScoreOutputRequest) -> Scoring {
         let mut scorings = self.scorings.lock().unwrap_or_else(|p| p.into_inner());
-        scorings.retain(|_, (started, scoring)| {
-            started.elapsed() < KEEP_RESULT || scoring.borrow().is_none()
-        });
-        if let Some((_, running)) = scorings.get(&key) {
-            return running.clone();
+        if let Some(known) = scorings.get(&key) {
+            return known.clone();
         }
+        scorings.retain(|_, scoring| {
+            let result = scoring.borrow();
+            result
+                .as_ref()
+                .is_none_or(|(finished, _)| finished.elapsed() < KEEP_RESULT)
+        });
         let (finished, scoring) = watch::channel(None);
         let project_id = key.0.clone();
-        scorings.insert(key, (Instant::now(), scoring.clone()));
+        scorings.insert(key, scoring.clone());
         let server = self.clone();
         tokio::spawn(async move {
             let response = server.score(&project_id, request).await;
-            let _ = finished.send(Some(response));
+            let _ = finished.send(Some((Instant::now(), response)));
         });
         scoring
     }
@@ -91,7 +94,7 @@ impl EvalServer {
         let mut scorings = self.scorings.lock().unwrap_or_else(|p| p.into_inner());
         if scorings
             .get(key)
-            .is_some_and(|(_, kept)| kept.same_channel(failed))
+            .is_some_and(|kept| kept.same_channel(failed))
         {
             scorings.remove(key);
         }
@@ -142,15 +145,15 @@ impl EvalService for EvalServer {
         let mut scoring = self.join(key.clone(), request);
         let finished = tokio::time::timeout(ANSWER_WITHIN, scoring.wait_for(Option::is_some))
             .await
-            .map(|result| result.map(|response| response.clone().unwrap_or_default()));
+            .map(|result| result.map(|result| result.clone().map(|(_, response)| response)));
         match finished {
-            Ok(Ok(response)) => {
+            Ok(Ok(Some(response))) => {
                 if !response.error.is_empty() {
                     self.forget(&key, &scoring);
                 }
                 Response::ok(response)
             }
-            Ok(Err(_)) => Err(ConnectError::new(ErrorCode::Internal, "scoring stopped")),
+            Ok(_) => Err(ConnectError::new(ErrorCode::Internal, "scoring stopped")),
             Err(_) => Err(ConnectError::new(
                 ErrorCode::Unavailable,
                 "scoring is still running",

@@ -9,8 +9,10 @@ from typing import Any
 
 from django.db.models import F, Q
 from django.utils import timezone
+from procrastinate import RetryStrategy
 
 from overbae.jobs import DeadlineExceededError, task, until
+from overbae.services.connectors.capabilities import relabel_connector_capabilities
 from overbae.services.connectors.progress import checkpoint_progress
 from overbae.services.connectors.sync import connector_imported_spans
 from overbae.services.datasets import heartbeat
@@ -338,6 +340,17 @@ def sync_connector_chunk(credential_id: str) -> dict:
             return _apply_backoff(credential, exc)
     finally:
         beat.set()
+
+
+@task("background", once=True, retry=RetryStrategy(max_attempts=10, linear_wait=30))
+def relabel_connector(credential_id):
+    """The spans are in the collector, so they follow the saved mapping instead of changing
+    with it."""
+    from overbae.models import ConnectorCredential
+
+    credential = ConnectorCredential.objects.filter(pk=credential_id).first()
+    if credential is not None:
+        relabel_connector_capabilities(credential)
 
 
 def sweep_abandoned_drafts() -> dict:

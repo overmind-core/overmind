@@ -103,11 +103,7 @@ def test_the_collector_copies_every_trace_before_the_tables_go(django_db_blocker
             call_command("drop_postgres_traces", drop=True)
 
         with collector_server() as url, override_settings(OTEL_URL=url):
-            deadline = time.monotonic() + 30
-            while "overbae_spanbackfill" not in _tables(database) or not _receipts(database):
-                assert time.monotonic() < deadline, "the collector copied nothing"
-                time.sleep(0.2)
-
+            _wait_for(database, spans=2)
             root, child = otel_collector.fetch_traces(project_id, ["a" * 32])["a" * 32]
             assert (root.name, root.capability_id) == ("run", capability_id)
             assert root.attributes["overmind.input"] == "Refund order 42"
@@ -133,11 +129,9 @@ def test_the_collector_copies_every_trace_before_the_tables_go(django_db_blocker
             cursor.execute("INSERT INTO overbae_span SELECT * FROM late")
         with pytest.raises(CommandError, match=f"{project_id}: 3 spans here, 2 copied"):
             call_command("drop_postgres_traces", drop=True)
-        with database.cursor() as cursor:
-            cursor.execute(
-                "DELETE FROM overbae_span USING late WHERE late.span_id = overbae_span.span_id"
-            )
-
+        # The next start of the collector copies it too.
+        with collector_server():
+            _wait_for(database, spans=3)
         call_command("drop_postgres_traces")
         assert "overbae_span" in _tables(database)
         call_command("drop_postgres_traces", drop=True)
@@ -151,7 +145,14 @@ def test_the_collector_copies_every_trace_before_the_tables_go(django_db_blocker
         assert Capability.objects.get(pk=capability_id).name == "Triage"
 
 
-def _receipts(database) -> int:
-    with database.cursor() as cursor:
-        cursor.execute("SELECT count(*) FROM overbae_spanbackfill")
-        return cursor.fetchone()[0]
+def _wait_for(database, spans: int) -> None:
+    """Until the collector's receipt counts this many spans."""
+    deadline = time.monotonic() + 30
+    copied = None
+    while copied != spans:
+        assert time.monotonic() < deadline, f"the collector copied {copied} spans"
+        time.sleep(0.2)
+        if "overbae_spanbackfill" in _tables(database):
+            with database.cursor() as cursor:
+                cursor.execute("SELECT sum(spans) FROM overbae_spanbackfill")
+                copied = cursor.fetchone()[0]

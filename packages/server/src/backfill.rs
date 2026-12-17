@@ -122,12 +122,7 @@ impl Backfill {
                 .into_iter()
                 .filter(|id| !stored.spans.contains(&id.span_id))
                 .collect();
-            for batch in batches(missing) {
-                let rows = self.pg.fetch_spans_by_ids(&batch).await?;
-                let records: Vec<SpanRecord> = rows.into_iter().map(pg_span_to_record).collect();
-                let ctx = self.open(project).await?;
-                moved.spans += blocking(move || ctx.trace_store.insert_spans(records)).await?;
-            }
+            // Scores land first: the scoring worker never sees one of these spans without its own.
             for batch in unscored.chunks(BATCH_SPANS) {
                 let past: Vec<PastEval> = self
                     .pg
@@ -143,6 +138,12 @@ impl Backfill {
                     .collect();
                 let ctx = self.open(project).await?;
                 moved.scores += blocking(move || ctx.eval_store.import_past(&past)).await?;
+            }
+            for batch in batches(missing) {
+                let rows = self.pg.fetch_spans_by_ids(&batch).await?;
+                let records: Vec<SpanRecord> = rows.into_iter().map(pg_span_to_record).collect();
+                let ctx = self.open(project).await?;
+                moved.spans += blocking(move || ctx.trace_store.insert_spans(records)).await?;
             }
         }
         moved.signals = self.move_signals(project).await?;

@@ -1,7 +1,7 @@
 """Shared contracts for connector sync config and span provenance.
 
 Provenance attribute keys are stamped on every connector-imported span so
-retroactive capability relabeling is a pure DB update.
+retroactive capability relabeling needs no new import.
 """
 
 from __future__ import annotations

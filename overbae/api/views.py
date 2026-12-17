@@ -143,6 +143,7 @@ from overbae.services.training_preparation import (
     retry_for_job as retry_training_preparation,
 )
 from overbae.tasks.assistant import remove_workspace
+from overbae.tasks.connector_sync import relabel_connector
 
 logger = logging.getLogger(__name__)
 
@@ -1662,7 +1663,6 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
     def capability_mapping(self, request, id=None):
         from overbae.services.connectors import (
             capability_source_error,
-            relabel_connector_capabilities,
         )
         from overbae.services.connectors.capabilities import resolve_mapping_targets
 
@@ -1680,23 +1680,17 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         credential.capability_mapping = mapping
         credential.pending_capability_mapping = {}
         credential.capability_mapping_confirmed = True
-        try:
-            # The mapping and the labels it gives to imported spans change together.
-            with transaction.atomic():
-                credential.save(
-                    update_fields=[
-                        "capability_mapping",
-                        "pending_capability_mapping",
-                        "capability_mapping_confirmed",
-                        "updated_at",
-                    ]
-                )
-                relabeled = relabel_connector_capabilities(credential)
-        except otel_collector.CollectorError:
-            return Response({"detail": "Trace collector is unavailable."}, status=503)
-        return Response(
-            {"capability_mapping": credential.capability_mapping, "relabeled_span_count": relabeled}
-        )
+        with transaction.atomic():
+            credential.save(
+                update_fields=[
+                    "capability_mapping",
+                    "pending_capability_mapping",
+                    "capability_mapping_confirmed",
+                    "updated_at",
+                ]
+            )
+            enqueue(relabel_connector, str(credential.pk))
+        return Response({"capability_mapping": credential.capability_mapping})
 
     @extend_schema(
         summary="List recent sync runs for this connector",

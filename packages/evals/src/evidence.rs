@@ -192,7 +192,14 @@ pub fn seconds(span: &SpanRecord) -> f64 {
 
 /// SHA-256 fingerprint (first 32 hex chars) of the evidence a score was computed from.
 pub fn fingerprint(span: &SpanRecord) -> String {
-    let span_type = classify_span_type(span);
+    // A changed fingerprint sends a scored span to the judge again, so the tag stays as sent.
+    let tag = attrs_map(span).and_then(|attributes| {
+        ["overmind.span.type", "overmind.span_type", "type"]
+            .into_iter()
+            .filter_map(|key| attributes.get(key)?.as_str())
+            .find(|tag| !tag.is_empty())
+    });
+    let span_type = tag.map_or_else(|| classify_span_type(span), ToString::to_string);
     let canonical_attrs = canonicalize_json(&span.attributes);
     let payload = json!([
         span.name,

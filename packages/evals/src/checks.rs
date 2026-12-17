@@ -145,22 +145,19 @@ pub fn default_catalog_rows(project_id: &str) -> Vec<EvalMatrixRow> {
         .collect()
 }
 
-/// The constants a row may change and still run natively.
-const PARAMETERS: &[&str] = &[
-    "REFERENCE",
-    "CASE_INSENSITIVE",
-    "NEEDLE",
-    "PATTERN",
-    "MUST_MATCH",
-    "GOAL_MARKERS",
-    "REQUIRED_KEYS",
-    "FIELDS",
-    "EXPECTED_CALLS",
-    "MODE",
-    "MAX_LLM_CALLS",
-    "MAX_SECONDS",
-    "MAX_COST",
-];
+/// The constants a row may change and still run natively, while the value has the type that the
+/// native version reads. The script says what any other value means.
+fn is_parameter(name: &str, value: &Value) -> bool {
+    match name {
+        "REFERENCE" | "NEEDLE" | "PATTERN" | "MODE" => value.is_string(),
+        "CASE_INSENSITIVE" | "MUST_MATCH" => value.is_boolean(),
+        "GOAL_MARKERS" | "REQUIRED_KEYS" | "EXPECTED_CALLS" => value.is_array(),
+        "FIELDS" => value.is_object(),
+        "MAX_LLM_CALLS" => value.is_u64() || value.is_null(),
+        "MAX_SECONDS" | "MAX_COST" => value.is_number() || value.is_null(),
+        _ => false,
+    }
+}
 
 static SHIPPED: LazyLock<Vec<(BuiltinCheck, Script)>> = LazyLock::new(|| {
     BuiltinCheck::ALL
@@ -178,15 +175,16 @@ struct Script {
 }
 
 impl Script {
-    /// The same code, where only `PARAMETERS` have other values.
+    /// The same code, where only parameters have other values.
     fn is_version_of(&self, shipped: &Script) -> bool {
         self.code == shipped.code
             && self.constants.len() == shipped.constants.len()
             && self.constants.iter().all(|(name, value)| {
-                value.is_some()
-                    && shipped.constants.get(name).is_some_and(|original| {
-                        original == value || PARAMETERS.contains(&name.as_str())
+                value.as_ref().is_some_and(|value| {
+                    shipped.constants.get(name).is_some_and(|original| {
+                        original.as_ref() == Some(value) || is_parameter(name, value)
                     })
+                })
             })
     }
 }
@@ -1315,6 +1313,15 @@ mod tests {
         assert!(native(&row).is_none());
         let metric = evaluate_deterministic(&row, &output("Total 10\u{a0}EUR"), &[]).await;
         assert_eq!(metric.score, Some(1.0));
+    }
+
+    #[tokio::test]
+    async fn a_parameter_of_another_type_goes_to_the_script() {
+        let trace = agent_trace();
+        let budget = row(BuiltinCheck::LlmCallBudget, &[("MAX_LLM_CALLS", "0.5")]);
+        assert!(native(&budget).is_none());
+        let metric = evaluate_deterministic(&budget, &trace[0], &trace).await;
+        assert_eq!(metric.score, Some(0.0));
     }
 
     #[tokio::test]

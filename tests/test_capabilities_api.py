@@ -14,6 +14,7 @@ from overbae.models import (
     FinetuningJob,
     Project,
     ProjectMembership,
+    Prompt,
     User,
 )
 from overbae.services.capabilities import identity
@@ -141,3 +142,12 @@ def test_agent_graph_endpoint_returns_current_rows_without_a_scan_report(trace_c
     assert "last_scan" not in body
     assert "analyzed_sha" not in body and "repo_full_name" not in body
     assert client.get("/api/agent/", {"project": _project().id}).status_code == 404
+
+
+def test_a_capability_lists_its_prompts():
+    project = _project()
+    capability = _capability(project, "Support")
+    Prompt.objects.create(capability=capability, label="main", version=1, system_prompt="Be kind.")
+    response = _client(project).get(f"/api/capabilities/{capability.id}/prompts/")
+    assert response.status_code == 200, response.content
+    assert [row["system_prompt"] for row in response.json()["results"]] == ["Be kind."]

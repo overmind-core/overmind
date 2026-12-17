@@ -9,12 +9,10 @@ use trace_types::classify_span_type;
 
 use crate::{
     pb::{ListSessionsRequest, SessionOrder},
-    store::{CAPABILITY, Store, UsageTotals},
+    store::{CAPABILITY, CONVERSATION, Store, UsageTotals},
 };
 
 const ROOT: &str = "(parent_span_id IS NULL OR parent_span_id = '')";
-const CONVERSATION: &str = "COALESCE(NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
-     NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''))";
 /// Attributes that decide a span's type, in the order they are selected.
 const TYPE_KEYS: [&str; 6] = [
     "overmind.span.type",

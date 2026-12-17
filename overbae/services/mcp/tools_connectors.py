@@ -7,14 +7,13 @@ from django.db import transaction
 
 from overbae.api.serializers import ConnectorCapabilityMappingWriteSerializer
 from overbae.core.errors import InputValidationError
+from overbae.jobs import enqueue
 from overbae.models import Capability, ConnectorCredential
-from overbae.services import otel_collector
 from overbae.services.connectors import (
     capabilities_for,
     capability_source_error,
     get_adapter,
     registered_sources,
-    relabel_connector_capabilities,
 )
 from overbae.services.connectors.capabilities import resolve_mapping_targets
 from overbae.services.connectors.capability_resolution import (
@@ -57,6 +56,7 @@ from overbae.services.mcp.resources import (
     connector_resource_payload,
     resource_link,
 )
+from overbae.tasks.connector_sync import relabel_connector
 
 _MAX_SOURCE_PROJECTS = 50
 _MAX_SHAPES = 50
@@ -352,20 +352,16 @@ def _apply_pending_mapping(connector: ConnectorCredential) -> None:
     connector.capability_mapping = connector.pending_capability_mapping or {}
     connector.pending_capability_mapping = {}
     connector.capability_mapping_confirmed = True
-    try:
-        # The mapping and the labels it gives to imported spans change together.
-        with transaction.atomic():
-            connector.save(
-                update_fields=[
-                    "capability_mapping",
-                    "pending_capability_mapping",
-                    "capability_mapping_confirmed",
-                    "updated_at",
-                ]
-            )
-            relabel_connector_capabilities(connector)
-    except otel_collector.CollectorError as exc:
-        raise MCPError("collector_unavailable", "Trace collector is unavailable.") from exc
+    with transaction.atomic():
+        connector.save(
+            update_fields=[
+                "capability_mapping",
+                "pending_capability_mapping",
+                "capability_mapping_confirmed",
+                "updated_at",
+            ]
+        )
+        enqueue(relabel_connector, str(connector.pk))
 
 
 def _safe_provider_data(

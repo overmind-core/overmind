@@ -28,7 +28,7 @@ Releases before the collector kept traces in `overbae_span`. While that table ex
 
 The collector eval worker scores from `EvalMatrix`. It records OpenRouter `usage.cost` on `BillingTelemetry` (`service=scoring`) and skips the tick when Stripe is configured and the owner cannot spend.
 
-A shipped check runs natively in Rust while its script is unchanged apart from `PARAMETERS`; any other script runs in `innermind/checks/runner.py`, an isolated Python process with no new files, sockets or processes, 512 MB and 5 s of CPU. `packages/evals/src/script.rs` embeds that file, and Django imports its `audit` to validate a script on save.
+A shipped check runs natively in Rust while its script is unchanged apart from the values of its parameters; any other script runs in `innermind/checks/runner.py`, an isolated Python process with no new files, sockets or processes, 512 MB and 5 s of CPU. `packages/evals/src/script.rs` embeds that file, and Django imports its `audit` to validate a script on save.
 
 `EvalService` takes only a service token (`token_type: service`). `ScoreOutput` scores one dataset row: an identical retry joins the running scoring or returns its result and charges. `ImportHistory` keeps scores and signal events made elsewhere; a span scored before it arrives is not scored again, which is how the demo seed stays free.
 

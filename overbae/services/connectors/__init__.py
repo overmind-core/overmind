@@ -15,7 +15,6 @@ from overbae.services.connectors.base import (
 from overbae.services.connectors.capabilities import (
     assign_capability_keys,
     discover_capabilities,
-    relabel_connector_capabilities,
     resolve_capability,
 )
 from overbae.services.connectors.records import ObservationRecord
@@ -66,7 +65,6 @@ __all__ = [
     "get_adapter",
     "plan_windows",
     "registered_sources",
-    "relabel_connector_capabilities",
     "resolve_capability",
     "span_id_for",
     "trace_id_for",

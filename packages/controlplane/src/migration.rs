@@ -76,7 +76,7 @@ pub struct PgSignalSubscriptionRow {
 }
 
 impl PgControlPlaneStore {
-    /// Projects whose traces or signals are still only known to be in Postgres. None when the
+    /// Projects that hold traces or signals without a receipt for this many spans. None when the
     /// backend dropped those tables.
     pub async fn projects_to_backfill(&self) -> Result<Vec<Uuid>> {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass('overbae_span') IS NOT NULL")
@@ -98,10 +98,14 @@ impl PgControlPlaneStore {
         .map_err(storage)?;
         sqlx::query_scalar(
             "SELECT p.id FROM overbae_project p
-             WHERE (EXISTS (SELECT 1 FROM overbae_span s WHERE s.project_id = p.id)
+             LEFT JOIN overbae_spanbackfill f ON f.project_id = p.id
+             LEFT JOIN (
+                 SELECT project_id, count(*) AS spans FROM overbae_span GROUP BY project_id
+             ) s ON s.project_id = p.id
+             WHERE (s.spans IS NOT NULL
                  OR EXISTS (SELECT 1 FROM overbae_signalevent e WHERE e.project_id = p.id)
                  OR EXISTS (SELECT 1 FROM overbae_signalsubscription b WHERE b.project_id = p.id))
-               AND NOT EXISTS (SELECT 1 FROM overbae_spanbackfill f WHERE f.project_id = p.id)
+               AND f.spans IS DISTINCT FROM COALESCE(s.spans, 0)
              ORDER BY p.created_at",
         )
         .fetch_all(self.pool())

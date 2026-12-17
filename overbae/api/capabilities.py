@@ -120,7 +120,8 @@ class CapabilityViewSet(
 
     def paginate_queryset(self, queryset):
         page = super().paginate_queryset(queryset)
-        _count_traces(page)
+        if self.action == "list":
+            _count_traces(page)
         return page
 
     def perform_create(self, serializer):

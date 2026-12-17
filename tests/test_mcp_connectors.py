@@ -30,7 +30,7 @@ from overbae.services.connectors.sync import (
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource, resource_templates
-from overbae.tasks.connector_sync import follow_connector
+from overbae.tasks.connector_sync import follow_connector, relabel_connector
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
 
@@ -171,7 +171,6 @@ def test_connector_lookup_is_project_scoped():
     assert result.structuredContent["error"]["code"] == "connector_not_found"
 
 
-@pytest.mark.usefixtures("trace_collector")
 def test_configure_uses_existing_capabilities_and_rejects_unknown_targets():
     context = mcp_context(permission=["read", "write"])
     connector = _connector(context)
@@ -445,7 +444,6 @@ def test_sync_waits_for_mapping_approval():
     assert not queued(follow_connector)
 
 
-@pytest.mark.usefixtures("trace_collector")
 def test_empty_mapping_can_be_approved_then_synced():
     context = mcp_context(permission=["read", "write"])
     connector = _connector(context, mapping_confirmed=False)
@@ -465,6 +463,7 @@ def test_empty_mapping_can_be_approved_then_synced():
 
     assert preview.structuredContent["mapping_pending"] is True
     assert confirm.structuredContent["mapping_pending"] is False
+    assert queued(relabel_connector) == [{"credential_id": str(connector.id)}]
     assert connector.capability_mapping_confirmed is True
     assert sync.structuredContent["queued"] is True
     assert queued(follow_connector) == [{"credential_id": str(connector.id)}]
