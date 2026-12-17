@@ -126,7 +126,7 @@ pub fn span_session(attributes: &Value, resource: &Value) -> Option<String> {
     first_text(attributes, &SESSION_KEYS).or_else(|| first_text(resource, &RESOURCE_SESSION_KEYS))
 }
 
-/// Whether a value is short enough for `span_labels`.
+/// Whether a value is short enough to be a label.
 pub fn is_label(value: &Value) -> bool {
     match value {
         Value::String(text) => text.len() <= LABEL_BYTES,
@@ -135,16 +135,57 @@ pub fn is_label(value: &Value) -> bool {
     }
 }
 
-/// The attributes without prompts, outputs and other long values.
-pub fn span_labels(attributes: &Value) -> Value {
-    let kept: Map<String, Value> = attributes
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, value)| is_label(value))
-        .map(|(key, value)| (key.clone(), value.clone()))
+/// Queries read these from the labels, or from the row itself, so they come before other values.
+const QUERIED: [&str; 9] = [
+    "connector.",
+    "overmind.capability.id",
+    "overmind.span.type",
+    "overmind.span_type",
+    "type",
+    "openinference.span.kind",
+    "gen_ai.operation.name",
+    "gen_ai.tool.name",
+    "gen_ai.usage.",
+];
+const LABELS_BYTES: usize = 8 * 1024;
+
+fn is_queried(key: &str) -> bool {
+    QUERIED.iter().any(|name| {
+        key == *name || (name.ends_with('.') && key.starts_with(name))
+    })
+}
+
+/// The values without prompts, outputs and other long texts, as many as fit in 8 KB.
+pub fn short_values(values: &Map<String, Value>) -> Map<String, Value> {
+    let mut found: Vec<(bool, usize, usize)> = values
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (key, value))| {
+            let bytes = || key.len() + value.to_string().len() + 4;
+            is_label(value).then(|| (!is_queried(key), bytes(), at))
+        })
         .collect();
-    Value::Object(kept)
+    found.sort_unstable();
+    let mut left = LABELS_BYTES;
+    let mut keep = vec![false; values.len()];
+    for (_, bytes, at) in found {
+        let Some(rest) = left.checked_sub(bytes) else {
+            break;
+        };
+        left = rest;
+        keep[at] = true;
+    }
+    values
+        .iter()
+        .zip(keep)
+        .filter(|(_, keep)| *keep)
+        .map(|((key, value), _)| (key.clone(), value.clone()))
+        .collect()
+}
+
+/// The attributes that a query over many spans can read.
+pub fn span_labels(attributes: &Value) -> Value {
+    Value::Object(attributes.as_object().map(short_values).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -162,6 +203,19 @@ mod tests {
         );
         assert_eq!(key(json!({ "gen_ai.conversation.id": "   " })), "trace:0af7");
         assert_eq!(key(json!({ "conversation.id": "legacy" })), "trace:0af7");
+    }
+
+    #[test]
+    fn labels_have_a_maximum_size_and_keep_what_queries_read() {
+        let mut attributes = json!({});
+        for id in 0..200 {
+            attributes[format!("custom.{id}")] = json!("x".repeat(500));
+        }
+        attributes["connector.agent_key"] = json!("a".repeat(400));
+        let labels = span_labels(&attributes);
+        assert!(labels.to_string().len() <= LABELS_BYTES);
+        assert!(labels.get("connector.agent_key").is_some());
+        assert!(labels.as_object().unwrap().len() > 10);
     }
 
     #[test]

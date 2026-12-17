@@ -22,8 +22,6 @@ pub const DEFAULT_GRAPH_WINDOW_DAYS: u32 = 30;
 const MAX_OPEN: usize = 16;
 /// The least memory with which every query of a large project finishes.
 const MIN_PROJECT_BYTES: u64 = 256 * 1024 * 1024;
-/// Lets waiting ingest write between two steps of a fill. The writer's lock is not fair.
-const INGEST_GAP: Duration = Duration::from_millis(50);
 /// How long an open waits for the last reader of the project's previous instance.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
@@ -33,8 +31,8 @@ pub struct ProjectPoolConfig {
     pub max_open: usize,
     /// What the queries of one project may use before they spill to disk.
     pub project_bytes: Option<u64>,
-    /// What the one project whose stored columns are being filled may use meanwhile.
-    pub fill_bytes: Option<u64>,
+    /// What the one project whose older rows are being moved may use meanwhile.
+    pub move_bytes: Option<u64>,
     pub ingest_buffered: bool,
     pub ingest_config: IngestConfig,
     pub signals_window_days: i64,
@@ -47,7 +45,7 @@ impl Default for ProjectPoolConfig {
             data_dir: PathBuf::from("."),
             max_open: MAX_OPEN,
             project_bytes: None,
-            fill_bytes: None,
+            move_bytes: None,
             ingest_buffered: true,
             ingest_config: IngestConfig::default(),
             signals_window_days: DEFAULT_WINDOW_DAYS,
@@ -99,7 +97,7 @@ impl ProjectPoolConfig {
         self.max_open = (databases / MIN_PROJECT_BYTES).clamp(1, MAX_OPEN as u64) as usize;
         let share = databases / self.max_open as u64;
         self.project_bytes = Some(share);
-        self.fill_bytes = Some(share.max(process_bytes / 4));
+        self.move_bytes = Some(share.max(process_bytes / 4));
         self
     }
 }
@@ -154,33 +152,36 @@ impl ProjectContext {
         self.last_used_ms.load(Ordering::Relaxed)
     }
 
-    /// Gives an older database its stored columns, for at most `slice`. Fill one project at a time:
-    /// it borrows memory that belongs to none.
-    pub fn fill(&self, config: &ProjectPoolConfig, slice: Duration) -> anyhow::Result<()> {
+    /// Moves the rows of an older database into the current layout, for at most `slice`. Returns
+    /// whether all are moved. Do it for one project at a time: it borrows memory that belongs to
+    /// none.
+    pub fn move_old_rows(
+        &self,
+        config: &ProjectPoolConfig,
+        slice: Duration,
+    ) -> anyhow::Result<bool> {
         let set_memory = |bytes: Option<u64>| {
             bytes.map_or(Ok(()), |bytes| self.trace_store.set_memory(bytes))
         };
-        let fill = || -> anyhow::Result<bool> {
+        let move_rows = || -> anyhow::Result<bool> {
             let started = Instant::now();
-            while self.trace_store.fill_columns()? {
+            let mut steps = otel::Steps::default();
+            while self.trace_store.move_old_rows(&mut steps)? {
                 if started.elapsed() >= slice {
                     return Ok(false);
                 }
-                std::thread::sleep(INGEST_GAP);
             }
             Ok(true)
         };
-        set_memory(config.fill_bytes)?;
-        let filled = fill();
-        if !matches!(filled, Ok(false))
-            && let Err(error) = set_memory(config.project_bytes)
-        {
+        set_memory(config.move_bytes)?;
+        let moved = move_rows();
+        if let Err(error) = set_memory(config.project_bytes) {
             tracing::warn!(project_id = %self.project_id, ?error, "project keeps its larger memory limit");
         }
-        if filled? {
-            tracing::info!(project_id = %self.project_id, "stored columns filled");
+        if matches!(moved, Ok(true)) {
+            tracing::info!(project_id = %self.project_id, "moved the older rows");
         }
-        Ok(())
+        moved
     }
 
     /// Whether signals or the graph still have to read spans. Nothing does that for a closed
@@ -190,7 +191,7 @@ impl ProjectContext {
         [&self.signal_pace, &self.graph_pace]
             .iter()
             .any(|pace| pace.done.load(Ordering::Acquire) < latest)
-            || !self.trace_store.is_filled()
+            || !self.trace_store.is_complete()
     }
 
     fn take_flusher(&self) -> Option<IngestFlusher> {

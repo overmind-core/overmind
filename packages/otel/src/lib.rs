@@ -7,14 +7,17 @@ pub mod activity;
 pub mod cache;
 pub mod codec;
 pub mod ingest;
+mod old_rows;
 pub mod otlp;
 pub mod service;
 pub mod store;
 pub mod stream;
+mod texts;
 
 pub use cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 
 pub use ingest::{IngestBatch, IngestConfig, IngestFlusher, IngestQueue};
+pub use old_rows::Steps;
 pub use store::Store;
 pub use trace_types::{
     LogEntry, MetricPoint, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,

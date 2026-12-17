@@ -16,6 +16,7 @@ use crate::pb::{
     GetTelemetryMetricsRequest, ListEventsRequest, ListLogsRequest, ListMetricsRequest,
     ListTracesRequest, OrderField, QueryMetricsRequest,
 };
+use crate::texts::{self, TextWriter, restore_events, restore_logs, restore_plain, restore_spans};
 use trace_types::{group_key, span_capability, span_labels, span_session};
 pub use trace_types::{
     LogEntry, MetricPoint, OpenFile, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
@@ -110,7 +111,7 @@ CREATE TABLE IF NOT EXISTS logs (
 
 const SIMPLE_ROOTS_FALSE: u8 = 0;
 const SIMPLE_ROOTS_TRUE: u8 = 1;
-const SIMPLE_ROOTS_UNKNOWN: u8 = 2;
+pub(crate) const SIMPLE_ROOTS_UNKNOWN: u8 = 2;
 
 const RECENT_SPAN_IDS_CAP: usize = 16_384;
 const DELETE_CHUNK_SIZE: usize = 500;
@@ -135,10 +136,10 @@ const METRIC_SELECT: &str = "metric_name, description, unit, metric_type, tempor
     attributes::VARCHAR, start_time_ns, time_ns, int_value, double_value, count, sum, \
     min, max, buckets::VARCHAR, received_at_ms, trace_id, span_id";
 
-const EVENT_SELECT: &str = "trace_id, span_id, span_name, service_name, name, time_ns, \
+pub(crate) const EVENT_SELECT: &str = "trace_id, span_id, span_name, service_name, name, time_ns, \
     attributes::VARCHAR, received_at_ms";
 
-const LOG_SELECT: &str = "time_ns, observed_time_ns, trace_id, span_id, severity_number, \
+pub(crate) const LOG_SELECT: &str = "time_ns, observed_time_ns, trace_id, span_id, severity_number, \
     severity_text, body::VARCHAR, service_name, resource_attrs::VARCHAR, scope_name, \
     scope_version, attributes::VARCHAR, received_at_ms";
 
@@ -336,13 +337,14 @@ pub struct Store {
     /// (`parent_span_id` NULL/empty), enabling `list_spans` to query root spans directly
     /// without a full-table window partition. `SIMPLE_ROOTS_UNKNOWN` avoids scanning a
     /// non-empty DB on cold open until `list_spans` needs the fast path.
-    simple_roots: Arc<AtomicU8>,
+    pub(crate) simple_roots: Arc<AtomicU8>,
     recent_span_ids: Arc<Mutex<RecentSpanIds>>,
     /// Set to true when DuckDB reports a fatal database invalidation so callers and
     /// `/healthz` stop hitting a permanently poisoned instance.
     invalidated: Arc<AtomicBool>,
-    /// Whether every span has the columns that came after the first releases.
-    pub(crate) filled: Arc<AtomicBool>,
+    /// Whether the rows of an older layout are all moved.
+    pub(crate) complete: Arc<AtomicBool>,
+    pub(crate) next_text: Arc<AtomicI64>,
     pub(crate) last_change: Arc<AtomicI64>,
     /// Last, so that the connections close before it is let go.
     _file: Option<Arc<OpenFile>>,
@@ -417,49 +419,18 @@ pub struct FailureRowData {
 
 const CONNECTOR_CREDENTIAL: &str =
     "json_extract_string(resource_attrs, '$.\"connector.credential_id\"')";
-/// How a query reads what a span names. The text of a span can be megabytes long, so a scan over
-/// many spans reads these columns and not its attributes.
-pub(crate) struct SpanColumns {
-    pub capability: &'static str,
-    pub conversation: &'static str,
-    /// The attributes without their long values.
-    pub labels: &'static str,
+/// A label of a span as text, or SQL NULL. `labels` holds the attributes without their long values.
+pub(crate) fn label(key: &str) -> String {
+    format!("json_extract_string(labels, '$.\"{key}\"')")
 }
 
-const FILLED: SpanColumns = SpanColumns {
-    capability: "capability_id",
-    conversation: "conversation_id",
-    labels: "labels",
-};
+fn connector_agent() -> String {
+    format!("COALESCE({}, '')", label("connector.agent_key"))
+}
 
-/// For a database from before these columns, until `fill_columns` is through with it.
-const UNFILLED: SpanColumns = SpanColumns {
-    capability: "COALESCE(\
-        NULLIF(json_extract_string(attributes, '$.\"overmind.capability.id\"'), ''), \
-        NULLIF(json_extract_string(resource_attrs, '$.\"overmind.capability.id\"'), ''))",
-    conversation: "COALESCE(\
-        NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
-        NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''), \
-        NULLIF(json_extract_string(attributes, '$.\"overmind.conversation.id\"'), ''), \
-        NULLIF(json_extract_string(resource_attrs, '$.\"gen_ai.conversation.id\"'), ''), \
-        NULLIF(json_extract_string(resource_attrs, '$.\"conversation.id\"'), ''))",
-    labels: "attributes",
-};
-
-impl SpanColumns {
-    /// A label as text, or SQL NULL.
-    pub fn label(&self, key: &str) -> String {
-        format!("json_extract_string({}, '$.\"{key}\"')", self.labels)
-    }
-
-    fn connector_agent(&self) -> String {
-        format!("COALESCE({}, '')", self.label("connector.agent_key"))
-    }
-
-    /// The capability on the span itself.
-    fn connector_capability(&self) -> String {
-        format!("COALESCE({}, '')", self.label("overmind.capability.id"))
-    }
+/// The capability on the span itself.
+fn connector_capability() -> String {
+    format!("COALESCE({}, '')", label("overmind.capability.id"))
 }
 
 /// Imported spans that share an agent, a name and a capability.
@@ -576,21 +547,20 @@ impl Store {
     }
 
     fn init_schema(conn: Connection, read_pool_size: usize) -> Result<Self> {
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS spans_trace_idx;
+             DROP INDEX IF EXISTS span_events_trace_idx;
+             DROP INDEX IF EXISTS logs_trace_idx;",
+        )
+        .context("dropping old indexes")?;
+        let waiting = crate::old_rows::set_aside(&conn).context("setting old rows aside")?;
         conn.execute_batch(SCHEMA).context("creating schema")?;
+        conn.execute_batch(texts::SCHEMA).context("creating schema")?;
         // Drop legacy secondary ART indexes on existing databases so append-only
         // telemetry tables never keep non-spillable indexes resident in RAM.
         conn.execute_batch(
             "ALTER TABLE metric_points ADD COLUMN IF NOT EXISTS trace_id VARCHAR;
              ALTER TABLE metric_points ADD COLUMN IF NOT EXISTS span_id VARCHAR;
-             ALTER TABLE spans ADD COLUMN IF NOT EXISTS group_key VARCHAR;
-             ALTER TABLE spans ADD COLUMN IF NOT EXISTS capability_id VARCHAR;
-             ALTER TABLE spans ADD COLUMN IF NOT EXISTS conversation_id VARCHAR;
-             ALTER TABLE spans ADD COLUMN IF NOT EXISTS labels JSON;
-             ALTER TABLE spans ADD COLUMN IF NOT EXISTS payload_bytes BIGINT;
-             ALTER TABLE spans ADD COLUMN IF NOT EXISTS change_seq BIGINT DEFAULT 0;
-             DROP INDEX IF EXISTS spans_trace_idx;
-             DROP INDEX IF EXISTS span_events_trace_idx;
-             DROP INDEX IF EXISTS logs_trace_idx;
              DROP INDEX IF EXISTS metric_points_trace_idx;",
         )
         .context("migrating schema")?;
@@ -603,18 +573,20 @@ impl Store {
             })
             .optional()?
             .is_some();
-        let initial_simple_roots = if has_spans {
+        let initial_simple_roots = if waiting {
+            SIMPLE_ROOTS_FALSE
+        } else if has_spans {
             SIMPLE_ROOTS_UNKNOWN
         } else {
             SIMPLE_ROOTS_TRUE
         };
-        let (unfilled, last_change): (bool, i64) = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM spans WHERE payload_bytes IS NULL),
-                    (SELECT COALESCE(max(change_seq), 0) FROM spans)",
+        let (last_change, next_text): (i64, i64) = conn.query_row(
+            "SELECT (SELECT COALESCE(max(change_seq), 0) FROM spans),
+                    (SELECT COALESCE(max(id), 0) + 1 FROM texts)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        tracing::info!(has_spans, unfilled, "initialized otel duckdb store");
+        tracing::info!(has_spans, waiting, "initialized otel duckdb store");
         let readers = (0..read_pool_size)
             .map(|_| conn.try_clone())
             .collect::<duckdb::Result<Vec<_>>>()?;
@@ -625,7 +597,8 @@ impl Store {
             simple_roots: Arc::new(AtomicU8::new(initial_simple_roots)),
             recent_span_ids: Arc::new(Mutex::new(RecentSpanIds::new(RECENT_SPAN_IDS_CAP))),
             invalidated: Arc::new(AtomicBool::new(false)),
-            filled: Arc::new(AtomicBool::new(!unfilled)),
+            complete: Arc::new(AtomicBool::new(!waiting)),
+            next_text: Arc::new(AtomicI64::new(next_text)),
             last_change: Arc::new(AtomicI64::new(last_change)),
             _file: None,
         })
@@ -679,14 +652,6 @@ impl Store {
         self.last_change.store(change, Ordering::Release);
     }
 
-    pub(crate) fn columns(&self) -> &'static SpanColumns {
-        if self.filled.load(Ordering::Acquire) {
-            &FILLED
-        } else {
-            &UNFILLED
-        }
-    }
-
     pub(crate) fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
         lock(&self.writer)
     }
@@ -702,6 +667,16 @@ impl Store {
             pool: &self.readers,
             max_size: self.read_pool_size,
         })
+    }
+
+    fn whole_page(
+        &self,
+        conn: &Connection,
+        mut rows: Vec<(SpanRecord, UsageTotals)>,
+        total_count: i64,
+    ) -> Result<SpanPage> {
+        restore_spans(conn, rows.iter_mut().map(|(span, _)| span))?;
+        Ok(SpanPage { rows, total_count })
     }
 
     /// Upserts by `span_id`; a span exported twice keeps its latest copy and events.
@@ -821,52 +796,24 @@ impl Store {
             let _ = conn.execute_batch("ROLLBACK;");
         }
 
-        let colliding_ids: Vec<&str> = if latest.is_empty() {
-            Vec::new()
-        } else {
-            let recent = lock(&self.recent_span_ids);
-            latest
-                .keys()
-                .filter(|id| recent.contains(id))
-                .map(String::as_str)
-                .collect()
-        };
+        let mut colliding_ids = known_span_ids(&conn, latest.keys())?;
+        // The row of one that was deleted since can have left events behind.
+        let recent = lock(&self.recent_span_ids);
+        colliding_ids.extend(latest.keys().filter(|id| recent.contains(id)).cloned());
+        drop(recent);
+        let colliding_ids: Vec<&str> = colliding_ids.iter().map(String::as_str).collect();
 
         let change = self.next_change();
-        let result = if colliding_ids.is_empty() {
-            let fast_result =
-                insert_batch_direct(&mut conn, &latest, &metrics, &logs, &extra_events, change);
-            match fast_result {
-                Ok(counts) => Ok(counts),
-                Err(err) if !latest.is_empty() && is_constraint_error(&err) => {
-                    // Fallback for legacy databases whose `spans` table still has a PRIMARY KEY.
-                    if !conn.is_autocommit() {
-                        let _ = conn.execute_batch("ROLLBACK;");
-                    }
-                    let all_ids: Vec<&str> = latest.keys().map(String::as_str).collect();
-                    insert_batch_replace(
-                        &mut conn,
-                        &latest,
-                        &all_ids,
-                        &metrics,
-                        &logs,
-                        &extra_events,
-                        change,
-                    )
-                }
-                Err(err) => Err(err),
-            }
-        } else {
-            insert_batch_replace(
-                &mut conn,
-                &latest,
-                &colliding_ids,
-                &metrics,
-                &logs,
-                &extra_events,
-                change,
-            )
-        };
+        let result = insert_rows(
+            &mut conn,
+            &self.next_text,
+            &latest,
+            &colliding_ids,
+            &metrics,
+            &logs,
+            &extra_events,
+            change,
+        );
 
         let result = self.record_if_fatal(result);
         if result.is_err()
@@ -936,11 +883,10 @@ impl Store {
         since_ns: i64,
     ) -> Result<CapabilityHealth> {
         let conn = self.reader()?;
-        let capability = self.columns().capability;
         let cap_clause = if capability_id.is_empty() {
             "TRUE"
         } else {
-            &format!("{capability} = ?")
+            "capability_id = ?"
         };
         let sql = format!(
             "SELECT
@@ -980,7 +926,7 @@ impl Store {
                  WHERE source_type = 'span' AND created_at_ms >= ?
                    AND (? = '' OR source_id IN (
                        SELECT span_id FROM spans
-                       WHERE {capability} = ?
+                       WHERE capability_id = ?
                    ))
                  QUALIFY row_number() OVER (
                      PARTITION BY source_type, source_id ORDER BY created_at_ms DESC
@@ -1040,11 +986,12 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<FailureRowData>> {
         let has_evals = self.table_exists("span_evals")?;
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let cap = if capability_id.is_empty() {
             "TRUE"
         } else {
-            &format!("{} = ?", self.columns().capability)
+            "capability_id = ?"
         };
         let (join, metrics, failed) = if has_evals {
             (
@@ -1090,23 +1037,45 @@ impl Store {
                 failed_scores_json: serde_json::json!(failed).to_string(),
             })
         };
-        let rows = if capability_id.is_empty() {
+        let mut rows = if capability_id.is_empty() {
             stmt.query_map(params![since_ns, limit], map)?
                 .collect::<duckdb::Result<Vec<_>>>()?
         } else {
             stmt.query_map(params![since_ns, capability_id, limit], map)?
                 .collect::<duckdb::Result<Vec<_>>>()?
         };
+        restore_plain(&conn, rows.iter_mut().map(|row| &mut row.summary))?;
         Ok(rows)
     }
 
+    /// Old rows that still wait are out of reach of a change to all spans of a connector.
+    fn check_complete(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.is_complete(),
+            "the older spans of this project are being moved; try again later"
+        );
+        Ok(())
+    }
+
     pub fn delete_connector_spans(&self, credential_id: &str) -> Result<i64> {
-        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
-        let changed = conn.execute(
-            "DELETE FROM spans
-             WHERE json_extract_string(resource_attrs, '$.\"connector.credential_id\"') = ?",
+        let mut conn = lock(&self.writer);
+        self.check_complete()?;
+        let tx = conn.transaction()?;
+        for table in ["texts", "span_events"] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE span_id IN (
+                         SELECT span_id FROM spans WHERE {CONNECTOR_CREDENTIAL} = ?
+                     )"
+                ),
+                params![credential_id],
+            )?;
+        }
+        let changed = tx.execute(
+            &format!("DELETE FROM spans WHERE {CONNECTOR_CREDENTIAL} = ?"),
             params![credential_id],
         )?;
+        tx.commit()?;
         Ok(changed as i64)
     }
 
@@ -1118,8 +1087,8 @@ impl Store {
              WHERE {CONNECTOR_CREDENTIAL} = ?
              GROUP BY ALL
              ORDER BY ALL",
-            agent = self.columns().connector_agent(),
-            capability = self.columns().connector_capability(),
+            agent = connector_agent(),
+            capability = connector_capability(),
         ))?;
         let groups = stmt
             .query_map([credential_id], |row| {
@@ -1143,7 +1112,8 @@ impl Store {
         if groups.is_empty() {
             return Ok(0);
         }
-        let mut conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
+        let mut conn = lock(&self.writer);
+        self.check_complete()?;
         let change = self.next_change();
         let tx = conn.transaction()?;
         let mut args: Vec<SqlValue> = Vec::with_capacity(groups.len() * 4 + 1);
@@ -1176,8 +1146,8 @@ impl Store {
                  FROM (VALUES {rows}) AS wanted(span_name, agent, capability, patch)
                  WHERE {CONNECTOR_CREDENTIAL} = ? AND name = wanted.span_name
                    AND {agent} = wanted.agent AND {capability} <> wanted.capability",
-                agent = self.columns().connector_agent(),
-                capability = self.columns().connector_capability(),
+                agent = connector_agent(),
+                capability = connector_capability(),
             ),
             params_from_iter(args),
         )?;
@@ -1199,9 +1169,10 @@ impl Store {
     }
 
     pub fn list_spans(&self, req: &ListTracesRequest, offset: i64, limit: i64) -> Result<SpanPage> {
-        let filters = ListFilters::new(req, self.columns());
+        let filters = ListFilters::new(req);
         let row_where = filters.span.join(" AND ");
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
 
         if req.all_spans {
             let usage_where = filters
@@ -1258,7 +1229,7 @@ impl Store {
                     ))
                 })?
                 .collect::<duckdb::Result<Vec<_>>>()?;
-            return Ok(SpanPage { rows, total_count });
+            return self.whole_page(&conn, rows, total_count);
         }
 
         let order_needs_usage = matches!(
@@ -1322,7 +1293,7 @@ impl Store {
                     (span, usage)
                 })
                 .collect();
-            return Ok(SpanPage { rows, total_count });
+            return self.whole_page(&conn, rows, total_count);
         }
 
         // Filters may reference attributes or arrival time omitted from the narrow head projection.
@@ -1402,7 +1373,7 @@ impl Store {
                     (span, usage)
                 })
                 .collect();
-            return Ok(SpanPage { rows, total_count });
+            return self.whole_page(&conn, rows, total_count);
         }
 
         // General narrow-column path for trace-level usage/model filters or usage ordering.
@@ -1485,7 +1456,7 @@ impl Store {
                 |row| row.get(0),
             )?;
         }
-        Ok(SpanPage { rows, total_count })
+        self.whole_page(&conn, rows, total_count)
     }
 
     pub fn list_metrics(
@@ -1582,7 +1553,8 @@ impl Store {
         );
 
         let where_sql = clauses.join(" AND ");
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let mut page_args = args.clone();
         page_args.push(SqlValue::BigInt(limit));
         page_args.push(SqlValue::BigInt(offset));
@@ -1593,7 +1565,7 @@ impl Store {
              ORDER BY time_ns DESC, span_id DESC LIMIT ? OFFSET ?"
         ))?;
         let mut total_count = 0;
-        let events = stmt
+        let mut events = stmt
             .query_map(params_from_iter(page_args.iter()), |row| {
                 total_count = row.get(8)?;
                 read_event(row)
@@ -1606,6 +1578,7 @@ impl Store {
                 |row| row.get(0),
             )?;
         }
+        restore_events(&conn, &mut events)?;
         Ok(EventPage {
             events,
             total_count,
@@ -1624,8 +1597,20 @@ impl Store {
             args.push(SqlValue::Text(req.span_id.clone()));
         }
         if !req.body_contains.is_empty() {
-            clauses.push("strpos(lower(body::VARCHAR), lower(?)) > 0".into());
-            args.push(SqlValue::Text(req.body_contains.clone()));
+            clauses.push(
+                // The end of a match can be in the next part.
+                "CASE WHEN json_extract(body, '$.\"$text\"[0]') IS NULL
+                 THEN strpos(lower(body::VARCHAR), lower(?)) > 0
+                 ELSE json_extract(body, '$.\"$text\"[0]')::BIGINT IN (
+                     SELECT a.id
+                     FROM texts a LEFT JOIN texts b
+                       ON b.span_id IS NULL AND b.id = a.id AND b.part = a.part + 1
+                     WHERE a.span_id IS NULL
+                       AND strpos(lower(a.body || COALESCE(left(b.body, 1000), '')), lower(?)) > 0
+                 ) END"
+                    .into(),
+            );
+            args.extend([(); 2].map(|()| SqlValue::Text(req.body_contains.clone())));
         }
         if let Some(severity) = req.severity_min {
             clauses.push("severity_number >= ?".into());
@@ -1641,7 +1626,8 @@ impl Store {
         );
 
         let where_sql = clauses.join(" AND ");
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let mut page_args = args.clone();
         page_args.push(SqlValue::BigInt(limit));
         page_args.push(SqlValue::BigInt(offset));
@@ -1652,7 +1638,7 @@ impl Store {
              ORDER BY time_ns DESC, received_at_ms DESC LIMIT ? OFFSET ?"
         ))?;
         let mut total_count = 0;
-        let logs = stmt
+        let mut logs = stmt
             .query_map(params_from_iter(page_args.iter()), |row| {
                 total_count = row.get(13)?;
                 read_log(row)
@@ -1665,6 +1651,7 @@ impl Store {
                 |row| row.get(0),
             )?;
         }
+        restore_logs(&conn, &mut logs)?;
         Ok(LogPage { logs, total_count })
     }
 
@@ -1674,14 +1661,16 @@ impl Store {
     }
 
     pub fn first_trace_spans(&self, trace_id: &str, limit: i64) -> Result<Vec<SpanRecord>> {
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPAN_SELECT} FROM spans WHERE trace_id = ? ORDER BY start_time_ns, span_id
              LIMIT ?"
         ))?;
-        let spans = stmt
+        let mut spans = stmt
             .query_map(params![trace_id, limit], read_span)?
             .collect::<duckdb::Result<Vec<_>>>()?;
+        restore_spans(&conn, &mut spans)?;
         Ok(spans)
     }
 
@@ -2317,24 +2306,30 @@ pub fn is_fatal_invalidation_error(err: &anyhow::Error) -> bool {
     lower.contains("database has been invalidated") || lower.contains("fatal error")
 }
 
-fn is_constraint_error(err: &anyhow::Error) -> bool {
-    let msg = err.to_string();
-    msg.contains("Constraint Error")
-        || msg.contains("Duplicate key")
-        || msg.contains("PRIMARY KEY")
-        || msg.contains("UNIQUE")
+/// The length of a span's texts.
+pub(crate) fn span_bytes(span: &SpanRecord) -> usize {
+    [&span.resource_attrs, &span.attributes, &span.events, &span.links]
+        .map(|value| value.to_string().len())
+        .iter()
+        .sum::<usize>()
+        + span.status_message.len()
 }
 
-fn append_spans_to_table(
+/// Each span comes with the number of its change.
+pub(crate) fn append_spans<'s>(
     tx: &duckdb::Transaction<'_>,
-    latest: &HashMap<String, SpanRecord>,
-    change_seq: i64,
+    texts: &mut TextWriter<'_>,
+    spans: impl Iterator<Item = (&'s SpanRecord, i64)>,
 ) -> Result<()> {
     let mut appender = tx.appender("spans")?;
-    for s in latest.values() {
-        let [resource, attributes, events, links] =
-            [&s.resource_attrs, &s.attributes, &s.events, &s.links].map(Value::to_string);
-        let payload_bytes = resource.len() + attributes.len() + events.len() + links.len();
+    for (s, change_seq) in spans {
+        let payload_bytes = span_bytes(s);
+        let owner = Some(s.span_id.as_str());
+        let resource = texts.row_text(owner, &s.resource_attrs)?;
+        let attributes = texts.row_text(owner, &s.attributes)?;
+        let status_message = texts.plain_text(&s.span_id, &s.status_message)?;
+        let events = texts.row_text(owner, &s.events)?;
+        let links = texts.row_text(owner, &s.links)?;
         appender.append_row(params![
             s.span_id,
             s.trace_id,
@@ -2345,7 +2340,7 @@ fn append_spans_to_table(
             s.end_time_ns,
             s.duration_ns,
             s.status_code,
-            s.status_message,
+            status_message,
             s.service_name,
             resource,
             s.scope_name,
@@ -2373,6 +2368,7 @@ fn append_spans_to_table(
 
 fn append_span_inline_events(
     tx: &duckdb::Transaction<'_>,
+    texts: &mut TextWriter<'_>,
     latest: &HashMap<String, SpanRecord>,
 ) -> Result<()> {
     let has_inline_events = latest
@@ -2407,7 +2403,7 @@ fn append_span_inline_events(
                 s.service_name,
                 name,
                 time_ns,
-                attrs.to_string(),
+                texts.row_text(Some(&s.span_id), &attrs)?,
                 s.received_at_ms,
             ])?;
         }
@@ -2416,110 +2412,121 @@ fn append_span_inline_events(
     Ok(())
 }
 
-fn append_non_span_batches(
+pub(crate) fn append_events(
     tx: &duckdb::Transaction<'_>,
-    metrics: &[MetricPoint],
-    logs: &[LogEntry],
-    extra_events: &[SpanEventRecord],
+    texts: &mut TextWriter<'_>,
+    events: &[SpanEventRecord],
 ) -> Result<()> {
-    if !extra_events.is_empty() {
-        let mut event_appender = tx.appender("span_events")?;
-        for ev in extra_events {
-            event_appender.append_row(params![
-                ev.trace_id,
-                ev.span_id,
-                ev.span_name,
-                ev.service_name,
-                ev.name,
-                ev.time_ns,
-                ev.attributes.to_string(),
-                ev.received_at_ms,
-            ])?;
-        }
-        event_appender.flush()?;
+    if events.is_empty() {
+        return Ok(());
     }
-
-    if !metrics.is_empty() {
-        let mut appender = tx.appender("metric_points")?;
-        for p in metrics {
-            appender.append_row(params![
-                p.metric_name,
-                p.description,
-                p.unit,
-                p.metric_type,
-                p.temporality,
-                p.is_monotonic,
-                p.service_name,
-                p.resource_attrs.to_string(),
-                p.scope_name,
-                p.scope_version,
-                p.attributes.to_string(),
-                p.start_time_ns,
-                p.time_ns,
-                p.int_value,
-                p.double_value,
-                p.count,
-                p.sum,
-                p.min,
-                p.max,
-                p.buckets.as_ref().map(Value::to_string),
-                p.received_at_ms,
-                p.trace_id,
-                p.span_id,
-            ])?;
-        }
-        appender.flush()?;
+    let mut event_appender = tx.appender("span_events")?;
+    for ev in events {
+        event_appender.append_row(params![
+            ev.trace_id,
+            ev.span_id,
+            ev.span_name,
+            ev.service_name,
+            ev.name,
+            ev.time_ns,
+            texts.row_text(Some(&ev.span_id), &ev.attributes)?,
+            ev.received_at_ms,
+        ])?;
     }
-
-    if !logs.is_empty() {
-        let mut appender = tx.appender("logs")?;
-        for log in logs {
-            appender.append_row(params![
-                log.time_ns,
-                log.observed_time_ns,
-                log.trace_id,
-                log.span_id,
-                log.severity_number,
-                log.severity_text,
-                log.body.to_string(),
-                log.service_name,
-                log.resource_attrs.to_string(),
-                log.scope_name,
-                log.scope_version,
-                log.attributes.to_string(),
-                log.received_at_ms,
-            ])?;
-        }
-        appender.flush()?;
-    }
-
+    event_appender.flush()?;
     Ok(())
 }
 
-/// Fast path: streams brand-new spans straight into `spans` via DuckDB's Appender,
-/// bypassing the staging-table double copy and `DELETE FROM span_events` scan.
-fn insert_batch_direct(
-    conn: &mut Connection,
-    latest: &HashMap<String, SpanRecord>,
+fn append_metrics(
+    tx: &duckdb::Transaction<'_>,
     metrics: &[MetricPoint],
-    logs: &[LogEntry],
-    extra_events: &[SpanEventRecord],
-    change_seq: i64,
-) -> Result<(usize, usize, usize, usize)> {
-    let tx = conn.transaction()?;
-    if !latest.is_empty() {
-        append_spans_to_table(&tx, latest, change_seq)?;
-        append_span_inline_events(&tx, latest)?;
+) -> Result<()> {
+    if metrics.is_empty() {
+        return Ok(());
     }
-    append_non_span_batches(&tx, metrics, logs, extra_events)?;
-    tx.commit()?;
-    Ok((latest.len(), metrics.len(), logs.len(), extra_events.len()))
+    let mut appender = tx.appender("metric_points")?;
+    for p in metrics {
+        appender.append_row(params![
+            p.metric_name,
+            p.description,
+            p.unit,
+            p.metric_type,
+            p.temporality,
+            p.is_monotonic,
+            p.service_name,
+            p.resource_attrs.to_string(),
+            p.scope_name,
+            p.scope_version,
+            p.attributes.to_string(),
+            p.start_time_ns,
+            p.time_ns,
+            p.int_value,
+            p.double_value,
+            p.count,
+            p.sum,
+            p.min,
+            p.max,
+            p.buckets.as_ref().map(Value::to_string),
+            p.received_at_ms,
+            p.trace_id,
+            p.span_id,
+        ])?;
+    }
+    appender.flush()?;
+    Ok(())
 }
 
-/// Replaces re-ingested `span_id`s via targeted `DELETE` + `Appender`, which works
-/// cleanly without a `PRIMARY KEY` (no ART index) as well as on legacy PK tables.
-fn insert_batch_replace(
+pub(crate) fn append_logs(
+    tx: &duckdb::Transaction<'_>,
+    texts: &mut TextWriter<'_>,
+    logs: &[LogEntry],
+) -> Result<()> {
+    if logs.is_empty() {
+        return Ok(());
+    }
+    let mut appender = tx.appender("logs")?;
+    for log in logs {
+        appender.append_row(params![
+            log.time_ns,
+            log.observed_time_ns,
+            log.trace_id,
+            log.span_id,
+            log.severity_number,
+            log.severity_text,
+            texts.whole_text(None, &log.body)?,
+            log.service_name,
+            texts.row_text(None, &log.resource_attrs)?,
+            log.scope_name,
+            log.scope_version,
+            texts.row_text(None, &log.attributes)?,
+            log.received_at_ms,
+        ])?;
+    }
+    appender.flush()?;
+    Ok(())
+}
+
+/// Those of `ids` that have a row in `spans`.
+pub(crate) fn known_span_ids<'i>(
+    conn: &Connection,
+    ids: impl ExactSizeIterator<Item = &'i String>,
+) -> Result<HashSet<String>> {
+    if ids.len() == 0 {
+        return Ok(HashSet::new());
+    }
+    let marks = vec!["?"; ids.len()].join(", ");
+    let known = conn
+        .prepare(&format!("SELECT span_id FROM spans WHERE span_id IN ({marks})"))?
+        .query_map(params_from_iter(ids), |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    Ok(known)
+}
+
+/// Appends the batch in one transaction, after the rows of `delete_ids`, which it replaces.
+#[allow(clippy::too_many_arguments)]
+fn insert_rows(
     conn: &mut Connection,
+    next_text: &AtomicI64,
     latest: &HashMap<String, SpanRecord>,
     delete_ids: &[&str],
     metrics: &[MetricPoint],
@@ -2528,7 +2535,7 @@ fn insert_batch_replace(
     change_seq: i64,
 ) -> Result<(usize, usize, usize, usize)> {
     let tx = conn.transaction()?;
-    if !latest.is_empty() {
+    if !delete_ids.is_empty() {
         let has_evals: bool = tx.query_row(
             "SELECT count(*) > 0 FROM information_schema.tables WHERE table_name = 'span_evals'",
             [],
@@ -2566,11 +2573,22 @@ fn insert_batch_replace(
                 &format!("DELETE FROM span_events WHERE span_id IN ({placeholders})"),
                 params_from_iter(args.iter()),
             )?;
+            tx.execute(
+                &format!("DELETE FROM texts WHERE span_id IN ({placeholders})"),
+                params_from_iter(args.iter()),
+            )?;
         }
-        append_spans_to_table(&tx, latest, change_seq)?;
-        append_span_inline_events(&tx, latest)?;
     }
-    append_non_span_batches(&tx, metrics, logs, extra_events)?;
+    let mut texts = TextWriter::new(&tx, next_text)?;
+    if !latest.is_empty() {
+        let spans = latest.values().map(|span| (span, change_seq));
+        append_spans(&tx, &mut texts, spans)?;
+        append_span_inline_events(&tx, &mut texts, latest)?;
+    }
+    append_events(&tx, &mut texts, extra_events)?;
+    append_logs(&tx, &mut texts, logs)?;
+    append_metrics(&tx, metrics)?;
+    texts.finish()?;
     tx.commit()?;
     Ok((latest.len(), metrics.len(), logs.len(), extra_events.len()))
 }
@@ -2783,8 +2801,7 @@ struct ListFilters {
 }
 
 impl ListFilters {
-    fn new(req: &ListTracesRequest, columns: &SpanColumns) -> Self {
-        let (capability, conversation) = (columns.capability, columns.conversation);
+    fn new(req: &ListTracesRequest) -> Self {
         let mut f = Self {
             span: vec!["TRUE".into()],
             span_args: Vec::new(),
@@ -2846,27 +2863,27 @@ impl ListFilters {
         }
         if !req.capability_id.is_empty() {
             if req.all_spans {
-                f.span(&format!("{capability} = ?"), Some(text(&req.capability_id)));
+                f.span("capability_id = ?", Some(text(&req.capability_id)));
             } else {
-                f.trace.push(format!(
-                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {capability} = ?)"
-                ));
+                f.trace.push(
+                    "trace_id IN (SELECT trace_id FROM {source} WHERE capability_id = ?)".into(),
+                );
                 f.trace_args.push(text(&req.capability_id));
             }
         }
         if req.unbound_only {
-            f.span(&format!("{capability} IS NULL"), None);
+            f.span("capability_id IS NULL", None);
         }
         if !req.conversation_id.is_empty() {
             if req.all_spans {
                 f.span(
-                    &format!("{conversation} = ?"),
+                    "conversation_id = ?",
                     Some(text(&req.conversation_id)),
                 );
             } else {
-                f.trace.push(format!(
-                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {conversation} = ?)"
-                ));
+                f.trace.push(
+                    "trace_id IN (SELECT trace_id FROM {source} WHERE conversation_id = ?)".into(),
+                );
                 f.trace_args.push(text(&req.conversation_id));
             }
         }
@@ -2877,8 +2894,8 @@ impl ListFilters {
             f.span(
                 &format!(
                     "({} = ? OR {} = ?)",
-                    columns.label("overmind.span.type"),
-                    columns.label("overmind.span_type")
+                    label("overmind.span.type"),
+                    label("overmind.span_type")
                 ),
                 None,
             );
@@ -3042,7 +3059,7 @@ fn read_metric(row: &Row<'_>) -> duckdb::Result<MetricPoint> {
     })
 }
 
-fn read_event(row: &Row<'_>) -> duckdb::Result<SpanEventRecord> {
+pub(crate) fn read_event(row: &Row<'_>) -> duckdb::Result<SpanEventRecord> {
     Ok(SpanEventRecord {
         trace_id: row.get(0)?,
         span_id: row.get(1)?,
@@ -3055,7 +3072,7 @@ fn read_event(row: &Row<'_>) -> duckdb::Result<SpanEventRecord> {
     })
 }
 
-fn read_log(row: &Row<'_>) -> duckdb::Result<LogEntry> {
+pub(crate) fn read_log(row: &Row<'_>) -> duckdb::Result<LogEntry> {
     Ok(LogEntry {
         time_ns: row.get(0)?,
         observed_time_ns: row.get(1)?,

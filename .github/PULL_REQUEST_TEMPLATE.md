@@ -1,6 +1,7 @@
 ## Summary
 
-<!-- One line: the whole change and its context. -->
+<!-- First the problem, in one to three sentences: what is wrong or missing, and for whom.
+     Then what this PR does to solve it, in one or two sentences. -->
 
 <!-- One row per change. Short phrases, not sentences. Put measured numbers in
      Before and After when you have them. Link the issue in Why if there is one. -->

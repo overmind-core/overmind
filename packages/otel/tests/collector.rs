@@ -13,7 +13,7 @@ use opentelemetry_proto::tonic::{
     resource::v1::Resource,
     trace::v1::{ResourceSpans, ScopeSpans, Span},
 };
-use otel::{Store, pb, router};
+use otel::{Steps, Store, pb, router};
 use prost::Message as _;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1449,89 +1449,280 @@ fn a_reader_beside_a_writer_misses_no_change() {
     assert_eq!(seen.len() as i64, WRITES);
 }
 
-#[test]
-fn an_older_database_gets_the_columns_that_new_spans_have() {
-    const COLUMNS: &str = "SELECT span_id, group_key, capability_id, conversation_id,
-        labels::VARCHAR, payload_bytes FROM spans ORDER BY span_id";
-    type Row = (
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-        i64,
-    );
-    let path = std::env::temp_dir().join(format!("otel-fill-{}.duckdb", std::process::id()));
+/// A store in a file of its own, with `bytes` of memory for its queries.
+fn small_store(name: &str, bytes: u64) -> (Store, std::path::PathBuf) {
+    let path = std::env::temp_dir().join(format!("otel-{name}-{}.duckdb", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let rows = |store: &Store| -> Vec<Row> {
-        let conn = store.try_clone_connection().unwrap();
-        conn.prepare(COLUMNS)
-            .unwrap()
-            .query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            })
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
+    (Store::open_within(&path, Some(bytes)).unwrap(), path)
+}
+
+fn events_of(store: &Store, span_id: &str) -> Vec<Value> {
+    let request = pb::ListEventsRequest {
+        span_id: span_id.into(),
+        ..Default::default()
     };
-    let by_capability = |store: &Store, id: &str| {
+    let page = store.list_events(&request, 0, 10).unwrap();
+    page.events.into_iter().map(|e| e.attributes).collect()
+}
+
+#[test]
+fn long_texts_come_back_as_they_were_sent() {
+    let (store, path) = small_store("texts", 64 << 20);
+    let long = "é\"\n".repeat(9_000);
+    let mut spans = vec![
+        stored_span(
+            TRACE_A,
+            1,
+            json!({
+                "overmind.input": long,
+                "overmind.capability.id": "own",
+                "gen_ai.input.messages": [{ "role": "user", "content": long }],
+                "last": 7,
+            }),
+        ),
+        stored_span(TRACE_A, 2, json!({ "short": { "$text": [1, 2] }, "$text": [1, 2] })),
+        stored_span(TRACE_A, 3, json!({ "$text": [1, 2] })),
+        stored_span(TRACE_A, 4, json!({ "b": 1, "a": "x".repeat(600) })),
+        stored_span(TRACE_A, 5, json!({ "$status_message": "mine", "$rest": [1, 2], "z": 1 })),
+        stored_span(TRACE_A, 6, json!({})),
+    ];
+    for id in 0..300 {
+        spans[5].attributes[format!("key.{}", id * 7 % 300)] = json!("y".repeat(400));
+    }
+    spans[1].status_message = "{\"$text\":[1,2]}".into();
+    spans[0].status_code = 2;
+    spans[0].status_message = format!("failed: {long}");
+    spans[0].events = json!([{ "name": "said", "attributes": { "body": long } }]);
+    spans[0].links = json!([{ "trace_id": long }]);
+    store.insert_spans(spans.clone()).unwrap();
+
+    let text = |spans: &[otel::SpanRecord]| -> Vec<String> {
+        // Text, because a map compares equal in any order and a fingerprint does not.
+        let parts = |s: &otel::SpanRecord| format!("{} {} {} {} {}", s.status_message, s.attributes, s.events, s.links, s.resource_attrs);
+        spans.iter().map(parts).collect()
+    };
+    assert_eq!(text(&store.trace_spans(TRACE_A).unwrap()), text(&spans));
+    let all = pb::ListTracesRequest {
+        all_spans: true,
+        ascending: true,
+        ..Default::default()
+    };
+    let mut listed: Vec<_> = store.list_spans(&all, 0, 10).unwrap().rows;
+    listed.sort_by(|(a, _), (b, _)| a.span_id.cmp(&b.span_id));
+    let listed: Vec<_> = listed.into_iter().map(|(span, _)| span).collect();
+    assert_eq!(text(&listed), text(&spans));
+    assert_eq!(events_of(&store, &spans[0].span_id), [json!({ "body": long })]);
+
+    let failures = store.list_failures("", 0, 10).unwrap();
+    assert_eq!(failures[0].summary, spans[0].status_message);
+    // No row keeps more than its budget, or a page of them would not fit in memory.
+    let longest: i64 = store
+        .try_clone_connection()
+        .unwrap()
+        .query_row(
+            "SELECT max(strlen(attributes::VARCHAR) + strlen(labels::VARCHAR)) FROM spans",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(longest < 32 * 1024, "{longest}");
+
+    // A span that arrives again takes its old texts with it.
+    let texts = |store: &Store| -> i64 {
+        let conn = store.try_clone_connection().unwrap();
+        conn.query_row("SELECT count(DISTINCT id) FROM texts", [], |row| row.get(0)).unwrap()
+    };
+    let before = texts(&store);
+    store.insert_spans(vec![spans[0].clone()]).unwrap();
+    assert_eq!(texts(&store), before);
+    assert_eq!(text(&store.trace_spans(TRACE_A).unwrap()), text(&spans));
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_project_with_huge_spans_stays_within_a_small_memory_limit() {
+    const SPANS: usize = 120;
+    let (store, path) = small_store("huge", 64 << 20);
+    // Distinct text, so that compression does not hide its size.
+    let text = |id: usize| -> String {
+        let mut seed = id as u64 + 1;
+        let mut words = String::with_capacity(1 << 20);
+        while words.len() < 1 << 20 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            words.push_str(&format!("{seed:x} "));
+        }
+        words
+    };
+    for batch in (0..SPANS).collect::<Vec<_>>().chunks(20) {
+        let spans = batch
+            .iter()
+            .map(|id| stored_span(TRACE_A, *id as i64, json!({ "overmind.input": text(*id) })));
+        store.insert_spans(spans.collect()).unwrap();
+    }
+    // The largest span of a real project.
+    let largest = text(0).repeat(12);
+    let span = stored_span(TRACE_B, 999, json!({ "overmind.input": largest }));
+    store.insert_spans(vec![span]).unwrap();
+    store.checkpoint().unwrap();
+    let found = store.trace_spans(TRACE_B).unwrap();
+    assert_eq!(found[0].attributes["overmind.input"], largest);
+    let mut read = 0;
+    store
+        .for_each_span(SpanKey::Trace, &[TRACE_A.to_string()], 0, &mut |span| {
+            let id = usize::from_str_radix(&span.span_id, 16).unwrap();
+            if id % 50 == 0 {
+                assert_eq!(span.attributes["overmind.input"], text(id));
+            }
+            read += 1;
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!(read, SPANS);
+    assert!(!store.is_invalidated());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn rows_of_an_older_layout_move_over_while_the_project_is_in_use() {
+    let path = std::env::temp_dir().join(format!("otel-old-{}.duckdb", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let long = "long ".repeat(20_000);
+    {
+        let conn = duckdb::Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE spans (
+                 span_id VARCHAR PRIMARY KEY, trace_id VARCHAR, parent_span_id VARCHAR,
+                 name VARCHAR, kind INTEGER, start_time_ns BIGINT, end_time_ns BIGINT,
+                 duration_ns BIGINT, status_code INTEGER, status_message VARCHAR,
+                 service_name VARCHAR, resource_attrs JSON, scope_name VARCHAR,
+                 scope_version VARCHAR, attributes JSON, events JSON, links JSON, usage JSON,
+                 total_tokens BIGINT, cost DOUBLE, cache_read_tokens BIGINT, model VARCHAR,
+                 received_at_ms BIGINT);
+             CREATE INDEX spans_trace_idx ON spans (trace_id);
+             CREATE TABLE span_events (
+                 trace_id VARCHAR, span_id VARCHAR, span_name VARCHAR, service_name VARCHAR,
+                 name VARCHAR, time_ns BIGINT, attributes JSON, received_at_ms BIGINT);
+             INSERT INTO spans
+             SELECT printf('%016x', i), '{TRACE_A}', NULL, 'step', 1, i, i + 1, 1, 1, '', 'agent',
+                    '{{\"overmind.capability.id\":\"from-resource\"}}', '', '',
+                    json_object('overmind.input', '{long}' || i, 'gen_ai.conversation.id', 'c'),
+                    '[]', '[]', NULL, 1, 0.5, 0, 'm', 10
+             FROM range(1200) t(i);
+             INSERT INTO span_events VALUES
+                 ('{TRACE_A}', '{:016x}', 'step', 'agent', 'score', 5, '{{\"score\":1}}', 10),
+                 ('{TRACE_A}', '{:016x}', 'step', 'agent', 'old', 5, '{{}}', 10);",
+            7, 1_190
+        ))
+        .unwrap();
+    }
+    let count = |store: &Store| {
         let request = pb::ListTracesRequest {
-            capability_id: id.into(),
+            capability_id: "from-resource".into(),
+            conversation_id: "c".into(),
             all_spans: true,
             ..Default::default()
         };
-        store.list_spans(&request, 0, 10).unwrap().total_count
+        store.list_spans(&request, 0, 1).unwrap().total_count
     };
-    let written = {
-        let store = Store::open(&path).unwrap();
-        let attributes = [
-            json!({ "overmind.capability.id": "own", "gen_ai.conversation.id": " c 1 " }),
-            json!({ "overmind.capability.id": "", "conversation.id": "older" }),
-            json!({ "gen_ai.conversation.id": 7, "overmind.output": "é".repeat(4_000) }),
-            json!({}),
-        ];
-        let spans = (1..).zip(attributes);
-        store
-            .insert_spans(
-                spans
-                    .map(|(id, attributes)| stored_span(TRACE_A, id, attributes))
-                    .collect(),
-            )
-            .unwrap();
-        let written = rows(&store);
-        let conn = store.try_clone_connection().unwrap();
-        conn.execute_batch(
-            "ALTER TABLE spans DROP COLUMN group_key;
-             ALTER TABLE spans DROP COLUMN capability_id;
-             ALTER TABLE spans DROP COLUMN conversation_id;
-             ALTER TABLE spans DROP COLUMN labels;
-             ALTER TABLE spans DROP COLUMN payload_bytes;
-             ALTER TABLE spans DROP COLUMN change_seq;",
-        )
-        .unwrap();
-        written
-    };
-    assert_eq!(written[0].1, "conversation:c 1");
-    assert_eq!(written[2].1, format!("trace:{TRACE_A}"));
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.latest_change().unwrap(), None, "nothing reads it yet");
-    assert_eq!(by_capability(&store, "own"), 1);
-    assert_eq!(by_capability(&store, "from-resource"), 3);
-    while store.fill_columns().unwrap() {}
-    assert_eq!(rows(&store), written);
-    assert_eq!(by_capability(&store, "own"), 1);
-    assert_eq!(by_capability(&store, "from-resource"), 3);
+    assert!(!store.is_complete());
+    assert_eq!(store.latest_change().unwrap(), None, "workers wait");
+    assert!(store.delete_connector_spans("any").is_err(), "it would miss the old rows");
+    // This span arrives again before its old row moves, and keeps the new copy.
+    let again = stored_span(TRACE_A, 1_190, json!({ "overmind.input": "new" }));
+    store.insert_spans(vec![again]).unwrap();
+    assert!(store.move_old_rows(&mut Steps::default()).unwrap());
+    let moved = count(&store);
+    assert!(0 < moved && moved < 1_200, "{moved}");
+    drop(store);
+
+    // A block of these rows needs more than this to unpack.
+    let store = Store::open_within(&path, Some(64 << 20)).unwrap();
+    let mut steps = Steps::default();
+    while store.move_old_rows(&mut steps).unwrap() {}
+    assert!(store.is_complete());
+    // A moved span arrives again, long after it was first sent.
+    let again = stored_span(TRACE_A, 3, json!({ "overmind.input": format!("{long}3") }));
+    store.insert_spans(vec![again]).unwrap();
+    let spans = store.trace_spans(TRACE_A).unwrap();
+    assert_eq!(spans.len(), 1_200);
+    for span in spans {
+        let id = usize::from_str_radix(&span.span_id, 16).unwrap();
+        let input = if id == 1_190 { "new".into() } else { format!("{long}{id}") };
+        assert_eq!(span.attributes["overmind.input"], input);
+    }
+    assert_eq!(events_of(&store, &format!("{:016x}", 7)), [json!({ "score": 1 })]);
+    assert!(events_of(&store, &format!("{:016x}", 1_190)).is_empty(), "replaced with its span");
     let until = Change::end_of(store.latest_change().unwrap().unwrap());
     let waiting = store.changed(SpanKey::Trace, &Change::default(), &until, 0, 10);
     assert_eq!(waiting.unwrap().len(), 1, "old spans count as changed once");
     drop(store);
+    assert!(Store::open(&path).unwrap().is_complete());
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_connector_reaches_its_spans_with_long_texts() {
+    let (store, path) = small_store("connector", 64 << 20);
+    let long = "long ".repeat(10_000);
+    let attributes = json!({ "overmind.input": long, "connector.agent_key": "a", "end": 1 });
+    let mut span = stored_span(TRACE_A, 1, attributes.clone());
+    span.resource_attrs = json!({ "$text": [1, 2], "process": long, "connector.credential_id": "c" });
+    span.events = json!([{ "name": "said", "attributes": { "body": long } }]);
+    store.insert_spans(vec![span.clone()]).unwrap();
+
+    let mut groups = store.connector_span_groups("c").unwrap();
+    assert_eq!((groups.len(), groups[0].spans), (1, 1));
+    let capability = |store: &Store| {
+        let found = store.trace_spans(TRACE_A).unwrap().remove(0);
+        assert_eq!(found.resource_attrs, span.resource_attrs);
+        assert_eq!(found.attributes["overmind.input"], long);
+        found.attributes.get("overmind.capability.id").cloned()
+    };
+    groups[0].capability_id = "mapped".into();
+    assert_eq!(store.relabel_connector_spans("c", &groups).unwrap(), 1);
+    assert_eq!(capability(&store), Some(json!("mapped")));
+    groups[0].capability_id = String::new();
+    assert_eq!(store.relabel_connector_spans("c", &groups).unwrap(), 1);
+    assert_eq!(capability(&store), None);
+
+    assert_eq!(store.delete_connector_spans("c").unwrap(), 1);
+    assert!(events_of(&store, &span.span_id).is_empty());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_log_search_reads_the_body_as_it_was_sent() {
+    let store = Store::in_memory().unwrap();
+    // The word lies across the end of the first part, which starts with a quote.
+    let long = format!("{}needle{}", "x".repeat(16 * 1024 - 4), "y".repeat(20_000));
+    let log = |body: Value| otel::LogEntry {
+        time_ns: 1,
+        observed_time_ns: 1,
+        trace_id: None,
+        span_id: None,
+        severity_number: 9,
+        severity_text: "INFO".into(),
+        body,
+        service_name: "agent".into(),
+        resource_attrs: json!({}),
+        scope_name: String::new(),
+        scope_version: String::new(),
+        attributes: json!({}),
+        received_at_ms: 1,
+    };
+    let bodies = [json!(long), json!({ "said": long }), json!("short needle"), json!("other")];
+    store.insert_logs(bodies.iter().cloned().map(log).collect()).unwrap();
+    let count = |text: &str| {
+        let request = pb::ListLogsRequest {
+            body_contains: text.into(),
+            ..Default::default()
+        };
+        store.list_logs(&request, 0, 10).unwrap().total_count
+    };
+    assert_eq!((count("NEEDLE"), count("other"), count("$text")), (3, 1, 0));
 }

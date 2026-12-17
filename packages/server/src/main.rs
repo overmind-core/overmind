@@ -18,7 +18,7 @@ use server::{
 
 /// How long one project may hold up the others in one round of signals or graph work.
 const PROJECT_SLICE: Duration = Duration::from_secs(10);
-const FILL_INTERVAL: Duration = Duration::from_secs(5);
+const MOVE_INTERVAL: Duration = Duration::from_secs(5);
 /// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
 const WORKER_STOP: Duration = Duration::from_secs(20);
 const FILE_CLOSE: Duration = Duration::from_secs(10);
@@ -123,7 +123,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&pool),
         tasks_stopped.clone(),
     ));
-    let filling = tokio::spawn(fill_projects(Arc::clone(&pool), tasks_stopped));
+    let moving = tokio::spawn(move_old_rows(Arc::clone(&pool), tasks_stopped));
 
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
         .ok()
@@ -207,7 +207,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = stop_tasks.send(true);
     if tokio::time::timeout(WORKER_STOP, async {
         let _ = (&mut worker_handle).await;
-        let _ = tokio::join!(backfill, days, filling);
+        let _ = tokio::join!(backfill, days, moving);
     })
     .await
     .is_err()
@@ -282,7 +282,7 @@ fn spawn_unified_worker(
                         }
                         let Some(ctx) = pool.peek(&pid) else { continue };
                         if ctx.trace_store.is_invalidated()
-                            || !ctx.trace_store.is_filled()
+                            || !ctx.trace_store.is_complete()
                             || !ctx.signal_pace.is_due()
                         {
                             continue;
@@ -313,7 +313,7 @@ fn spawn_unified_worker(
                         }
                         let Some(ctx) = pool.peek(&pid) else { continue };
                         if ctx.trace_store.is_invalidated()
-                            || !ctx.trace_store.is_filled()
+                            || !ctx.trace_store.is_complete()
                             || !ctx.graph_pace.is_due()
                         {
                             continue;
@@ -351,7 +351,7 @@ fn spawn_unified_worker(
                                 break;
                             }
                             let Some(ctx) = pool.peek(&pid) else { continue };
-                            if ctx.trace_store.is_invalidated() || !ctx.trace_store.is_filled() {
+                            if ctx.trace_store.is_invalidated() || !ctx.trace_store.is_complete() {
                                 continue;
                             }
                             eval_worker::tick_project(
@@ -371,31 +371,35 @@ fn spawn_unified_worker(
     })
 }
 
-/// Fills the stored columns of older projects, one project after the other. The signals, graph and
-/// scores of a project wait for its columns; nothing else does.
-async fn fill_projects(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
+/// Moves the older rows of projects, a slice of each in turn, so that a small project does not wait
+/// for a large one. The signals, graph, scores and day counts of a project wait for its rows.
+async fn move_old_rows(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
     loop {
+        let mut more = false;
         for pid in pool.open_project_ids() {
-            // Taken again for every slice, so that a deleted project does not wait for its fill.
-            while !*stop.borrow()
-                && let Some(ctx) = pool.peek(&pid)
-                && !ctx.trace_store.is_filled()
-                && !ctx.trace_store.is_invalidated()
-            {
-                let pool = Arc::clone(&pool);
-                let work = move || ctx.fill(pool.config(), PROJECT_SLICE);
-                let error = match tokio::task::spawn_blocking(work).await {
-                    Ok(Ok(())) => continue,
-                    Ok(Err(error)) => error,
-                    Err(error) => error.into(),
-                };
-                tracing::warn!(project_id = %pid, ?error, "filling stored columns failed");
-                break;
+            if *stop.borrow() {
+                return;
+            }
+            let Some(ctx) = pool.peek(&pid) else { continue };
+            if ctx.trace_store.is_complete() || ctx.trace_store.is_invalidated() {
+                continue;
+            }
+            let config = pool.config().clone();
+            let work = move || ctx.move_old_rows(&config, PROJECT_SLICE);
+            match tokio::task::spawn_blocking(work).await.map_err(Into::into).flatten() {
+                // Its days can be counted now.
+                Ok(true) => pool.note_change(&pid),
+                Ok(false) => more = true,
+                Err(error) => {
+                    tracing::warn!(project_id = %pid, ?error, "moving older rows failed");
+                }
             }
         }
-        tokio::select! {
-            _ = stop.changed() => return,
-            () = tokio::time::sleep(FILL_INTERVAL) => {}
+        if !more {
+            tokio::select! {
+                _ = stop.changed() => return,
+                () = tokio::time::sleep(MOVE_INTERVAL) => {}
+            }
         }
     }
 }

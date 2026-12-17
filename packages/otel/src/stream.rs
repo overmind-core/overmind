@@ -4,13 +4,15 @@ use std::{collections::HashMap, ops::ControlFlow, sync::atomic::Ordering};
 
 use anyhow::Result;
 use duckdb::{Connection, params, params_from_iter, types::Value as SqlValue};
-use serde_json::Value;
+
 use trace_types::{
-    Change, ScoreCandidate, SpanKey, SpanRecord, SpanRef, SpanSource, group_key, span_capability,
-    span_labels, span_session,
+    Change, ScoreCandidate, SpanKey, SpanRecord, SpanRef, SpanSource,
 };
 
-use crate::store::{SPAN_COLUMNS, SPAN_SELECT, Store, read_span};
+use crate::{
+    store::{SPAN_COLUMNS, SPAN_SELECT, Store, read_span},
+    texts::restore_spans,
+};
 
 const BATCH_SPANS: usize = 512;
 /// JSON text per batch. A parsed span takes several times its text, and one span can be as large
@@ -20,11 +22,6 @@ const BATCH_BYTES: i64 = 4 * 1024 * 1024;
 /// DuckDB reads every row between the first and the last one that a query asks for, in vectors of
 /// this size.
 const ROWS_READ_TOGETHER: i64 = 2_048;
-
-/// Rows that get their columns between two checkpoints, and in one read. Their size is not known
-/// before they are read.
-const FILL_SPANS: usize = 4_096;
-const FILL_CHUNK: usize = 256;
 
 /// Consecutive items within the batch limits.
 fn batches<T>(items: &[T], bytes: impl Fn(&T) -> i64) -> Vec<&[T]> {
@@ -44,50 +41,7 @@ fn batches<T>(items: &[T], bytes: impl Fn(&T) -> i64) -> Vec<&[T]> {
     out
 }
 
-fn fill_rows(tx: &duckdb::Transaction<'_>, rows: &[i64]) -> Result<()> {
-    let mut stmt = tx.prepare(&format!(
-        "SELECT rowid, trace_id, attributes::VARCHAR, resource_attrs::VARCHAR,
-                strlen(events::VARCHAR) + strlen(links::VARCHAR)
-         FROM spans WHERE rowid IN ({})",
-        marks(rows.len())
-    ))?;
-    let mut args: Vec<SqlValue> = Vec::with_capacity(rows.len() * 6);
-    let mut found = stmt.query(params_from_iter(rows))?;
-    while let Some(row) = found.next()? {
-        let trace_id: String = row.get(1)?;
-        let texts: [String; 2] = [row.get(2)?, row.get(3)?];
-        let bytes = row.get::<_, i64>(4)? + texts.iter().map(|t| t.len() as i64).sum::<i64>();
-        let [attributes, resource] =
-            texts.map(|text| serde_json::from_str::<Value>(&text).unwrap_or_default());
-        let text = |value: Option<String>| value.map_or(SqlValue::Null, SqlValue::Text);
-        args.extend([
-            SqlValue::BigInt(row.get(0)?),
-            SqlValue::Text(group_key(&attributes, &trace_id)),
-            text(span_capability(&attributes, &resource)),
-            text(span_session(&attributes, &resource)),
-            SqlValue::Text(span_labels(&attributes).to_string()),
-            SqlValue::BigInt(bytes),
-        ]);
-    }
-    let values =
-        vec!["(?::BIGINT, ?::VARCHAR, ?::VARCHAR, ?::VARCHAR, ?::JSON, ?::BIGINT)"; args.len() / 6];
-    tx.execute(
-        &format!(
-            "UPDATE spans
-             SET group_key = v.grp, capability_id = v.capability, conversation_id = v.conversation,
-                 labels = v.labels, payload_bytes = v.bytes,
-                 -- Workers then read the old spans in the order in which they are stored.
-                 change_seq = greatest(change_seq, v.id + 1)
-             FROM (VALUES {}) AS v(id, grp, capability, conversation, labels, bytes)
-             WHERE spans.rowid = v.id",
-            values.join(", ")
-        ),
-        params_from_iter(args),
-    )?;
-    Ok(())
-}
-
-fn marks(count: usize) -> String {
+pub(crate) fn marks(count: usize) -> String {
     vec!["?"; count].join(", ")
 }
 
@@ -122,6 +76,7 @@ fn read_refs(
                 found.insert(row, span);
             }
         }
+        restore_spans(conn, found.values_mut())?;
         for wanted in batch {
             let Some(span) = found
                 .remove(&wanted.row)
@@ -146,7 +101,8 @@ impl Store {
         refs: &[SpanRef],
         visit: &mut dyn FnMut(SpanRecord) -> ControlFlow<()>,
     ) -> Result<()> {
-        read_refs(&*self.reader()?, refs, visit)?;
+        let conn = self.reader()?;
+        read_refs(&*conn.unchecked_transaction()?, refs, visit)?;
         Ok(())
     }
 
@@ -155,49 +111,15 @@ impl Store {
         self.last_change.load(Ordering::Acquire)
     }
 
-    /// Whether `fill_columns` is through.
-    pub fn is_filled(&self) -> bool {
-        self.filled.load(Ordering::Acquire)
+    /// Whether the rows of an older layout are all moved.
+    pub fn is_complete(&self) -> bool {
+        self.complete.load(Ordering::Acquire)
     }
 
     pub fn set_memory(&self, bytes: u64) -> Result<()> {
         Ok(self
             .reader()?
             .execute_batch(&trace_types::memory_sql(bytes))?)
-    }
-
-    /// Gives the next spans of a database from before the columns of `SpanColumns` those columns.
-    /// Returns whether more are left. Ingest goes on between two calls.
-    pub fn fill_columns(&self) -> Result<bool> {
-        if self.is_filled() {
-            return Ok(false);
-        }
-        let mut conn = self.writer();
-        if !conn.is_autocommit() {
-            conn.execute_batch("ROLLBACK;")?;
-        }
-        let rows: Vec<i64> = conn
-            .prepare(&format!(
-                "SELECT rowid FROM spans WHERE payload_bytes IS NULL LIMIT {FILL_SPANS}"
-            ))?
-            .query_map([], |row| row.get(0))?
-            .collect::<duckdb::Result<_>>()?;
-        if rows.is_empty() {
-            self.filled.store(true, Ordering::Release);
-            return Ok(false);
-        }
-        for chunk in rows.chunks(FILL_CHUNK) {
-            let tx = conn.transaction()?;
-            fill_rows(&tx, chunk)?;
-            tx.commit()?;
-        }
-        let last = rows.iter().max().map_or(0, |row| row + 1);
-        self.last_change.fetch_max(last, Ordering::AcqRel);
-        // DuckDB holds updates in memory until a checkpoint, which a running read can prevent.
-        if let Err(error) = conn.execute_batch("CHECKPOINT;") {
-            tracing::debug!(?error, "filled spans wait for a later checkpoint");
-        }
-        Ok(true)
     }
 
     /// Those of the newest `scan_limit` spans received since `since_received_ms` that lack a final
@@ -229,7 +151,7 @@ impl Store {
                  WHERE trace_id IN (SELECT trace_id FROM open)
                  GROUP BY trace_id
              )
-             SELECT o.span_id, o.stored, COALESCE(o.payload_bytes, 0), o.trace_id,
+             SELECT o.span_id, o.stored, o.payload_bytes, o.trace_id,
                     o.change_seq, o.scored, COALESCE(s.bytes, 0)
              FROM open o JOIN sizes s ON s.trace_id = o.trace_id
              ORDER BY o.received_at_ms DESC, o.start_time_ns DESC",
@@ -288,7 +210,7 @@ impl Store {
 
 impl SpanSource for Store {
     fn latest_change(&self) -> Result<Option<i64>> {
-        Ok(self.is_filled().then(|| self.last_change()))
+        Ok(self.is_complete().then(|| self.last_change()))
     }
 
     fn changed(
@@ -372,7 +294,7 @@ impl SpanSource for Store {
         let tx = conn.unchecked_transaction()?;
         let refs: Vec<SpanRef> = tx
             .prepare(&format!(
-                "SELECT span_id, rowid, COALESCE(payload_bytes, 0)
+                "SELECT span_id, rowid, payload_bytes
                  FROM spans
                  WHERE {} IN ({}) AND received_at_ms >= ?
                  ORDER BY start_time_ns, span_id",
