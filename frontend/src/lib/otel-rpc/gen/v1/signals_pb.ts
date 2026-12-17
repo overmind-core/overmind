@@ -1225,4 +1225,3 @@ export const SignalService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_v1_signals, 0);
-

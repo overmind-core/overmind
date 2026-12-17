@@ -38,16 +38,13 @@ spend credits:
 
 - Every `EvalRun` / `FinetuningJob` / dataset `Cell`
   is TERMINAL, so a job that reads it ends without work.
-- The span sweep re-scores any span whose `eval_attributes` lacks a `score`
-  key, and the trajectory sweep any root from the last day with a `score` but
-  no `trajectory`. So every span is written with a final `eval_attributes`
-  (children `score: None`), every root carries a `trajectory` block, and every
-  span's `received_at` is backdated **in the same `_flush()` that inserts it**.
+- Spans, scores and signals go to the collector only. `_flush()` sends each batch's
+  final evaluations (children `score: None`, every root with a `trajectory`) through
+  `otel_collector.import_history` before the spans, so the scoring worker never sees a
+  seeded span without its score.
 - Signal subscriptions are deterministic signals only; `plan_drift` calls the
   judge on every run of the signal beat.
-- A capability sync fires the rebind hook (`identity.enqueue_rebind`); the seed
-  patches it to a no-op. The Default eval set upsert is synchronous and calls
-  no model.
+- The Default eval set upsert of a sync is synchronous and calls no model.
 - The training monitor syncs each `FinetuningJobEval` score from its own
   `EvalRun` summary, so every job eval links to its own single-target run
   (`bench_runs`).

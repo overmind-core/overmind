@@ -12,10 +12,9 @@ with password ``password`` when it does not exist.
 
 The worker stays up while this runs, and the seed's own writes enqueue jobs:
 - every job, run and experiment is TERMINAL, so a job that reads it ends without work;
-- every span carries a final ``eval_attributes`` (a ``score`` key) and every root a
-  ``trajectory``, or the scoring sweeps re-drive them against the judge;
+- every span's final score reaches the collector before the span, and every root has a
+  ``trajectory``, or the scoring worker sends them to the judge;
 - signal subscriptions are deterministic signals only (no ``plan_drift``);
-- the rebind hook that a real sync fires is patched to a no-op;
 - connectors keep ``auto_sync_enabled=False``.
 """
 

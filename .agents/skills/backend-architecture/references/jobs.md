@@ -9,7 +9,7 @@ A job is a row in Postgres (Procrastinate) that commits or rolls back with the w
 - **Follows one item to its end** (a provider run, a landing, a lease): `recheck=N`. It returns the seconds until its next look, or None when the item is done. The next look commits before the work starts, so a killed worker or an exception never ends it; a look that cannot commit it is tried again. There is no periodic scan over all items: the commit that creates an item enqueues its follower.
 - **Does one thing**: no option, plus `retry` when the failure is a transient one outside the platform.
 - **Wakes something that may already be awake**: `alone` when one transaction wakes several items, `once` when it wakes one. Two transactions that enqueue the same two `once` jobs in opposite order deadlock.
-- **Starts because time passed**: the four clock jobs in `tasks/clock.py`. Add a step there only for work that no item owns.
+- **Starts because time passed**: the five clock jobs in `tasks/clock.py`. Add a step there only for work that no item owns.
 
 A job whose worker is killed or stops before it ends runs again from its start (`run_lost_again`, at most `MAX_LOST` times; only `cancel` and a deadline interrupt a job), so it decides from its row whether its work may be repeated. Enqueue inside the transaction that writes the row; never in `transaction.on_commit`.
 

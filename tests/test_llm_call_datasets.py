@@ -52,7 +52,9 @@ def _project():
     return Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
 
 
-def _call_span(project, capability, trace_id, *, model="openai/gpt-5-mini", error=False, tool=False):
+def _call_span(
+    project, capability, trace_id, *, model="openai/gpt-5-mini", error=False, tool=False
+):
     if tool:
         request = {"messages": [{"role": "user", "content": "weather?"}], "tools": _TOOLS}
         completion = [

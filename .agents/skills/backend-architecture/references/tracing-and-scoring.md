@@ -1,10 +1,10 @@
 # Tracing and scoring
 
-The Rust collector owns traces, live scores and signals in per-project DuckDB. Django keeps projects, capabilities, the eval matrix, offline `EvalScore` rows for dataset runs, and the billing ledger. Console and MCP read the collector.
+The Rust collector owns traces, sessions, live scores and signals in per-project DuckDB, and it is the one scoring engine. Django keeps projects, capabilities, the eval matrix, `EvalScore` rows for dataset runs, and the billing ledger. The Console calls the collector directly; Django and MCP read it through `services/otel_collector.py`, which returns `services/spans.Span` dataclasses.
 
 ## Span model
 
-Span-only: there is no Trace table. A trace is the spans sharing a `trace_id`; the root has `parent_span_id IS NULL`. Timing is nanosecond integers. Wire identity is `overmind.capability.id` on the span. Live scores are `eval_scores` rows and `overmind.score` span events in the collector.
+Span-only: there is no Trace table. A trace is the spans sharing a `trace_id`; the root has `parent_span_id IS NULL`. Timing is nanosecond integers. Wire identity is `overmind.capability.id` on the span. Live scores are `eval_scores` rows and `overmind.score` span events in the collector. A session is the spans that share a `gen_ai.conversation.id`; that ID names it. `classify_span_type` exists in Rust (`trace-types`) and Python (`services/spans.py`) and must agree.
 
 ## Ingest
 
@@ -12,19 +12,29 @@ Span-only: there is no Trace table. A trace is the spans sharing a `trace_id`; t
 
 A served chat completion that carries its messages sends one `llm_call` span from `record_inference_call` (`service_name` `overmind.inference`) to the collector, which scores it. Decision calls, which have no chat transcript, stay on `InferenceCall` only. `overmind/<capability id>` binds the capability; otherwise the fine-tune's job capability does. A W3C `traceparent` makes the span a child of the caller's trace. The span carries the request and assistant turn when they fit, and `genai.time_to_first_token_seconds` when vLLM reported it. It carries no `genai.cost`, and `stamp_span_cost` leaves it so (`genai.provider` `overmind`): gateway billing stays on the container meter and the OpenRouter charge.
 
-Span cost has one owner: `services/span_pricing.stamp_span_cost` runs on every OTLP and connector span before storage. A reported cost (any alias, coalesced to `genai.cost`) is kept; otherwise `genai-prices` prices it from model, tokens and cache reads. The SDK never prices. Gateway billing is separate on purpose: it charges what OpenRouter reports (`usage.cost`), with `model_catalog.estimate_cost` list prices as the fallback.
+Span cost has one owner: `services/span_pricing.stamp_span_cost` runs on every span that Django sends (connectors, served models) before storage and on every span it reads. A reported cost (any alias, coalesced to `genai.cost`) is kept; otherwise `genai-prices` prices it from model, tokens and cache reads. The SDK never prices. Gateway billing is separate on purpose: it charges what OpenRouter reports (`usage.cost`), with `model_catalog.estimate_cost` list prices as the fallback.
 
 ## Read surface
 
-Console observability, MCP `query_traces`, dataset selection and connector import read `TraceService`. `GET /api/traces/` still exists for readers that have not moved. Live scores for a trace are `TraceService.ListTraceScores`.
+Console observability, MCP `query_traces`, dataset selection and connector import read `TraceService`. `GET /api/traces/{trace_id}/` returns one trace with its receipt (`services/trace_usage.py` counts a call once, however many spans report it). Live scores for a trace are `TraceService.ListTraceScores`. `ListCapabilityActivity` and `GetCapabilityUsage` answer what a capability's traces show.
+
+The collector writes each project's spans and traces per day to `TraceDay` in Postgres once a minute, so Overwatch reports never open trace databases. The `note_first_traces` clock job turns a project's first day into its "Received first trace" activity.
+
+## Old traces in Postgres
+
+Releases before the collector kept traces in `overbae_span`. While that table exists, the collector copies what each project's database lacks at every start (`packages/server/src/backfill.rs`), reads every span ID and score back, and writes a receipt to `overbae_spanbackfill`. `manage.py drop_postgres_traces` compares the receipts with the tables; `--drop` drops them, and refuses while one span is missing.
 
 ## Live scoring
 
-The collector eval worker scores from `EvalMatrix`. It records OpenRouter `usage.cost` on `BillingTelemetry` (`service=scoring`) and skips the tick when Stripe is configured and the owner cannot spend. `innermind/span_processor.py` scores offline dataset rows only. Offline dataset-row `EvalScore` rows stay in Django.
+The collector eval worker scores from `EvalMatrix`. It records OpenRouter `usage.cost` on `BillingTelemetry` (`service=scoring`) and skips the tick when Stripe is configured and the owner cannot spend.
+
+A shipped check runs natively in Rust while its script is unchanged apart from `PARAMETERS`; any other script runs in `innermind/checks/runner.py`, an isolated Python process with no new files, sockets or processes, 512 MB and 5 s of CPU. `packages/evals/src/script.rs` embeds that file, and Django imports its `audit` to validate a script on save.
+
+`EvalService` takes only a service token (`token_type: service`). `ScoreOutput` scores one dataset row: an identical retry joins the running scoring or returns its result and charges. `ImportHistory` keeps scores and signal events made elsewhere; a span scored before it arrives is not scored again, which is how the demo seed stays free.
 
 ## Signals
 
-The collector `SignalService` owns the catalog, subscriptions and events. The eval worker runs the detectors. MCP `list_signals`, `list_signal_events` and `set_signal_subscription` call that service. The Console Signals page is `/telemetry/signals`.
+The collector `SignalService` owns the catalog, subscriptions and events. A background worker runs the detectors. MCP `list_signals`, `list_signal_events` and `set_signal_subscription` call that service. The Console Signals page is `/telemetry/signals`.
 
 `health.py` reads collector capability health and failures for MCP `inspect_capability_health` and `query_failures`. `query_traces` reads `TraceService.ListTraces`.
 

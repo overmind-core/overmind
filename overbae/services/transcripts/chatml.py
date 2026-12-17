@@ -1,8 +1,8 @@
 """Shared ChatML parsing helpers.
 
-Key priority and tool-call parsing must match what the trace UI and OTLP ingest
-do (``api/views.py::_pick``, ``api/otlp.py``, the frontend ``transformSpan`` and
-span message parsing), so the normalizer reconstructs exactly what users see.
+Key priority and tool-call parsing must match what the trace UI does (the Console's
+``transformSpan`` and span message parsing), so the normalizer reconstructs exactly
+what users see.
 """
 
 from __future__ import annotations
