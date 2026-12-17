@@ -145,7 +145,7 @@ fn ask(request: &[u8]) -> Result<Value, String> {
 }
 
 /// Never fails: a script's failure is the metric, because it fails the same way on a retry.
-pub async fn evaluate(name: &str, source: &str, span: &SpanRecord, trace: &[SpanRecord]) -> Metric {
+pub async fn evaluate(name: &str, source: &str, span: &SpanRecord, trace: &[&SpanRecord]) -> Metric {
     let Ok(_slot) = SLOTS.acquire().await else {
         return Metric::errored(name, "script runner is closed");
     };
@@ -174,7 +174,7 @@ fn metric(name: &str, answer: &Value) -> Metric {
     }
 }
 
-fn payload(source: &str, span: &SpanRecord, trace: &[SpanRecord]) -> Value {
+fn payload(source: &str, span: &SpanRecord, trace: &[&SpanRecord]) -> Value {
     let mut spans = vec![view(span)];
     spans.extend(
         trace

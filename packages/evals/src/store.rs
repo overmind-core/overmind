@@ -11,8 +11,16 @@ use std::{
 use anyhow::{Context, Result};
 use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
 use serde_json::Value;
+use trace_types::OpenFile;
 
 use crate::model::{CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState};
+
+/// A span as it was compared with its score.
+pub struct Checked {
+    pub span_id: String,
+    pub fingerprint: String,
+    pub change: i64,
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS span_evals (
@@ -30,6 +38,8 @@ CREATE TABLE IF NOT EXISTS span_evals (
     claimed_at_ms BIGINT,
     updated_at_ms BIGINT NOT NULL
 );
+-- The change of the span that its fingerprint was last compared with.
+ALTER TABLE span_evals ADD COLUMN IF NOT EXISTS checked_change BIGINT DEFAULT 0;
 CREATE INDEX IF NOT EXISTS span_evals_trace_idx ON span_evals (trace_id);
 CREATE INDEX IF NOT EXISTS span_evals_updated_idx ON span_evals (updated_at_ms);
 
@@ -90,6 +100,8 @@ pub struct EvalStore {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<Mutex<Vec<Connection>>>,
     read_pool_size: usize,
+    /// Last, so that the connections close before it is let go.
+    _file: Option<Arc<OpenFile>>,
 }
 
 struct Reader<'a> {
@@ -148,7 +160,14 @@ impl EvalStore {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(Mutex::new(readers)),
             read_pool_size: pool_size,
+            _file: None,
         })
+    }
+
+    /// Keeps `file` until the last clone of this store is gone.
+    pub fn holding(mut self, file: Arc<OpenFile>) -> Self {
+        self._file = Some(file);
+        self
     }
 
     fn reader(&self) -> Result<Reader<'_>> {
@@ -201,6 +220,33 @@ impl EvalStore {
             }
         }
         Ok(out)
+    }
+
+    /// Records which change of its span a finished score belongs to. A score of other evidence is
+    /// left out, so that its span is scored again.
+    pub fn note_checked(&self, checked: &[Checked]) -> Result<()> {
+        if checked.is_empty() {
+            return Ok(());
+        }
+        let rows = vec!["(?::VARCHAR, ?::VARCHAR, ?::BIGINT)"; checked.len()].join(", ");
+        let args = checked.iter().flat_map(|span| {
+            [
+                SqlValue::Text(span.span_id.clone()),
+                SqlValue::Text(span.fingerprint.clone()),
+                SqlValue::BigInt(span.change),
+            ]
+        });
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute(
+            &format!(
+                "UPDATE span_evals SET checked_change = v.change
+                 FROM (VALUES {rows}) AS v(id, fingerprint, change)
+                 WHERE span_evals.span_id = v.id AND has_score
+                   AND span_evals.fingerprint = v.fingerprint"
+            ),
+            params_from_iter(args),
+        )?;
+        Ok(())
     }
 
     pub fn get_span_evals_for_trace(

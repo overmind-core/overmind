@@ -2,7 +2,8 @@
 //! scoring (`trajectory`) over DuckDB (`EvalStore`) and a `TraceReader`.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::ControlFlow,
     sync::Arc,
 };
 
@@ -10,7 +11,7 @@ use anyhow::Result;
 use futures::future::join_all;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use trace_types::{SpanEventRecord, SpanRecord};
+use trace_types::{ScoreCandidate, SpanEventRecord, SpanRecord, SpanRef};
 
 use crate::{
     checks, evidence,
@@ -20,7 +21,7 @@ use crate::{
         TrajectoryEvalState,
     },
     processor::{SpanEvalOptions, evaluate_span},
-    store::{EvalStore, now_ms},
+    store::{Checked, EvalStore, now_ms},
     trajectory::{TrajectoryEvalOptions, evaluate_trajectory, is_ready, roots_of},
 };
 
@@ -29,11 +30,27 @@ pub const DEFAULT_SCAN_SPAN_LIMIT: usize = 5_000;
 pub const DEFAULT_MAX_SPANS_PER_TICK: usize = 64;
 const MS_PER_DAY: i64 = 24 * 60 * 60 * 1_000;
 const TRAJECTORY_SWEEP_LIMIT: usize = 500;
+const WAVE_BYTES: i64 = 16 * 1024 * 1024;
 
 /// Read/write bridge to the project's OTel span store.
 pub trait TraceReader: Send + Sync {
-    fn recent_spans(&self, since_received_ms: i64, limit: usize) -> Result<Vec<SpanRecord>>;
-    fn trace_spans(&self, trace_id: &str) -> Result<Vec<SpanRecord>>;
+    /// Those of the newest `scan_limit` spans that lack a final score, or changed since theirs.
+    /// The latest arrival comes first.
+    fn score_candidates(
+        &self,
+        since_received_ms: i64,
+        scan_limit: usize,
+    ) -> Result<Vec<ScoreCandidate>>;
+    /// Hands over the spans in the order of `refs`, one at a time.
+    fn visit_spans(
+        &self,
+        refs: &[SpanRef],
+        visit: &mut dyn FnMut(SpanRecord) -> ControlFlow<()>,
+    ) -> Result<()>;
+    /// The first `limit` spans of a trace, ordered by start time.
+    fn trace_spans(&self, trace_id: &str, limit: usize) -> Result<Vec<SpanRecord>>;
+    /// Those of `trace_ids` with one root whose first `span_cap` spans all have a final score.
+    fn fully_scored_traces(&self, trace_ids: &[String], span_cap: usize) -> Result<Vec<String>>;
     fn write_score_events(&self, events: Vec<SpanEventRecord>) -> Result<()>;
 }
 
@@ -164,48 +181,30 @@ impl EvalRunner {
         let since_ms = now_ms().saturating_sub(self.window_ms);
         let traces_reader = Arc::clone(&self.traces);
         let scan_limit = self.scan_span_limit;
-        let recent = tokio::task::spawn_blocking(move || {
-            traces_reader.recent_spans(since_ms, scan_limit)
+        let candidates = tokio::task::spawn_blocking(move || {
+            traces_reader.score_candidates(since_ms, scan_limit)
         })
         .await??;
 
         let mut report = EvalTickReport::default();
         let mut candidate_trace_ids: BTreeSet<String> = BTreeSet::new();
-
-        if !recent.is_empty() {
-            let span_ids: Vec<String> = recent.iter().map(|s| s.span_id.clone()).collect();
-            let eval_store = self.eval_store.clone();
-            let existing = tokio::task::spawn_blocking(move || {
-                eval_store.get_span_evals_for_ids(&span_ids)
-            })
-            .await??;
-
-            // Newest first so old spans cannot starve fresh ones (matches Python `unscored_spans`).
-            let mut unscored: Vec<SpanRecord> = recent
-                .into_iter()
-                .filter(|span| {
-                    let fp = evidence::fingerprint(span);
-                    !matches!(
-                        existing.get(&span.span_id),
-                        Some(ev) if ev.has_score && (ev.fingerprint.is_empty() || ev.fingerprint == fp)
-                    )
-                })
-                .collect();
-            unscored.sort_by(|a, b| {
-                b.received_at_ms
-                    .cmp(&a.received_at_ms)
-                    .then_with(|| b.start_time_ns.cmp(&a.start_time_ns))
-            });
-            unscored.truncate(self.max_spans_per_tick);
-
+        let mut left = self.max_spans_per_tick;
+        for wave in waves(&candidates) {
+            if left == 0 {
+                break;
+            }
+            let (unscored, seen) = self.load_unscored(wave, left).await?;
+            left -= unscored.len();
             if !unscored.is_empty() {
                 let (evaluated, finalized, touched_traces) = self
                     .score_span_batch(unscored, &cfg.enabled_rows, &cfg.capability_descriptions)
                     .await?;
-                report.spans_evaluated = evaluated;
-                report.spans_finalized = finalized;
+                report.spans_evaluated += evaluated;
+                report.spans_finalized += finalized;
                 candidate_trace_ids.extend(touched_traces);
             }
+            let eval_store = self.eval_store.clone();
+            tokio::task::spawn_blocking(move || eval_store.note_checked(&seen)).await??;
         }
 
         // Sweep trajectories for traces whose spans finished in the last 24h.
@@ -217,7 +216,13 @@ impl EvalRunner {
         .await??;
         candidate_trace_ids.extend(sweep_traces);
 
-        for trace_id in candidate_trace_ids {
+        let traces_reader = Arc::clone(&self.traces);
+        let candidate_trace_ids: Vec<String> = candidate_trace_ids.into_iter().collect();
+        let ready = tokio::task::spawn_blocking(move || {
+            traces_reader.fully_scored_traces(&candidate_trace_ids, TRACE_SPAN_CAP)
+        })
+        .await??;
+        for trace_id in ready {
             match self.score_trace_trajectory(&trace_id).await {
                 Ok(true) => report.trajectories_finalized += 1,
                 Ok(false) => {}
@@ -235,14 +240,65 @@ impl EvalRunner {
         Ok(report)
     }
 
+    /// Up to `limit` spans of the wave that need a score, and each span read with its change.
+    async fn load_unscored(
+        &self,
+        wave: &[ScoreCandidate],
+        limit: usize,
+    ) -> Result<(Vec<SpanRecord>, Vec<Checked>)> {
+        let wave = wave.to_vec();
+        let traces_reader = Arc::clone(&self.traces);
+        let eval_store = self.eval_store.clone();
+        tokio::task::spawn_blocking(move || {
+            let scored: Vec<String> = wave
+                .iter()
+                .filter(|candidate| candidate.scored)
+                .map(|candidate| candidate.span.span_id.clone())
+                .collect();
+            let existing = eval_store.get_span_evals_for_ids(&scored)?;
+            let changes: HashMap<&str, i64> = wave
+                .iter()
+                .map(|candidate| (candidate.span.span_id.as_str(), candidate.change_seq))
+                .collect();
+            let refs: Vec<SpanRef> = wave.iter().map(|c| c.span.clone()).collect();
+            let (mut unscored, mut seen) = (Vec::new(), Vec::new());
+            traces_reader.visit_spans(&refs, &mut |span| {
+                let fingerprint = evidence::fingerprint(&span);
+                let is_final = existing.get(&span.span_id).is_some_and(|scored| {
+                    scored.has_score
+                        && (scored.fingerprint.is_empty()
+                            || scored.fingerprint == fingerprint)
+                });
+                if let Some(change) = changes.get(span.span_id.as_str()) {
+                    seen.push(Checked {
+                        span_id: span.span_id.clone(),
+                        fingerprint,
+                        change: *change,
+                    });
+                }
+                if !is_final {
+                    unscored.push(span);
+                }
+                if unscored.len() == limit {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })?;
+            Ok((unscored, seen))
+        })
+        .await?
+    }
+
     /// Evaluates every unscored span in `trace_id` and scores its trajectory if ready.
     pub async fn evaluate_trace(&self, trace_id: &str) -> Result<TraceEvalReport> {
         let cfg = self.effective_config().await?;
         let traces_reader = Arc::clone(&self.traces);
         let tid = trace_id.to_string();
-        let mut spans =
-            tokio::task::spawn_blocking(move || traces_reader.trace_spans(&tid)).await??;
-        spans.truncate(TRACE_SPAN_CAP);
+        let spans = tokio::task::spawn_blocking(move || {
+            traces_reader.trace_spans(&tid, TRACE_SPAN_CAP)
+        })
+        .await??;
 
         if !spans.is_empty() {
             let _ = self
@@ -280,10 +336,11 @@ impl EvalRunner {
             tokio::task::spawn_blocking(move || {
                 let mut map = HashMap::new();
                 for tid in trace_id_list {
-                    let mut all = traces_reader.trace_spans(&tid)?;
-                    all.truncate(TRACE_SPAN_CAP);
-                    let by_id: HashMap<String, SpanRecord> =
-                        all.into_iter().map(|s| (s.span_id.clone(), s)).collect();
+                    let by_id: HashMap<String, SpanRecord> = traces_reader
+                        .trace_spans(&tid, TRACE_SPAN_CAP)?
+                        .into_iter()
+                        .map(|s| (s.span_id.clone(), s))
+                        .collect();
                     map.insert(tid, by_id);
                 }
                 Ok::<_, anyhow::Error>(map)
@@ -435,9 +492,10 @@ impl EvalRunner {
     async fn score_trace_trajectory(&self, trace_id: &str) -> Result<bool> {
         let traces_reader = Arc::clone(&self.traces);
         let tid = trace_id.to_string();
-        let mut spans =
-            tokio::task::spawn_blocking(move || traces_reader.trace_spans(&tid)).await??;
-        spans.truncate(TRACE_SPAN_CAP);
+        let spans = tokio::task::spawn_blocking(move || {
+            traces_reader.trace_spans(&tid, TRACE_SPAN_CAP)
+        })
+        .await??;
         if spans.is_empty() {
             return Ok(false);
         }
@@ -503,6 +561,36 @@ impl EvalRunner {
         }
         Ok(stored)
     }
+}
+
+/// Candidates that are scored together. Each span is judged with its whole trace at hand, so a wave
+/// ends once its traces hold `WAVE_BYTES`.
+fn waves(candidates: &[ScoreCandidate]) -> Vec<&[ScoreCandidate]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut held = 0;
+    let mut traces: HashSet<&str> = HashSet::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let trace_bytes = if traces.contains(candidate.trace_id.as_str()) {
+            0
+        } else {
+            candidate.trace_bytes
+        };
+        let size = candidate.span.bytes + trace_bytes;
+        if index > start && held + size > WAVE_BYTES {
+            out.push(&candidates[start..index]);
+            start = index;
+            held = candidate.span.bytes + candidate.trace_bytes;
+            traces.clear();
+        } else {
+            held += size;
+        }
+        traces.insert(&candidate.trace_id);
+    }
+    if start < candidates.len() {
+        out.push(&candidates[start..]);
+    }
+    out
 }
 
 fn span_score_events(span: &SpanRecord, state: &SpanEvalState) -> Vec<SpanEventRecord> {
@@ -606,18 +694,60 @@ mod tests {
     }
 
     impl TraceReader for MemoryTraces {
-        fn recent_spans(&self, _since_received_ms: i64, limit: usize) -> Result<Vec<SpanRecord>> {
+        fn score_candidates(
+            &self,
+            _since_received_ms: i64,
+            scan_limit: usize,
+        ) -> Result<Vec<ScoreCandidate>> {
             let guard = self.spans.lock().unwrap();
-            Ok(guard.iter().take(limit).cloned().collect())
+            Ok(guard
+                .iter()
+                .take(scan_limit)
+                .map(|span| ScoreCandidate {
+                    span: SpanRef {
+                        span_id: span.span_id.clone(),
+                        row: 0,
+                        bytes: 1,
+                    },
+                    trace_id: span.trace_id.clone(),
+                    change_seq: 1,
+                    scored: true,
+                    trace_bytes: 1,
+                })
+                .collect())
         }
 
-        fn trace_spans(&self, trace_id: &str) -> Result<Vec<SpanRecord>> {
+        fn visit_spans(
+            &self,
+            refs: &[SpanRef],
+            visit: &mut dyn FnMut(SpanRecord) -> ControlFlow<()>,
+        ) -> Result<()> {
+            let spans = self.spans.lock().unwrap().clone();
+            for wanted in refs {
+                let span = spans.iter().find(|s| s.span_id == wanted.span_id).unwrap();
+                if visit(span.clone()).is_break() {
+                    break;
+                }
+            }
+            Ok(())
+        }
+
+        fn trace_spans(&self, trace_id: &str, limit: usize) -> Result<Vec<SpanRecord>> {
             let guard = self.spans.lock().unwrap();
             Ok(guard
                 .iter()
                 .filter(|s| s.trace_id == trace_id)
+                .take(limit)
                 .cloned()
                 .collect())
+        }
+
+        fn fully_scored_traces(
+            &self,
+            trace_ids: &[String],
+            _span_cap: usize,
+        ) -> Result<Vec<String>> {
+            Ok(trace_ids.to_vec())
         }
 
         fn write_score_events(&self, events: Vec<SpanEventRecord>) -> Result<()> {

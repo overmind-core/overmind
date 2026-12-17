@@ -27,6 +27,7 @@ pub mod eval_service;
 pub mod eval_worker;
 pub mod graph_service;
 pub mod lease;
+pub mod memory;
 pub mod project_pool;
 pub mod service;
 pub mod trace_days;
@@ -352,7 +353,6 @@ async fn ingest_traces(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
     state.pool.note_change(&ctx.project_id);
     // Connector cursors advance only after the imported rows are durably queryable.
     if headers
@@ -381,7 +381,6 @@ async fn ingest_metrics(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::metrics_buffered(State(queue), headers, body).await,
         None => otel::ingest::metrics(State(ctx.trace_store.clone()), headers, body).await,
@@ -402,7 +401,6 @@ async fn ingest_logs(
             Ok(ctx) => ctx,
             Err(err) => return http_error(err),
         };
-    ctx.mark_ingested();
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::logs_buffered(State(queue), headers, body).await,
         None => otel::ingest::logs(State(ctx.trace_store.clone()), headers, body).await,

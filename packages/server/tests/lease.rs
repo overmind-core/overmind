@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use server::lease::WriterLease;
+use server::lease::{LeaseTiming, WriterLease};
 use sqlx::{Connection, postgres::PgConnection};
 
 /// A second process must not open a project database while the first holds the
@@ -30,7 +30,7 @@ async fn second_process_does_not_open_a_project_database_until_the_lease_is_rele
     let key = lease_key();
     let database_url = database_url();
 
-    let holder = WriterLease::acquire_key(&database_url, key).await.unwrap();
+    let holder = WriterLease::acquire_key(&database_url, key, LeaseTiming::default()).await.unwrap();
     let pool = Arc::new(server::ProjectStorePool::new(pool_config(&data_dir)));
     pool.get_or_open(&project_id).unwrap();
 
@@ -78,11 +78,10 @@ async fn second_process_does_not_open_a_project_database_until_the_lease_is_rele
 #[tokio::test]
 async fn holder_learns_that_its_session_ended() {
     let key = lease_key();
-    let mut lease = WriterLease::acquire_key(&database_url(), key)
+    let mut lease = WriterLease::acquire_key(&database_url(), key, quick())
         .await
         .unwrap();
-    let ping = Duration::from_millis(50);
-    tokio::time::timeout(Duration::from_millis(500), lease.lost(ping))
+    tokio::time::timeout(Duration::from_millis(500), lease.lost())
         .await
         .expect_err("a live session was reported as lost");
 
@@ -97,9 +96,47 @@ async fn holder_learns_that_its_session_ended() {
     .unwrap();
     assert_eq!(ended.rows_affected(), 1);
 
-    tokio::time::timeout(Duration::from_secs(10), lease.lost(ping))
+    tokio::time::timeout(Duration::from_secs(10), lease.lost())
         .await
         .expect("the holder did not notice that its session ended");
+}
+
+/// A proxy can keep the session of a dead process, so the lock alone never becomes free.
+#[tokio::test]
+async fn waiter_takes_over_from_a_silent_holder_only() {
+    let key = lease_key();
+    let holder = WriterLease::acquire_key(&database_url(), key, quick())
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        WriterLease::acquire_key(&database_url(), key, quick()),
+    )
+    .await
+    .err()
+    .expect("a live holder lost its lease");
+    holder.release().await.unwrap();
+
+    let mut dead = PgConnection::connect(&database_url()).await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(key)
+        .execute(&mut dead)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        WriterLease::acquire_key(&database_url(), key, quick()),
+    )
+    .await
+    .expect("the lease of a dead process was never taken over")
+    .unwrap();
+}
+
+fn quick() -> LeaseTiming {
+    LeaseTiming {
+        ping_every: Duration::from_millis(100),
+        silent_for: Duration::from_secs(1),
+    }
 }
 
 async fn run_waiter() {
@@ -110,7 +147,7 @@ async fn run_waiter() {
         .parse()
         .unwrap();
     std::fs::write(data_dir.join("waiting"), "1").unwrap();
-    let _lease = WriterLease::acquire_key(&database_url(), key)
+    let _lease = WriterLease::acquire_key(&database_url(), key, LeaseTiming::default())
         .await
         .unwrap();
     let pool = Arc::new(server::ProjectStorePool::new(pool_config(&data_dir)));

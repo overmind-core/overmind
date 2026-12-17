@@ -209,7 +209,7 @@ fn native(row: &EvalMatrixRow) -> Option<(BuiltinCheck, HashMap<String, Value>)>
 pub async fn evaluate_deterministic(
     row: &EvalMatrixRow,
     span: &SpanRecord,
-    trace: &[SpanRecord],
+    trace: &[&SpanRecord],
 ) -> Metric {
     let native = native(row);
     if let Some((check, constants)) = &native {
@@ -238,7 +238,7 @@ fn run_native(
     check: BuiltinCheck,
     constants: &HashMap<String, Value>,
     span: &SpanRecord,
-    trace: &[SpanRecord],
+    trace: &[&SpanRecord],
 ) -> CheckOutcome {
     match check {
         BuiltinCheck::OutputIsValidJson => check_output_is_valid_json(span),
@@ -267,9 +267,9 @@ fn bool_outcome(passed: bool, reason: impl Into<String>) -> CheckOutcome {
     CheckOutcome::Scored(if passed { 1.0 } else { 0.0 }, reason.into())
 }
 
-fn descendants<'a>(span: &'a SpanRecord, trace: &'a [SpanRecord]) -> Vec<&'a SpanRecord> {
+fn descendants<'a>(span: &'a SpanRecord, trace: &'a [&'a SpanRecord]) -> Vec<&'a SpanRecord> {
     let mut children_by_parent: HashMap<&str, Vec<&SpanRecord>> = HashMap::new();
-    for node in trace {
+    for &node in trace {
         if let Some(parent) = node.parent_span_id.as_deref().filter(|p| !p.is_empty()) {
             children_by_parent.entry(parent).or_default().push(node);
         }
@@ -326,7 +326,7 @@ fn check_output_is_valid_json(span: &SpanRecord) -> CheckOutcome {
     }
 }
 
-fn check_tool_selection(span: &SpanRecord, trace: &[SpanRecord]) -> CheckOutcome {
+fn check_tool_selection(span: &SpanRecord, trace: &[&SpanRecord]) -> CheckOutcome {
     let expected: BTreeSet<String> = evidence::read_reference(span).into_iter().collect();
     let called: BTreeSet<String> = descendants(span, trace)
         .into_iter()
@@ -811,7 +811,7 @@ fn args_match(actual: &Map<String, Value>, expected: &Map<String, Value>, mode: 
 
 fn check_tool_args_match(
     span: &SpanRecord,
-    trace: &[SpanRecord],
+    trace: &[&SpanRecord],
     constants: &HashMap<String, Value>,
 ) -> CheckOutcome {
     let Some(expected_calls) = constants.get("EXPECTED_CALLS").and_then(Value::as_array) else {
@@ -859,7 +859,7 @@ fn check_tool_args_match(
 
 fn check_llm_call_budget(
     span: &SpanRecord,
-    trace: &[SpanRecord],
+    trace: &[&SpanRecord],
     constants: &HashMap<String, Value>,
 ) -> CheckOutcome {
     let Some(max_calls) = constants.get("MAX_LLM_CALLS").and_then(Value::as_u64) else {
@@ -1275,6 +1275,10 @@ mod tests {
         }
     }
 
+    fn refs(trace: &[SpanRecord]) -> Vec<&SpanRecord> {
+        trace.iter().collect()
+    }
+
     fn agent_trace() -> Vec<SpanRecord> {
         vec![
             span(
@@ -1324,7 +1328,7 @@ mod tests {
         let trace = agent_trace();
         let budget = row(BuiltinCheck::LlmCallBudget, &[("MAX_LLM_CALLS", "0.5")]);
         assert!(native(&budget).is_none());
-        let metric = evaluate_deterministic(&budget, &trace[0], &trace).await;
+        let metric = evaluate_deterministic(&budget, &trace[0], &refs(&trace)).await;
         assert_eq!(metric.score, Some(0.0));
     }
 
@@ -1488,8 +1492,8 @@ mod tests {
         let mut differences = Vec::new();
         for (row, span) in cases {
             assert!(native(&row).is_some(), "{} did not run natively", row.name);
-            let fast = evaluate_deterministic(&row, &span, &trace).await;
-            let script = script::evaluate(&row.name, &row.source, &span, &trace).await;
+            let fast = evaluate_deterministic(&row, &span, &refs(&trace)).await;
+            let script = script::evaluate(&row.name, &row.source, &span, &refs(&trace)).await;
             // The wording of a reason may differ, its score never.
             if (fast.score, &fast.verdict, &fast.error)
                 != (script.score, &script.verdict, &script.error)
@@ -1533,7 +1537,7 @@ mod tests {
         let trace = agent_trace();
         let score = |source: &'static str| {
             let trace = trace.clone();
-            async move { script::evaluate("custom", source, &trace[2], &trace).await }
+            async move { script::evaluate("custom", source, &trace[2], &refs(&trace)).await }
         };
         let family = score(
             "def evaluate(span):\n    return len(span.siblings) == 1 and span.parent.name == 'agent' and span.children[0].tool == 'cancel'",

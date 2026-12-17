@@ -1107,12 +1107,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "duckdb",
+ "otel",
  "serde",
  "serde_json",
  "sha2 0.11.2",
- "tokio",
  "trace-types",
- "tracing",
 ]
 
 [[package]]
@@ -2834,11 +2833,11 @@ dependencies = [
  "anyhow",
  "chrono",
  "duckdb",
+ "otel",
  "regex",
  "serde",
  "serde_json",
  "sha2 0.11.2",
- "tokio",
  "trace-types",
  "tracing",
 ]

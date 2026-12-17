@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context;
 use axum::{Router, routing::get};
@@ -9,12 +12,19 @@ use server::{
     backfill::Backfill,
     eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
     lease::WriterLease,
+    memory,
     trace_days,
 };
 
-const LEASE_PING: Duration = Duration::from_secs(30);
+/// How long one project may hold up the others in one round of signals or graph work.
+const PROJECT_SLICE: Duration = Duration::from_secs(10);
+const FILL_INTERVAL: Duration = Duration::from_secs(5);
 /// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
 const WORKER_STOP: Duration = Duration::from_secs(20);
+const FILE_CLOSE: Duration = Duration::from_secs(10);
+/// A process that lost the lease has to be gone before another takes over from it, which happens
+/// 30 seconds after its last ping. It notices the loss within 15.
+const LOST_LEASE_STOP: Duration = Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -42,7 +52,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    let pool_config = ProjectPoolConfig::from_env();
+    let memory_bytes = memory::process_limit().await?;
+    let pool_config = ProjectPoolConfig::from_env().within(memory_bytes);
     let database_url = database_url_from_env()?;
     // /live is healthy while this process waits for the writer lease, so ECS can
     // start the waiter before stopping the holder. The data port stays closed
@@ -110,8 +121,9 @@ async fn main() -> anyhow::Result<()> {
     let days = tokio::spawn(trace_days::keep(
         controlplane.clone(),
         Arc::clone(&pool),
-        tasks_stopped,
+        tasks_stopped.clone(),
     ));
+    let filling = tokio::spawn(fill_projects(Arc::clone(&pool), tasks_stopped));
 
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
         .ok()
@@ -158,14 +170,14 @@ async fn main() -> anyhow::Result<()> {
         %addr,
         data_dir = %cfg.data_dir.display(),
         auth_required,
+        memory_mib = memory_bytes / (1024 * 1024),
         max_open_projects = cfg.max_open,
+        project_mib = cfg.project_bytes.map(|bytes| bytes / (1024 * 1024)),
         ingest_buffered = cfg.ingest_buffered,
         signals_interval_secs,
         signals_window_days = cfg.signals_window_days,
-        signals_span_limit = cfg.signals_span_limit,
         graph_interval_secs,
         graph_window_days = cfg.graph_window_days,
-        graph_span_limit = cfg.graph_span_limit,
         "unified multi-project otel + signals + graph server listening"
     );
 
@@ -174,8 +186,15 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(async move {
             let lost = tokio::select! {
                 _ = shutdown_signal() => None,
-                err = lease.lost(LEASE_PING) => Some(err),
+                err = lease.lost() => Some(err),
             };
+            if let Some(error) = &lost {
+                tracing::error!(?error, "writer lease lost");
+                std::thread::spawn(|| {
+                    std::thread::sleep(LOST_LEASE_STOP);
+                    std::process::exit(1);
+                });
+            }
             let _ = stopped.send((lease, lost));
         })
         .await?;
@@ -188,7 +207,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = stop_tasks.send(true);
     if tokio::time::timeout(WORKER_STOP, async {
         let _ = (&mut worker_handle).await;
-        let _ = tokio::join!(backfill, days);
+        let _ = tokio::join!(backfill, days, filling);
     })
     .await
     .is_err()
@@ -199,7 +218,12 @@ async fn main() -> anyhow::Result<()> {
     if let Some(err) = lost {
         return Err(err.context("writer lease lost"));
     }
-    // Unlock only after the project files are closed so the waiter cannot open them early.
+    // Unlock only after the project files are closed so the waiter cannot open them early. Without
+    // the unlock it takes over once this process is silent.
+    anyhow::ensure!(
+        pool.all_closed(FILE_CLOSE).await,
+        "a project file is still in use"
+    );
     lease.release().await
 }
 
@@ -251,21 +275,25 @@ fn spawn_unified_worker(
             tokio::select! {
                 _ = &mut stop => break,
                 _ = signals_tick.tick() => {
-                    for ctx in pool.open_projects() {
-                        if ctx.trace_store.is_invalidated() {
+                    pool.close_surplus();
+                    for pid in pool.open_project_ids() {
+                        if !stop.is_empty() {
+                            break;
+                        }
+                        let Some(ctx) = pool.peek(&pid) else { continue };
+                        if ctx.trace_store.is_invalidated()
+                            || !ctx.trace_store.is_filled()
+                            || !ctx.signal_pace.is_due()
+                        {
                             continue;
                         }
-                        let Some(seq) = ctx.signals_needs_run() else {
-                            continue;
-                        };
+                        let started = Instant::now();
+                        let latest = ctx.trace_store.last_change();
                         let runner = Arc::clone(&ctx.signal_runner);
-                        let pid = ctx.project_id.clone();
-                        match tokio::task::spawn_blocking(move || runner.run_once()).await {
+                        match tokio::task::spawn_blocking(move || runner.run_for(PROJECT_SLICE)).await {
+                            Ok(Ok(0)) => {}
                             Ok(Ok(created)) => {
-                                ctx.mark_signals_ran(seq);
-                                if created > 0 {
-                                    tracing::info!(project_id = %pid, created, "background signals tick completed");
-                                }
+                                tracing::info!(project_id = %pid, created, "background signals tick completed");
                             }
                             Ok(Err(error)) => {
                                 tracing::warn!(project_id = %pid, ?error, "background signals tick failed");
@@ -274,21 +302,27 @@ fn spawn_unified_worker(
                                 tracing::warn!(project_id = %pid, ?error, "background signals tick panicked");
                             }
                         }
+                        let took = started.elapsed();
+                        ctx.signal_pace.ran(took, (took < PROJECT_SLICE).then_some(latest));
                     }
                 }
                 _ = graph_tick.tick() => {
-                    for ctx in pool.open_projects() {
-                        if ctx.trace_store.is_invalidated() {
+                    for pid in pool.open_project_ids() {
+                        if !stop.is_empty() {
+                            break;
+                        }
+                        let Some(ctx) = pool.peek(&pid) else { continue };
+                        if ctx.trace_store.is_invalidated()
+                            || !ctx.trace_store.is_filled()
+                            || !ctx.graph_pace.is_due()
+                        {
                             continue;
                         }
-                        let Some(seq) = ctx.graph_needs_run() else {
-                            continue;
-                        };
+                        let started = Instant::now();
+                        let latest = ctx.trace_store.last_change();
                         let builder = Arc::clone(&ctx.graph_builder);
-                        let pid = ctx.project_id.clone();
-                        match tokio::task::spawn_blocking(move || builder.amend_once()).await {
+                        match tokio::task::spawn_blocking(move || builder.amend_for(PROJECT_SLICE)).await {
                             Ok(Ok(report)) => {
-                                ctx.mark_graph_ran(seq);
                                 if report.amended_traces > 0 {
                                     tracing::info!(
                                         project_id = %pid,
@@ -306,12 +340,18 @@ fn spawn_unified_worker(
                                 tracing::warn!(project_id = %pid, ?error, "background graph tick panicked");
                             }
                         }
+                        let took = started.elapsed();
+                        ctx.graph_pace.ran(took, (took < PROJECT_SLICE).then_some(latest));
                     }
                 }
                 _ = eval_tick.tick(), if eval_state.is_some() => {
                     if let Some((ref matrix_provider, ref backend, ref cfg, ref spend)) = eval_state {
-                        for ctx in pool.open_projects() {
-                            if ctx.trace_store.is_invalidated() {
+                        for pid in pool.open_project_ids() {
+                            if !stop.is_empty() {
+                                break;
+                            }
+                            let Some(ctx) = pool.peek(&pid) else { continue };
+                            if ctx.trace_store.is_invalidated() || !ctx.trace_store.is_filled() {
                                 continue;
                             }
                             eval_worker::tick_project(
@@ -329,6 +369,35 @@ fn spawn_unified_worker(
             }
         }
     })
+}
+
+/// Fills the stored columns of older projects, one project after the other. The signals, graph and
+/// scores of a project wait for its columns; nothing else does.
+async fn fill_projects(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        for pid in pool.open_project_ids() {
+            // Taken again for every slice, so that a deleted project does not wait for its fill.
+            while !*stop.borrow()
+                && let Some(ctx) = pool.peek(&pid)
+                && !ctx.trace_store.is_filled()
+                && !ctx.trace_store.is_invalidated()
+            {
+                let pool = Arc::clone(&pool);
+                let work = move || ctx.fill(pool.config(), PROJECT_SLICE);
+                let error = match tokio::task::spawn_blocking(work).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => error,
+                    Err(error) => error.into(),
+                };
+                tracing::warn!(project_id = %pid, ?error, "filling stored columns failed");
+                break;
+            }
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            () = tokio::time::sleep(FILL_INTERVAL) => {}
+        }
+    }
 }
 
 fn env_trimmed(key: &str) -> Option<String> {

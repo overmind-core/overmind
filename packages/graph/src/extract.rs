@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use trace_types::{
-    SpanRecord,
+    SpanRecord, is_label,
     semconv::{
         GEN_AI_OPERATION_NAME, GEN_AI_REQUEST_MODEL, GEN_AI_RESPONSE_FINISH_REASONS,
         GEN_AI_RESPONSE_MODEL, GEN_AI_TOOL_NAME, GEN_AI_USAGE_INPUT_TOKENS,
@@ -149,6 +149,22 @@ struct EdgeAccum {
     transition_count: u64,
     is_loop: bool,
     total_gap_ms: f64,
+}
+
+/// Drops what `extract_trace` does not read: prompts, outputs and other long values.
+pub(crate) fn forget_payload(span: &mut SpanRecord) {
+    if let Value::Object(attributes) = &mut span.attributes {
+        attributes.retain(|key, value| key == OVERMIND_EXPECTATIONS || is_label(value));
+    }
+    if let Value::Array(events) = &mut span.events {
+        events.retain(|event| {
+            let name = event.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = name.trim().to_ascii_lowercase();
+            name.starts_with("overmind.") || name == "eval" || name == "score"
+        });
+    }
+    span.links = Value::Null;
+    span.status_message = String::new();
 }
 
 pub fn extract_trace(spans: &[SpanRecord]) -> Option<ExtractedTrace> {

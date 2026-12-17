@@ -131,7 +131,7 @@ async fn score_row(
     project_id: &str,
     row: &EvalMatrixRow,
     span: &SpanRecord,
-    trace_nodes: &[SpanRecord],
+    trace_nodes: &[&SpanRecord],
     intent: &str,
 ) -> Result<Metric, DecisionError> {
     match row.row_type {
@@ -199,7 +199,7 @@ pub async fn evaluate_span(
     state.intent = intent.clone();
 
     let rows = select_rows(opts.project_id, span, matrix, trace);
-    let mut trace_nodes: Vec<SpanRecord> = trace.values().cloned().collect();
+    let mut trace_nodes: Vec<&SpanRecord> = trace.values().collect();
     // A script sees its children in the order they ran.
     trace_nodes.sort_by(|a, b| (a.start_time_ns, &a.span_id).cmp(&(b.start_time_ns, &b.span_id)));
     let mut done: BTreeMap<String, SpanMetric> = state.partial.clone();

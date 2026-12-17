@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::fmt;
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -10,9 +9,9 @@ use trace_types::{
 };
 
 use crate::{
-    model::{RecommendedAction, SignalCatalogItem, SignalSeverity, clip_and_redact},
+    model::{SignalCatalogItem, SignalSeverity, clip_and_redact},
     rules::{
-        RuleContext, RuleHit, attr, attr_str, build_details, group_wall_clock_ms, is_builtin,
+        Cost, Detector, Flagged, GroupFacts, RuleHit, WallClock, attr, attr_str, is_builtin,
         is_error_span, is_llm_span, is_tool_span, round2, span_input_text, span_input_tokens,
         span_model, span_output_text, span_output_tokens, tool_name_for_span, value_as_f64,
         value_as_non_empty_text,
@@ -574,142 +573,31 @@ impl CompiledCustomSignal {
         Ok(Self { def, conditions })
     }
 
-    pub fn evaluate(&self, ctx: &RuleContext<'_>) -> Option<RuleHit> {
-        let filtered: Vec<&SpanRecord> = ctx
-            .spans
-            .iter()
-            .copied()
-            .filter(|s| self.def.spec.filters.matches_span(s))
-            .collect();
-        if filtered.is_empty() {
-            return None;
-        }
-
+    /// Looks for this signal in one group.
+    pub fn start(self: &Arc<Self>) -> Box<dyn Detector> {
         match self.def.spec.scope {
-            CustomSignalScope::Span => self.evaluate_span_scope(ctx, &filtered),
-            CustomSignalScope::Trace => self.evaluate_trace_scope(ctx, &filtered),
-        }
-    }
-
-    fn evaluate_span_scope(
-        &self,
-        ctx: &RuleContext<'_>,
-        filtered: &[&SpanRecord],
-    ) -> Option<RuleHit> {
-        let mut offending: Vec<(&SpanRecord, Option<String>)> = Vec::new();
-        for span in filtered {
-            if let Some(reason) = self.match_conditions(|field| read_span_field(span, field)) {
-                offending.push((*span, Some(reason)));
-            }
-        }
-        if offending.is_empty() {
-            return None;
-        }
-
-        let count = offending.len();
-        let first_span = offending[0].0;
-        let first_reason = offending[0].1.as_deref().unwrap_or("matched");
-        let message = if count == 1 {
-            format!(
-                "{}: {} ({})",
-                self.def.title,
-                first_span.name,
-                clip_and_redact(first_reason, 110)
-            )
-        } else {
-            format!(
-                "{}: {count} spans matched (first: {})",
-                self.def.title, first_span.name
-            )
-        };
-        let why = format!(
-            "Custom signal `{}` matched {count} of {} evaluated span(s) ({} conditions).",
-            self.def.title,
-            filtered.len(),
-            self.def.spec.match_mode.as_str()
-        );
-        let details = build_details(
-            ctx,
-            &offending,
-            why,
-            spec_parameters(&self.def.spec),
-            json!({
-                "matched_span_count": count,
-                "evaluated_span_count": filtered.len(),
+            CustomSignalScope::Span => Box::new(SpanScope {
+                signal: Arc::clone(self),
+                flagged: Flagged::default(),
+                evaluated: 0,
             }),
-            vec![RecommendedAction {
-                kind: "inspect_trace".into(),
-                label: if self.def.remedy.trim().is_empty() {
-                    "Inspect matching spans in trace view".into()
-                } else {
-                    self.def.remedy.clone()
-                },
-            }],
-        );
-        Some(RuleHit { message, details })
+            CustomSignalScope::Trace => Box::new(TraceScope {
+                prefers: Preferences::of(&self.conditions),
+                signal: Arc::clone(self),
+                metrics: TraceMetrics::default(),
+                ranked: Flagged::default(),
+            }),
+        }
     }
 
-    fn evaluate_trace_scope(
-        &self,
-        ctx: &RuleContext<'_>,
-        filtered: &[&SpanRecord],
-    ) -> Option<RuleHit> {
-        let metrics = TraceMetrics::compute(filtered);
-        let reason = self.match_conditions(|field| metrics.read(field))?;
-
-        let mut ranked = filtered.to_vec();
-        rank_trace_evidence(&mut ranked, &self.conditions);
-        let offending: Vec<(&SpanRecord, Option<String>)> = ranked
-            .into_iter()
-            .enumerate()
-            .map(|(idx, span)| {
-                let span_reason = if idx == 0 {
-                    Some(reason.clone())
-                } else {
-                    Some(format!(
-                        "{} ({:.1} ms)",
-                        span.name,
-                        round2(span.duration_ns as f64 / 1_000_000.0)
-                    ))
-                };
-                (span, span_reason)
-            })
-            .collect();
-
-        let message = format!(
-            "{}: {}",
-            self.def.title,
-            clip_and_redact(&reason, 120)
-        );
-        let why = format!(
-            "Custom trace signal `{}` matched in {}: {reason}.",
-            self.def.title, ctx.group_key
-        );
-
-        let mut measurements = Map::new();
-        for cond in &self.conditions {
-            if let FieldValue::Number(n) = metrics.read(&cond.field) {
-                measurements.insert(cond.field.clone(), json!(round4(n)));
-            }
-        }
-        measurements.insert("evaluated_span_count".into(), json!(filtered.len()));
-
-        let details = build_details(
-            ctx,
-            &offending,
-            why,
-            spec_parameters(&self.def.spec),
-            Value::Object(measurements),
-            vec![RecommendedAction {
-                kind: "inspect_trace".into(),
-                label: if self.def.remedy.trim().is_empty() {
-                    "Inspect trace metrics and spans".into()
-                } else {
-                    self.def.remedy.clone()
-                },
-            }],
-        );
-        Some(RuleHit { message, details })
+    fn action<'a>(&'a self, fallback: &'a str) -> (&'static str, &'a str) {
+        let remedy = self.def.remedy.as_str();
+        let label = if remedy.trim().is_empty() {
+            fallback
+        } else {
+            remedy
+        };
+        ("inspect_trace", label)
     }
 
     fn match_conditions(&self, getter: impl Fn(&str) -> FieldValue) -> Option<String> {
@@ -732,12 +620,114 @@ impl CompiledCustomSignal {
     }
 }
 
-pub fn evaluate_custom_signal(
-    def: &CustomSignalDef,
-    ctx: &RuleContext<'_>,
-) -> Result<Option<RuleHit>, CustomSignalError> {
-    let compiled = CompiledCustomSignal::compile(def.clone())?;
-    Ok(compiled.evaluate(ctx))
+struct SpanScope {
+    signal: Arc<CompiledCustomSignal>,
+    flagged: Flagged,
+    evaluated: usize,
+}
+
+impl Detector for SpanScope {
+    fn see(&mut self, span: &SpanRecord) {
+        if !self.signal.def.spec.filters.matches_span(span) {
+            return;
+        }
+        self.evaluated += 1;
+        if let Some(reason) = self
+            .signal
+            .match_conditions(|field| read_span_field(span, field))
+        {
+            self.flagged.push_ranked((), span, Some(reason));
+        }
+    }
+
+    fn finish(self: Box<Self>, group: &GroupFacts) -> Option<RuleHit> {
+        if self.flagged.is_empty() {
+            return None;
+        }
+        let (def, evaluated) = (&self.signal.def, self.evaluated);
+        let count = self.flagged.len();
+        let first = self.flagged.first();
+        let message = if count == 1 {
+            format!(
+                "{}: {} ({})",
+                def.title,
+                first.name,
+                clip_and_redact(first.reason.as_deref().unwrap_or("matched"), 110)
+            )
+        } else {
+            format!(
+                "{}: {count} spans matched (first: {})",
+                def.title, first.name
+            )
+        };
+        let details = self.flagged.into_details(
+            group,
+            format!(
+                "Custom signal `{}` matched {count} of {evaluated} evaluated span(s) ({} conditions).",
+                def.title,
+                def.spec.match_mode.as_str()
+            ),
+            spec_parameters(&def.spec),
+            json!({ "matched_span_count": count, "evaluated_span_count": evaluated }),
+            self.signal.action("Inspect matching spans in trace view"),
+        );
+        Some(RuleHit { message, details })
+    }
+}
+
+struct TraceScope {
+    signal: Arc<CompiledCustomSignal>,
+    prefers: Preferences,
+    metrics: TraceMetrics,
+    ranked: Flagged<TraceRank>,
+}
+
+impl Detector for TraceScope {
+    fn see(&mut self, span: &SpanRecord) {
+        if self.signal.def.spec.filters.matches_span(span) {
+            self.metrics.see(span);
+            self.ranked.push_ranked(self.prefers.rank(span), span, None);
+        }
+    }
+
+    fn finish(mut self: Box<Self>, group: &GroupFacts) -> Option<RuleHit> {
+        if self.ranked.is_empty() {
+            return None;
+        }
+        let def = &self.signal.def;
+        let reason = self
+            .signal
+            .match_conditions(|field| self.metrics.read(field))?;
+        self.ranked.explain(|index, span| {
+            if index == 0 {
+                reason.clone()
+            } else {
+                format!("{} ({:.1} ms)", span.name, span.duration_ms)
+            }
+        });
+
+        let mut measurements = Map::new();
+        for cond in &self.signal.conditions {
+            if let FieldValue::Number(n) = self.metrics.read(&cond.field) {
+                measurements.insert(cond.field.clone(), json!(round4(n)));
+            }
+        }
+        measurements.insert("evaluated_span_count".into(), json!(self.metrics.spans));
+        let details = self.ranked.into_details(
+            group,
+            format!(
+                "Custom trace signal `{}` matched in {}: {reason}.",
+                def.title, group.key
+            ),
+            spec_parameters(&def.spec),
+            Value::Object(measurements),
+            self.signal.action("Inspect trace metrics and spans"),
+        );
+        Some(RuleHit {
+            message: format!("{}: {}", def.title, clip_and_redact(&reason, 120)),
+            details,
+        })
+    }
 }
 
 fn read_span_field(span: &SpanRecord, field: &str) -> FieldValue {
@@ -805,94 +795,54 @@ fn read_span_field(span: &SpanRecord, field: &str) -> FieldValue {
     }
 }
 
+#[derive(Default)]
 struct TraceMetrics {
-    trace_duration_ms: Option<f64>,
-    trace_cost_usd: Option<f64>,
-    trace_total_tokens: Option<f64>,
-    trace_input_tokens: Option<f64>,
-    trace_output_tokens: Option<f64>,
-    span_count: f64,
-    llm_call_count: f64,
-    tool_call_count: f64,
-    error_span_count: f64,
-    max_tool_repeats: f64,
+    clock: WallClock,
+    totals: UsageTotals,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    spans: usize,
+    llm_calls: usize,
+    tool_calls: usize,
+    error_spans: usize,
+    by_tool: BTreeMap<String, usize>,
 }
 
 impl TraceMetrics {
-    fn compute(spans: &[&SpanRecord]) -> Self {
-        let totals = UsageTotals::sum(spans.iter().copied());
-        let mut input_sum: Option<i64> = None;
-        let mut output_sum: Option<i64> = None;
-        let mut llm_calls = 0usize;
-        let mut tool_calls = 0usize;
-        let mut error_spans = 0usize;
-        let mut by_tool: BTreeMap<String, usize> = BTreeMap::new();
-
-        for span in spans {
-            if let Some(i) = span_input_tokens(span) {
-                input_sum = Some(input_sum.unwrap_or(0) + i);
-            }
-            if let Some(o) = span_output_tokens(span) {
-                output_sum = Some(output_sum.unwrap_or(0) + o);
-            }
-            if is_llm_span(span) {
-                llm_calls += 1;
-            }
-            if is_tool_span(span) {
-                tool_calls += 1;
-            }
-            if is_error_span(span) {
-                error_spans += 1;
-            }
-            if let Some(tool) = tool_name_for_span(span) {
-                *by_tool.entry(tool).or_default() += 1;
-            }
+    fn see(&mut self, span: &SpanRecord) {
+        self.clock.see(span);
+        self.totals.add(&span.usage);
+        if let Some(tokens) = span_input_tokens(span) {
+            self.input_tokens = Some(self.input_tokens.unwrap_or(0) + tokens);
         }
-        let max_tool_repeats = by_tool.into_values().max().unwrap_or(0);
-
-        Self {
-            trace_duration_ms: group_wall_clock_ms(spans),
-            trace_cost_usd: totals.total_cost,
-            trace_total_tokens: totals.total_tokens.map(|v| v as f64),
-            trace_input_tokens: input_sum.map(|v| v as f64),
-            trace_output_tokens: output_sum.map(|v| v as f64),
-            span_count: spans.len() as f64,
-            llm_call_count: llm_calls as f64,
-            tool_call_count: tool_calls as f64,
-            error_span_count: error_spans as f64,
-            max_tool_repeats: max_tool_repeats as f64,
+        if let Some(tokens) = span_output_tokens(span) {
+            self.output_tokens = Some(self.output_tokens.unwrap_or(0) + tokens);
+        }
+        self.spans += 1;
+        self.llm_calls += usize::from(is_llm_span(span));
+        self.tool_calls += usize::from(is_tool_span(span));
+        self.error_spans += usize::from(is_error_span(span));
+        if let Some(tool) = tool_name_for_span(span) {
+            *self.by_tool.entry(tool).or_default() += 1;
         }
     }
 
     fn read(&self, field: &str) -> FieldValue {
-        match field {
-            "trace_duration_ms" => self
-                .trace_duration_ms
-                .map(FieldValue::Number)
-                .unwrap_or(FieldValue::Missing),
-            "trace_cost_usd" => self
-                .trace_cost_usd
-                .map(FieldValue::Number)
-                .unwrap_or(FieldValue::Missing),
-            "trace_total_tokens" => self
-                .trace_total_tokens
-                .map(FieldValue::Number)
-                .unwrap_or(FieldValue::Missing),
-            "trace_input_tokens" => self
-                .trace_input_tokens
-                .map(FieldValue::Number)
-                .unwrap_or(FieldValue::Missing),
-            "trace_output_tokens" => self
-                .trace_output_tokens
-                .map(FieldValue::Number)
-                .unwrap_or(FieldValue::Missing),
-            "span_count" => FieldValue::Number(self.span_count),
-            "llm_call_count" => FieldValue::Number(self.llm_call_count),
-            "tool_call_count" => FieldValue::Number(self.tool_call_count),
-            "error_span_count" => FieldValue::Number(self.error_span_count),
-            "max_tool_repeats" => FieldValue::Number(self.max_tool_repeats),
-            _ => FieldValue::Missing,
-        }
+        let count = |n: usize| Some(n as f64);
+        let value = match field {
+            "trace_duration_ms" => self.clock.ms(),
+            "trace_cost_usd" => self.totals.clone().rounded().total_cost,
+            "trace_total_tokens" => self.totals.total_tokens.map(|v| v as f64),
+            "trace_input_tokens" => self.input_tokens.map(|v| v as f64),
+            "trace_output_tokens" => self.output_tokens.map(|v| v as f64),
+            "span_count" => count(self.spans),
+            "llm_call_count" => count(self.llm_calls),
+            "tool_call_count" => count(self.tool_calls),
+            "error_span_count" => count(self.error_spans),
+            "max_tool_repeats" => count(self.by_tool.values().copied().max().unwrap_or(0)),
+            _ => None,
+        };
+        value.map_or(FieldValue::Missing, FieldValue::Number)
     }
 }
 
@@ -977,57 +927,47 @@ fn eval_text(cond: &CompiledCondition, actual: &str) -> Option<String> {
     })
 }
 
-fn rank_trace_evidence(spans: &mut [&SpanRecord], conditions: &[CompiledCondition]) {
-    let prefers_errors = conditions.iter().any(|c| c.field == "error_span_count");
-    let prefers_tools = conditions
-        .iter()
-        .any(|c| matches!(c.field.as_str(), "tool_call_count" | "max_tool_repeats"));
-    let prefers_cost = conditions.iter().any(|c| c.field == "trace_cost_usd");
-    let prefers_tokens = conditions.iter().any(|c| {
-        matches!(
-            c.field.as_str(),
-            "trace_total_tokens" | "trace_input_tokens" | "trace_output_tokens"
-        )
-    });
-    let prefers_llm = conditions.iter().any(|c| c.field == "llm_call_count");
+/// Errors, tools, cost, tokens and LLM calls, each only when a condition is about it, then time.
+type TraceRank = (bool, bool, Cost, Option<i64>, bool, i64);
 
-    spans.sort_by(|a, b| {
-        if prefers_errors {
-            let ord = is_error_span(b).cmp(&is_error_span(a));
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
+struct Preferences {
+    errors: bool,
+    tools: bool,
+    cost: bool,
+    tokens: bool,
+    llm: bool,
+}
+
+impl Preferences {
+    fn of(conditions: &[CompiledCondition]) -> Self {
+        let about = |fields: &[&str]| conditions.iter().any(|c| fields.contains(&c.field.as_str()));
+        Self {
+            errors: about(&["error_span_count"]),
+            tools: about(&["tool_call_count", "max_tool_repeats"]),
+            cost: about(&["trace_cost_usd"]),
+            tokens: about(&[
+                "trace_total_tokens",
+                "trace_input_tokens",
+                "trace_output_tokens",
+            ]),
+            llm: about(&["llm_call_count"]),
         }
-        if prefers_tools {
-            let ord = is_tool_span(b).cmp(&is_tool_span(a));
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        if prefers_cost {
-            let ord = b
-                .usage
-                .cost
-                .unwrap_or(-1.0)
-                .total_cmp(&a.usage.cost.unwrap_or(-1.0));
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        if prefers_tokens {
-            let ord = b.usage.total_tokens.cmp(&a.usage.total_tokens);
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        if prefers_llm {
-            let ord = is_llm_span(b).cmp(&is_llm_span(a));
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        b.duration_ns.cmp(&a.duration_ns)
-    });
+    }
+
+    fn rank(&self, span: &SpanRecord) -> TraceRank {
+        (
+            self.errors && is_error_span(span),
+            self.tools && is_tool_span(span),
+            Cost(if self.cost {
+                span.usage.cost.unwrap_or(-1.0)
+            } else {
+                0.0
+            }),
+            span.usage.total_tokens.filter(|_| self.tokens),
+            self.llm && is_llm_span(span),
+            span.duration_ns,
+        )
+    }
 }
 
 fn spec_parameters(spec: &CustomSignalSpec) -> Value {

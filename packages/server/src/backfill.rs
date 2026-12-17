@@ -151,7 +151,6 @@ impl Backfill {
         let ctx = self.open(project).await?;
         trace_days::record(&self.pg, &ctx).await?;
         // The graph and signal workers run again over what arrived.
-        ctx.mark_ingested();
         self.pg.record_backfill(project, spans).await?;
         Ok(moved)
     }

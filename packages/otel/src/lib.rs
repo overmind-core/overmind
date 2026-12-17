@@ -10,6 +10,7 @@ pub mod ingest;
 pub mod otlp;
 pub mod service;
 pub mod store;
+pub mod stream;
 
 pub use cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 

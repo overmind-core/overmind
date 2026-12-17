@@ -9,7 +9,7 @@ use trace_types::classify_span_type;
 
 use crate::{
     pb::{ListSessionsRequest, SessionOrder},
-    store::{CAPABILITY, CONVERSATION, Store, UsageTotals},
+    store::{Store, UsageTotals},
 };
 
 const ROOT: &str = "(parent_span_id IS NULL OR parent_span_id = '')";
@@ -84,10 +84,6 @@ pub struct DayCount {
     pub last_received_at_ms: i64,
 }
 
-fn attribute(key: &str) -> String {
-    format!("json_extract_string(attributes, '$.\"{key}\"')")
-}
-
 /// The selected [`TYPE_KEYS`], which start at column `first`.
 fn type_attributes(row: &duckdb::Row<'_>, first: usize) -> duckdb::Result<Map<String, Value>> {
     let mut attributes = Map::new();
@@ -146,13 +142,15 @@ impl Store {
         args.push(SqlValue::BigInt(limit));
         args.push(SqlValue::BigInt(offset));
         let conn = self.reader()?;
+        let conversation = self.columns().conversation;
+        let capability = self.columns().capability;
         let mut stmt = conn.prepare(&format!(
             "WITH tagged AS (
-                 SELECT {CONVERSATION} AS conversation_id, {CAPABILITY} AS capability_id,
+                 SELECT {conversation} AS conversation_id, {capability} AS capability_id,
                         trace_id, span_id, {ROOT} AS is_root, start_time_ns, end_time_ns,
                         total_tokens, cost, cache_read_tokens, model
                  FROM spans
-                 WHERE {CONVERSATION} IS NOT NULL
+                 WHERE {conversation} IS NOT NULL
              ),
              sessions AS (
                  SELECT conversation_id,
@@ -202,9 +200,11 @@ impl Store {
 
     pub fn capability_traces(&self) -> Result<Vec<CapabilityTraces>> {
         let conn = self.reader()?;
+        let columns = self.columns();
+        let capability = columns.capability;
         let mut stmt = conn.prepare(&format!(
             "SELECT capability_id, count(DISTINCT trace_id)
-             FROM (SELECT {CAPABILITY} AS capability_id, trace_id FROM spans)
+             FROM (SELECT {capability} AS capability_id, trace_id FROM spans)
              WHERE capability_id IS NOT NULL
              GROUP BY capability_id"
         ))?;
@@ -222,11 +222,11 @@ impl Store {
             })?
             .collect::<duckdb::Result<_>>()?;
 
-        let keys = TYPE_KEYS.map(attribute).join(", ");
+        let keys = TYPE_KEYS.map(|key| columns.label(key)).join(", ");
         let mut stmt = conn.prepare(&format!(
-            "SELECT DISTINCT {CAPABILITY} AS capability_id, name, {keys}
+            "SELECT DISTINCT {capability} AS capability_id, name, {keys}
              FROM spans
-             WHERE {CAPABILITY} IS NOT NULL"
+             WHERE {capability} IS NOT NULL"
         ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -241,12 +241,14 @@ impl Store {
 
     pub fn capability_usage(&self, capability_id: &str, since_ns: i64) -> Result<CapabilityUsage> {
         let conn = self.reader()?;
+        let columns = self.columns();
+        let capability = columns.capability;
         let mut usage = conn.query_row(
             &format!(
                 "SELECT count(*), count(*) FILTER (WHERE status_code = 2), avg(duration_ns) / 1e6,
                         quantile_cont(duration_ns, 0.95) / 1e6
                  FROM spans
-                 WHERE {ROOT} AND start_time_ns >= ? AND {CAPABILITY} = ?"
+                 WHERE {ROOT} AND start_time_ns >= ? AND {capability} = ?"
             ),
             params![since_ns, capability_id],
             |row| {
@@ -260,17 +262,17 @@ impl Store {
             },
         )?;
 
-        let keys = TYPE_KEYS.map(attribute).join(", ");
+        let keys = TYPE_KEYS.map(|key| columns.label(key)).join(", ");
         // Grouped by what decides the type, so it is classified once for each kind of span.
         let mut stmt = conn.prepare(&format!(
             "SELECT name, model, {keys}, count(*), count(*) FILTER (WHERE status_code = 2),
                     CAST(COALESCE(sum(TRY_CAST({input} AS BIGINT)), 0) AS BIGINT),
                     CAST(COALESCE(sum(TRY_CAST({output} AS BIGINT)), 0) AS BIGINT)
              FROM spans
-             WHERE start_time_ns >= ? AND {CAPABILITY} = ?
+             WHERE start_time_ns >= ? AND {capability} = ?
              GROUP BY ALL",
-            input = attribute("gen_ai.usage.input_tokens"),
-            output = attribute("gen_ai.usage.output_tokens"),
+            input = columns.label("gen_ai.usage.input_tokens"),
+            output = columns.label("gen_ai.usage.output_tokens"),
         ))?;
         let mut rows = stmt.query(params![since_ns, capability_id])?;
         let mut models: BTreeMap<String, (i64, i64)> = BTreeMap::new();
@@ -326,12 +328,13 @@ impl Store {
             ("FALSE, NULL::DOUBLE", "")
         };
         let conn = self.reader()?;
+        let capability = self.columns().capability;
         let mut stmt = conn.prepare(&format!(
             "SELECT s.span_id, s.trace_id, s.status_code, {evaluation}
              FROM (
                  SELECT span_id, trace_id, status_code FROM spans
                  WHERE {ROOT} AND received_at_ms >= ? AND received_at_ms < ? AND span_id > ?
-                   AND {CAPABILITY} = ?
+                   AND {capability} = ?
              ) s {join}
              ORDER BY s.span_id
              LIMIT ?"

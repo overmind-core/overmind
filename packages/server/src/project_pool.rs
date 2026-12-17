@@ -2,8 +2,8 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock,
-        atomic::{AtomicI64, AtomicU64, Ordering},
+        Arc, Mutex, RwLock, Weak,
+        atomic::{AtomicI64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -13,40 +13,45 @@ use axum::Router;
 use evals::EvalStore;
 use graph::{GraphBuilder, GraphStore};
 use otel::{IngestConfig, IngestFlusher, IngestQueue};
-use signals::{
-    SignalRunner, SignalStore,
-    runner::{DEFAULT_SPAN_LIMIT as DEFAULT_SIGNALS_SPAN_LIMIT, DEFAULT_WINDOW_DAYS},
-};
+use signals::{SignalRunner, SignalStore, runner::DEFAULT_WINDOW_DAYS};
+use trace_types::OpenFile;
 
 use crate::{graph_service::GraphServer, service::SignalServer};
 
-pub const DEFAULT_PROJECT_POOL_MAX_OPEN: usize = 16;
 pub const DEFAULT_GRAPH_WINDOW_DAYS: u32 = 30;
-pub const DEFAULT_GRAPH_SPAN_LIMIT: usize = 100_000;
+const MAX_OPEN: usize = 16;
+/// The least memory with which every query of a large project finishes.
+const MIN_PROJECT_BYTES: u64 = 256 * 1024 * 1024;
+/// Lets waiting ingest write between two steps of a fill. The writer's lock is not fair.
+const INGEST_GAP: Duration = Duration::from_millis(50);
+/// How long an open waits for the last reader of the project's previous instance.
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct ProjectPoolConfig {
     pub data_dir: PathBuf,
     pub max_open: usize,
+    /// What the queries of one project may use before they spill to disk.
+    pub project_bytes: Option<u64>,
+    /// What the one project whose stored columns are being filled may use meanwhile.
+    pub fill_bytes: Option<u64>,
     pub ingest_buffered: bool,
     pub ingest_config: IngestConfig,
     pub signals_window_days: i64,
-    pub signals_span_limit: usize,
     pub graph_window_days: u32,
-    pub graph_span_limit: usize,
 }
 
 impl Default for ProjectPoolConfig {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("."),
-            max_open: DEFAULT_PROJECT_POOL_MAX_OPEN,
+            max_open: MAX_OPEN,
+            project_bytes: None,
+            fill_bytes: None,
             ingest_buffered: true,
             ingest_config: IngestConfig::default(),
             signals_window_days: DEFAULT_WINDOW_DAYS,
-            signals_span_limit: DEFAULT_SIGNALS_SPAN_LIMIT,
             graph_window_days: DEFAULT_GRAPH_WINDOW_DAYS,
-            graph_span_limit: DEFAULT_GRAPH_SPAN_LIMIT,
         }
     }
 }
@@ -59,11 +64,6 @@ impl ProjectPoolConfig {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let max_open = std::env::var("PROJECT_POOL_MAX_OPEN")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(DEFAULT_PROJECT_POOL_MAX_OPEN)
-            .max(1);
         let ingest_buffered = std::env::var("OTEL_INGEST_BUFFERED")
             .ok()
             .map(|v| {
@@ -76,32 +76,31 @@ impl ProjectPoolConfig {
             .and_then(|v| v.trim().parse::<i64>().ok())
             .unwrap_or(DEFAULT_WINDOW_DAYS)
             .max(1);
-        let signals_span_limit = std::env::var("SIGNALS_SPAN_LIMIT")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(DEFAULT_SIGNALS_SPAN_LIMIT)
-            .max(1);
         let graph_window_days = std::env::var("GRAPH_WINDOW_DAYS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(DEFAULT_GRAPH_WINDOW_DAYS)
             .max(1);
-        let graph_span_limit = std::env::var("GRAPH_SPAN_LIMIT")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(DEFAULT_GRAPH_SPAN_LIMIT)
-            .max(1);
 
         Self {
             data_dir,
-            max_open,
             ingest_buffered,
             ingest_config: IngestConfig::from_env(),
             signals_window_days,
-            signals_span_limit,
             graph_window_days,
-            graph_span_limit,
+            ..Self::default()
         }
+    }
+
+    /// Gives half of the process's memory to the databases, in equal shares. The rest is for
+    /// requests, the workers and what DuckDB does not count.
+    pub fn within(mut self, process_bytes: u64) -> Self {
+        let databases = process_bytes / 2;
+        self.max_open = (databases / MIN_PROJECT_BYTES).clamp(1, MAX_OPEN as u64) as usize;
+        let share = databases / self.max_open as u64;
+        self.project_bytes = Some(share);
+        self.fill_bytes = Some(share.max(process_bytes / 4));
+        self
     }
 }
 
@@ -111,18 +110,39 @@ pub struct ProjectContext {
     pub trace_store: otel::Store,
     pub signal_store: SignalStore,
     pub signal_runner: Arc<SignalRunner>,
+    pub signal_pace: Pace,
     pub graph_store: GraphStore,
     pub graph_builder: Arc<GraphBuilder>,
+    pub graph_pace: Pace,
     pub eval_store: EvalStore,
     pub ingest_queue: Option<IngestQueue>,
     pub rpc_service: Router,
     flusher: Mutex<Option<IngestFlusher>>,
-    flush_settle_ms: i64,
     last_used_ms: AtomicI64,
-    ingest_seq: AtomicU64,
-    last_ingested_ms: AtomicI64,
-    last_signals_seq: AtomicU64,
-    last_graph_seq: AtomicU64,
+}
+
+/// When one worker looks at a project again. It rests three times as long as its last run took,
+/// so that it does not read a long, active conversation again and again.
+#[derive(Debug, Default)]
+pub struct Pace {
+    next: Mutex<Option<Instant>>,
+    done: AtomicI64,
+}
+
+impl Pace {
+    pub fn is_due(&self) -> bool {
+        let next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+        next.is_none_or(|next| Instant::now() >= next)
+    }
+
+    /// `done` is the latest change that the run dealt with, when it got through all of them.
+    pub fn ran(&self, took: Duration, done: Option<i64>) {
+        if let Some(done) = done {
+            self.done.store(done, Ordering::Release);
+        }
+        let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+        *next = Some(Instant::now() + took * 3);
+    }
 }
 
 impl ProjectContext {
@@ -134,49 +154,43 @@ impl ProjectContext {
         self.last_used_ms.load(Ordering::Relaxed)
     }
 
-    pub fn mark_ingested(&self) {
-        let now = now_ms();
-        self.last_used_ms.store(now, Ordering::Relaxed);
-        self.last_ingested_ms.store(now, Ordering::Relaxed);
-        self.ingest_seq.fetch_add(1, Ordering::Release);
+    /// Gives an older database its stored columns, for at most `slice`. Fill one project at a time:
+    /// it borrows memory that belongs to none.
+    pub fn fill(&self, config: &ProjectPoolConfig, slice: Duration) -> anyhow::Result<()> {
+        let set_memory = |bytes: Option<u64>| {
+            bytes.map_or(Ok(()), |bytes| self.trace_store.set_memory(bytes))
+        };
+        let fill = || -> anyhow::Result<bool> {
+            let started = Instant::now();
+            while self.trace_store.fill_columns()? {
+                if started.elapsed() >= slice {
+                    return Ok(false);
+                }
+                std::thread::sleep(INGEST_GAP);
+            }
+            Ok(true)
+        };
+        set_memory(config.fill_bytes)?;
+        let filled = fill();
+        if !matches!(filled, Ok(false))
+            && let Err(error) = set_memory(config.project_bytes)
+        {
+            tracing::warn!(project_id = %self.project_id, ?error, "project keeps its larger memory limit");
+        }
+        if filled? {
+            tracing::info!(project_id = %self.project_id, "stored columns filled");
+        }
+        Ok(())
     }
 
-    pub fn signals_needs_run(&self) -> Option<u64> {
-        let seq = self.ingest_seq.load(Ordering::Acquire);
-        if seq != self.last_signals_seq.load(Ordering::Acquire) {
-            Some(seq)
-        } else {
-            None
-        }
-    }
-
-    pub fn mark_signals_ran(&self, seq: u64) {
-        if self.can_advance_worker_watermark() {
-            self.last_signals_seq.store(seq, Ordering::Release);
-        }
-    }
-
-    pub fn graph_needs_run(&self) -> Option<u64> {
-        let seq = self.ingest_seq.load(Ordering::Acquire);
-        if seq != self.last_graph_seq.load(Ordering::Acquire) {
-            Some(seq)
-        } else {
-            None
-        }
-    }
-
-    pub fn mark_graph_ran(&self, seq: u64) {
-        if self.can_advance_worker_watermark() {
-            self.last_graph_seq.store(seq, Ordering::Release);
-        }
-    }
-
-    fn can_advance_worker_watermark(&self) -> bool {
-        if self.ingest_queue.is_none() {
-            return true;
-        }
-        let last = self.last_ingested_ms.load(Ordering::Relaxed);
-        last == 0 || now_ms().saturating_sub(last) >= self.flush_settle_ms
+    /// Whether signals or the graph still have to read spans. Nothing does that for a closed
+    /// project.
+    fn has_work(&self) -> bool {
+        let latest = self.trace_store.last_change();
+        [&self.signal_pace, &self.graph_pace]
+            .iter()
+            .any(|pace| pace.done.load(Ordering::Acquire) < latest)
+            || !self.trace_store.is_filled()
     }
 
     fn take_flusher(&self) -> Option<IngestFlusher> {
@@ -187,10 +201,42 @@ impl ProjectContext {
     }
 }
 
+/// One project's place in the pool, kept while the project itself is closed.
+#[derive(Default)]
+struct Slot {
+    /// Held while the database opens or is deleted. Other projects go on meanwhile.
+    gate: Mutex<()>,
+    file: Mutex<Weak<OpenFile>>,
+}
+
+impl Slot {
+    /// A slot that is busy opening its file counts as in use.
+    fn in_use(&self) -> bool {
+        self.file
+            .try_lock()
+            .map_or(true, |file| file.strong_count() > 0)
+    }
+
+    /// Waits until nothing has a connection to the previous instance, and marks a new one.
+    fn reopen(&self) -> anyhow::Result<Arc<OpenFile>> {
+        let mut file = self.file.lock().unwrap_or_else(|p| p.into_inner());
+        let started = Instant::now();
+        while file.strong_count() > 0 {
+            if started.elapsed() > CLOSE_WAIT {
+                anyhow::bail!("the previous instance of this project database is still in use");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let opened = Arc::new(OpenFile);
+        *file = Arc::downgrade(&opened);
+        Ok(opened)
+    }
+}
+
 pub struct ProjectStorePool {
     config: ProjectPoolConfig,
     open: RwLock<HashMap<String, Arc<ProjectContext>>>,
-    open_gate: Mutex<()>,
+    slots: Mutex<HashMap<String, Arc<Slot>>>,
     /// Projects whose spans changed since their days were counted, and when they last did. It
     /// outlives a project's eviction.
     changed: Mutex<HashMap<String, Instant>>,
@@ -202,7 +248,7 @@ impl ProjectStorePool {
         Self {
             config,
             open: RwLock::new(HashMap::new()),
-            open_gate: Mutex::new(()),
+            slots: Mutex::default(),
             changed: Mutex::default(),
         }
     }
@@ -241,6 +287,17 @@ impl ProjectStorePool {
         Some(ctx)
     }
 
+    /// An open project, without counting as a use of it.
+    pub fn peek(&self, project_id: &str) -> Option<Arc<ProjectContext>> {
+        let guard = self.open.read().unwrap_or_else(|p| p.into_inner());
+        guard.get(project_id).cloned()
+    }
+
+    fn slot(&self, project_id: &str) -> Arc<Slot> {
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(slots.entry(project_id.to_string()).or_default())
+    }
+
     /// Whether the project has a database on disk. Opening one creates it.
     pub fn has_database(&self, project_id: &str) -> bool {
         controlplane::project_db_path(&self.config.data_dir, project_id)
@@ -259,10 +316,13 @@ impl ProjectStorePool {
             return Ok(ctx);
         }
 
-        let _gate = self.open_gate.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = self.slot(&id);
+        let _gate = slot.gate.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(ctx) = self.get_cached(&id) {
             return Ok(ctx);
         }
+        self.close_idle(self.config.max_open.saturating_sub(1));
+        let file = slot.reopen()?;
 
         let db_path = controlplane::project_db_path(&self.config.data_dir, &id)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -271,27 +331,31 @@ impl ProjectStorePool {
                 .with_context(|| format!("creating projects directory {}", parent.display()))?;
         }
 
-        let trace_store = otel::Store::open(&db_path)
-            .with_context(|| format!("opening project duckdb {}", db_path.display()))?;
+        let trace_store = otel::Store::open_within(&db_path, self.config.project_bytes)
+            .with_context(|| format!("opening project duckdb {}", db_path.display()))?
+            .holding(Arc::clone(&file));
         let read_pool_size = trace_store.read_pool_size();
 
         let signal_conn = trace_store
             .try_clone_connection()
             .context("cloning duckdb connection for signals")?;
         let signal_store = SignalStore::from_shared_connection(signal_conn, read_pool_size)
-            .context("initializing shared signal store")?;
+            .context("initializing shared signal store")?
+            .holding(Arc::clone(&file));
 
         let graph_conn = trace_store
             .try_clone_connection()
             .context("cloning duckdb connection for graph")?;
         let graph_store = GraphStore::from_shared_connection(graph_conn, read_pool_size)
-            .context("initializing shared graph store")?;
+            .context("initializing shared graph store")?
+            .holding(Arc::clone(&file));
 
         let eval_conn = trace_store
             .try_clone_connection()
             .context("cloning duckdb connection for evals")?;
         let eval_store = EvalStore::from_shared_connection(eval_conn, read_pool_size)
-            .context("initializing shared eval store")?;
+            .context("initializing shared eval store")?
+            .holding(file);
 
         let (ingest_queue, ingest_flusher) = if self.config.ingest_buffered {
             let (queue, flusher) =
@@ -303,17 +367,13 @@ impl ProjectStorePool {
 
         let signal_runner = Arc::new(
             SignalRunner::new(Arc::new(trace_store.clone()), signal_store.clone())
-                .with_window_days(self.config.signals_window_days)
-                .with_span_limit(self.config.signals_span_limit),
+                .with_window_days(self.config.signals_window_days),
         );
-        let graph_builder = Arc::new(
-            GraphBuilder::new(
-                Arc::new(trace_store.clone()),
-                graph_store.clone(),
-                self.config.graph_window_days,
-            )
-            .with_span_limit(self.config.graph_span_limit),
-        );
+        let graph_builder = Arc::new(GraphBuilder::new(
+            Arc::new(trace_store.clone()),
+            graph_store.clone(),
+            self.config.graph_window_days,
+        ));
 
         let connect_svc = connectrpc::Router::new()
             .add_service(Arc::new(otel::service::TraceServer::new(
@@ -330,46 +390,26 @@ impl ProjectStorePool {
             .into_axum_service();
         let rpc_service = Router::new().fallback_service(connect_svc);
 
-        let flush_settle_ms = (self.config.ingest_config.flush_interval.as_millis() as i64)
-            .saturating_mul(2)
-            .max(100);
         let ctx = Arc::new(ProjectContext {
             project_id: id.clone(),
             db_path: db_path.clone(),
             trace_store,
             signal_store,
             signal_runner,
+            signal_pace: Pace::default(),
             graph_store,
             graph_builder,
+            graph_pace: Pace::default(),
             eval_store,
             ingest_queue,
             rpc_service,
             flusher: Mutex::new(ingest_flusher),
-            flush_settle_ms,
             last_used_ms: AtomicI64::new(now_ms()),
-            // Start at 1 so newly opened DBs run background workers once on startup.
-            ingest_seq: AtomicU64::new(1),
-            last_ingested_ms: AtomicI64::new(0),
-            last_signals_seq: AtomicU64::new(0),
-            last_graph_seq: AtomicU64::new(0),
         });
-
-        let evicted = {
-            let mut map = self.open.write().unwrap_or_else(|p| p.into_inner());
-            map.insert(id.clone(), Arc::clone(&ctx));
-            self.evict_lru_locked(&mut map, &id)
-        };
-
-        for victim in evicted {
-            tracing::info!(project_id = %victim.project_id, "evicted lru project db from pool");
-            if let Some(flusher) = victim.take_flusher()
-                && let Ok(handle) = tokio::runtime::Handle::try_current()
-            {
-                handle.spawn(async move {
-                    flusher.shutdown().await;
-                });
-            }
-        }
+        self.open
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.clone(), Arc::clone(&ctx));
 
         tracing::info!(
             project_id = %id,
@@ -398,30 +438,37 @@ impl ProjectStorePool {
             .context("project db open task panicked")?
     }
 
-    fn evict_lru_locked(
-        &self,
-        map: &mut HashMap<String, Arc<ProjectContext>>,
-        keep_id: &str,
-    ) -> Vec<Arc<ProjectContext>> {
-        let mut evicted = Vec::new();
-        while map.len() > self.config.max_open {
-            let victim_key = map
-                .iter()
-                .filter(|(id, _)| id.as_str() != keep_id)
-                .min_by_key(|(_, ctx)| {
-                    let active_penalty = u8::from(Arc::strong_count(ctx) > 1);
-                    (active_penalty, ctx.last_used_ms())
-                })
-                .map(|(id, _)| id.clone());
-
-            let Some(key) = victim_key else {
-                break;
-            };
-            if let Some(ctx) = map.remove(&key) {
-                evicted.push(ctx);
+    /// Closes the projects that have been unused the longest until at most `keep` are open, those
+    /// without background work first. One that something is using stays, so more can be open for a
+    /// moment.
+    pub fn close_idle(&self, keep: usize) {
+        let mut victims = Vec::new();
+        {
+            let mut open = self.open.write().unwrap_or_else(|p| p.into_inner());
+            while open.len() > keep {
+                let idle = open
+                    .iter()
+                    .filter(|(_, ctx)| Arc::strong_count(ctx) == 1)
+                    .min_by_key(|(_, ctx)| (ctx.has_work(), ctx.last_used_ms()))
+                    .map(|(id, _)| id.clone());
+                let Some(ctx) = idle.and_then(|id| open.remove(&id)) else {
+                    break;
+                };
+                victims.push(ctx);
             }
         }
-        evicted
+        for victim in victims {
+            tracing::info!(project_id = %victim.project_id, "closing idle project db");
+            if let Some(flusher) = victim.take_flusher()
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                handle.spawn(flusher.shutdown());
+            }
+        }
+    }
+
+    pub fn close_surplus(&self) {
+        self.close_idle(self.config.max_open);
     }
 
     /// Evicts a project from the pool, drains its ingest flusher, closes DuckDB handles,
@@ -448,7 +495,10 @@ impl ProjectStorePool {
         // Remove the database file and any DuckDB sidecar files (.wal, .tmp).
         let projects_dir = self.config.data_dir.join("projects");
         let prefix = format!("{id}.duckdb");
+        let slot = self.slot(&id);
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let _gate = slot.gate.lock().unwrap_or_else(|p| p.into_inner());
+            slot.reopen()?;
             if projects_dir.is_dir() {
                 for entry in std::fs::read_dir(&projects_dir)? {
                     let entry = entry?;
@@ -488,7 +538,28 @@ impl ProjectStorePool {
         }
     }
 
-    /// Returns snapshots of all currently open project contexts for background workers.
+    /// Whether every project file was closed within `wait`.
+    pub async fn all_closed(&self, wait: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            let in_use = {
+                let slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+                slots.values().any(|slot| slot.in_use())
+            };
+            if !in_use || started.elapsed() >= wait {
+                return !in_use;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A worker takes the projects one at a time with `peek`: holding all of them would keep every
+    /// one open.
+    pub fn open_project_ids(&self) -> Vec<String> {
+        let guard = self.open.read().unwrap_or_else(|p| p.into_inner());
+        guard.keys().cloned().collect()
+    }
+
     pub fn open_projects(&self) -> Vec<Arc<ProjectContext>> {
         let guard = self.open.read().unwrap_or_else(|p| p.into_inner());
         guard.values().cloned().collect()
@@ -523,4 +594,73 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pool(name: &str, max_open: usize) -> (ProjectStorePool, PathBuf) {
+        let data_dir =
+            std::env::temp_dir().join(format!("overmind_pool_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let pool = ProjectStorePool::new(ProjectPoolConfig {
+            data_dir: data_dir.clone(),
+            max_open,
+            ingest_buffered: false,
+            ..Default::default()
+        });
+        (pool, data_dir)
+    }
+
+    #[test]
+    fn a_project_that_is_slow_to_open_does_not_hold_up_another() {
+        let (pool, data_dir) = pool("slow", 4);
+        let (slow, other) = (
+            controlplane::new_project_id(),
+            controlplane::new_project_id(),
+        );
+        let slot = pool.slot(&slow);
+        let _opening = slot.gate.lock().unwrap();
+        std::thread::scope(|scope| {
+            let opened = scope.spawn(|| pool.get_or_open(&other).is_ok());
+            assert!(opened.join().unwrap());
+        });
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn a_project_in_use_stays_open_and_never_has_two_instances() {
+        let (pool, data_dir) = pool("reopen", 1);
+        let (first, second) = (
+            controlplane::new_project_id(),
+            controlplane::new_project_id(),
+        );
+        let in_use = pool.get_or_open(&first).unwrap();
+        pool.get_or_open(&second).unwrap();
+        assert!(pool.peek(&first).is_some());
+
+        // A read can outlive its request, and then only the store knows that the file is open.
+        let reading = in_use.trace_store.clone();
+        drop(in_use);
+        pool.close_idle(0);
+        assert!(pool.peek(&first).is_none());
+        std::thread::scope(|scope| {
+            let reopened = scope.spawn(|| pool.get_or_open(&first).is_ok());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!reopened.is_finished(), "opened a second instance");
+            drop(reading);
+            assert!(reopened.join().unwrap());
+        });
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn shares_half_of_the_memory_among_the_open_projects() {
+        let config = |gib: u64| ProjectPoolConfig::default().within(gib << 30);
+        assert_eq!(config(4).max_open, 8);
+        assert_eq!(config(4).project_bytes, Some(256 << 20));
+        assert_eq!(config(64).max_open, MAX_OPEN);
+        assert_eq!(config(64).project_bytes, Some(2 << 30));
+    }
 }

@@ -14,6 +14,16 @@ A served chat completion that carries its messages sends one `llm_call` span fro
 
 Span cost has one owner: `services/span_pricing.stamp_span_cost` runs on every span that Django sends (connectors, served models) before storage and on every span it reads. A reported cost (any alias, coalesced to `genai.cost`) is kept; otherwise `genai-prices` prices it from model, tokens and cache reads. The SDK never prices. Gateway billing is separate on purpose: it charges what OpenRouter reports (`usage.cost`), with `model_catalog.estimate_cost` list prices as the fallback.
 
+## Memory and change tracking
+
+The collector keeps any project within its memory (`packages/server/src/memory.rs`). Half of the process's memory goes to the project databases in equal shares, which also sets how many stay open. A worker never loads a project's spans together: `SpanSource::for_each_span` hands them over one at a time, and signal rules are `Detector`s that keep counts, IDs and ten excerpts.
+
+Every write gives its spans a `change_seq`. The signal runner and the graph builder each save how far they read, so opening a project starts no scan. A changed signal setting judges the whole window again in the background, after new spans. Bump `change_seq` in any new code that updates stored spans.
+
+A query over many spans reads the columns of `SpanColumns` (`capability_id`, `conversation_id`, `labels`), never `attributes`, whose text can be megabytes per span. `fill_columns` gives them to databases from before they existed, one project at a time; the signals, graph and scores of a project wait for it.
+
+One process writes. `WriterLease` takes over from a holder that has been silent for 30 seconds, because RDS Proxy can keep a dead task's session, and its lock, for minutes.
+
 ## Read surface
 
 Console observability, MCP `query_traces`, dataset selection and connector import read `TraceService`. `GET /api/traces/{trace_id}/` returns one trace with its receipt (`services/trace_usage.py` counts a call once, however many spans report it). Live scores for a trace are `TraceService.ListTraceScores`. `ListCapabilityActivity` and `GetCapabilityUsage` answer what a capability's traces show.

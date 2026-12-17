@@ -5,17 +5,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
-use duckdb::{Connection, OptionalExt, params};
-use trace_types::SpanRecord;
+use anyhow::{Context, Result};
+use duckdb::{Connection, OptionalExt, params, params_from_iter};
+use trace_types::{Change, OpenFile};
 
 use crate::{
-    extract::{ExtractedTrace, extract_trace, round_usd},
+    extract::{ExtractedTrace, round_usd},
     model::{
-        AmendReport, AmendStatus, CodebaseContext, EdgeKind, EvalKind, ExecutionGraph, GraphEdge,
+        CodebaseContext, EdgeKind, EvalKind, ExecutionGraph, GraphEdge,
         GraphNode, GraphPath, NodeCodeContext, NodeKind, PathCodeContext, PathDetail,
         PathEvalSummary, PathLlmCallSummary, PathToolCallSummary, PathTraceEvalSummary,
-        PathTraceRef, TraceAmendOutcome,
+        PathTraceRef,
     },
 };
 
@@ -65,15 +65,24 @@ CREATE TABLE IF NOT EXISTS graph_context (
     id INTEGER PRIMARY KEY,
     context_json JSON NOT NULL
 );
+
+-- The latest change that every trace up to it was read for.
+CREATE TABLE IF NOT EXISTS graph_progress (
+    seq BIGINT NOT NULL,
+    trace_id VARCHAR NOT NULL
+);
 ";
 
 const READ_POOL_SIZE: usize = 4;
+const TRACES_PER_READ: usize = 256;
 
 #[derive(Clone)]
 pub struct GraphStore {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<Mutex<Vec<Connection>>>,
     read_pool_size: usize,
+    /// Last, so that the connections close before it is let go.
+    _file: Option<Arc<OpenFile>>,
 }
 
 struct Reader<'a> {
@@ -111,97 +120,23 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl GraphStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        if trace_types::cleanup_stale_temp_dir(path) {
-            tracing::info!(?path, "removed stale graph duckdb temp directory");
-        }
-        Self::init(Connection::open(path)?, Some(path))
-    }
-
-    pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?, None)
+        Self::init_schema(Connection::open(path)?, READ_POOL_SIZE)
     }
 
     pub fn in_memory() -> Result<Self> {
-        Self::open_in_memory()
+        Self::init_schema(Connection::open_in_memory()?, READ_POOL_SIZE)
+    }
+
+    /// Keeps `file` until the last clone of this store is gone.
+    pub fn holding(mut self, file: Arc<OpenFile>) -> Self {
+        self._file = Some(file);
+        self
     }
 
     /// Initializes a `GraphStore` on a sibling connection to an already-open
     /// per-project DuckDB database (sharing one `.duckdb` file with `otel` and `signals`).
     pub fn from_shared_connection(conn: Connection, read_pool_size: usize) -> Result<Self> {
         Self::init_schema(conn, read_pool_size.clamp(1, 16))
-    }
-
-    fn init(conn: Connection, db_path: Option<&Path>) -> Result<Self> {
-        let cfg = trace_types::DuckDbConfig::from_env("GRAPH_DB_MEMORY_LIMIT", READ_POOL_SIZE);
-        conn.execute_batch("SET preserve_insertion_order = false;")
-            .context("setting graph duckdb preserve_insertion_order = false")?;
-        if let Some(path) = db_path {
-            let tmp_dir = trace_types::temp_dir_for_db(path);
-            let escaped = trace_types::escape_sql_string(&tmp_dir.to_string_lossy());
-            conn.execute_batch(&format!("SET temp_directory = '{escaped}';"))
-                .with_context(|| format!("setting graph duckdb temp_directory = {}", tmp_dir.display()))?;
-            tracing::info!(temp_directory = %tmp_dir.display(), "configured graph duckdb temp_directory");
-        }
-        if let Some(ref limit) = cfg.memory_limit {
-            conn.execute_batch(&format!("SET memory_limit = '{limit}';"))
-                .with_context(|| format!("setting graph duckdb memory_limit = {limit}"))?;
-            tracing::info!(memory_limit = %limit, "configured graph duckdb memory_limit");
-        }
-        if let Some(ref max_temp) = cfg.max_temp_directory_size {
-            conn.execute_batch(&format!("SET max_temp_directory_size = '{max_temp}';"))
-                .with_context(|| {
-                    format!("setting graph duckdb max_temp_directory_size = {max_temp}")
-                })?;
-            tracing::info!(
-                max_temp_directory_size = %max_temp,
-                "configured graph duckdb max_temp_directory_size"
-            );
-        }
-        if let Some(threads) = cfg.threads {
-            conn.execute_batch(&format!("SET threads = {threads};"))
-                .with_context(|| format!("setting graph duckdb threads = {threads}"))?;
-            tracing::info!(threads, "configured graph duckdb threads");
-        }
-        if let Some(ref flush_threshold) = cfg.allocator_flush_threshold {
-            if let Err(err) = conn.execute_batch(&format!(
-                "SET allocator_flush_threshold = '{flush_threshold}';"
-            )) {
-                tracing::debug!(
-                    ?err,
-                    allocator_flush_threshold = %flush_threshold,
-                    "skipping unsupported graph duckdb allocator_flush_threshold"
-                );
-            } else {
-                tracing::info!(
-                    allocator_flush_threshold = %flush_threshold,
-                    "configured graph duckdb allocator_flush_threshold"
-                );
-            }
-        }
-        if let Err(err) = conn.execute_batch("SET allocator_background_threads = true;") {
-            tracing::debug!(
-                ?err,
-                "skipping unsupported graph duckdb allocator_background_threads"
-            );
-        }
-        if let Some(ref checkpoint_threshold) = cfg.checkpoint_threshold {
-            if let Err(err) = conn.execute_batch(&format!(
-                "SET checkpoint_threshold = '{checkpoint_threshold}';"
-            )) {
-                tracing::debug!(
-                    ?err,
-                    checkpoint_threshold = %checkpoint_threshold,
-                    "skipping unsupported graph duckdb checkpoint_threshold"
-                );
-            } else {
-                tracing::info!(
-                    checkpoint_threshold = %checkpoint_threshold,
-                    "configured graph duckdb checkpoint_threshold"
-                );
-            }
-        }
-        Self::init_schema(conn, cfg.read_pool_size)
     }
 
     fn init_schema(conn: Connection, read_pool_size: usize) -> Result<Self> {
@@ -223,6 +158,7 @@ impl GraphStore {
             writer: Arc::new(Mutex::new(conn)),
             readers: Arc::new(Mutex::new(readers)),
             read_pool_size,
+            _file: None,
         })
     }
 
@@ -245,171 +181,63 @@ impl GraphStore {
         Ok(rev)
     }
 
-    /// Idempotently amends the execution graph with all spans of a single trace.
-    ///
-    /// - Re-amending an identical trace is a strict no-op (does not bump revision or double-count).
-    /// - Re-amending an existing `trace_id` with additional/updated spans cleanly replaces its
-    ///   contribution and bumps `revision`.
-    pub fn amend_trace(&self, spans: &[SpanRecord]) -> Result<TraceAmendOutcome> {
-        if spans.is_empty() {
-            let revision = self.revision()?;
-            return Ok(TraceAmendOutcome {
-                trace_id: String::new(),
-                path_id: String::new(),
-                status: AmendStatus::Skipped,
-                revision,
-            });
-        }
-
-        let first_trace_id = &spans[0].trace_id;
-        if spans.iter().any(|s| &s.trace_id != first_trace_id) {
-            bail!("amend_trace expects spans from a single trace_id; use amend_spans for batches");
-        }
-
-        let Some(extracted) = extract_trace(spans) else {
-            let revision = self.revision()?;
-            return Ok(TraceAmendOutcome {
-                trace_id: first_trace_id.clone(),
-                path_id: String::new(),
-                status: AmendStatus::Skipped,
-                revision,
-            });
-        };
-
-        let conn = lock(&self.writer);
-        let existing_fp: Option<String> = conn
-            .query_row(
-                "SELECT fingerprint FROM graph_traces WHERE trace_id = ?",
-                params![extracted.trace_id],
-                |row| row.get(0),
-            )
+    pub fn progress(&self) -> Result<Change> {
+        let conn = self.reader()?;
+        let progress = conn
+            .query_row("SELECT seq, trace_id FROM graph_progress", [], |row| {
+                Ok(Change {
+                    seq: row.get(0)?,
+                    key: row.get(1)?,
+                })
+            })
             .optional()?;
+        Ok(progress.unwrap_or_default())
+    }
 
-        if existing_fp.as_deref() == Some(extracted.fingerprint.as_str()) {
-            let (revision, _) = read_meta(&conn)?;
-            return Ok(TraceAmendOutcome {
-                trace_id: extracted.trace_id,
-                path_id: extracted.path_id,
-                status: AmendStatus::Unchanged,
-                revision,
-            });
-        }
-
-        let status = if existing_fp.is_some() {
-            AmendStatus::Updated
-        } else {
-            AmendStatus::Inserted
-        };
-
-        let now = now_ns();
-        let extracted_json = serde_json::to_string(&extracted)?;
-        let (prev_rev, _) = read_meta(&conn)?;
-        let next_rev = prev_rev + 1;
-
+    /// Replaces what each of these traces adds to the graph. Returns how many were not stored this
+    /// way before. The totals follow with `refresh`.
+    pub fn store_traces(&self, traces: &[ExtractedTrace], read_to: &Change) -> Result<usize> {
+        let conn = lock(&self.writer);
         with_transaction(&conn, || {
-            upsert_trace_row(&conn, &extracted, &extracted_json, now)?;
-            update_meta(&conn, next_rev, now)?;
-            let _ = rebuild_materialized(&conn, next_rev, now)?;
-            Ok(())
-        })?;
-
-        Ok(TraceAmendOutcome {
-            trace_id: extracted.trace_id,
-            path_id: extracted.path_id,
-            status,
-            revision: next_rev,
+            let mut stored = 0;
+            for trace in traces {
+                let known: Option<String> = conn
+                    .query_row(
+                        "SELECT fingerprint FROM graph_traces WHERE trace_id = ?",
+                        params![trace.trace_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if known.as_ref() != Some(&trace.fingerprint) {
+                    upsert_trace_row(&conn, trace, &serde_json::to_string(trace)?, now_ns())?;
+                    stored += 1;
+                }
+            }
+            if stored > 0 {
+                let (revision, _) = read_meta(&conn)?;
+                update_meta(&conn, revision + 1, now_ns())?;
+            }
+            conn.execute("DELETE FROM graph_progress", [])?;
+            conn.execute(
+                "INSERT INTO graph_progress VALUES (?, ?)",
+                params![read_to.seq, read_to.key],
+            )?;
+            Ok(stored)
         })
     }
 
-    /// Groups a batch of spans by `trace_id` and incrementally amends all new or updated traces
-    /// in a single transaction + materialized refresh.
-    pub fn amend_spans(&self, spans: &[SpanRecord]) -> Result<AmendReport> {
-        let mut by_trace: BTreeMap<&str, Vec<SpanRecord>> = BTreeMap::new();
-        for span in spans {
-            if span.trace_id.trim().is_empty() {
-                continue;
-            }
-            by_trace
-                .entry(span.trace_id.as_str())
-                .or_default()
-                .push(span.clone());
-        }
-
-        let scanned_traces = by_trace.len();
-        if scanned_traces == 0 {
-            let conn = self.reader()?;
-            let (revision, _) = read_meta(&conn)?;
-            let (total_nodes, total_edges, total_paths) = read_materialized_counts(&conn)?;
-            return Ok(AmendReport {
-                scanned_traces: 0,
-                amended_traces: 0,
-                skipped_traces: 0,
-                total_nodes,
-                total_edges,
-                total_paths,
-                revision,
-            });
-        }
-
-        let extracted_batch: Vec<ExtractedTrace> = by_trace
-            .into_values()
-            .filter_map(|trace_spans| extract_trace(&trace_spans))
-            .collect();
-
+    /// Brings the nodes, edges and paths up to the stored traces, also after a stop in between.
+    pub fn refresh(&self) -> Result<(usize, usize, usize, u64)> {
         let conn = lock(&self.writer);
-        let existing_fps = load_all_fingerprints(&conn)?;
-
-        let mut to_upsert: Vec<(ExtractedTrace, String)> = Vec::new();
-        let mut skipped_traces = 0usize;
-
-        for extracted in extracted_batch {
-            if existing_fps
-                .get(&extracted.trace_id)
-                .is_some_and(|fp| fp == &extracted.fingerprint)
-            {
-                skipped_traces += 1;
-                continue;
-            }
-            let json = serde_json::to_string(&extracted)?;
-            to_upsert.push((extracted, json));
+        let (revision, amended_at_ns) = read_meta(&conn)?;
+        let shown = load_materialized_context(&conn)?.map_or(0, |context| context.revision);
+        if shown != revision {
+            with_transaction(&conn, || {
+                rebuild_materialized(&conn, revision, amended_at_ns)
+            })?;
         }
-
-        let amended_traces = to_upsert.len();
-        if amended_traces == 0 {
-            let (revision, _) = read_meta(&conn)?;
-            let (total_nodes, total_edges, total_paths) = read_materialized_counts(&conn)?;
-            return Ok(AmendReport {
-                scanned_traces,
-                amended_traces: 0,
-                skipped_traces,
-                total_nodes,
-                total_edges,
-                total_paths,
-                revision,
-            });
-        }
-
-        let now = now_ns();
-        let (prev_rev, _) = read_meta(&conn)?;
-        let next_rev = prev_rev + 1;
-
-        let graph = with_transaction(&conn, || {
-            for (extracted, json) in &to_upsert {
-                upsert_trace_row(&conn, extracted, json, now)?;
-            }
-            update_meta(&conn, next_rev, now)?;
-            rebuild_materialized(&conn, next_rev, now)
-        })?;
-
-        Ok(AmendReport {
-            scanned_traces,
-            amended_traces,
-            skipped_traces,
-            total_nodes: graph.nodes.len(),
-            total_edges: graph.edges.len(),
-            total_paths: graph.paths.len(),
-            revision: next_rev,
-        })
+        let (nodes, edges, paths) = read_materialized_counts(&conn)?;
+        Ok((nodes, edges, paths, revision))
     }
 
     pub fn get_graph(
@@ -421,8 +249,7 @@ impl GraphStore {
         let (revision, last_amended_at_ns) = read_meta(&conn)?;
 
         if let Some(service) = service_name.map(str::trim).filter(|s| !s.is_empty()) {
-            let traces = load_traces_for_service(&conn, service)?;
-            let mut graph = aggregate_traces(&traces, revision, last_amended_at_ns);
+            let mut graph = aggregate(&conn, Traces::Service(service), revision, last_amended_at_ns)?;
             if limit_paths > 0 && graph.paths.len() > limit_paths {
                 graph.paths.truncate(limit_paths);
             }
@@ -463,8 +290,7 @@ impl GraphStore {
         let mut paths = if let Some(service) = service_name.map(str::trim).filter(|s| !s.is_empty())
         {
             let (revision, last_amended_at_ns) = read_meta(&conn)?;
-            let traces = load_traces_for_service(&conn, service)?;
-            aggregate_traces(&traces, revision, last_amended_at_ns).paths
+            aggregate(&conn, Traces::Service(service), revision, last_amended_at_ns)?.paths
         } else {
             load_materialized_paths(&conn)?
         };
@@ -482,65 +308,66 @@ impl GraphStore {
 
     pub fn get_path_detail(&self, path_id: &str, trace_limit: usize) -> Result<Option<PathDetail>> {
         let conn = self.reader()?;
-        let traces = load_traces_for_path(&conn, path_id)?;
-        if traces.is_empty() {
-            return Ok(None);
-        }
-
         let total_traces: i64 =
             conn.query_row("SELECT count(*) FROM graph_traces", [], |row| row.get(0))?;
-        let path = aggregate_single_path(&traces);
-        let share_of_traces = if total_traces > 0 {
-            path.trace_count as f64 / total_traces as f64
+        let limit = if trace_limit == 0 {
+            usize::MAX
         } else {
-            0.0
+            trace_limit
         };
-
-        let llm_calls = aggregate_path_llm_calls(&traces);
-        let tool_calls = aggregate_path_tool_calls(&traces);
-        let evals = aggregate_path_evals(&traces);
-        let code_context = aggregate_path_code_context(&traces);
-
-        let mut trace_refs: Vec<PathTraceRef> = traces
-            .iter()
-            .map(|t| {
-                let eval_summary = build_trace_eval_summary(t);
-                PathTraceRef {
-                    trace_id: t.trace_id.clone(),
-                    service_name: t.service_name.clone(),
-                    root_span_name: t.root_span_name.clone(),
-                    start_time_ns: t.start_time_ns,
-                    duration_ms: t.duration_ms,
-                    status_code: t.status_code,
-                    span_count: t.span_count,
-                    llm_calls: t.llm_calls.len() as u64,
-                    tool_calls: t.tool_calls.len() as u64,
-                    total_tokens: t.total_tokens,
-                    cost_usd: t.total_cost_usd,
-                    eval_summary,
-                    output_label: t.output_label.clone(),
-                }
-            })
-            .collect();
-
-        trace_refs.sort_by(|a, b| {
-            b.start_time_ns
-                .cmp(&a.start_time_ns)
-                .then_with(|| a.trace_id.cmp(&b.trace_id))
-        });
-        if trace_limit > 0 && trace_refs.len() > trace_limit {
-            trace_refs.truncate(trace_limit);
-        }
-
+        let mut path: Option<PathAgg> = None;
+        let mut llm_calls = BTreeMap::new();
+        let mut tool_calls = BTreeMap::new();
+        let mut evals = BTreeMap::new();
+        let mut code_context = CodeContextAgg::default();
+        let mut traces = Vec::new();
+        for_each_trace(&conn, Traces::Path(path_id), |trace| {
+            add_llm_calls(&mut llm_calls, &trace);
+            add_tool_calls(&mut tool_calls, &trace);
+            add_evals(&mut evals, &trace);
+            code_context.add(&trace);
+            if traces.len() < limit {
+                traces.push(trace_ref(&trace));
+            }
+            match &mut path {
+                Some(path) => path.add(&trace),
+                None => path = Some(PathAgg::new(trace)),
+            }
+        })?;
+        let Some(path) = path.map(PathAgg::finish) else {
+            return Ok(None);
+        };
         Ok(Some(PathDetail {
+            share_of_traces: if total_traces > 0 {
+                path.trace_count as f64 / total_traces as f64
+            } else {
+                0.0
+            },
             path,
-            share_of_traces,
-            llm_calls,
-            tool_calls,
-            evals,
-            code_context,
-            traces: trace_refs,
+            llm_calls: llm_call_summaries(llm_calls),
+            tool_calls: tool_call_summaries(tool_calls),
+            evals: eval_summaries(evals),
+            code_context: code_context.finish(),
+            traces,
         }))
+    }
+}
+
+fn trace_ref(trace: &ExtractedTrace) -> PathTraceRef {
+    PathTraceRef {
+        trace_id: trace.trace_id.clone(),
+        service_name: trace.service_name.clone(),
+        root_span_name: trace.root_span_name.clone(),
+        start_time_ns: trace.start_time_ns,
+        duration_ms: trace.duration_ms,
+        status_code: trace.status_code,
+        span_count: trace.span_count,
+        llm_calls: trace.llm_calls.len() as u64,
+        tool_calls: trace.tool_calls.len() as u64,
+        total_tokens: trace.total_tokens,
+        cost_usd: trace.total_cost_usd,
+        eval_summary: build_trace_eval_summary(trace),
+        output_label: trace.output_label.clone(),
     }
 }
 
@@ -612,82 +439,64 @@ fn read_meta(conn: &Connection) -> Result<(u64, i64)> {
     Ok(row.map(|(r, ts)| (r.max(0) as u64, ts)).unwrap_or((0, 0)))
 }
 
-fn load_all_fingerprints(conn: &Connection) -> Result<HashMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT trace_id, fingerprint FROM graph_traces")?;
-    let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<duckdb::Result<HashMap<_, _>>>()?;
-    Ok(rows)
+#[derive(Clone, Copy)]
+enum Traces<'a> {
+    All,
+    Service(&'a str),
+    /// The latest trace comes first.
+    Path(&'a str),
 }
 
-fn load_all_traces(conn: &Connection) -> Result<Vec<ExtractedTrace>> {
-    let mut stmt = conn.prepare(
-        "SELECT extracted_json::VARCHAR FROM graph_traces ORDER BY start_time_ns ASC, trace_id ASC",
-    )?;
-    let traces = stmt
-        .query_map([], |row| {
+/// Reads the stored traces one at a time: a long history does not fit in memory together.
+fn for_each_trace(
+    conn: &Connection,
+    which: Traces<'_>,
+    mut visit: impl FnMut(ExtractedTrace),
+) -> Result<()> {
+    let (filter, argument, order) = match which {
+        Traces::All => ("? = ''", "", "ASC"),
+        Traces::Service(name) => ("service_name = ?", name, "ASC"),
+        Traces::Path(id) => ("path_id = ?", id, "DESC"),
+    };
+    let ids: Vec<String> = conn
+        .prepare(&format!(
+            "SELECT trace_id FROM graph_traces WHERE {filter}
+             ORDER BY start_time_ns {order}, trace_id ASC"
+        ))?
+        .query_map([argument], |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    for batch in ids.chunks(TRACES_PER_READ) {
+        let marks = vec!["?"; batch.len()].join(", ");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT extracted_json::VARCHAR FROM graph_traces WHERE trace_id IN ({marks})
+             ORDER BY start_time_ns {order}, trace_id ASC"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(batch))?;
+        while let Some(row) = rows.next()? {
             let text: String = row.get(0)?;
-            serde_json::from_str::<ExtractedTrace>(&text).map_err(|err| {
-                duckdb::Error::FromSqlConversionFailure(
-                    0,
-                    duckdb::types::Type::Text,
-                    Box::new(err),
-                )
-            })
-        })?
-        .collect::<duckdb::Result<Vec<_>>>()?;
-    Ok(traces)
+            visit(serde_json::from_str(&text)?);
+        }
+    }
+    Ok(())
 }
 
-fn load_traces_for_service(conn: &Connection, service_name: &str) -> Result<Vec<ExtractedTrace>> {
-    let mut stmt = conn.prepare(
-        "SELECT extracted_json::VARCHAR FROM graph_traces
-         WHERE service_name = ?
-         ORDER BY start_time_ns ASC, trace_id ASC",
-    )?;
-    let traces = stmt
-        .query_map(params![service_name], |row| {
-            let text: String = row.get(0)?;
-            serde_json::from_str::<ExtractedTrace>(&text).map_err(|err| {
-                duckdb::Error::FromSqlConversionFailure(
-                    0,
-                    duckdb::types::Type::Text,
-                    Box::new(err),
-                )
-            })
-        })?
-        .collect::<duckdb::Result<Vec<_>>>()?;
-    Ok(traces)
-}
-
-fn load_traces_for_path(conn: &Connection, path_id: &str) -> Result<Vec<ExtractedTrace>> {
-    let mut stmt = conn.prepare(
-        "SELECT extracted_json::VARCHAR FROM graph_traces
-         WHERE path_id = ?
-         ORDER BY start_time_ns DESC, trace_id ASC",
-    )?;
-    let traces = stmt
-        .query_map(params![path_id], |row| {
-            let text: String = row.get(0)?;
-            serde_json::from_str::<ExtractedTrace>(&text).map_err(|err| {
-                duckdb::Error::FromSqlConversionFailure(
-                    0,
-                    duckdb::types::Type::Text,
-                    Box::new(err),
-                )
-            })
-        })?
-        .collect::<duckdb::Result<Vec<_>>>()?;
-    Ok(traces)
+fn aggregate(
+    conn: &Connection,
+    which: Traces<'_>,
+    revision: u64,
+    last_amended_at_ns: i64,
+) -> Result<ExecutionGraph> {
+    let mut graph = GraphAgg::default();
+    for_each_trace(conn, which, |trace| graph.add(trace))?;
+    Ok(graph.finish(revision, last_amended_at_ns))
 }
 
 fn rebuild_materialized(
     conn: &Connection,
     revision: u64,
     last_amended_at_ns: i64,
-) -> Result<ExecutionGraph> {
-    let traces = load_all_traces(conn)?;
-    let graph = aggregate_traces(&traces, revision, last_amended_at_ns);
+) -> Result<()> {
+    let graph = aggregate(conn, Traces::All, revision, last_amended_at_ns)?;
 
     conn.execute("DELETE FROM graph_nodes", [])?;
     for node in &graph.nodes {
@@ -741,8 +550,7 @@ fn rebuild_materialized(
          ON CONFLICT (id) DO UPDATE SET context_json = EXCLUDED.context_json",
         params![ctx_json],
     )?;
-
-    Ok(graph)
+    Ok(())
 }
 
 fn read_materialized_counts(conn: &Connection) -> Result<(usize, usize, usize)> {
@@ -864,30 +672,23 @@ struct GlobalEdgeAgg {
     total_gap_ms: f64,
 }
 
-pub(crate) fn aggregate_traces(
-    traces: &[ExtractedTrace],
-    revision: u64,
-    last_amended_at_ns: i64,
-) -> ExecutionGraph {
-    let mut node_map: BTreeMap<String, GlobalNodeAgg> = BTreeMap::new();
-    let mut edge_map: BTreeMap<String, GlobalEdgeAgg> = BTreeMap::new();
-    let mut path_groups: HashMap<&str, Vec<&ExtractedTrace>> = HashMap::new();
+#[derive(Default)]
+struct GraphAgg {
+    nodes: BTreeMap<String, GlobalNodeAgg>,
+    edges: BTreeMap<String, GlobalEdgeAgg>,
+    paths: HashMap<String, PathAgg>,
+    services: BTreeSet<String>,
+    traces: u64,
+    spans: u64,
+}
 
-    let mut all_services: BTreeSet<String> = BTreeSet::new();
-    let mut total_spans: u64 = 0;
-
-    for trace in traces {
-        total_spans += trace.span_count;
-        for svc in &trace.services {
-            all_services.insert(svc.clone());
-        }
-        path_groups
-            .entry(trace.path_id.as_str())
-            .or_default()
-            .push(trace);
-
+impl GraphAgg {
+    fn add(&mut self, trace: ExtractedTrace) {
+        self.traces += 1;
+        self.spans += trace.span_count;
+        self.services.extend(trace.services.iter().cloned());
         for obs in &trace.nodes {
-            let agg = node_map.entry(obs.node_id.clone()).or_default();
+            let agg = self.nodes.entry(obs.node_id.clone()).or_default();
             if agg.label.is_empty() {
                 agg.label = obs.label.clone();
                 agg.kind = Some(obs.kind);
@@ -917,7 +718,7 @@ pub(crate) fn aggregate_traces(
         }
 
         for obs in &trace.edges {
-            let agg = edge_map.entry(obs.edge_id.clone()).or_default();
+            let agg = self.edges.entry(obs.edge_id.clone()).or_default();
             if agg.from_node_id.is_empty() {
                 agg.from_node_id = obs.from_node_id.clone();
                 agg.to_node_id = obs.to_node_id.clone();
@@ -928,261 +729,255 @@ pub(crate) fn aggregate_traces(
             agg.is_loop |= obs.is_loop;
             agg.total_gap_ms += obs.total_gap_ms;
         }
-    }
 
-    let mut nodes: Vec<GraphNode> = node_map
-        .into_iter()
-        .map(|(node_id, agg)| {
-            let avg_duration_ms = if agg.span_count > 0 {
-                agg.total_duration_ms / agg.span_count as f64
-            } else {
-                0.0
-            };
-            GraphNode {
-                node_id,
-                label: agg.label,
-                kind: agg.kind.unwrap_or(NodeKind::Span),
-                services: agg.services.into_iter().collect(),
-                span_count: agg.span_count,
-                trace_count: agg.trace_count,
-                error_count: agg.error_count,
-                avg_duration_ms,
-                total_tokens: agg.total_tokens,
-                total_cost_usd: round_usd(agg.total_cost_usd),
-                is_entry: agg.is_entry,
-                is_exit: agg.is_exit,
-                has_self_loop: agg.has_self_loop,
-                code_context: NodeCodeContext {
-                    filepaths: agg.filepaths.into_iter().collect(),
-                    functions: agg.functions.into_iter().collect(),
-                    namespaces: agg.namespaces.into_iter().collect(),
-                    capabilities: agg.capabilities.into_iter().collect(),
-                    models: agg.models.into_iter().collect(),
-                    tools: agg.tools.into_iter().collect(),
-                    span_types: agg.span_types.into_iter().collect(),
-                },
-            }
-        })
-        .collect();
-
-    nodes.sort_by(|a, b| {
-        b.trace_count
-            .cmp(&a.trace_count)
-            .then_with(|| b.span_count.cmp(&a.span_count))
-            .then_with(|| a.node_id.cmp(&b.node_id))
-    });
-
-    let mut edges: Vec<GraphEdge> = edge_map
-        .into_iter()
-        .map(|(edge_id, agg)| {
-            let avg_gap_ms = if agg.transition_count > 0 {
-                agg.total_gap_ms / agg.transition_count as f64
-            } else {
-                0.0
-            };
-            GraphEdge {
-                edge_id,
-                from_node_id: agg.from_node_id,
-                to_node_id: agg.to_node_id,
-                kind: agg.kind.unwrap_or(EdgeKind::Next),
-                transition_count: agg.transition_count,
-                trace_count: agg.trace_count,
-                is_loop: agg.is_loop,
-                avg_gap_ms,
-            }
-        })
-        .collect();
-
-    edges.sort_by(|a, b| {
-        b.transition_count
-            .cmp(&a.transition_count)
-            .then_with(|| b.trace_count.cmp(&a.trace_count))
-            .then_with(|| a.edge_id.cmp(&b.edge_id))
-    });
-
-    let mut paths: Vec<GraphPath> = path_groups
-        .into_values()
-        .map(|group| aggregate_path_refs(&group))
-        .collect();
-
-    paths.sort_by(|a, b| {
-        b.trace_count
-            .cmp(&a.trace_count)
-            .then_with(|| b.last_seen_ns.cmp(&a.last_seen_ns))
-            .then_with(|| a.path_id.cmp(&b.path_id))
-    });
-
-    let node_kinds: HashMap<&str, NodeKind> = nodes
-        .iter()
-        .map(|n| (n.node_id.as_str(), n.kind))
-        .collect();
-
-    let mut entrypoints = BTreeSet::new();
-    let mut exits = BTreeSet::new();
-    let mut models = BTreeSet::new();
-    let mut tools = BTreeSet::new();
-    let mut code_files = BTreeSet::new();
-    let mut code_functions = BTreeSet::new();
-    let mut capabilities = BTreeSet::new();
-    let mut loop_nodes = BTreeSet::new();
-
-    for node in &nodes {
-        all_services.extend(node.services.iter().cloned());
-        if node.is_entry {
-            entrypoints.insert(node.node_id.clone());
-        }
-        if node.is_exit {
-            exits.insert(node.node_id.clone());
-        }
-        if node.has_self_loop {
-            loop_nodes.insert(node.node_id.clone());
-        }
-        if node.kind == NodeKind::Tool {
-            tools.insert(node.label.clone());
-        }
-        models.extend(node.code_context.models.iter().cloned());
-        tools.extend(node.code_context.tools.iter().cloned());
-        code_files.extend(node.code_context.filepaths.iter().cloned());
-        code_functions.extend(node.code_context.functions.iter().cloned());
-        capabilities.extend(node.code_context.capabilities.iter().cloned());
-    }
-
-    for edge in &edges {
-        if edge.is_loop {
-            let from_is_output = node_kinds.get(edge.from_node_id.as_str()) == Some(&NodeKind::Output);
-            let to_is_output = node_kinds.get(edge.to_node_id.as_str()) == Some(&NodeKind::Output);
-            if !from_is_output {
-                loop_nodes.insert(edge.from_node_id.clone());
-            }
-            if !to_is_output {
-                loop_nodes.insert(edge.to_node_id.clone());
+        match self.paths.get_mut(&trace.path_id) {
+            Some(path) => path.add(&trace),
+            None => {
+                self.paths
+                    .insert(trace.path_id.clone(), PathAgg::new(trace));
             }
         }
     }
 
-    let context = CodebaseContext {
-        services: all_services.into_iter().collect(),
-        entrypoints: entrypoints.into_iter().collect(),
-        exits: exits.into_iter().collect(),
-        models: models.into_iter().collect(),
-        tools: tools.into_iter().collect(),
-        code_files: code_files.into_iter().collect(),
-        code_functions: code_functions.into_iter().collect(),
-        capabilities: capabilities.into_iter().collect(),
-        loop_nodes: loop_nodes.into_iter().collect(),
-        total_traces: traces.len() as u64,
-        total_spans,
-        total_paths: paths.len() as u64,
-        revision,
-        last_amended_at_ns,
-    };
+    fn finish(self, revision: u64, last_amended_at_ns: i64) -> ExecutionGraph {
+        let (node_map, edge_map, total_spans) = (self.nodes, self.edges, self.spans);
+        let mut all_services = self.services;
+        let mut nodes: Vec<GraphNode> = node_map
+            .into_iter()
+            .map(|(node_id, agg)| {
+                let avg_duration_ms = if agg.span_count > 0 {
+                    agg.total_duration_ms / agg.span_count as f64
+                } else {
+                    0.0
+                };
+                GraphNode {
+                    node_id,
+                    label: agg.label,
+                    kind: agg.kind.unwrap_or(NodeKind::Span),
+                    services: agg.services.into_iter().collect(),
+                    span_count: agg.span_count,
+                    trace_count: agg.trace_count,
+                    error_count: agg.error_count,
+                    avg_duration_ms,
+                    total_tokens: agg.total_tokens,
+                    total_cost_usd: round_usd(agg.total_cost_usd),
+                    is_entry: agg.is_entry,
+                    is_exit: agg.is_exit,
+                    has_self_loop: agg.has_self_loop,
+                    code_context: NodeCodeContext {
+                        filepaths: agg.filepaths.into_iter().collect(),
+                        functions: agg.functions.into_iter().collect(),
+                        namespaces: agg.namespaces.into_iter().collect(),
+                        capabilities: agg.capabilities.into_iter().collect(),
+                        models: agg.models.into_iter().collect(),
+                        tools: agg.tools.into_iter().collect(),
+                        span_types: agg.span_types.into_iter().collect(),
+                    },
+                }
+            })
+            .collect();
 
-    ExecutionGraph {
-        nodes,
-        edges,
-        paths,
-        context,
+        nodes.sort_by(|a, b| {
+            b.trace_count
+                .cmp(&a.trace_count)
+                .then_with(|| b.span_count.cmp(&a.span_count))
+                .then_with(|| a.node_id.cmp(&b.node_id))
+        });
+
+        let mut edges: Vec<GraphEdge> = edge_map
+            .into_iter()
+            .map(|(edge_id, agg)| {
+                let avg_gap_ms = if agg.transition_count > 0 {
+                    agg.total_gap_ms / agg.transition_count as f64
+                } else {
+                    0.0
+                };
+                GraphEdge {
+                    edge_id,
+                    from_node_id: agg.from_node_id,
+                    to_node_id: agg.to_node_id,
+                    kind: agg.kind.unwrap_or(EdgeKind::Next),
+                    transition_count: agg.transition_count,
+                    trace_count: agg.trace_count,
+                    is_loop: agg.is_loop,
+                    avg_gap_ms,
+                }
+            })
+            .collect();
+
+        edges.sort_by(|a, b| {
+            b.transition_count
+                .cmp(&a.transition_count)
+                .then_with(|| b.trace_count.cmp(&a.trace_count))
+                .then_with(|| a.edge_id.cmp(&b.edge_id))
+        });
+
+        let mut paths: Vec<GraphPath> = self.paths.into_values().map(PathAgg::finish).collect();
+
+        paths.sort_by(|a, b| {
+            b.trace_count
+                .cmp(&a.trace_count)
+                .then_with(|| b.last_seen_ns.cmp(&a.last_seen_ns))
+                .then_with(|| a.path_id.cmp(&b.path_id))
+        });
+
+        let node_kinds: HashMap<&str, NodeKind> = nodes
+            .iter()
+            .map(|n| (n.node_id.as_str(), n.kind))
+            .collect();
+
+        let mut entrypoints = BTreeSet::new();
+        let mut exits = BTreeSet::new();
+        let mut models = BTreeSet::new();
+        let mut tools = BTreeSet::new();
+        let mut code_files = BTreeSet::new();
+        let mut code_functions = BTreeSet::new();
+        let mut capabilities = BTreeSet::new();
+        let mut loop_nodes = BTreeSet::new();
+
+        for node in &nodes {
+            all_services.extend(node.services.iter().cloned());
+            if node.is_entry {
+                entrypoints.insert(node.node_id.clone());
+            }
+            if node.is_exit {
+                exits.insert(node.node_id.clone());
+            }
+            if node.has_self_loop {
+                loop_nodes.insert(node.node_id.clone());
+            }
+            if node.kind == NodeKind::Tool {
+                tools.insert(node.label.clone());
+            }
+            models.extend(node.code_context.models.iter().cloned());
+            tools.extend(node.code_context.tools.iter().cloned());
+            code_files.extend(node.code_context.filepaths.iter().cloned());
+            code_functions.extend(node.code_context.functions.iter().cloned());
+            capabilities.extend(node.code_context.capabilities.iter().cloned());
+        }
+
+        for edge in &edges {
+            if edge.is_loop {
+                let from_is_output = node_kinds.get(edge.from_node_id.as_str()) == Some(&NodeKind::Output);
+                let to_is_output = node_kinds.get(edge.to_node_id.as_str()) == Some(&NodeKind::Output);
+                if !from_is_output {
+                    loop_nodes.insert(edge.from_node_id.clone());
+                }
+                if !to_is_output {
+                    loop_nodes.insert(edge.to_node_id.clone());
+                }
+            }
+        }
+
+        let context = CodebaseContext {
+            services: all_services.into_iter().collect(),
+            entrypoints: entrypoints.into_iter().collect(),
+            exits: exits.into_iter().collect(),
+            models: models.into_iter().collect(),
+            tools: tools.into_iter().collect(),
+            code_files: code_files.into_iter().collect(),
+            code_functions: code_functions.into_iter().collect(),
+            capabilities: capabilities.into_iter().collect(),
+            loop_nodes: loop_nodes.into_iter().collect(),
+            total_traces: self.traces,
+            total_spans,
+            total_paths: paths.len() as u64,
+            revision,
+            last_amended_at_ns,
+        };
+
+        ExecutionGraph {
+            nodes,
+            edges,
+            paths,
+            context,
+        }
     }
 }
 
-fn aggregate_single_path(traces: &[ExtractedTrace]) -> GraphPath {
-    let refs: Vec<&ExtractedTrace> = traces.iter().collect();
-    aggregate_path_refs(&refs)
+/// Traces that took the same steps. The first one names them.
+struct PathAgg {
+    path: GraphPath,
+    durations: Vec<f64>,
+    score_sum: f64,
+    score_count: u64,
+    services: BTreeSet<String>,
+    edges_seen: HashSet<String>,
 }
 
-fn aggregate_path_refs(traces: &[&ExtractedTrace]) -> GraphPath {
-    let first = traces[0];
-    let trace_count = traces.len() as u64;
-    let mut error_count = 0u64;
-    let mut durations: Vec<f64> = Vec::with_capacity(traces.len());
-    let mut total_tokens = 0u64;
-    let mut total_cost_usd = 0.0f64;
-    let mut llm_call_count = 0u64;
-    let mut tool_call_count = 0u64;
-    let mut eval_count = 0u64;
-    let mut eval_score_sum = 0.0f64;
-    let mut eval_score_count = 0u64;
-    let mut first_seen_ns = i64::MAX;
-    let mut last_seen_ns = i64::MIN;
-    let mut services = BTreeSet::new();
-    let mut edge_ids: Vec<String> = Vec::new();
-    let mut edge_seen: HashSet<&str> = HashSet::new();
-    let mut max_depth = first.max_depth;
-    let mut has_loops = first.has_loops;
-    let mut loop_count = first.loop_count;
+impl PathAgg {
+    fn new(first: ExtractedTrace) -> Self {
+        let mut agg = Self {
+            path: GraphPath {
+                path_id: first.path_id.clone(),
+                signature: first.signature.clone(),
+                collapsed_signature: first.collapsed_signature.clone(),
+                steps: first.steps.clone(),
+                node_ids: first.node_ids.clone(),
+                edge_ids: Vec::new(),
+                has_loops: false,
+                loop_count: 0,
+                max_depth: 0,
+                services: Vec::new(),
+                trace_count: 0,
+                error_count: 0,
+                avg_duration_ms: 0.0,
+                p95_duration_ms: 0.0,
+                total_tokens: 0,
+                total_cost_usd: 0.0,
+                llm_call_count: 0,
+                tool_call_count: 0,
+                eval_count: 0,
+                avg_eval_score: None,
+                first_seen_ns: first.start_time_ns,
+                last_seen_ns: first.start_time_ns,
+            },
+            durations: Vec::new(),
+            score_sum: 0.0,
+            score_count: 0,
+            services: BTreeSet::new(),
+            edges_seen: HashSet::new(),
+        };
+        agg.add(&first);
+        agg
+    }
 
-    for trace in traces {
-        if trace.status_code == 2 {
-            error_count += 1;
-        }
-        durations.push(trace.duration_ms);
-        total_tokens += trace.total_tokens;
-        total_cost_usd += trace.total_cost_usd;
-        llm_call_count += trace.llm_calls.len() as u64;
-        tool_call_count += trace.tool_calls.len() as u64;
-        eval_count += trace.evals.len() as u64;
-        for ev in &trace.evals {
-            if let Some(score) = ev.score {
-                eval_score_sum += score;
-                eval_score_count += 1;
+    fn add(&mut self, trace: &ExtractedTrace) {
+        let path = &mut self.path;
+        path.trace_count += 1;
+        path.error_count += u64::from(trace.status_code == 2);
+        path.total_tokens += trace.total_tokens;
+        path.total_cost_usd += trace.total_cost_usd;
+        path.llm_call_count += trace.llm_calls.len() as u64;
+        path.tool_call_count += trace.tool_calls.len() as u64;
+        path.eval_count += trace.evals.len() as u64;
+        path.first_seen_ns = path.first_seen_ns.min(trace.start_time_ns);
+        path.last_seen_ns = path.last_seen_ns.max(trace.start_time_ns);
+        path.max_depth = path.max_depth.max(trace.max_depth);
+        path.has_loops |= trace.has_loops;
+        path.loop_count = path.loop_count.max(trace.loop_count);
+        for edge in &trace.edge_ids {
+            if self.edges_seen.insert(edge.clone()) {
+                path.edge_ids.push(edge.clone());
             }
         }
-        first_seen_ns = first_seen_ns.min(trace.start_time_ns);
-        last_seen_ns = last_seen_ns.max(trace.start_time_ns);
-        services.extend(trace.services.iter().cloned());
-        max_depth = max_depth.max(trace.max_depth);
-        has_loops |= trace.has_loops;
-        loop_count = loop_count.max(trace.loop_count);
-        for eid in &trace.edge_ids {
-            if edge_seen.insert(eid.as_str()) {
-                edge_ids.push(eid.clone());
-            }
+        self.durations.push(trace.duration_ms);
+        self.services.extend(trace.services.iter().cloned());
+        for score in trace.evals.iter().filter_map(|eval| eval.score) {
+            self.score_sum += score;
+            self.score_count += 1;
         }
     }
 
-    let avg_duration_ms = if !durations.is_empty() {
-        durations.iter().sum::<f64>() / durations.len() as f64
-    } else {
-        0.0
-    };
-    let p95_duration_ms = percentile_95(&mut durations);
-    let avg_eval_score = if eval_score_count > 0 {
-        Some(eval_score_sum / eval_score_count as f64)
-    } else {
-        None
-    };
-
-    GraphPath {
-        path_id: first.path_id.clone(),
-        signature: first.signature.clone(),
-        collapsed_signature: first.collapsed_signature.clone(),
-        steps: first.steps.clone(),
-        node_ids: first.node_ids.clone(),
-        edge_ids,
-        has_loops,
-        loop_count,
-        max_depth,
-        services: services.into_iter().collect(),
-        trace_count,
-        error_count,
-        avg_duration_ms,
-        p95_duration_ms,
-        total_tokens,
-        total_cost_usd: round_usd(total_cost_usd),
-        llm_call_count,
-        tool_call_count,
-        eval_count,
-        avg_eval_score,
-        first_seen_ns: if first_seen_ns == i64::MAX {
-            0
-        } else {
-            first_seen_ns
-        },
-        last_seen_ns: if last_seen_ns == i64::MIN {
-            0
-        } else {
-            last_seen_ns
-        },
+    fn finish(mut self) -> GraphPath {
+        self.path.avg_duration_ms =
+            self.durations.iter().sum::<f64>() / self.durations.len() as f64;
+        self.path.p95_duration_ms = percentile_95(&mut self.durations);
+        self.path.total_cost_usd = round_usd(self.path.total_cost_usd);
+        self.path.services = self.services.into_iter().collect();
+        self.path.avg_eval_score =
+            (self.score_count > 0).then(|| self.score_sum / self.score_count as f64);
+        self.path
     }
 }
 
@@ -1211,34 +1006,35 @@ struct LlmAgg {
     finish_reasons: BTreeSet<String>,
 }
 
-fn aggregate_path_llm_calls(traces: &[ExtractedTrace]) -> Vec<PathLlmCallSummary> {
-    let mut map: BTreeMap<(String, Option<String>), LlmAgg> = BTreeMap::new();
-    for trace in traces {
-        for call in &trace.llm_calls {
-            let agg = map
-                .entry((call.node_id.clone(), call.model.clone()))
-                .or_default();
-            if agg.label.is_empty() {
-                agg.label = call.label.clone();
-            }
-            agg.call_count += 1;
-            if call.error {
-                agg.error_count += 1;
-            }
-            agg.total_duration_ms += call.duration_ms;
-            if let Some(inp) = call.input_tokens {
-                agg.input_sum += inp;
-                agg.input_count += 1;
-            }
-            if let Some(out) = call.output_tokens {
-                agg.output_sum += out;
-                agg.output_count += 1;
-            }
-            agg.total_cost_usd += call.cost_usd;
-            agg.finish_reasons.extend(call.finish_reasons.iter().cloned());
-        }
-    }
+type LlmAggs = BTreeMap<(String, Option<String>), LlmAgg>;
 
+fn add_llm_calls(map: &mut LlmAggs, trace: &ExtractedTrace) {
+    for call in &trace.llm_calls {
+        let agg = map
+            .entry((call.node_id.clone(), call.model.clone()))
+            .or_default();
+        if agg.label.is_empty() {
+            agg.label = call.label.clone();
+        }
+        agg.call_count += 1;
+        if call.error {
+            agg.error_count += 1;
+        }
+        agg.total_duration_ms += call.duration_ms;
+        if let Some(inp) = call.input_tokens {
+            agg.input_sum += inp;
+            agg.input_count += 1;
+        }
+        if let Some(out) = call.output_tokens {
+            agg.output_sum += out;
+            agg.output_count += 1;
+        }
+        agg.total_cost_usd += call.cost_usd;
+        agg.finish_reasons.extend(call.finish_reasons.iter().cloned());
+    }
+}
+
+fn llm_call_summaries(map: LlmAggs) -> Vec<PathLlmCallSummary> {
     let mut list: Vec<PathLlmCallSummary> = map
         .into_iter()
         .map(|((node_id, model), agg)| PathLlmCallSummary {
@@ -1284,22 +1080,21 @@ struct ToolAgg {
     total_duration_ms: f64,
 }
 
-fn aggregate_path_tool_calls(traces: &[ExtractedTrace]) -> Vec<PathToolCallSummary> {
-    let mut map: BTreeMap<String, ToolAgg> = BTreeMap::new();
-    for trace in traces {
-        for call in &trace.tool_calls {
-            let agg = map.entry(call.node_id.clone()).or_default();
-            if agg.tool_name.is_empty() {
-                agg.tool_name = call.tool_name.clone();
-            }
-            agg.call_count += 1;
-            if call.error {
-                agg.error_count += 1;
-            }
-            agg.total_duration_ms += call.duration_ms;
+fn add_tool_calls(map: &mut BTreeMap<String, ToolAgg>, trace: &ExtractedTrace) {
+    for call in &trace.tool_calls {
+        let agg = map.entry(call.node_id.clone()).or_default();
+        if agg.tool_name.is_empty() {
+            agg.tool_name = call.tool_name.clone();
         }
+        agg.call_count += 1;
+        if call.error {
+            agg.error_count += 1;
+        }
+        agg.total_duration_ms += call.duration_ms;
     }
+}
 
+fn tool_call_summaries(map: BTreeMap<String, ToolAgg>) -> Vec<PathToolCallSummary> {
     let mut list: Vec<PathToolCallSummary> = map
         .into_iter()
         .map(|(node_id, agg)| PathToolCallSummary {
@@ -1332,24 +1127,25 @@ struct EvalAgg {
     score_count: u64,
 }
 
-fn aggregate_path_evals(traces: &[ExtractedTrace]) -> Vec<PathEvalSummary> {
-    let mut map: BTreeMap<(EvalKind, String), EvalAgg> = BTreeMap::new();
-    for trace in traces {
-        for ev in &trace.evals {
-            let agg = map.entry((ev.kind, ev.name.clone())).or_default();
-            agg.count += 1;
-            match ev.passed {
-                Some(true) => agg.passed_count += 1,
-                Some(false) => agg.failed_count += 1,
-                None => {}
-            }
-            if let Some(score) = ev.score {
-                agg.score_sum += score;
-                agg.score_count += 1;
-            }
+type EvalAggs = BTreeMap<(EvalKind, String), EvalAgg>;
+
+fn add_evals(map: &mut EvalAggs, trace: &ExtractedTrace) {
+    for ev in &trace.evals {
+        let agg = map.entry((ev.kind, ev.name.clone())).or_default();
+        agg.count += 1;
+        match ev.passed {
+            Some(true) => agg.passed_count += 1,
+            Some(false) => agg.failed_count += 1,
+            None => {}
+        }
+        if let Some(score) = ev.score {
+            agg.score_sum += score;
+            agg.score_count += 1;
         }
     }
+}
 
+fn eval_summaries(map: EvalAggs) -> Vec<PathEvalSummary> {
     let mut list: Vec<PathEvalSummary> = map
         .into_iter()
         .map(|((kind, name), agg)| PathEvalSummary {
@@ -1370,36 +1166,42 @@ fn aggregate_path_evals(traces: &[ExtractedTrace]) -> Vec<PathEvalSummary> {
     list
 }
 
-fn aggregate_path_code_context(traces: &[ExtractedTrace]) -> PathCodeContext {
-    let mut services = BTreeSet::new();
-    let mut files = BTreeSet::new();
-    let mut functions = BTreeSet::new();
-    let mut capabilities = BTreeSet::new();
-    let mut models = BTreeSet::new();
-    let mut tools = BTreeSet::new();
+#[derive(Default)]
+struct CodeContextAgg {
+    services: BTreeSet<String>,
+    files: BTreeSet<String>,
+    functions: BTreeSet<String>,
+    capabilities: BTreeSet<String>,
+    models: BTreeSet<String>,
+    tools: BTreeSet<String>,
+}
 
-    for trace in traces {
-        services.extend(trace.services.iter().cloned());
+impl CodeContextAgg {
+    fn add(&mut self, trace: &ExtractedTrace) {
+        self.services.extend(trace.services.iter().cloned());
         for node in &trace.nodes {
-            services.extend(node.services.iter().cloned());
-            files.extend(node.code_context.filepaths.iter().cloned());
-            functions.extend(node.code_context.functions.iter().cloned());
-            capabilities.extend(node.code_context.capabilities.iter().cloned());
-            models.extend(node.code_context.models.iter().cloned());
-            tools.extend(node.code_context.tools.iter().cloned());
+            let code = &node.code_context;
+            self.services.extend(node.services.iter().cloned());
+            self.files.extend(code.filepaths.iter().cloned());
+            self.functions.extend(code.functions.iter().cloned());
+            self.capabilities.extend(code.capabilities.iter().cloned());
+            self.models.extend(code.models.iter().cloned());
+            self.tools.extend(code.tools.iter().cloned());
             if node.kind == NodeKind::Tool {
-                tools.insert(node.label.clone());
+                self.tools.insert(node.label.clone());
             }
         }
     }
 
-    PathCodeContext {
-        services: services.into_iter().collect(),
-        files: files.into_iter().collect(),
-        functions: functions.into_iter().collect(),
-        capabilities: capabilities.into_iter().collect(),
-        models: models.into_iter().collect(),
-        tools: tools.into_iter().collect(),
+    fn finish(self) -> PathCodeContext {
+        PathCodeContext {
+            services: self.services.into_iter().collect(),
+            files: self.files.into_iter().collect(),
+            functions: self.functions.into_iter().collect(),
+            capabilities: self.capabilities.into_iter().collect(),
+            models: self.models.into_iter().collect(),
+            tools: self.tools.into_iter().collect(),
+        }
     }
 }
 
