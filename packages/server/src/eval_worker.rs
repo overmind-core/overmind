@@ -192,9 +192,7 @@ impl EvalMatrixProvider for PgEvalMatrixProvider {
 }
 
 /// The live worker's share of the process's judge client.
-pub fn live_backend(
-    judges: &OpenRouterJevClient,
-) -> (Arc<dyn DecisionBackend>, evals::SpendQueue) {
+pub fn live_backend(judges: &OpenRouterJevClient) -> (Arc<dyn DecisionBackend>, evals::SpendQueue) {
     let client = judges.with_judges("", Vec::new());
     let spend = client.spend_queue();
     (Arc::new(client), spend)
@@ -205,9 +203,7 @@ pub async fn flush_scoring_charges(
     project_id: &str,
     spend: &evals::SpendQueue,
 ) {
-    let charges = std::mem::take(
-        &mut *spend.lock().unwrap_or_else(|err| err.into_inner()),
-    );
+    let charges = std::mem::take(&mut *spend.lock().unwrap_or_else(|err| err.into_inner()));
     let Ok(project_uuid) = normalize_uuid(project_id) else {
         return;
     };
@@ -343,10 +339,7 @@ pub fn parse_cli_args(mut args: impl Iterator<Item = String>) -> Result<CliActio
                 let value = args
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("--limit requires a positive integer"))?;
-                limit = value
-                    .parse::<usize>()
-                    .context("parsing --limit")?
-                    .max(1);
+                limit = value.parse::<usize>().context("parsing --limit")?.max(1);
             }
             "--data-dir" => {
                 let value = args
@@ -383,17 +376,19 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
-    let (controlplane, matrix_provider): (Option<PgControlPlaneStore>, Arc<dyn EvalMatrixProvider>) =
-        match database_url {
-            Some(url) => {
-                let pg = PgControlPlaneStore::connect(&url)
-                    .await
-                    .context("connecting to django postgres")?;
-                let provider = Arc::new(PgEvalMatrixProvider::new(pg.clone()));
-                (Some(pg), provider)
-            }
-            None => (None, Arc::new(evals::StaticMatrixProvider::default())),
-        };
+    let (controlplane, matrix_provider): (
+        Option<PgControlPlaneStore>,
+        Arc<dyn EvalMatrixProvider>,
+    ) = match database_url {
+        Some(url) => {
+            let pg = PgControlPlaneStore::connect(&url)
+                .await
+                .context("connecting to django postgres")?;
+            let provider = Arc::new(PgEvalMatrixProvider::new(pg.clone()));
+            (Some(pg), provider)
+        }
+        None => (None, Arc::new(evals::StaticMatrixProvider::default())),
+    };
 
     let mut worker_cfg = EvalWorkerConfig::from_env().unwrap_or(EvalWorkerConfig {
         interval: Duration::from_secs(DEFAULT_EVAL_INTERVAL_SECS),
@@ -406,7 +401,11 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
     let (backend, spend) = live_backend(&OpenRouterJevClient::new(worker_cfg.jev.clone())?);
 
     let project_ids: Vec<String> = if let Some(pid) = cli.project_id {
-        vec![normalize_uuid(&pid).map_err(|e| anyhow::anyhow!("{e}"))?.to_string()]
+        vec![
+            normalize_uuid(&pid)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .to_string(),
+        ]
     } else if let Some(pg) = &controlplane {
         pg.list_active_project_ids()
             .await

@@ -141,13 +141,8 @@ async fn main() -> anyhow::Result<()> {
     let auth = AuthRegistry::new(controlplane.clone(), django_secret.into_bytes(), clerk)
         .context("building auth registry")?;
 
-    let app = server::multi_project_router(
-        controlplane,
-        auth,
-        Arc::clone(&pool),
-        judges,
-        auth_required,
-    );
+    let app =
+        server::multi_project_router(controlplane, auth, Arc::clone(&pool), judges, auth_required);
 
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

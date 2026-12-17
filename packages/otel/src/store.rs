@@ -399,17 +399,20 @@ pub struct FailureRowData {
     pub failed_scores_json: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct DemoSignalRow {
-    pub id: String,
-    pub signal_type: String,
-    pub severity: String,
-    pub service_name: String,
-    pub message: String,
-    pub trace_id: String,
-    pub conversation_id: String,
-    pub dedupe_key: String,
-    pub occurred_at_ms: i64,
+const CONNECTOR_CREDENTIAL: &str =
+    "json_extract_string(resource_attrs, '$.\"connector.credential_id\"')";
+const CONNECTOR_AGENT: &str =
+    "COALESCE(json_extract_string(attributes, '$.\"connector.agent_key\"'), '')";
+const CONNECTOR_CAPABILITY: &str =
+    "COALESCE(json_extract_string(attributes, '$.\"overmind.capability.id\"'), '')";
+
+/// Imported spans that share an agent, a name and a capability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorSpanGroup {
+    pub agent_key: String,
+    pub span_name: String,
+    pub capability_id: String,
+    pub spans: i64,
 }
 
 fn read_health_counts(row: &Row<'_>) -> duckdb::Result<CapabilityHealth> {
@@ -1126,150 +1129,59 @@ impl Store {
         Ok(changed as i64)
     }
 
-    pub fn relabel_capability_spans(
-        &self,
-        credential_id: &str,
-        capability_id: &str,
-    ) -> Result<i64> {
-        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
-        let patch = serde_json::json!({"overmind.capability.id": capability_id}).to_string();
-        let changed = conn.execute(
-            "UPDATE spans
-             SET attributes = json_merge_patch(attributes, ?::JSON)
-             WHERE json_extract_string(resource_attrs, '$.\"connector.credential_id\"') = ?",
-            params![patch, credential_id],
-        )?;
-        Ok(changed as i64)
+    pub fn connector_span_groups(&self, credential_id: &str) -> Result<Vec<ConnectorSpanGroup>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CONNECTOR_AGENT}, name, {CONNECTOR_CAPABILITY}, count(*)
+             FROM spans
+             WHERE {CONNECTOR_CREDENTIAL} = ?
+             GROUP BY ALL
+             ORDER BY ALL"
+        ))?;
+        let groups = stmt
+            .query_map([credential_id], |row| {
+                Ok(ConnectorSpanGroup {
+                    agent_key: row.get(0)?,
+                    span_name: row.get(1)?,
+                    capability_id: row.get(2)?,
+                    spans: row.get(3)?,
+                })
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        Ok(groups)
     }
 
-    pub fn import_demo_state(
+    /// Returns how many spans changed capability.
+    pub fn relabel_connector_spans(
         &self,
-        scores: &[TraceScoreRow],
-        events: &[DemoSignalRow],
-    ) -> Result<(i64, i64)> {
-        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS span_evals (
-                span_id VARCHAR PRIMARY KEY,
-                trace_id VARCHAR NOT NULL,
-                version INTEGER NOT NULL DEFAULT 0,
-                intent VARCHAR NOT NULL DEFAULT '',
-                fingerprint VARCHAR NOT NULL DEFAULT '',
-                has_score BOOLEAN NOT NULL DEFAULT FALSE,
-                score DOUBLE,
-                metrics JSON NOT NULL,
-                partial JSON NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                error VARCHAR NOT NULL DEFAULT '',
-                claimed_at_ms BIGINT,
-                updated_at_ms BIGINT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS trajectory_evals (
-                trace_id VARCHAR PRIMARY KEY,
-                root_span_id VARCHAR NOT NULL,
-                span_count INTEGER NOT NULL DEFAULT 0,
-                has_trajectory BOOLEAN NOT NULL DEFAULT FALSE,
-                score DOUBLE,
-                passed BOOLEAN,
-                metrics JSON NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms BIGINT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS eval_scores (
-                source_type VARCHAR NOT NULL,
-                source_id VARCHAR NOT NULL,
-                trace_id VARCHAR NOT NULL,
-                score DOUBLE,
-                metrics JSON NOT NULL,
-                created_at_ms BIGINT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS signal_events (
-                id VARCHAR PRIMARY KEY,
-                signal_type VARCHAR NOT NULL,
-                severity VARCHAR NOT NULL,
-                service_name VARCHAR NOT NULL,
-                message VARCHAR NOT NULL,
-                details JSON NOT NULL,
-                trace_id VARCHAR NOT NULL,
-                conversation_id VARCHAR,
-                dedupe_key VARCHAR NOT NULL UNIQUE,
-                occurred_at_ms BIGINT NOT NULL,
-                seen_at_ms BIGINT
-            );",
-        )?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let mut n_scores = 0i64;
-        for score in scores {
-            let metrics = if score.metrics_json.is_empty() {
-                "{}".to_string()
-            } else {
-                score.metrics_json.clone()
-            };
-            conn.execute(
-                "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
-                 VALUES (?, ?, ?, ?, ?::JSON, ?)",
+        credential_id: &str,
+        groups: &[ConnectorSpanGroup],
+    ) -> Result<i64> {
+        let mut conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
+        let tx = conn.transaction()?;
+        let mut changed = 0;
+        for group in groups {
+            // A null removes the key.
+            let capability = Some(&group.capability_id).filter(|id| !id.is_empty());
+            let patch = serde_json::json!({ "overmind.capability.id": capability }).to_string();
+            changed += tx.execute(
+                &format!(
+                    "UPDATE spans
+                     SET attributes = json_merge_patch(attributes, ?::JSON)
+                     WHERE {CONNECTOR_CREDENTIAL} = ? AND name = ? AND {CONNECTOR_AGENT} = ?
+                       AND {CONNECTOR_CAPABILITY} <> ?"
+                ),
                 params![
-                    score.source_type,
-                    score.source_id,
-                    score.trace_id,
-                    score.score,
-                    metrics,
-                    score.created_at_ms.max(now)
+                    patch,
+                    credential_id,
+                    group.span_name,
+                    group.agent_key,
+                    group.capability_id
                 ],
             )?;
-            if score.source_type == "span" {
-                conn.execute(
-                    "INSERT INTO span_evals (
-                        span_id, trace_id, version, has_score, score, metrics, partial, updated_at_ms
-                     ) VALUES (?, ?, 1, TRUE, ?, ?::JSON, '{}'::JSON, ?)
-                     ON CONFLICT (span_id) DO UPDATE SET has_score = TRUE, score = excluded.score",
-                    params![score.source_id, score.trace_id, score.score, metrics, now],
-                )?;
-            }
-            if score.source_type == "trajectory" {
-                conn.execute(
-                    "INSERT INTO trajectory_evals (
-                        trace_id, root_span_id, has_trajectory, score, passed, metrics, updated_at_ms
-                     ) VALUES (?, ?, TRUE, ?, ?, ?::JSON, ?)
-                     ON CONFLICT (trace_id) DO UPDATE SET has_trajectory = TRUE, score = excluded.score",
-                    params![
-                        score.trace_id,
-                        score.source_id,
-                        score.score,
-                        score.score.unwrap_or(0.0) >= 0.5,
-                        metrics,
-                        now
-                    ],
-                )?;
-            }
-            n_scores += 1;
         }
-        let mut n_events = 0i64;
-        for event in events {
-            conn.execute(
-                "INSERT INTO signal_events (
-                    id, signal_type, severity, service_name, message, details, trace_id,
-                    conversation_id, dedupe_key, occurred_at_ms
-                 ) VALUES (?, ?, ?, ?, ?, '{}'::JSON, ?, ?, ?, ?)
-                 ON CONFLICT (id) DO NOTHING",
-                params![
-                    event.id,
-                    event.signal_type,
-                    event.severity,
-                    event.service_name,
-                    event.message,
-                    event.trace_id,
-                    event.conversation_id,
-                    event.dedupe_key,
-                    event.occurred_at_ms
-                ],
-            )?;
-            n_events += 1;
-        }
-        Ok((n_scores, n_events))
+        tx.commit()?;
+        Ok(changed as i64)
     }
 
     pub(crate) fn table_exists(&self, name: &str) -> Result<bool> {

@@ -7,8 +7,8 @@ descendants until a nested boundary takes over. The root capability owns the
 entry_point span.
 
 Capability mapping is mutable and retroactive (lives on ConnectorCredential, not
-the versioned sync config). ``connector.agent_key`` stamped at ingest makes
-relabeling a pure DB update.
+the versioned sync config). ``connector.agent_key`` stamped at ingest lets the
+collector relabel imported spans without another import.
 """
 
 from __future__ import annotations
@@ -18,17 +18,17 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from django.db.models import Q
 from django.utils.text import slugify
 
 from overbae.core.errors import InputValidationError
+from overbae.services import otel_collector
+from overbae.services.capabilities import identity
 from overbae.services.connectors.records import ObservationRecord
 from overbae.services.connectors.schema import (
-    CONNECTOR_CAPABILITY_KEY_ATTR,
-    CONNECTOR_CREDENTIAL_ID_ATTR,
     CapabilityMapping,
     CapabilityMappingSource,
 )
+from overbae.services.connectors.sync import import_projects
 
 logger = logging.getLogger(__name__)
 
@@ -245,8 +245,6 @@ def discover_capabilities(
 def resolve_mapping_targets(project, mapping: dict[str, Any]) -> dict[str, Any]:
     """The mapping with each assignment and the fallback stored as a capability id of this
     project. A target the project does not have is refused, never kept to bind nothing."""
-    from overbae.services.capabilities import identity
-
     resolved = dict(mapping)
     if "assignments" in mapping:
         resolved["assignments"] = {}
@@ -271,8 +269,6 @@ def resolve_capability(agent_key: str | None, mapping: CapabilityMapping | dict[
     Precedence: explicit assignment → ``auto_create`` (the user opted in on the
     wizard) → fallback. Assignments and fallbacks resolve through the alias
     table, so a renamed or merged capability keeps its mapping."""
-    from overbae.services.capabilities import identity
-
     if not agent_key:
         fallback = mapping.get("fallback_capability_id")
         return identity.lookup(project.id, str(fallback)) if fallback else None
@@ -295,13 +291,11 @@ def _observed_capability(project, capability_name: str):
     leftover row of that identity is reused (reactivated in place); a new row is
     runtime-observed so a repo scan never retires it."""
     from overbae.models import Capability
-    from overbae.services.capabilities import identity
 
     known = identity.lookup(project.id, capability_name, include_leftover=True)
     if known is not None:
         if known.status == Capability.Status.LEFTOVER:
             known.set_status(Capability.Status.CURRENT)
-            identity.enqueue_rebind(known.project_id)
         return known
     slug = slugify(capability_name)
     if not slug:
@@ -313,73 +307,23 @@ def _observed_capability(project, capability_name: str):
     return capability
 
 
-def relabel_connector_capabilities(credential, old_mapping: dict | None = None) -> int:
-    """Apply current ``credential.capability_mapping`` to existing connector spans.
-
-    Pure DB update keyed by ``connector.credential_id`` + ``connector.agent_key``.
-    Returns the number of spans whose ``capability_id`` changed.
-    """
-    from overbae.models import Conversation, Span
-    from overbae.services.capabilities import identity
-
+def relabel_connector_capabilities(credential) -> int:
+    """Give the connector's imported spans the capabilities that its current
+    ``capability_mapping`` names. Returns the number of spans that changed."""
     mapping = credential.capability_mapping or {}
-    cred_id = str(credential.id)
-    project = credential.project
-    qs = Span.objects.filter(
-        project=project,
-        resource_attrs__contains={CONNECTOR_CREDENTIAL_ID_ATTR: cred_id},
-    )
-
-    distinct_keys = set(
-        qs.values_list(f"attributes__{CONNECTOR_CAPABILITY_KEY_ATTR}", flat=True).distinct()
-    )
-    by_name: dict[str, Any] = {}
-
-    def name_match(name: str):
-        # Sync falls back to a name match for spans the mapping leaves unassigned.
-        if name.lower() not in by_name:
-            match = identity.lookup(project.id, name)
-            by_name[name.lower()] = match.id if match else None
-        return by_name[name.lower()]
-
+    credential_id = str(credential.pk)
     updated = 0
-    for agent_key in distinct_keys:
-        capability = resolve_capability(agent_key, mapping, project)
-        capability_id = capability.id if capability else None
-        if agent_key is None:
-            matching = qs.filter(
-                Q(**{f"attributes__{CONNECTOR_CAPABILITY_KEY_ATTR}__isnull": True})
-                | Q(**{f"attributes__{CONNECTOR_CAPABILITY_KEY_ATTR}": None})
-            )
-        else:
-            matching = qs.filter(**{f"attributes__{CONNECTOR_CAPABILITY_KEY_ATTR}": agent_key})
-        to_update = []
-        for span in matching:
-            target = capability_id or (name_match(span.name) if span.name else None)
-            if span.capability_id != target:
-                span.capability_id = target
-                to_update.append(span)
-        if to_update:
-            Span.objects.bulk_update(to_update, ["capability"])
-            updated += len(to_update)
-
-    # Re-point Conversation.capability from root spans that now have a capability.
-    if updated:
-        for conv in Conversation.objects.filter(
-            project=project, capability__isnull=True
-        ).iterator():
-            root = (
-                Span.objects.filter(
-                    project=project,
-                    conversation=conv,
-                    parent_span_id__isnull=True,
-                    capability__isnull=False,
-                )
-                .order_by("start_time_ns")
-                .first()
-            )
-            if root is not None:
-                conv.capability_id = root.capability_id
-                conv.save(update_fields=["capability"])
-
+    for project_id in import_projects(credential):
+        groups = []
+        for group in otel_collector.connector_span_groups(project_id, credential_id):
+            agent_key, name = group.get("agentKey", ""), group.get("spanName", "")
+            capability = resolve_capability(agent_key or None, mapping, credential.project)
+            if capability is None and name:
+                # Sync falls back to a name match for spans the mapping leaves unassigned.
+                capability = identity.lookup(credential.project_id, name)
+            target = str(capability.pk) if capability else ""
+            if target != group.get("capabilityId", ""):
+                groups.append({"agentKey": agent_key, "spanName": name, "capabilityId": target})
+        if groups:
+            updated += otel_collector.relabel_connector_spans(project_id, credential_id, groups)
     return updated

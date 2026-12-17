@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 
-from django.db.models.expressions import RawSQL
-
-from overbae.api.span_ordering import llm_model_sql
-from overbae.models import Capability, DeployedModel, FinetuningJob, Span
+from overbae.models import Capability, DeployedModel, FinetuningJob
+from overbae.services import otel_collector
 
 CAPABILITY_ALIAS_PREFIX = "overmind/"
 OBSERVED_MODEL_WINDOW = 500
@@ -27,14 +25,17 @@ def capability_alias(capability_id) -> str:
 
 def observed_capability_model(capability: Capability) -> str:
     """The model most often seen in this capability's LLM spans, or ``""``."""
-    recent = list(
-        Span.objects.filter(capability_id=capability.pk, span_type=Span.SpanType.LLM_CALL)
-        .annotate(_model=RawSQL(f"TRIM({llm_model_sql()})", []))
-        .exclude(_model=None)
-        .exclude(_model="")
-        .order_by("-start_time_ns", "_model")
-        .values_list("_model", flat=True)[:OBSERVED_MODEL_WINDOW]
+    page = otel_collector.list_trace_page(
+        capability.project_id,
+        filters={"capability": str(capability.pk), "has_model": "true"},
+        page_size=OBSERVED_MODEL_WINDOW,
+        all_spans=True,
     )
+    recent = [
+        model.strip()
+        for row in page.get("rows", [])
+        if (model := (row.get("usage") or {}).get("model", "")).strip()
+    ]
     if not recent:
         return ""
     aliased = next((model for model in recent if model.startswith(CAPABILITY_ALIAS_PREFIX)), "")

@@ -77,7 +77,23 @@ impl Backfill {
                 }
             }
         }
+        self.count_quiet_projects().await?;
         Ok(failed)
+    }
+
+    /// A project that only ever sent to the collector, and is quiet now, has no counted days:
+    /// the days worker sees a project once something opens it.
+    async fn count_quiet_projects(&self) -> Result<()> {
+        for project in self.pg.projects_without_trace_days().await? {
+            if *self.stop.borrow() {
+                break;
+            }
+            if self.pool.has_database(&project.to_string()) {
+                let ctx = self.open(project).await?;
+                trace_days::record(&self.pg, &ctx).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn project(&self, project: Uuid) -> Result<Moved> {
@@ -188,17 +204,7 @@ impl Backfill {
                     updated_at_ms: row.updated_at_ms,
                 })?;
             }
-            if events.is_empty() {
-                return Ok(0);
-            }
-            let services = ctx.trace_store.trace_service_names()?;
-            let mut moved = 0;
-            for row in events {
-                let service = services.get(&row.trace_id).cloned().unwrap_or_default();
-                let event = pg_signal_event_to_model(row, service);
-                moved += usize::from(ctx.signal_store.insert_event(&event)?);
-            }
-            Ok(moved)
+            import_signal_events(&ctx, events)
         })
         .await
     }
@@ -231,7 +237,25 @@ impl Stored {
     }
 }
 
-async fn blocking<T: Send + 'static>(
+/// Adds the events that the project lacks. Each names the service of its trace.
+pub(crate) fn import_signal_events(
+    ctx: &ProjectContext,
+    events: Vec<PgSignalEventRow>,
+) -> Result<usize> {
+    if events.is_empty() {
+        return Ok(0);
+    }
+    let services = ctx.trace_store.trace_service_names()?;
+    let mut added = 0;
+    for row in events {
+        let service = services.get(&row.trace_id).cloned().unwrap_or_default();
+        let event = pg_signal_event_to_model(row, service);
+        added += usize::from(ctx.signal_store.insert_event(&event)?);
+    }
+    Ok(added)
+}
+
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tokio::task::spawn_blocking(work)
@@ -349,7 +373,12 @@ pub fn pg_span_to_record(row: PgSpanRow) -> SpanRecord {
     } else {
         row.start_time_ns
     };
-    let events = build_events(row.events, &row.eval_attributes, legacy_trace_score, event_time_ns);
+    let events = build_events(
+        row.events,
+        &row.eval_attributes,
+        legacy_trace_score,
+        event_time_ns,
+    );
     let links = match row.links {
         Value::Array(items) => Value::Array(items),
         _ => Value::Array(Vec::new()),
@@ -552,7 +581,10 @@ fn build_events(
                     .filter(|s| !s.trim().is_empty())
                 {
                     attrs.insert("reason".to_string(), Value::String(reason.to_string()));
-                    attrs.insert("score.reason".to_string(), Value::String(reason.to_string()));
+                    attrs.insert(
+                        "score.reason".to_string(),
+                        Value::String(reason.to_string()),
+                    );
                 }
                 if let Some(kind) = entry_obj
                     .get("type")
@@ -589,9 +621,7 @@ fn build_events(
         }
     }
 
-    if !has_auto_quality
-        && let Some(score) = legacy_trace_score
-    {
+    if !has_auto_quality && let Some(score) = legacy_trace_score {
         events.push(json!({
             "name": "overmind.score",
             "time_unix_nano": event_time_ns,
@@ -710,12 +740,8 @@ mod tests {
                 }
             ]),
             links: json!([]),
-            capability_id: Some(
-                normalize_uuid("68c39e19-930c-438b-b6f7-6dcfdda8938c").unwrap(),
-            ),
-            conversation_id: Some(
-                normalize_uuid("149c08ff-6363-4d1f-932f-0eb1c06c1808").unwrap(),
-            ),
+            capability_id: Some(normalize_uuid("68c39e19-930c-438b-b6f7-6dcfdda8938c").unwrap()),
+            conversation_id: Some(normalize_uuid("149c08ff-6363-4d1f-932f-0eb1c06c1808").unwrap()),
             conversation_external_id: Some("ses_42".into()),
             eval_attributes: json!({
                 "score": 0.92,
@@ -743,7 +769,10 @@ mod tests {
         assert_eq!(rec.received_at_ms, 1_700_000_001_000);
         assert_eq!(rec.service_name, "support-copilot");
         assert_eq!(rec.resource_attrs["service.name"], json!("support-copilot"));
-        assert_eq!(rec.resource_attrs["deployment.environment.name"], json!("prod"));
+        assert_eq!(
+            rec.resource_attrs["deployment.environment.name"],
+            json!("prod")
+        );
 
         // Usage seeded from Postgres `usage` and normalized into DuckDB columns
         assert_eq!(rec.usage.total_tokens, Some(150));

@@ -23,7 +23,6 @@ from django.db import transaction
 from django.utils import timezone
 
 from overbae.models import Cell, Dataset
-from overbae.models.traces import Span
 from overbae.services import otel_collector
 from overbae.services.activity import source_ready
 from overbae.services.datasets import (
@@ -40,6 +39,7 @@ from overbae.services.datasets import (
     store,
 )
 from overbae.services.datasets.partition import split_rows
+from overbae.services.spans import Span
 
 logger = logging.getLogger(__name__)
 
@@ -595,9 +595,6 @@ _CONVERSATION_KEYS = ("conversation.id", "overmind.conversation.id", "gen_ai.con
 
 
 def _conversation_id(root: Span, spans: list[Span]) -> str | None:
-    for span in (root, *spans):
-        if span.conversation_id:
-            return span.conversation.external_id or None
     for span in (root, *spans):
         attrs = span.attributes or {}
         res_attrs = span.resource_attrs or {}

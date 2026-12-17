@@ -10,26 +10,26 @@ use tokio::sync::Semaphore;
 use crate::activity;
 use crate::cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 use crate::pb::{
-    DeleteConnectorSpansRequest, DeleteConnectorSpansResponse, DemoScore, DemoSignalEvent,
-    FailureRow, GetCapabilityHealthRequest, GetCapabilityHealthResponse,
-    GetCapabilityUsageRequest, GetCapabilityUsageResponse, CapabilityActivity,
-    CapabilityTransition, ListCapabilityActivityRequest, ListCapabilityActivityResponse,
-    ListRootOutcomesRequest, ListRootOutcomesResponse, ListSessionsRequest, ListSessionsResponse,
-    NamedCount, RootOutcome, Session, GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest,
-    GetTraceResponse, HealthMetric, HistogramBucketSummary, ImportDemoStateRequest,
-    ImportDemoStateResponse, ListEventsRequest, ListEventsResponse, ListFailuresRequest,
+    CapabilityActivity, ConnectorSpanGroup, DeleteConnectorSpansRequest,
+    DeleteConnectorSpansResponse, FailureRow, GetCapabilityHealthRequest,
+    GetCapabilityHealthResponse, GetCapabilityUsageRequest, GetCapabilityUsageResponse,
+    GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest, GetTraceResponse,
+    HealthMetric, HistogramBucketSummary, ListCapabilityActivityRequest,
+    ListCapabilityActivityResponse, ListConnectorSpanGroupsRequest,
+    ListConnectorSpanGroupsResponse, ListEventsRequest, ListEventsResponse, ListFailuresRequest,
     ListFailuresResponse, ListLogsRequest, ListLogsResponse, ListMetricsRequest,
-    ListMetricsResponse, ListModelsRequest, ListModelsResponse, ListServicesRequest,
-    ListServicesResponse, ListTraceScoresRequest, ListTraceScoresResponse, ListTracesRequest,
+    ListMetricsResponse, ListModelsRequest, ListModelsResponse, ListRootOutcomesRequest,
+    ListRootOutcomesResponse, ListServicesRequest, ListServicesResponse, ListSessionsRequest,
+    ListSessionsResponse, ListTraceScoresRequest, ListTraceScoresResponse, ListTracesRequest,
     ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint, MetricSeries,
-    MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, QueryMetricsRequest,
-    QueryMetricsResponse, RelabelCapabilitySpansRequest, RelabelCapabilitySpansResponse,
-    ServiceMetricSummary, Span, SpanEvent, SpanRow, TelemetryBucket, TraceScore, TraceService,
-    Usage,
+    MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, NamedCount, QueryMetricsRequest,
+    QueryMetricsResponse, RelabelConnectorSpansRequest, RelabelConnectorSpansResponse, RootOutcome,
+    ServiceMetricSummary, Session, Span, SpanEvent, SpanRow, TelemetryBucket, TraceScore,
+    TraceService, Usage,
 };
 use crate::store::{
-    DemoSignalRow, LogEntry, MetricCatalogEntryData, MetricPoint as StoreMetricPoint,
-    SpanEventRecord, SpanRecord, Store, TraceScoreRow, UsageTotals,
+    ConnectorSpanGroup as StoreConnectorSpanGroup, LogEntry, MetricCatalogEntryData,
+    MetricPoint as StoreMetricPoint, SpanEventRecord, SpanRecord, Store, UsageTotals,
 };
 
 const DEFAULT_PAGE_SIZE: i64 = 50;
@@ -550,22 +550,14 @@ impl TraceService for TraceServer {
         let response = self
             .capability_activity_cache
             .get_or_load(&self.read_semaphore, Vec::new(), move || async move {
-                let (traces, transitions) = blocking(move || store.capability_activity()).await?;
+                let traces = blocking(move || store.capability_traces()).await?;
                 Ok::<_, ConnectError>(ListCapabilityActivityResponse {
                     capabilities: traces
                         .into_iter()
-                        .map(|(capability_id, trace_count)| CapabilityActivity {
-                            capability_id,
-                            trace_count,
-                            ..Default::default()
-                        })
-                        .collect(),
-                    transitions: transitions
-                        .into_iter()
-                        .map(|(from, to, count)| CapabilityTransition {
-                            from_capability_id: from,
-                            to_capability_id: to,
-                            count,
+                        .map(|capability| CapabilityActivity {
+                            capability_id: capability.capability_id,
+                            trace_count: capability.trace_count,
+                            span_types: capability.span_types.into_iter().collect(),
                             ..Default::default()
                         })
                         .collect(),
@@ -583,10 +575,9 @@ impl TraceService for TraceServer {
     ) -> ServiceResult<GetCapabilityUsageResponse> {
         let req = request.to_owned_message();
         let store = self.store.clone();
-        let usage = blocking(move || {
-            store.capability_usage(&req.capability_id, req.start_time_ns_gte)
-        })
-        .await?;
+        let usage =
+            blocking(move || store.capability_usage(&req.capability_id, req.start_time_ns_gte))
+                .await?;
         let counts = |names: Vec<activity::NamedCount>| {
             names
                 .into_iter()
@@ -609,7 +600,6 @@ impl TraceService for TraceServer {
             output_tokens: usage.output_tokens,
             models: counts(usage.models),
             tools: counts(usage.tools),
-            span_types: usage.span_types,
             ..Default::default()
         })
     }
@@ -660,63 +650,50 @@ impl TraceService for TraceServer {
         })
     }
 
-    async fn relabel_capability_spans(
+    async fn list_connector_span_groups(
         &self,
         _ctx: RequestContext,
-        request: ServiceRequest<'_, RelabelCapabilitySpansRequest>,
-    ) -> ServiceResult<RelabelCapabilitySpansResponse> {
+        request: ServiceRequest<'_, ListConnectorSpanGroupsRequest>,
+    ) -> ServiceResult<ListConnectorSpanGroupsResponse> {
         let req = request.to_owned_message();
         let store = self.store.clone();
-        let updated = blocking(move || {
-            store.relabel_capability_spans(&req.credential_id, &req.capability_id)
-        })
-        .await?;
-        Response::ok(RelabelCapabilitySpansResponse {
-            updated,
+        let groups = blocking(move || store.connector_span_groups(&req.credential_id)).await?;
+        Response::ok(ListConnectorSpanGroupsResponse {
+            groups: groups
+                .into_iter()
+                .map(|group| ConnectorSpanGroup {
+                    agent_key: group.agent_key,
+                    span_name: group.span_name,
+                    capability_id: group.capability_id,
+                    spans: group.spans,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         })
     }
 
-    async fn import_demo_state(
+    async fn relabel_connector_spans(
         &self,
         _ctx: RequestContext,
-        request: ServiceRequest<'_, ImportDemoStateRequest>,
-    ) -> ServiceResult<ImportDemoStateResponse> {
+        request: ServiceRequest<'_, RelabelConnectorSpansRequest>,
+    ) -> ServiceResult<RelabelConnectorSpansResponse> {
         let req = request.to_owned_message();
-        let scores: Vec<TraceScoreRow> = req
-            .scores
+        let groups: Vec<StoreConnectorSpanGroup> = req
+            .groups
             .into_iter()
-            .map(|score: DemoScore| TraceScoreRow {
-                span_count: None,
-                source_type: score.source_type,
-                source_id: score.source_id,
-                trace_id: score.trace_id,
-                score: score.score,
-                metrics_json: score.metrics_json,
-                created_at_ms: 0,
-            })
-            .collect();
-        let events: Vec<DemoSignalRow> = req
-            .signal_events
-            .into_iter()
-            .map(|event: DemoSignalEvent| DemoSignalRow {
-                id: event.id,
-                signal_type: event.signal_type,
-                severity: event.severity,
-                service_name: event.service_name,
-                message: event.message,
-                trace_id: event.trace_id,
-                conversation_id: event.conversation_id,
-                dedupe_key: event.dedupe_key,
-                occurred_at_ms: event.occurred_at_ms,
+            .map(|group| StoreConnectorSpanGroup {
+                agent_key: group.agent_key,
+                span_name: group.span_name,
+                capability_id: group.capability_id,
+                spans: 0,
             })
             .collect();
         let store = self.store.clone();
-        let (scores, signal_events) =
-            blocking(move || store.import_demo_state(&scores, &events)).await?;
-        Response::ok(ImportDemoStateResponse {
-            scores,
-            signal_events,
+        let updated =
+            blocking(move || store.relabel_connector_spans(&req.credential_id, &groups)).await?;
+        Response::ok(RelabelConnectorSpansResponse {
+            updated,
             ..Default::default()
         })
     }

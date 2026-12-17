@@ -15,8 +15,7 @@ use crate::{
 const ROOT: &str = "(parent_span_id IS NULL OR parent_span_id = '')";
 const CAPABILITY: &str =
     "NULLIF(json_extract_string(attributes, '$.\"overmind.capability.id\"'), '')";
-const CONVERSATION: &str =
-    "COALESCE(NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
+const CONVERSATION: &str = "COALESCE(NULLIF(json_extract_string(attributes, '$.\"gen_ai.conversation.id\"'), ''), \
      NULLIF(json_extract_string(attributes, '$.\"conversation.id\"'), ''))";
 /// Attributes that decide a span's type, in the order they are selected.
 const TYPE_KEYS: [&str; 4] = [
@@ -51,7 +50,13 @@ pub struct CapabilityUsage {
     pub output_tokens: i64,
     pub models: Vec<NamedCount>,
     pub tools: Vec<NamedCount>,
-    pub span_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CapabilityTraces {
+    pub capability_id: String,
+    pub trace_count: i64,
+    pub span_types: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +84,21 @@ pub struct DayCount {
     pub traces: i64,
     pub first_received_at_ms: i64,
     pub last_received_at_ms: i64,
+}
+
+fn attribute(key: &str) -> String {
+    format!("json_extract_string(attributes, '$.\"{key}\"')")
+}
+
+/// The selected [`TYPE_KEYS`], which start at column `first`.
+fn type_attributes(row: &duckdb::Row<'_>, first: usize) -> duckdb::Result<Map<String, Value>> {
+    let mut attributes = Map::new();
+    for (index, key) in TYPE_KEYS.iter().enumerate() {
+        if let Some(value) = row.get::<_, Option<String>>(first + index)? {
+            attributes.insert((*key).to_string(), Value::String(value));
+        }
+    }
+    Ok(attributes)
 }
 
 impl Store {
@@ -182,38 +202,43 @@ impl Store {
         Ok((rows, total))
     }
 
-    /// Traces per capability, and the steps from one capability to another within a trace.
-    pub fn capability_activity(&self) -> Result<(Vec<(String, i64)>, Vec<(String, String, i64)>)> {
+    pub fn capability_traces(&self) -> Result<Vec<CapabilityTraces>> {
         let conn = self.reader()?;
-        let traces = conn
-            .prepare(&format!(
-                "SELECT capability_id, count(DISTINCT trace_id)
-                 FROM (SELECT {CAPABILITY} AS capability_id, trace_id FROM spans)
-                 WHERE capability_id IS NOT NULL
-                 GROUP BY capability_id
-                 ORDER BY capability_id"
-            ))?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<duckdb::Result<Vec<_>>>()?;
-        let transitions = conn
-            .prepare(&format!(
-                "SELECT previous, capability_id, count(*)
-                 FROM (
-                     SELECT capability_id,
-                            lag(capability_id) OVER (
-                                PARTITION BY trace_id ORDER BY start_time_ns, span_id
-                            ) AS previous
-                     FROM (SELECT {CAPABILITY} AS capability_id, trace_id, start_time_ns, span_id
-                           FROM spans)
-                     WHERE capability_id IS NOT NULL
-                 )
-                 WHERE previous <> capability_id
-                 GROUP BY previous, capability_id
-                 ORDER BY previous, capability_id"
-            ))?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<duckdb::Result<Vec<_>>>()?;
-        Ok((traces, transitions))
+        let mut stmt = conn.prepare(&format!(
+            "SELECT capability_id, count(DISTINCT trace_id)
+             FROM (SELECT {CAPABILITY} AS capability_id, trace_id FROM spans)
+             WHERE capability_id IS NOT NULL
+             GROUP BY capability_id"
+        ))?;
+        let mut found: BTreeMap<String, CapabilityTraces> = stmt
+            .query_map([], |row| {
+                let capability_id: String = row.get(0)?;
+                Ok((
+                    capability_id.clone(),
+                    CapabilityTraces {
+                        capability_id,
+                        trace_count: row.get(1)?,
+                        ..CapabilityTraces::default()
+                    },
+                ))
+            })?
+            .collect::<duckdb::Result<_>>()?;
+
+        let keys = TYPE_KEYS.map(attribute).join(", ");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT {CAPABILITY} AS capability_id, name, {keys}
+             FROM spans
+             WHERE {CAPABILITY} IS NOT NULL"
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let (capability_id, name): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(capability) = found.get_mut(&capability_id) {
+                let span_type = classify_span_type(&name, &type_attributes(row, 2)?);
+                capability.span_types.insert(span_type);
+            }
+        }
+        Ok(found.into_values().collect())
     }
 
     pub fn capability_usage(&self, capability_id: &str, since_ns: i64) -> Result<CapabilityUsage> {
@@ -237,7 +262,6 @@ impl Store {
             },
         )?;
 
-        let attribute = |key: &str| format!("json_extract_string(attributes, '$.\"{key}\"')");
         let keys = TYPE_KEYS.map(attribute).join(", ");
         // Grouped by what decides the type, so it is classified once for each kind of span.
         let mut stmt = conn.prepare(&format!(
@@ -253,16 +277,10 @@ impl Store {
         let mut rows = stmt.query(params![since_ns, capability_id])?;
         let mut models: BTreeMap<String, (i64, i64)> = BTreeMap::new();
         let mut tools: BTreeMap<String, (i64, i64)> = BTreeMap::new();
-        let mut span_types = BTreeSet::new();
         while let Some(row) = rows.next()? {
             let name: String = row.get(0)?;
             let model: Option<String> = row.get(1)?;
-            let mut attributes = Map::new();
-            for (index, key) in TYPE_KEYS.iter().enumerate() {
-                if let Some(value) = row.get::<_, Option<String>>(2 + index)? {
-                    attributes.insert((*key).to_string(), Value::String(value));
-                }
-            }
+            let attributes = type_attributes(row, 2)?;
             let (calls, errors): (i64, i64) = (row.get(6)?, row.get(7)?);
             usage.input_tokens += row.get::<_, i64>(8)?;
             usage.output_tokens += row.get::<_, i64>(9)?;
@@ -287,11 +305,9 @@ impl Store {
             if let Some(model) = model.filter(|model| !model.trim().is_empty()) {
                 count(&mut models, model.trim().to_string());
             }
-            span_types.insert(span_type);
         }
         usage.models = most_used(models);
         usage.tools = most_used(tools);
-        usage.span_types = span_types.into_iter().collect();
         Ok(usage)
     }
 

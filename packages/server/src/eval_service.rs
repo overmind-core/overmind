@@ -9,18 +9,21 @@ use buffa::Message;
 use connectrpc::{
     ConnectError, ErrorCode, Limits, RequestContext, Response, ServiceRequest, ServiceResult,
 };
+use controlplane::{PgSignalEventRow, normalize_uuid};
 use evals::{
-    DecisionError, EvalMatrixRow, EvalRowType, JudgeOption, OpenRouterJevClient, Output,
+    DecisionError, EvalMatrixRow, EvalRowType, JudgeOption, OpenRouterJevClient, Output, PastEval,
     SpanEvalState, SpendQueue, output::RETRY_DELAY, score_output,
 };
 use tokio::sync::watch;
 
 use crate::{
-    MAX_BODY_BYTES,
+    MAX_BODY_BYTES, ProjectStorePool,
+    backfill::{blocking, import_signal_events},
     pb::{
-        Criterion, CriterionScore, EvalService, ProviderCharge, ScoreOutputRequest,
-        ScoreOutputResponse,
+        Criterion, CriterionScore, EvalService, ImportHistoryRequest, ImportHistoryResponse,
+        ProviderCharge, ScoreOutputRequest, ScoreOutputResponse,
     },
+    service::from_struct,
 };
 
 /// Shorter than the 60 seconds after which a load balancer drops a silent request.
@@ -39,17 +42,19 @@ type Scoring = watch::Receiver<Option<ScoreOutputResponse>>;
 #[derive(Clone)]
 pub struct EvalServer {
     judges: Arc<OpenRouterJevClient>,
+    pool: Arc<ProjectStorePool>,
     scorings: Arc<Mutex<HashMap<(String, Vec<u8>), (Instant, Scoring)>>>,
 }
 
 impl EvalServer {
-    pub fn router(judges: Arc<OpenRouterJevClient>) -> Router {
+    pub fn router(judges: Arc<OpenRouterJevClient>, pool: Arc<ProjectStorePool>) -> Router {
         let limits = Limits::default()
             .with_max_request_body_size(MAX_BODY_BYTES)
             .with_max_message_size(MAX_BODY_BYTES);
         let service = connectrpc::Router::new()
             .add_service(Arc::new(Self {
                 judges,
+                pool,
                 scorings: Arc::default(),
             }))
             .into_axum_service()
@@ -115,12 +120,7 @@ impl EvalService for EvalServer {
         ctx: RequestContext,
         request: ServiceRequest<'_, ScoreOutputRequest>,
     ) -> ServiceResult<ScoreOutputResponse> {
-        let Some(ScoringProject(project_id)) = ctx.extensions().get().cloned() else {
-            return Err(ConnectError::new(
-                ErrorCode::PermissionDenied,
-                "service token required",
-            ));
-        };
+        let project_id = authorized_project(&ctx)?;
         let request = request.to_owned_message();
         if let Some(unknown) = request
             .criteria
@@ -143,6 +143,66 @@ impl EvalService for EvalServer {
             )),
         }
     }
+
+    async fn import_history(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, ImportHistoryRequest>,
+    ) -> ServiceResult<ImportHistoryResponse> {
+        let project_id = authorized_project(&ctx)?;
+        let request = request.to_owned_message();
+        let past: Vec<PastEval> = request
+            .evaluations
+            .into_iter()
+            .map(|past| PastEval {
+                span_id: past.span_id,
+                trace_id: past.trace_id,
+                evaluation: from_struct(past.evaluation.into_option().unwrap_or_default()),
+                at_ms: past.scored_at_ms,
+            })
+            .collect();
+        let mut events = Vec::with_capacity(request.signal_events.len());
+        for event in request.signal_events {
+            events.push(PgSignalEventRow {
+                id: normalize_uuid(&event.id)
+                    .map_err(|e| ConnectError::new(ErrorCode::InvalidArgument, e.to_string()))?,
+                signal_type: event.signal_type,
+                trace_id: event.trace_id,
+                message: event.message,
+                details: from_struct(event.details.into_option().unwrap_or_default()),
+                dedupe_key: event.dedupe_key,
+                occurred_at_ms: event.occurred_at_ms,
+                seen_at_ms: event.seen_at_ms,
+                conversation_id: Some(event.conversation_id).filter(|id| !id.is_empty()),
+            });
+        }
+        let failed =
+            |error: anyhow::Error| ConnectError::new(ErrorCode::Internal, error.to_string());
+        let project = self
+            .pool
+            .get_or_open_async(&project_id)
+            .await
+            .map_err(failed)?;
+        let imported = blocking(move || {
+            let evaluations = project.eval_store.import_past(&past)?;
+            let signal_events = import_signal_events(&project, events)?;
+            Ok(ImportHistoryResponse {
+                evaluations: evaluations as i64,
+                signal_events: signal_events as i64,
+                ..Default::default()
+            })
+        })
+        .await
+        .map_err(failed)?;
+        Response::ok(imported)
+    }
+}
+
+fn authorized_project(ctx: &RequestContext) -> Result<String, ConnectError> {
+    let project: Option<&ScoringProject> = ctx.extensions().get();
+    project
+        .map(|project| project.0.clone())
+        .ok_or_else(|| ConnectError::new(ErrorCode::PermissionDenied, "service token required"))
 }
 
 /// Every criterion sent applies to the output, whatever the span its row names.

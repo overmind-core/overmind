@@ -14,7 +14,7 @@ from overbae.models import (
     FinetuningJob,
     InferenceCall,
     ProjectMembership,
-    Span,
+    TraceDay,
     User,
 )
 from overbae.services.user_insights import window_start
@@ -166,12 +166,10 @@ def model_usage(arguments, user=None):
             f"{source_labels[row['origin']]}: {row['succeeded']:,} successful / {row['calls'] - row['succeeded']:,} unsuccessful; {row['input_tokens'] + row['output_tokens']:,} tokens."
         )
     if user:
-        traces = Span.objects.filter(
-            project_id__in=project_ids,
-            parent_span_id__isnull=True,
-            received_at__gte=since,
-            received_at__lte=now,
-        ).count()
+        # ``since`` is the start of a UTC day, as every counted day is.
+        traces = TraceDay.objects.filter(
+            project_id__in=project_ids, last_received_at__gte=since
+        ).aggregate(value=Sum("traces", default=0))["value"]
         jobs = FinetuningJob.objects.filter(
             project_id__in=project_ids, created_at__gte=since, created_at__lte=now
         ).count()

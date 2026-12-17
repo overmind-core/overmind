@@ -712,7 +712,7 @@ fn to_value(value: JsonValue) -> Value {
     }
 }
 
-fn from_struct(s: Struct) -> JsonValue {
+pub(crate) fn from_struct(s: Struct) -> JsonValue {
     let map = s
         .fields
         .into_iter()

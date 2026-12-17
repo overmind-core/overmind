@@ -11,10 +11,11 @@ from typing import Any
 
 from overbae.api import overmind_attrs as oc_attrs
 from overbae.innermind import evidence
-from overbae.innermind.span_processor import span_processor_factory
-from overbae.models import Capability, EvalMatrix, Span
+from overbae.models import Capability, EvalMatrix
 from overbae.services.capabilities import identity
 from overbae.services.codebase.anchors import is_script_file, module_dotted_path
+from overbae.services.spans import Span
+from overbae.services.transcripts.envelope import MAX_EXPECTATIONS
 
 DECORATORS = {
     "entry_point": '@overmind.entry_point(capability_id="{capability_id}")',
@@ -135,6 +136,39 @@ def resolve_identity(project_id, span: Span) -> Capability | None:
     return None
 
 
+def _answers_for_capability(span: Span, trace: dict[str, Span]) -> bool:
+    """The trace root, or the topmost span of a capability: the span that carries its answer."""
+    if span.is_root:
+        return True
+    if span.capability_id is None:
+        return False
+    parent = trace.get(span.parent_span_id)
+    return parent is None or parent.capability_id != span.capability_id
+
+
+def _scores(row: EvalMatrix, span: Span, trace: dict[str, Span]) -> bool:
+    """Whether the collector scores the span with the row, as ``select_rows`` in
+    ``packages/evals/src/processor.rs`` decides it."""
+    if (
+        (row.capability_id and row.capability_id != span.capability_id)
+        or (row.span_type and row.span_type != span.span_type)
+        or (row.span_name and row.span_name != span.name)
+    ):
+        return False
+    if row.type != EvalMatrix.Type.LLM or row.span_type or row.span_name:
+        return True
+    # An unscoped expectation describes the capability's answer.
+    return not evidence.is_tool(span) and _answers_for_capability(span, trace)
+
+
+def _own_expectations(span: Span) -> list[str]:
+    declared = [
+        *evidence.read_expectations(span.attributes or {}),
+        *evidence.declared_constraints(span),
+    ]
+    return list(dict.fromkeys(declared))[:MAX_EXPECTATIONS]
+
+
 def grade(
     project_id, spans: list[Span], fallback: Capability | None = None
 ) -> list[dict[str, Any]]:
@@ -162,10 +196,14 @@ def grade(
         root = roots[0] if roots else None
         tool_spans = [span for span in members if evidence.is_tool(span)]
         scored = {
-            span.span_id: [
-                row.name
-                for row in span_processor_factory.get_processor(span).rows(span, matrix, by_id)
-            ]
+            span.span_id: list(
+                dict.fromkeys(
+                    [
+                        *(row.name for row in matrix if _scores(row, span, by_id)),
+                        *_own_expectations(span),
+                    ]
+                )
+            )
             for span in members
         }
         checks = {
@@ -205,12 +243,3 @@ def _declares_tools(capability: Capability | None) -> bool:
         (capability.improvement_metadata or {}).get("capability_card") or {} if capability else {}
     )
     return bool(card.get("tool_spec"))
-
-
-def verify_trace(project_id, trace_id: str, capability: Capability | None = None) -> list[dict]:
-    spans = list(
-        Span.objects.filter(project_id=project_id, trace_id=trace_id)
-        .select_related("capability")
-        .order_by("start_time_ns")
-    )
-    return grade(project_id, spans, capability)

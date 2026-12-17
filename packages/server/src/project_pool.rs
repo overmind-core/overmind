@@ -227,6 +227,12 @@ impl ProjectStorePool {
         Some(ctx)
     }
 
+    /// Whether the project has a database on disk. Opening one creates it.
+    pub fn has_database(&self, project_id: &str) -> bool {
+        controlplane::project_db_path(&self.config.data_dir, project_id)
+            .is_ok_and(|path| path.exists())
+    }
+
     /// Opens or retrieves the unified single-DuckDB context for `project_id`.
     /// All telemetry (`spans`, `metrics`, `logs`), `signals`, and `graph` tables share
     /// `<data_dir>/projects/<PROJECT_ULID>.duckdb` via cloned DuckDB connections.

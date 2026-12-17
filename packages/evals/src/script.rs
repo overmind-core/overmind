@@ -86,15 +86,18 @@ impl Interpreter {
         if sent.is_err() {
             return Err("script used more memory or CPU than allowed".into());
         }
-        let line = self.lines.recv_timeout(WALL_LIMIT).map_err(|err| match err {
-            mpsc::RecvTimeoutError::Timeout => format!(
-                "script ran longer than {}s and was stopped",
-                WALL_LIMIT.as_secs()
-            ),
-            mpsc::RecvTimeoutError::Disconnected => {
-                "script used more memory or CPU than allowed".into()
-            }
-        })?;
+        let line = self
+            .lines
+            .recv_timeout(WALL_LIMIT)
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => format!(
+                    "script ran longer than {}s and was stopped",
+                    WALL_LIMIT.as_secs()
+                ),
+                mpsc::RecvTimeoutError::Disconnected => {
+                    "script used more memory or CPU than allowed".into()
+                }
+            })?;
         serde_json::from_str(&line)
             .map_err(|err| format!("script runner returned invalid JSON: {err}"))
     }

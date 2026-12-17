@@ -6,7 +6,7 @@ from __future__ import annotations
 from django.utils import timezone
 
 from overbae.innermind import checks
-from overbae.models import Capability, EvalMatrix, EvalSet, Span
+from overbae.models import Capability, EvalMatrix, EvalSet
 
 NAME = "Default"
 EXPECTATION_LIMIT = 1_000
@@ -119,12 +119,14 @@ def deterministic_rows(capability: Capability) -> list[EvalMatrix]:
     return rows
 
 
-def check_rows(capability: Capability) -> list[EvalMatrix]:
-    span_types = set(
-        Span.objects.filter(capability=capability)
-        .values_list("span_type", flat=True)
-        .distinct()[:20]
-    )
+def check_rows(capability: Capability, span_types: set[str] | None) -> list[EvalMatrix]:
+    if span_types is None:
+        # Unknown now, so the set keeps the checks it has.
+        span_types = set(
+            EvalMatrix.objects.filter(
+                eval_sets__capability=capability, eval_sets__name=NAME
+            ).values_list("span_type", flat=True)
+        )
     seeded = checks.seed(capability.project)
     names = {
         check
@@ -142,12 +144,13 @@ def check_rows(capability: Capability) -> list[EvalMatrix]:
     ]
 
 
-def upsert(capability: Capability) -> EvalSet:
-    """Rebuilds the Default set's rows and activates it when the capability has no set."""
+def upsert(capability: Capability, span_types: set[str] | None) -> EvalSet:
+    """Rebuilds the Default set's rows and activates it when the capability has no set.
+    ``span_types`` are those its traces have shown; None when they could not be read."""
     started = timezone.now()
     declared = declared_rows(capability)
     expectations = [*expectation_rows(capability), *declared]
-    seeded = [*deterministic_rows(capability), *check_rows(capability)]
+    seeded = [*deterministic_rows(capability), *check_rows(capability, span_types)]
     eval_set, _ = EvalSet.objects.get_or_create(
         project_id=capability.project_id, capability=capability, name=NAME
     )

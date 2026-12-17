@@ -26,7 +26,7 @@ from django.db.models import (
     Sum,
     Value,
 )
-from django.db.models.functions import Coalesce, TruncDay
+from django.db.models.functions import Coalesce, Greatest, TruncDay
 from django.utils import timezone
 
 from overbae.models import (
@@ -40,7 +40,7 @@ from overbae.models import (
     InferenceCall,
     Project,
     ProjectMembership,
-    Span,
+    TraceDay,
     User,
 )
 
@@ -160,17 +160,26 @@ def _scalar(queryset: QuerySet, aggregate: Aggregate) -> Subquery:
     )
 
 
+def _received(member: OuterRef) -> QuerySet[TraceDay]:
+    """Days on which a project of the member received spans while they belonged to it. ``at`` is
+    the first such moment of the day that the count can tell."""
+    # The filter names the membership, so the annotation reads the same one.
+    return TraceDay.objects.filter(
+        project__memberships__user=member,
+        last_received_at__gte=F("project__memberships__created_at"),
+    ).annotate(at=Greatest("first_received_at", "project__memberships__created_at"))
+
+
+def _trace_days(queryset: QuerySet[TraceDay], field: str) -> list[dict[str, Any]]:
+    return _daily(queryset.filter(**{f"{field}__gt": 0}), "first_received_at", Sum(field))
+
+
 def _reached() -> dict[str, Exists]:
     """Per-user activation flags, keyed ``reached_<step>``; correlate on the outer user."""
     member = OuterRef("pk")
     return {
         "reached_joined_project": Exists(ProjectMembership.objects.filter(user=member)),
-        "reached_sent_first_span": Exists(
-            Span.objects.filter(
-                project__memberships__user=member,
-                received_at__gte=F("project__memberships__created_at"),
-            )
-        ),
+        "reached_sent_first_span": Exists(_received(member)),
         "reached_synced_capabilities": Exists(
             Capability.objects.filter(
                 project__memberships__user=member,
@@ -216,15 +225,7 @@ def stage(user: User) -> str:
 def _active_users(since: datetime) -> int:
     return (
         _users()
-        .filter(
-            Exists(
-                Span.objects.filter(
-                    Q(received_at__gte=since),
-                    project__memberships__user=OuterRef("pk"),
-                    received_at__gte=F("project__memberships__created_at"),
-                )
-            )
-        )
+        .filter(Exists(_received(OuterRef("pk")).filter(last_received_at__gte=since)))
         .count()
     )
 
@@ -232,7 +233,7 @@ def _active_users(since: datetime) -> int:
 def overview(since: datetime, active_since: datetime) -> dict[str, Any]:
     users = _users()
     project_ids = _user_project_ids()
-    spans = Span.objects.filter(project_id__in=project_ids, received_at__gte=since)
+    days = TraceDay.objects.filter(project_id__in=project_ids, last_received_at__gte=since)
     jobs = FinetuningJob.objects.filter(project_id__in=project_ids, created_at__gte=since)
     ledger = BillingTelemetry.objects.filter(user__is_guest=False)
     window_ledger = ledger.filter(timestamp__gte=since)
@@ -254,8 +255,8 @@ def overview(since: datetime, active_since: datetime) -> dict[str, Any]:
         ),
         "trace_active_users_7d": _active_users(active_since),
         "trace_active_users_window": _active_users(since),
-        "spans": _daily(spans, "received_at"),
-        "traces": _daily(spans.filter(parent_span_id__isnull=True), "received_at"),
+        "spans": _trace_days(days, "spans"),
+        "traces": _trace_days(days, "traces"),
         "training_jobs": _counts(jobs, "status"),
         "top_base_models": list(
             jobs.order_by()
@@ -301,14 +302,7 @@ def activation(since: datetime) -> dict[str, Any]:
             for step in ACTIVATION_STEPS[1:]
         },
     )
-    first_span = (
-        Span.objects.filter(
-            project__memberships__user=OuterRef("pk"),
-            received_at__gte=F("project__memberships__created_at"),
-        )
-        .order_by("received_at")
-        .values("received_at")[:1]
-    )
+    first_span = _received(OuterRef("pk")).order_by("at").values("at")[:1]
     hours = [
         max((first - joined).total_seconds(), 0) / 3600
         for joined, first in cohort.annotate(first=Subquery(first_span))
@@ -319,6 +313,28 @@ def activation(since: datetime) -> dict[str, Any]:
         "steps": [{"step": step, "users": counts[step]} for step in ACTIVATION_STEPS],
         "median_hours_to_first_span": median(hours) if hours else None,
     }
+
+
+def _moments(step: str) -> QuerySet:
+    """When the outer user's records reached a milestone step, as ``at``."""
+    member = OuterRef("pk")
+    if step == "joined_project":
+        return ProjectMembership.objects.filter(user=member).annotate(at=F("created_at"))
+    if step == "sent_first_span":
+        return _received(member)
+    model, condition = {
+        "synced_capabilities": (
+            Capability,
+            Q(observed=False) & ~Q(status=Capability.Status.DELETED),
+        ),
+        "ran_evaluation": (EvalRun, Q()),
+        "started_training": (FinetuningJob, Q()),
+    }[step]
+    return model.objects.filter(
+        condition,
+        project__memberships__user=member,
+        created_at__gte=F("project__memberships__created_at"),
+    ).annotate(at=F("created_at"))
 
 
 def milestone_customers(since: datetime, *, step: str, limit: int) -> dict[str, Any]:
@@ -332,35 +348,12 @@ def milestone_customers(since: datetime, *, step: str, limit: int) -> dict[str, 
         matched = _users().filter(date_joined__gte=since, date_joined__lte=until)
         rows = matched.annotate(at=F("date_joined"))
     else:
-        sources = {
-            "joined_project": (ProjectMembership, "user_id", "created_at", Q(user__is_guest=False)),
-            "sent_first_span": (Span, "project__memberships__user_id", "received_at", Q()),
-            "synced_capabilities": (
-                Capability,
-                "project__memberships__user_id",
-                "created_at",
-                Q(observed=False) & ~Q(status=Capability.Status.DELETED),
-            ),
-            "ran_evaluation": (EvalRun, "project__memberships__user_id", "created_at", Q()),
-            "started_training": (FinetuningJob, "project__memberships__user_id", "created_at", Q()),
-        }
-        model, user_field, at_field, condition = sources[step]
-        if step != "joined_project":
-            condition &= Q(
-                project__memberships__user__is_guest=False,
-                **{f"{at_field}__gte": F("project__memberships__created_at")},
-            )
-        # Correlate on a scalar user PK across all memberships. Earlier retained
-        # activity excludes the user even if they reached the step in another project.
-        earlier = model.objects.filter(
-            condition, **{user_field: OuterRef("pk"), f"{at_field}__lt": since}
-        )
-        candidates = model.objects.filter(
-            condition,
-            **{user_field: OuterRef("pk"), f"{at_field}__gte": since, f"{at_field}__lte": until},
-        )
-        matched = _users().filter(Exists(candidates), ~Exists(earlier))
-        rows = matched.annotate(at=Subquery(candidates.order_by(at_field).values(at_field)[:1]))
+        # Scalar user PK across all memberships. Earlier retained activity excludes the
+        # user even if they reached the step in another project.
+        moments = _moments(step)
+        candidates = moments.filter(at__gte=since, at__lte=until)
+        matched = _users().filter(Exists(candidates), ~Exists(moments.filter(at__lt=since)))
+        rows = matched.annotate(at=Subquery(candidates.order_by("at").values("at")[:1]))
     return {
         "total": matched.count(),
         "customers": [
@@ -372,7 +365,7 @@ def milestone_customers(since: datetime, *, step: str, limit: int) -> dict[str, 
 
 def users(since: datetime) -> QuerySet[User]:
     member = OuterRef("pk")
-    spans = Span.objects.filter(project__memberships__user=member)
+    days = TraceDay.objects.filter(project__memberships__user=member)
     ledger = BillingTelemetry.objects.filter(user=member)
     zero_usd = Value(Decimal("0"), output_field=USD)
     return _users().annotate(
@@ -387,8 +380,8 @@ def users(since: datetime) -> QuerySet[User]:
             ),
             0,
         ),
-        last_span_at=_scalar(spans, Max("received_at")),
-        spans=Coalesce(_scalar(spans.filter(received_at__gte=since), Count("pk")), 0),
+        last_span_at=_scalar(days, Max("last_received_at")),
+        spans=Coalesce(_scalar(days.filter(last_received_at__gte=since), Sum("spans")), 0),
         training_jobs=Coalesce(
             _scalar(FinetuningJob.objects.filter(project__memberships__user=member), Count("pk")),
             0,
@@ -428,7 +421,7 @@ def user_activity(user: User, since: datetime) -> dict[str, Any]:
     for status, n in _counts(jobs, "status").items():
         totals["started"] += n
         totals[_training_outcome(status)] += n
-    roots = Span.objects.filter(project_id__in=project_ids, parent_span_id__isnull=True)
+    days = TraceDay.objects.filter(project_id__in=project_ids)
     calls = InferenceCall.objects.filter(project_id__in=project_ids)
     by_model = _counts(calls, "deployed_model__model_id")
     datasets = Dataset.objects.filter(project_id__in=project_ids)
@@ -462,8 +455,8 @@ def user_activity(user: User, since: datetime) -> dict[str, Any]:
             ),
         },
         "traces": {
-            "total": roots.count(),
-            "daily": _daily(roots.filter(received_at__gte=since), "received_at"),
+            "total": days.aggregate(value=Sum("traces", default=0))["value"],
+            "daily": _trace_days(days.filter(last_received_at__gte=since), "traces"),
         },
         "inference": {
             "calls": sum(by_model.values()),

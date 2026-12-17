@@ -35,7 +35,9 @@ pub fn classify_span_type(name: &str, attributes: &Map<String, Value>) -> String
     }
     let runs_a_tool = text("gen_ai.operation.name")
         .is_some_and(|operation| operation.eq_ignore_ascii_case("execute_tool"))
-        || ["tool.name", "gen_ai.tool.name"].iter().any(|key| text(key).is_some());
+        || ["tool.name", "gen_ai.tool.name"]
+            .iter()
+            .any(|key| text(key).is_some());
     let name = name.to_ascii_lowercase();
     if runs_a_tool || TOOL_NAME_HINTS.iter().any(|hint| name.contains(hint)) {
         return "tool_call".to_string();
@@ -54,15 +56,31 @@ mod tests {
         for (name, attributes, expected) in [
             ("chat", json!({ "overmind.span.type": "llm" }), "llm_call"),
             ("chat", json!({ "overmind.span.type": "tool" }), "tool_call"),
-            ("run", json!({ "overmind.span.type": "entry_point" }), "entry_point"),
-            ("run", json!({ "openinference.span.kind": "CHAIN" }), "workflow"),
-            ("run", json!({ "gen_ai.operation.name": "execute_tool" }), "tool_call"),
+            (
+                "run",
+                json!({ "overmind.span.type": "entry_point" }),
+                "entry_point",
+            ),
+            (
+                "run",
+                json!({ "openinference.span.kind": "CHAIN" }),
+                "workflow",
+            ),
+            (
+                "run",
+                json!({ "gen_ai.operation.name": "execute_tool" }),
+                "tool_call",
+            ),
             ("run", json!({ "gen_ai.tool.name": "search" }), "tool_call"),
             ("call_tool", json!({}), "tool_call"),
             ("anything", json!({}), "llm_call"),
         ] {
             let attributes = attributes.as_object().unwrap();
-            assert_eq!(classify_span_type(name, attributes), expected, "{name} {attributes:?}");
+            assert_eq!(
+                classify_span_type(name, attributes),
+                expected,
+                "{name} {attributes:?}"
+            );
         }
     }
 }

@@ -147,11 +147,18 @@ mod tests {
         };
         let mut scaled = EvalMatrixRow::llm("p1", "depth", "Explains the answer.");
         scaled.judge_options = Some(vec![
-            crate::JudgeOption { label: "shallow".into(), score: 0.2 },
-            crate::JudgeOption { label: "deep".into(), score: 1.0 },
+            crate::JudgeOption {
+                label: "shallow".into(),
+                score: 0.2,
+            },
+            crate::JudgeOption {
+                label: "deep".into(),
+                score: 1.0,
+            },
         ]);
         let mut named = EvalMatrixRow::deterministic("p1", "expected matches");
-        named.source = "def evaluate(span):\n    return span.output == span.expected, span.name".into();
+        named.source =
+            "def evaluate(span):\n    return span.output == span.expected, span.name".into();
         let output = Output {
             project_id: "p1",
             row_id: "0000000000000007",
@@ -176,6 +183,9 @@ mod tests {
         assert!((state.score.unwrap() - 0.6).abs() < 1e-9);
 
         let (failed, calls) = score(u32::MAX).await;
-        assert_eq!((failed.unwrap_err().reason.as_str(), calls), ("provider_timeout", 3));
+        assert_eq!(
+            (failed.unwrap_err().reason.as_str(), calls),
+            ("provider_timeout", 3)
+        );
     }
 }

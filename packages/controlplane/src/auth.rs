@@ -326,12 +326,21 @@ impl DjangoJwtAuth {
         let Some(verified) = self.verify(token)? else {
             return Ok(None);
         };
-        let user = self.store.get_user_by_id(verified.user_id).await?.ok_or_else(|| {
-            ControlPlaneError::Unauthorized("jwt subject is not an active user".into())
-        })?;
+        let user = self
+            .store
+            .get_user_by_id(verified.user_id)
+            .await?
+            .ok_or_else(|| {
+                ControlPlaneError::Unauthorized("jwt subject is not an active user".into())
+            })?;
         Ok(Some(Principal::User {
             user,
-            auth_scheme: if verified.service { SERVICE_SCHEME } else { "jwt" }.into(),
+            auth_scheme: if verified.service {
+                SERVICE_SCHEME
+            } else {
+                "jwt"
+            }
+            .into(),
         }))
     }
 }

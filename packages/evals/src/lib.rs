@@ -17,8 +17,7 @@ pub use jev::{
     OpenRouterJevClient, ProviderSpend, SpendQueue,
 };
 pub use model::{
-    EvalMatrixRow, EvalRowType, JudgeOption, Metric, SpanEvalState, SpanMetric,
-    TrajectoryEvalState,
+    EvalMatrixRow, EvalRowType, JudgeOption, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState,
 };
 pub use output::{Output, score_output};
 pub use runner::{

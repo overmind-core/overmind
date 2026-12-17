@@ -3,7 +3,8 @@ at ``/api/agent/``. DELETE hides a capability; nothing here drops a row."""
 
 from __future__ import annotations
 
-from django.db.models import Count
+import logging
+
 from drf_spectacular.utils import (
     OpenApiParameter,
     extend_schema,
@@ -25,8 +26,10 @@ from overbae.api.serializers import (
 from overbae.api.sync import RepositorySnapshotSerializer
 from overbae.models import Capability, Project
 from overbae.services import otel_collector
-from overbae.services.capabilities import graph, identity
+from overbae.services.capabilities import identity
 from overbae.services.capability_prompts import sync_capability_prompts
+
+logger = logging.getLogger(__name__)
 
 
 class GraphEdgeSerializer(serializers.Serializer):
@@ -57,9 +60,21 @@ def _capabilities_for(request):
 
 
 def _annotated(qs):
-    return capability_products(qs.select_related("activation")).annotate(
-        trace_count=Count("spans__trace_id", distinct=True)
-    )
+    return capability_products(qs.select_related("activation"))
+
+
+def _count_traces(capabilities):
+    """Sets ``trace_count``; it stays unknown for a project whose collector does not answer."""
+    for project_id in {capability.project_id for capability in capabilities}:
+        try:
+            activity = otel_collector.capability_activity(project_id)
+        except otel_collector.CollectorError:
+            logger.warning("Trace counts are unavailable for project %s", project_id)
+            continue
+        for capability in capabilities:
+            if capability.project_id == project_id:
+                observed = activity.get(str(capability.pk), {})
+                capability.trace_count = int(observed.get("traceCount") or 0)
 
 
 @extend_schema_view(
@@ -103,6 +118,11 @@ class CapabilityViewSet(
             qs = qs.filter(status=Capability.Status.CURRENT)
         return _annotated(qs.select_related("activation")).order_by("-created_at")
 
+    def paginate_queryset(self, queryset):
+        page = super().paginate_queryset(queryset)
+        _count_traces(page)
+        return page
+
     def perform_create(self, serializer):
         # A hand-made capability is runtime-observed: no scan can see it, so no
         # scan may retire it.
@@ -111,8 +131,7 @@ class CapabilityViewSet(
             slug = identity.unique_slug(
                 serializer.validated_data["project"].id, serializer.validated_data.get("name", "")
             )
-        capability = serializer.save(observed=True, slug=slug)
-        identity.enqueue_rebind(capability.project_id)
+        serializer.save(observed=True, slug=slug)
 
     def perform_update(self, serializer):
         serializer.save()
@@ -140,8 +159,7 @@ class CapabilityViewSet(
 
 
 class AgentGraphView(APIView):
-    """One request draws the agent page: current capabilities, evidence edges
-    weighted by observed runtime transitions, and the latest scan."""
+    """One request draws the agent page: current capabilities and the latest scan."""
 
     @extend_schema(
         summary="Get the project's agent graph",
@@ -161,17 +179,11 @@ class AgentGraphView(APIView):
                 "-created_at"
             )
         )
-        try:
-            for capability in current:
-                capability.trace_count = otel_collector.count_selection(
-                    project_id, filters={"capability": str(capability.id)}
-                )
-        except otel_collector.CollectorError:
-            return Response({"detail": "Trace collector is unavailable."}, status=503)
+        _count_traces(current)
         payload = {
             "project": project_id,
             "capabilities": current,
-            "edges": graph.weighted_edges(project_id, []),
+            "edges": [],
         }
         settings = Project.objects.get(pk=project_id).settings or {}
         payload["repository_snapshot"] = settings.get("repository_snapshot")

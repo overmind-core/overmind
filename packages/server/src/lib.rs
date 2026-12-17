@@ -32,8 +32,8 @@ pub mod service;
 pub mod trace_days;
 
 use auth::attach_auth_context;
-use eval_service::{EvalServer, ScoringProject};
 pub use auth::{AuthContext, Credential};
+use eval_service::{EvalServer, ScoringProject};
 pub use project_pool::{ProjectContext, ProjectPoolConfig, ProjectStorePool};
 
 pub mod pb {
@@ -140,8 +140,8 @@ pub fn multi_project_router(
 ) -> Router {
     let state = MultiProjectState {
         controlplane,
+        scoring: EvalServer::router(judges, Arc::clone(&pool)),
         pool,
-        scoring: EvalServer::router(judges),
         auth_required,
     };
 
@@ -212,8 +212,7 @@ fn rpc_access(path: &str) -> ProjectAccess {
         "TestCustomSignal",
         "RebuildGraph",
         "DeleteConnectorSpans",
-        "RelabelCapabilitySpans",
-        "ImportDemoState",
+        "RelabelConnectorSpans",
     ];
     if WRITE.iter().any(|method| path.ends_with(method)) {
         ProjectAccess::Write
@@ -425,7 +424,8 @@ async fn dispatch_rpc(
     }
 }
 
-/// Scoring spends on the platform's provider account, so no user credential reaches it.
+/// Scoring spends on the platform's provider account and an import is taken as it is, so no user
+/// credential reaches either.
 async fn dispatch_scoring(
     State(state): State<MultiProjectState>,
     Extension(auth): Extension<AuthContext>,

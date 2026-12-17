@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import math
@@ -44,7 +45,6 @@ from overbae.models import (
     InferenceRequest,
     ModelActivation,
     ResearchExperiment,
-    Span,
     TrainingCheckpoint,
     TrainingPreparation,
 )
@@ -61,6 +61,7 @@ from overbae.services import (
     slack,
     training_monitoring,
 )
+from overbae.services.capabilities import identity
 from overbae.services.codebase.flow import build_capability_flow
 from overbae.services.connectors.progress import sync_progress
 from overbae.services.datasets import paths, pipeline_bindings, pipeline_packages, workbench
@@ -87,6 +88,7 @@ from overbae.services.mcp.contracts.instrumentation import MAX_INSTRUMENTATION_S
 from overbae.services.mcp.errors import MCPError, error_payload, internal_error
 from overbae.services.mcp.references import project_references, uuid_reference
 from overbae.services.model_activation import activation_progress
+from overbae.services.spans import Span
 from overbae.services.training_preparation import live_progress_for_job
 from overbae.services.training_record import run_record
 from sandbox.documents.languages import LANGUAGES
@@ -738,28 +740,29 @@ def _trace_resource(project, value: str, uri: str) -> dict:
 
 
 def _session_resource(project, value: str, uri: str) -> dict:
-    session, _ = resolve_session(project, value)
-    if session is None:
-        raise _not_found("session", value)
-    spans = list(
-        Span.objects.filter(project=project, conversation_id=session.id)
-        .order_by("-start_time_ns")
-        .values_list("trace_id", flat=True)[: _MAX_LIST * 2]
-    )
-    trace_ids = list(dict.fromkeys(spans))[:_MAX_LIST]
+    try:
+        session, _ = resolve_session(project, value)
+        if session is None:
+            raise _not_found("session", value)
+        page = otel_collector.list_trace_page(
+            project.id, filters={"session": value}, page_size=_MAX_LIST
+        )
+    except otel_collector.CollectorError as exc:
+        raise MCPError("collector_unavailable", "Trace collector is unavailable.") from exc
+    trace_ids = list(dict.fromkeys(row["span"]["traceId"] for row in page.get("rows", [])))
+    trace_count = int(session.get("traceCount") or 0)
+    capability = identity.lookup(project.id, session.get("capabilityId") or "")
     return {
         "uri": uri,
         "kind": "session",
-        "id": str(session.id),
-        "external_id": session.external_id,
-        "name": session.name,
-        "capability": session.capability.slug if session.capability_id else None,
-        "trace_count": len(trace_ids),
-        "truncated": len(spans) > len(trace_ids),
+        "id": session["conversationId"],
+        "capability": capability.slug if capability else None,
+        "trace_count": trace_count,
+        "truncated": trace_count > len(trace_ids),
         "traces": [
             resource_link("traces", trace_id, f"Trace {trace_id}") for trace_id in trace_ids
         ],
-        "created_at": session.created_at,
+        "started_at": dt.datetime.fromtimestamp(int(session["startTimeNs"]) / 1e9, dt.UTC),
     }
 
 

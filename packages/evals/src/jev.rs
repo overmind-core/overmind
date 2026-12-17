@@ -138,7 +138,9 @@ impl ChoiceAnswer {
             }
         }
         if (sum - 1.0).abs() > 0.002 {
-            return Err(format!("decision probabilities sum to {sum}, expected ~1.0"));
+            return Err(format!(
+                "decision probabilities sum to {sum}, expected ~1.0"
+            ));
         }
         let chosen_p = self.probabilities[&self.choice];
         if chosen_p + 1e-6 < max_p {
@@ -205,10 +207,7 @@ pub trait DecisionBackend: Send + Sync {
         question: &'a ChoiceQuestion,
     ) -> BoxFuture<'a, Result<ChoiceAnswer, DecisionError>>;
 
-    fn explain<'a>(
-        &'a self,
-        prompt: &'a str,
-    ) -> BoxFuture<'a, Result<String, String>>;
+    fn explain<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<String, String>>;
 }
 
 /// Halve the longest text field, keeping its head and tail, until the UTF-8 JSON
@@ -393,7 +392,8 @@ impl DecisionCache {
     }
 
     fn insert(&mut self, key: String, answer: ChoiceAnswer) {
-        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.map.entry(key.clone()) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.map.entry(key.clone())
+        {
             entry.insert((Instant::now(), answer));
             return;
         }
@@ -701,8 +701,7 @@ impl DecisionBackend for OpenRouterJevClient {
                     completion_tokens: parsed.usage.as_ref().and_then(|u| u.completion_tokens),
                 });
                 let requested = self.config.decision_model.as_str();
-                if served_model != requested
-                    && !served_model.starts_with(&format!("{requested}-"))
+                if served_model != requested && !served_model.starts_with(&format!("{requested}-"))
                 {
                     return Err(DecisionError::permanent("invalid_response"));
                 }
@@ -903,7 +902,10 @@ mod tests {
                 let (status, body) = if first_line.contains("/systemone") {
                     let hit = s_hits.fetch_add(1, Ordering::SeqCst);
                     if hit == 0 {
-                        ("503 Service Unavailable", r#"{"error":"overloaded"}"#.to_string())
+                        (
+                            "503 Service Unavailable",
+                            r#"{"error":"overloaded"}"#.to_string(),
+                        )
                     } else {
                         (
                             "200 OK",
@@ -959,9 +961,16 @@ mod tests {
             Value::String("Includes booking code.".into()),
         );
 
-        let m1 = judge_expectation(&client, "proj-1", &state, "Includes booking code.", None, None)
-            .await
-            .unwrap();
+        let m1 = judge_expectation(
+            &client,
+            "proj-1",
+            &state,
+            "Includes booking code.",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert!((m1.score.unwrap() - 0.1).abs() < 1e-9);
         assert_eq!(m1.verdict, "no");
         assert_eq!(m1.reason, "Output omitted the booking code.");

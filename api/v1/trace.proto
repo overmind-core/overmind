@@ -23,8 +23,8 @@ service TraceService {
   rpc GetCapabilityUsage(GetCapabilityUsageRequest) returns (GetCapabilityUsageResponse);
   rpc ListRootOutcomes(ListRootOutcomesRequest) returns (ListRootOutcomesResponse);
   rpc DeleteConnectorSpans(DeleteConnectorSpansRequest) returns (DeleteConnectorSpansResponse);
-  rpc RelabelCapabilitySpans(RelabelCapabilitySpansRequest) returns (RelabelCapabilitySpansResponse);
-  rpc ImportDemoState(ImportDemoStateRequest) returns (ImportDemoStateResponse);
+  rpc ListConnectorSpanGroups(ListConnectorSpanGroupsRequest) returns (ListConnectorSpanGroupsResponse);
+  rpc RelabelConnectorSpans(RelabelConnectorSpansRequest) returns (RelabelConnectorSpansResponse);
 }
 
 message Span {
@@ -502,18 +502,11 @@ message ListCapabilityActivityRequest {}
 message CapabilityActivity {
   string capability_id = 1;
   int64 trace_count = 2;
-}
-
-// How often consecutive spans of one trace go from one capability to another.
-message CapabilityTransition {
-  string from_capability_id = 1;
-  string to_capability_id = 2;
-  int64 count = 3;
+  repeated string span_types = 3;
 }
 
 message ListCapabilityActivityResponse {
   repeated CapabilityActivity capabilities = 1;
-  repeated CapabilityTransition transitions = 2;
 }
 
 message GetCapabilityUsageRequest {
@@ -541,7 +534,6 @@ message GetCapabilityUsageResponse {
   // Most used first.
   repeated NamedCount models = 9;
   repeated NamedCount tools = 10;
-  repeated string span_types = 11;
 }
 
 message ListRootOutcomesRequest {
@@ -576,42 +568,29 @@ message DeleteConnectorSpansResponse {
   int64 deleted = 1;
 }
 
-message RelabelCapabilitySpansRequest {
+// The imported spans of one connector that share an agent, a name and a capability.
+message ConnectorSpanGroup {
+  string agent_key = 1;
+  string span_name = 2;
+  // Empty for spans without one.
+  string capability_id = 3;
+  int64 spans = 4;
+}
+
+message ListConnectorSpanGroupsRequest {
   string credential_id = 1;
-  string capability_id = 2;
 }
 
-message RelabelCapabilitySpansResponse {
+message ListConnectorSpanGroupsResponse {
+  repeated ConnectorSpanGroup groups = 1;
+}
+
+message RelabelConnectorSpansRequest {
+  string credential_id = 1;
+  // Gives every span of an agent and a name the group's capability. Its span count is ignored.
+  repeated ConnectorSpanGroup groups = 2;
+}
+
+message RelabelConnectorSpansResponse {
   int64 updated = 1;
-}
-
-message DemoScore {
-  string source_type = 1;
-  string source_id = 2;
-  string trace_id = 3;
-  optional double score = 4;
-  string metrics_json = 5;
-  string root_span_id = 6;
-}
-
-message DemoSignalEvent {
-  string id = 1;
-  string signal_type = 2;
-  string severity = 3;
-  string service_name = 4;
-  string message = 5;
-  string trace_id = 6;
-  string conversation_id = 7;
-  string dedupe_key = 8;
-  int64 occurred_at_ms = 9;
-}
-
-message ImportDemoStateRequest {
-  repeated DemoScore scores = 1;
-  repeated DemoSignalEvent signal_events = 2;
-}
-
-message ImportDemoStateResponse {
-  int64 scores = 1;
-  int64 signal_events = 2;
 }

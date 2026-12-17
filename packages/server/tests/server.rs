@@ -1515,7 +1515,10 @@ async fn scoring_takes_only_the_service_token_and_pays_once_for_a_repeated_reque
     let auth =
         controlplane::AuthRegistry::new(store.clone(), b"test-secret".to_vec(), None).unwrap();
     let token = |kind: &str| {
-        let signed = auth.jwt().unwrap().sign(kind, tenant.user_id, 4_102_444_800);
+        let signed = auth
+            .jwt()
+            .unwrap()
+            .sign(kind, tenant.user_id, 4_102_444_800);
         format!("Bearer {}", signed.unwrap())
     };
     let (user, service) = (token("access"), token("service"));

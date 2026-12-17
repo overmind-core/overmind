@@ -2,11 +2,16 @@ syntax = "proto3";
 
 package api.v1;
 
+import "google/protobuf/struct.proto";
+
 // Scoring for the platform's own evaluation runs. Only the backend's service token may call it.
 service EvalService {
   // Scores one output. An identical request joins the scoring that is already running, or returns
   // its result. Unavailable means it is still running: send the same request again.
   rpc ScoreOutput(ScoreOutputRequest) returns (ScoreOutputResponse);
+  // Keeps scores and signal events that something else made. What the project already has stays.
+  // A span that is scored before it arrives is not scored again.
+  rpc ImportHistory(ImportHistoryRequest) returns (ImportHistoryResponse);
 }
 
 message JudgeOption {
@@ -64,4 +69,35 @@ message ScoreOutputResponse {
   // Why no score exists after every attempt. The output can be scored again.
   string error = 4;
   repeated ProviderCharge charges = 5;
+}
+
+message PastEvaluation {
+  string span_id = 1;
+  string trace_id = 2;
+  // "score" and "metrics" of the span, its "intent", and for a root the "trajectory".
+  google.protobuf.Struct evaluation = 3;
+  int64 scored_at_ms = 4;
+}
+
+message PastSignalEvent {
+  // A UUID.
+  string id = 1;
+  string signal_type = 2;
+  string trace_id = 3;
+  string conversation_id = 4;
+  string message = 5;
+  google.protobuf.Struct details = 6;
+  string dedupe_key = 7;
+  int64 occurred_at_ms = 8;
+  optional int64 seen_at_ms = 9;
+}
+
+message ImportHistoryRequest {
+  repeated PastEvaluation evaluations = 1;
+  repeated PastSignalEvent signal_events = 2;
+}
+
+message ImportHistoryResponse {
+  int64 evaluations = 1;
+  int64 signal_events = 2;
 }

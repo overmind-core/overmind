@@ -562,11 +562,7 @@ fn parse_indexed_messages(attrs: &Map<String, Value>, prefix: &str) -> Option<Ve
             && parts.len() >= 4
             && let Ok(tc_idx) = parts[2].parse::<usize>()
         {
-            let entry = calls
-                .entry(index)
-                .or_default()
-                .entry(tc_idx)
-                .or_default();
+            let entry = calls.entry(index).or_default().entry(tc_idx).or_default();
             let leaf = parts[3];
             if leaf == "id" || leaf == "name" || leaf == "arguments" {
                 entry.insert(leaf.to_string(), value.clone());
@@ -621,7 +617,9 @@ fn parse_indexed_messages(attrs: &Map<String, Value>, prefix: &str) -> Option<Ve
             })
             .unwrap_or_default();
         out.push(ChatMessage {
-            role: role.filter(|r| !r.is_empty()).unwrap_or_else(|| default_role.to_string()),
+            role: role
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| default_role.to_string()),
             content: content.unwrap_or_default(),
             tool_calls,
         });
@@ -766,7 +764,10 @@ fn extract_span_envelope(span: &SpanRecord) -> SpanEnvelope {
         let ts = obj
             .get("time_unix_nano")
             .or_else(|| obj.get("time_ns"))
-            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
             .unwrap_or(0);
         ordered.push((ts, obj));
     }

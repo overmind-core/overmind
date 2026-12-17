@@ -12,9 +12,7 @@ use anyhow::{Context, Result};
 use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
 use serde_json::Value;
 
-use crate::model::{
-    CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState,
-};
+use crate::model::{CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS span_evals (
@@ -154,11 +152,7 @@ impl EvalStore {
     }
 
     fn reader(&self) -> Result<Reader<'_>> {
-        let pooled = self
-            .readers
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pop();
+        let pooled = self.readers.lock().unwrap_or_else(|p| p.into_inner()).pop();
         let conn = match pooled {
             Some(c) => c,
             None => {
@@ -184,7 +178,10 @@ impl EvalStore {
         .map_err(Into::into)
     }
 
-    pub fn get_span_evals_for_ids(&self, span_ids: &[String]) -> Result<HashMap<String, SpanEvalState>> {
+    pub fn get_span_evals_for_ids(
+        &self,
+        span_ids: &[String],
+    ) -> Result<HashMap<String, SpanEvalState>> {
         if span_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -206,7 +203,10 @@ impl EvalStore {
         Ok(out)
     }
 
-    pub fn get_span_evals_for_trace(&self, trace_id: &str) -> Result<HashMap<String, SpanEvalState>> {
+    pub fn get_span_evals_for_trace(
+        &self,
+        trace_id: &str,
+    ) -> Result<HashMap<String, SpanEvalState>> {
         let conn = self.reader()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE trace_id = ?"
@@ -255,7 +255,8 @@ impl EvalStore {
 
         match existing {
             Some((state, claimed_at)) => {
-                if state.has_score && (state.fingerprint.is_empty() || state.fingerprint == fingerprint)
+                if state.has_score
+                    && (state.fingerprint.is_empty() || state.fingerprint == fingerprint)
                 {
                     return Ok(None);
                 }
@@ -503,7 +504,10 @@ impl EvalStore {
                 params![
                     past.trace_id,
                     past.span_id,
-                    trajectory.get("span_count").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    trajectory
+                        .get("span_count")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0) as i32,
                     score,
                     trajectory.get("passed").and_then(Value::as_bool),
                     metrics,
@@ -543,7 +547,9 @@ impl EvalStore {
              LIMIT ?",
         )?;
         let rows = stmt
-            .query_map(params![since_ms, limit as i64], |row| row.get::<_, String>(0))?
+            .query_map(params![since_ms, limit as i64], |row| {
+                row.get::<_, String>(0)
+            })?
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -603,8 +609,7 @@ fn read_span_eval(row: &Row<'_>) -> duckdb::Result<SpanEvalState> {
 
 fn read_trajectory_eval(row: &Row<'_>) -> duckdb::Result<TrajectoryEvalState> {
     let metrics_raw: String = row.get(6)?;
-    let metrics: BTreeMap<String, Metric> =
-        serde_json::from_str(&metrics_raw).unwrap_or_default();
+    let metrics: BTreeMap<String, Metric> = serde_json::from_str(&metrics_raw).unwrap_or_default();
     Ok(TrajectoryEvalState {
         trace_id: row.get(0)?,
         root_span_id: row.get(1)?,

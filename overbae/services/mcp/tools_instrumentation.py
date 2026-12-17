@@ -5,7 +5,7 @@ from __future__ import annotations
 from asgiref.sync import sync_to_async
 
 from overbae.innermind import instrumentation
-from overbae.models import Span
+from overbae.services import otel_collector
 from overbae.services.capabilities import identity
 from overbae.services.mcp.context import MCPContext
 from overbae.services.mcp.contracts.instrumentation import (
@@ -82,7 +82,12 @@ def _verify_sync(
     capability = _resolve_capability(context, payload.capability)
     project_id = str(context.project.id)
     if payload.trace_id:
-        span_count = Span.objects.filter(project_id=project_id, trace_id=payload.trace_id).count()
+        try:
+            traces = otel_collector.fetch_traces(project_id, [payload.trace_id])
+        except otel_collector.CollectorError as exc:
+            raise MCPError("collector_unavailable", "Trace collector is unavailable.") from exc
+        spans = traces.get(payload.trace_id, [])
+        span_count = len(spans)
         if not span_count:
             raise MCPError("resource_not_found", "The trace was not found in this project.")
         if span_count > MAX_VERIFY_TRACE_SPANS:
@@ -91,14 +96,13 @@ def _verify_sync(
                 f"The trace has {span_count} spans; verification accepts at most "
                 f"{MAX_VERIFY_TRACE_SPANS}. Verify a smaller run.",
             )
-        results = instrumentation.verify_trace(project_id, payload.trace_id, capability)
         errors = []
     else:
         spans, errors = instrumentation.build_spans(
             project_id,
             [span.model_dump(mode="python", exclude_none=True) for span in payload.spans],
         )
-        results = instrumentation.grade(project_id, spans, capability)
+    results = instrumentation.grade(project_id, spans, capability)
     ok = bool(results) and not errors and all(not result["punch_list"] for result in results)
     return VerifyInstrumentationOutput(
         summary="Instrumentation verified." if ok else "Instrumentation gaps found.",

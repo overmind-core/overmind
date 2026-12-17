@@ -429,7 +429,14 @@ fn check_regex(span: &SpanRecord, constants: &HashMap<String, Value>) -> CheckOu
     };
     let found = re.is_match(&output);
     if found == must_match {
-        bool_outcome(true, if found { "pattern matched" } else { "pattern absent" })
+        bool_outcome(
+            true,
+            if found {
+                "pattern matched"
+            } else {
+                "pattern absent"
+            },
+        )
     } else {
         bool_outcome(
             false,
@@ -812,7 +819,11 @@ fn check_latency_budget(span: &SpanRecord, constants: &HashMap<String, Value>) -
     let rounded = (dur * 1000.0).round() / 1000.0;
     bool_outcome(
         dur <= max_seconds,
-        format!("{}s, budget {}s", trim_float(rounded), trim_float(max_seconds)),
+        format!(
+            "{}s, budget {}s",
+            trim_float(rounded),
+            trim_float(max_seconds)
+        ),
     )
 }
 
@@ -1035,9 +1046,7 @@ impl<'a> PyParser<'a> {
             let f = raw.parse::<f64>().ok()?;
             serde_json::Number::from_f64(f).map(Value::Number)
         } else {
-            raw.parse::<i64>()
-                .ok()
-                .map(|n| Value::Number(n.into()))
+            raw.parse::<i64>().ok().map(|n| Value::Number(n.into()))
         }
     }
 
@@ -1240,38 +1249,126 @@ mod tests {
         let trace = agent_trace();
         let order = output("Order #42 confirmed for Lisbon");
         let nested = output(r#"{"result": {"status": "OPEN", "total": -5, "note": null}}"#);
-        let calls = "({'name': 'search_flights', 'arguments': {'destination': 'LIS'}}, {'name': 'book'})";
+        let calls =
+            "({'name': 'search_flights', 'arguments': {'destination': 'LIS'}}, {'name': 'book'})";
         let fields = "{'status': {'enum': ['open', 'closed']}, 'total': {'type': 'number', 'min': 0}, 'note': {'type': 'string'}}";
         let cases: Vec<(EvalMatrixRow, SpanRecord)> = vec![
             (row(B::OutputIsValidJson, &[]), output("hello")),
-            (row(B::OutputIsValidJson, &[]), output("```json\n{\"ok\": true}\n```")),
+            (
+                row(B::OutputIsValidJson, &[]),
+                output("```json\n{\"ok\": true}\n```"),
+            ),
             (row(B::OutputIsValidJson, &[]), output("{\"ok\": }")),
             (row(B::OutputIsValidJson, &[]), output("{\"ok\": NaN}")),
             (row(B::ToolSelection, &[]), trace[0].clone()),
             (row(B::ToolSelection, &[]), trace[2].clone()),
             (row(B::ExactMatch, &[]), order.clone()),
-            (row(B::ExactMatch, &[("REFERENCE", "'order #42 confirmed for lisbon'")]), order.clone()),
-            (row(B::ExactMatch, &[("REFERENCE", "'order #42 confirmed for lisbon'"), ("CASE_INSENSITIVE", "False")]), order.clone()),
+            (
+                row(
+                    B::ExactMatch,
+                    &[("REFERENCE", "'order #42 confirmed for lisbon'")],
+                ),
+                order.clone(),
+            ),
+            (
+                row(
+                    B::ExactMatch,
+                    &[
+                        ("REFERENCE", "'order #42 confirmed for lisbon'"),
+                        ("CASE_INSENSITIVE", "False"),
+                    ],
+                ),
+                order.clone(),
+            ),
             (row(B::Contains, &[("NEEDLE", "'lisbon'")]), order.clone()),
-            (row(B::Contains, &[("NEEDLE", "'lisbon'"), ("CASE_INSENSITIVE", "False")]), order.clone()),
+            (
+                row(
+                    B::Contains,
+                    &[("NEEDLE", "'lisbon'"), ("CASE_INSENSITIVE", "False")],
+                ),
+                order.clone(),
+            ),
             (row(B::Regex, &[("PATTERN", "r'#\\d+'")]), order.clone()),
-            (row(B::Regex, &[("PATTERN", "r'error|panic'"), ("MUST_MATCH", "False")]), order.clone()),
-            (row(B::Regex, &[("PATTERN", "r'Order (?=#42)'")]), order.clone()),
+            (
+                row(
+                    B::Regex,
+                    &[("PATTERN", "r'error|panic'"), ("MUST_MATCH", "False")],
+                ),
+                order.clone(),
+            ),
+            (
+                row(B::Regex, &[("PATTERN", "r'Order (?=#42)'")]),
+                order.clone(),
+            ),
             (row(B::Regex, &[("PATTERN", "r'('")]), order.clone()),
-            (row(B::GoalStateMatch, &[("GOAL_MARKERS", "('confirmed', 'lisbon', 'receipt')")]), order.clone()),
-            (row(B::GoalStateMatch, &[("GOAL_MARKERS", "('confirmed', 42)")]), order.clone()),
-            (row(B::JsonRequiredKeys, &[("REQUIRED_KEYS", "('status', 'total')")]), nested.clone()),
-            (row(B::JsonRequiredKeys, &[("REQUIRED_KEYS", "('status', 'missing')")]), nested.clone()),
-            (row(B::JsonRequiredKeys, &[("REQUIRED_KEYS", "('status',)")]), order.clone()),
-            (row(B::SchemaFieldConformance, &[("FIELDS", fields)]), nested.clone()),
-            (row(B::SchemaFieldConformance, &[("FIELDS", fields)]), order.clone()),
-            (row(B::ToolArgsMatch, &[("EXPECTED_CALLS", calls)]), trace[0].clone()),
-            (row(B::ToolArgsMatch, &[("EXPECTED_CALLS", calls), ("MODE", "'exact'")]), trace[0].clone()),
-            (row(B::LlmCallBudget, &[("MAX_LLM_CALLS", "0")]), trace[0].clone()),
-            (row(B::LlmCallBudget, &[("MAX_LLM_CALLS", "1")]), trace[0].clone()),
-            (row(B::LatencyBudget, &[("MAX_SECONDS", "1.0")]), trace[1].clone()),
-            (row(B::CostBudget, &[("MAX_COST", "0.05")]), trace[1].clone()),
-            (row(B::CostBudget, &[("MAX_COST", "0.01")]), trace[1].clone()),
+            (
+                row(
+                    B::GoalStateMatch,
+                    &[("GOAL_MARKERS", "('confirmed', 'lisbon', 'receipt')")],
+                ),
+                order.clone(),
+            ),
+            (
+                row(B::GoalStateMatch, &[("GOAL_MARKERS", "('confirmed', 42)")]),
+                order.clone(),
+            ),
+            (
+                row(
+                    B::JsonRequiredKeys,
+                    &[("REQUIRED_KEYS", "('status', 'total')")],
+                ),
+                nested.clone(),
+            ),
+            (
+                row(
+                    B::JsonRequiredKeys,
+                    &[("REQUIRED_KEYS", "('status', 'missing')")],
+                ),
+                nested.clone(),
+            ),
+            (
+                row(B::JsonRequiredKeys, &[("REQUIRED_KEYS", "('status',)")]),
+                order.clone(),
+            ),
+            (
+                row(B::SchemaFieldConformance, &[("FIELDS", fields)]),
+                nested.clone(),
+            ),
+            (
+                row(B::SchemaFieldConformance, &[("FIELDS", fields)]),
+                order.clone(),
+            ),
+            (
+                row(B::ToolArgsMatch, &[("EXPECTED_CALLS", calls)]),
+                trace[0].clone(),
+            ),
+            (
+                row(
+                    B::ToolArgsMatch,
+                    &[("EXPECTED_CALLS", calls), ("MODE", "'exact'")],
+                ),
+                trace[0].clone(),
+            ),
+            (
+                row(B::LlmCallBudget, &[("MAX_LLM_CALLS", "0")]),
+                trace[0].clone(),
+            ),
+            (
+                row(B::LlmCallBudget, &[("MAX_LLM_CALLS", "1")]),
+                trace[0].clone(),
+            ),
+            (
+                row(B::LatencyBudget, &[("MAX_SECONDS", "1.0")]),
+                trace[1].clone(),
+            ),
+            (
+                row(B::CostBudget, &[("MAX_COST", "0.05")]),
+                trace[1].clone(),
+            ),
+            (
+                row(B::CostBudget, &[("MAX_COST", "0.01")]),
+                trace[1].clone(),
+            ),
         ];
         let mut differences = Vec::new();
         for (row, span) in cases {
@@ -1282,7 +1379,10 @@ mod tests {
             if (fast.score, &fast.verdict, &fast.error)
                 != (script.score, &script.verdict, &script.error)
             {
-                differences.push(format!("{}\n  native {fast:?}\n  script {script:?}", row.source));
+                differences.push(format!(
+                    "{}\n  native {fast:?}\n  script {script:?}",
+                    row.source
+                ));
             }
         }
         assert!(differences.is_empty(), "{}", differences.join("\n"));
@@ -1299,7 +1399,10 @@ mod tests {
             ..EvalMatrixRow::deterministic("p1", "contains")
         };
         let metric = evaluate_deterministic(&edited, &span, &[]).await;
-        assert_eq!((metric.score, metric.reason.as_str()), (Some(0.25), "edited"));
+        assert_eq!(
+            (metric.score, metric.reason.as_str()),
+            (Some(0.25), "edited")
+        );
 
         let other_constant = row(BuiltinCheck::ToolArgsMatch, &[("ARG_PREFIX", "'arg.'")]);
         assert!(native(&other_constant).is_none());
@@ -1331,9 +1434,14 @@ mod tests {
             "ZeroDivisionError: division by zero"
         );
         assert_eq!(
-            score("def evaluate(span):\n    while True: pass").await.error,
+            score("def evaluate(span):\n    while True: pass")
+                .await
+                .error,
             "script used more memory or CPU than allowed"
         );
-        assert_eq!(score("def evaluate(span): return True").await.score, Some(1.0));
+        assert_eq!(
+            score("def evaluate(span): return True").await.score,
+            Some(1.0)
+        );
     }
 }

@@ -15,9 +15,6 @@ from overbae.models import (
     ModelRef,
     Project,
     ProjectMembership,
-    SignalEvent,
-    SignalSubscription,
-    Span,
     User,
     UserOnboarding,
 )
@@ -133,7 +130,6 @@ class CapabilityAdmin(admin.ModelAdmin):
                     "description",
                     "status",
                     "observed",
-                    "cli_version",
                 )
             },
         ),
@@ -162,30 +158,8 @@ class CapabilityAdmin(admin.ModelAdmin):
                 )
             },
         ),
-        ("Scan payload", {"fields": ("improvement_metadata", "usage_stats", "last_activity_at")}),
+        ("Scan payload", {"fields": ("improvement_metadata",)}),
     )
-
-
-@admin.register(Span)
-class SpanAdmin(admin.ModelAdmin):
-    list_display = [
-        "name",
-        "span_type",
-        "operation",
-        "service_name",
-        "trace_id",
-        "span_id",
-        "capability_id",
-        "project_id",
-        "parent_span_id",
-        "kind",
-        "status_code",
-        "duration_ns",
-        "received_at",
-    ]
-    list_filter = ["project", "span_type", "service_name", "kind", "status_code"]
-    search_fields = ["name", "operation", "trace_id", "span_id", "service_name", "parent_span_id"]
-    readonly_fields = ["span_id", "received_at"]
 
 
 @admin.register(UserOnboarding)
@@ -262,18 +236,3 @@ class EvalScoreAdmin(admin.ModelAdmin):
     search_fields = ["source_id", "run__name"]
     readonly_fields = ["id", "created_at"]
     raw_id_fields = ["project", "run"]
-
-
-@admin.register(SignalSubscription)
-class SignalSubscriptionAdmin(admin.ModelAdmin):
-    list_display = ["signal_type", "project", "capability", "enabled", "created_at"]
-    list_filter = ["signal_type", "enabled"]
-    search_fields = ["signal_type", "project__slug"]
-
-
-@admin.register(SignalEvent)
-class SignalEventAdmin(admin.ModelAdmin):
-    list_display = ["signal_type", "project", "trace_id", "occurred_at", "seen_at"]
-    list_filter = ["signal_type", "occurred_at"]
-    search_fields = ["signal_type", "trace_id", "message"]
-    readonly_fields = ["id", "occurred_at"]

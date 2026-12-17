@@ -13,8 +13,8 @@ use crate::{
     auth::verified_key_from_scope,
     crypto::sha256_hex,
     model::{
-        ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, PgTraceDay, Project, Result,
-        User, VerifiedApiKey,
+        ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, PgTraceDay, Project, Result, User,
+        VerifiedApiKey,
     },
 };
 
@@ -328,7 +328,11 @@ impl PgControlPlaneStore {
         .bind(cause_id)
         .bind(resource)
         .bind(quantity as f64)
-        .bind(if quantity > 0 { usd / quantity as f64 } else { usd })
+        .bind(if quantity > 0 {
+            usd / quantity as f64
+        } else {
+            usd
+        })
         .bind(provider_ref)
         .bind(key)
         .execute(&self.pool)
@@ -377,6 +381,17 @@ impl PgControlPlaneStore {
         .await
         .map_err(storage)?;
         tx.commit().await.map_err(storage)
+    }
+
+    pub async fn projects_without_trace_days(&self) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT p.id FROM overbae_project p
+             WHERE NOT EXISTS (SELECT 1 FROM overbae_traceday d WHERE d.project_id = p.id)
+             ORDER BY p.created_at",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)
     }
 
     /// Lists all active project IDs (used by CLI batch runners).

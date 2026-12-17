@@ -18,8 +18,8 @@ from django.utils import timezone
 
 from overbae.core.llms import ModelSpec, call_llm
 from overbae.innermind import replay
-from overbae.models import BillingService, EvalGenerationScheduler, EvalRun, EvalRunRow, Span
-from overbae.services import billing_ledger, model_meter
+from overbae.models import BillingService, EvalGenerationScheduler, EvalRun, EvalRunRow
+from overbae.services import billing_ledger, model_meter, otel_collector
 from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets.examples import matches_reference
@@ -424,7 +424,7 @@ def row_seed(row: row_store.DatasetRow) -> Seed:
 
 
 def trace_seed(run: EvalRun, trace_id: str) -> Seed:
-    spans = list(Span.objects.filter(trace_id=trace_id, project_id=run.project_id))
+    spans = otel_collector.fetch_traces(run.project_id, [trace_id]).get(trace_id, [])
     source = normalizer.reconstruct_spans(spans, promote_harness=not grades_model_surface(run))
     tool_defs = source.get("tool_definitions", [])
     provider = replay.ReplayToolProvider.from_structured(

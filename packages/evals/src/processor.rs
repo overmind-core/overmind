@@ -135,7 +135,9 @@ async fn score_row(
     intent: &str,
 ) -> Result<Metric, DecisionError> {
     match row.row_type {
-        EvalRowType::Deterministic => Ok(checks::evaluate_deterministic(row, span, trace_nodes).await),
+        EvalRowType::Deterministic => {
+            Ok(checks::evaluate_deterministic(row, span, trace_nodes).await)
+        }
         EvalRowType::Llm => {
             let state = llm_evidence(span, intent, &row.source);
             if !state.contains_key("output") {
@@ -145,10 +147,8 @@ async fn score_row(
                 && !options.is_empty()
             {
                 let question = ChoiceQuestion::from_judge_options(options);
-                let values: HashMap<String, f64> = options
-                    .iter()
-                    .map(|o| (o.label.clone(), o.score))
-                    .collect();
+                let values: HashMap<String, f64> =
+                    options.iter().map(|o| (o.label.clone(), o.score)).collect();
                 judge_expectation(
                     backend,
                     project_id,
@@ -216,16 +216,9 @@ pub async fn evaluate_span(
         }
     }
 
-    let futures = distinct_keys.iter().map(|(_, row)| {
-        score_row(
-            backend,
-            opts.project_id,
-            row,
-            span,
-            &trace_nodes,
-            &intent,
-        )
-    });
+    let futures = distinct_keys
+        .iter()
+        .map(|(_, row)| score_row(backend, opts.project_id, row, span, &trace_nodes, &intent));
     let outcomes = join_all(futures).await;
 
     let mut by_source: HashMap<String, Metric> = HashMap::new();
@@ -250,7 +243,10 @@ pub async fn evaluate_span(
         }
         let key = dedup_key(row);
         if let Some(metric) = by_source.get(&key) {
-            done.insert(row.name.clone(), metric.clone().into_span_metric(row.row_type));
+            done.insert(
+                row.name.clone(),
+                metric.clone().into_span_metric(row.row_type),
+            );
         }
     }
 
