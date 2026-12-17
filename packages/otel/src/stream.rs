@@ -9,9 +9,10 @@ use trace_types::{
     Change, ScoreCandidate, SpanKey, SpanRecord, SpanRef, SpanSource,
 };
 
+use trace_types::texts::restore_spans;
+
 use crate::{
     store::{SPAN_COLUMNS, SPAN_SELECT, Store, read_span},
-    texts::restore_spans,
 };
 
 const BATCH_SPANS: usize = 512;

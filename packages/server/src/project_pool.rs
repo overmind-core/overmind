@@ -566,6 +566,32 @@ impl ProjectStorePool {
         guard.values().cloned().collect()
     }
 
+    /// Closes each project whose database stopped after a fatal error, which DuckDB clears only when
+    /// the database opens again. The next use opens it again, with the writes it had committed.
+    pub fn close_failed(&self) {
+        let failed: Vec<Arc<ProjectContext>> = {
+            let mut open = self.open.write().unwrap_or_else(|p| p.into_inner());
+            let ids: Vec<String> = open
+                .iter()
+                // A probe finds what the other stores of the database ran into.
+                .filter(|(_, ctx)| {
+                    let _ = ctx.trace_store.check_health();
+                    ctx.trace_store.is_invalidated()
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.iter().filter_map(|id| open.remove(id)).collect()
+        };
+        for ctx in failed {
+            tracing::error!(project_id = %ctx.project_id, "closing a project database after a fatal error");
+            if let Some(flusher) = ctx.take_flusher()
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                handle.spawn(flusher.shutdown());
+            }
+        }
+    }
+
     /// Probes all currently open project DuckDB instances. Returns an error if any
     /// project database is fatally invalidated or fails a lightweight `SELECT 1` check.
     pub fn check_health(&self) -> Result<(), String> {
@@ -653,6 +679,82 @@ mod tests {
             drop(reading);
             assert!(reopened.join().unwrap());
         });
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn scores_with_long_inputs_move_to_the_current_layout() {
+        const ROWS: i64 = 500;
+        let data_dir = std::env::temp_dir().join(format!("overmind_pool_scores_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let project = controlplane::new_project_id();
+        let path = controlplane::project_db_path(&data_dir, &project).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        {
+            // A database of the release before: spans in the current layout, whole intents.
+            let conn = otel::Store::open(&path).unwrap().try_clone_connection().unwrap();
+            conn.execute_batch(&format!(
+                "SET memory_limit = '3GB';
+                 CREATE TABLE span_evals (
+                     span_id VARCHAR PRIMARY KEY, trace_id VARCHAR NOT NULL,
+                     version INTEGER NOT NULL DEFAULT 0, intent VARCHAR NOT NULL DEFAULT '',
+                     fingerprint VARCHAR NOT NULL DEFAULT '', has_score BOOLEAN NOT NULL DEFAULT FALSE,
+                     score DOUBLE, metrics JSON NOT NULL, partial JSON NOT NULL,
+                     attempts INTEGER NOT NULL DEFAULT 0, error VARCHAR NOT NULL DEFAULT '',
+                     claimed_at_ms BIGINT, updated_at_ms BIGINT NOT NULL);
+                 CREATE INDEX span_evals_trace_idx ON span_evals (trace_id);
+                 CREATE INDEX span_evals_updated_idx ON span_evals (updated_at_ms);
+                 INSERT INTO span_evals
+                 SELECT printf('%016x', i), 't' || (i // 4), 1,
+                        array_to_string(list_transform(range(4_600), lambda j: md5((i * 7_919 + j)::VARCHAR)), ' '),
+                        '', TRUE, 0.5, '{{}}', '{{}}', 1, '', NULL, i
+                 FROM range({ROWS}) t(i);
+                 DROP TABLE layout; CHECKPOINT;"
+            ))
+            .unwrap();
+        }
+        let pool = ProjectStorePool::new(ProjectPoolConfig {
+            data_dir: data_dir.clone(),
+            ingest_buffered: false,
+            project_bytes: Some(64 << 20),
+            move_bytes: Some(256 << 20),
+            ..Default::default()
+        });
+        let ctx = pool.get_or_open(&project).unwrap();
+        assert!(!ctx.trace_store.is_complete());
+        // Reading them needs memory for a block of them, which the move borrows.
+        while !ctx.move_old_rows(pool.config(), Duration::from_secs(60)).unwrap() {}
+        let last = ctx.eval_store.get_span_eval(&format!("{:016x}", ROWS - 1)).unwrap().unwrap();
+        assert_eq!(last.intent.len(), 4_600 * 33 - 1);
+        assert_eq!(ctx.eval_store.scored_span_ids().unwrap().len(), ROWS as usize);
+        // Afterwards they are read and written within the project's own limit.
+        ctx.trace_store.set_memory(64 << 20).unwrap();
+        ctx.trace_store.checkpoint().unwrap();
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn a_database_that_failed_opens_again_with_what_it_committed() {
+        let (pool, data_dir) = pool("failed", 4);
+        let project = controlplane::new_project_id();
+        let ctx = pool.get_or_open(&project).unwrap();
+        ctx.signal_store
+            .upsert_subscription(&signals::SignalSubscription {
+                service_name: String::new(),
+                signal_type: "high_tokens".into(),
+                enabled: false,
+                config: serde_json::json!({}),
+                updated_at_ms: 1,
+            })
+            .unwrap();
+        ctx.trace_store.mark_invalidated("a checkpoint failed");
+        drop(ctx);
+        pool.close_failed();
+        let again = pool.get_or_open(&project).unwrap();
+        assert!(!again.trace_store.is_invalidated());
+        assert_eq!(again.signal_store.list_subscriptions(None).unwrap().len(), 1);
+        drop(again);
         let _ = std::fs::remove_dir_all(data_dir);
     }
 

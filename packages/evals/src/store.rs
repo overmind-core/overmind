@@ -11,7 +11,10 @@ use std::{
 use anyhow::{Context, Result};
 use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
 use serde_json::Value;
-use trace_types::OpenFile;
+use trace_types::{
+    OpenFile,
+    texts::{self, TextIds, TextWriter, plain_place, restore_plain},
+};
 
 use crate::model::{CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState};
 
@@ -100,6 +103,7 @@ pub struct EvalStore {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<Mutex<Vec<Connection>>>,
     read_pool_size: usize,
+    text_ids: Arc<TextIds>,
     /// Last, so that the connections close before it is let go.
     _file: Option<Arc<OpenFile>>,
 }
@@ -145,8 +149,11 @@ impl EvalStore {
 
     pub fn from_shared_connection(writer: Connection, read_pool_size: usize) -> Result<Self> {
         writer
-            .execute_batch(SCHEMA)
+            .execute_batch(texts::SCHEMA)
+            .and_then(|()| writer.execute_batch(SCHEMA))
             .context("initializing evals schema")?;
+        // The trace store counts up from 1.
+        let text_ids = Arc::new(TextIds::down(&writer)?);
         let pool_size = read_pool_size.max(1);
         let mut readers = Vec::with_capacity(pool_size);
         for _ in 0..pool_size {
@@ -160,6 +167,7 @@ impl EvalStore {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(Mutex::new(readers)),
             read_pool_size: pool_size,
+            text_ids,
             _file: None,
         })
     }
@@ -187,16 +195,20 @@ impl EvalStore {
     }
 
     pub fn get_span_eval(&self, span_id: &str) -> Result<Option<SpanEvalState>> {
-        let conn = self.reader()?;
-        conn.query_row(
-            &format!("SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE span_id = ?"),
-            [span_id],
-            read_span_eval,
-        )
-        .optional()
-        .map_err(Into::into)
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
+        let mut found = conn
+            .query_row(
+                &format!("SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE span_id = ?"),
+                [span_id],
+                read_span_eval,
+            )
+            .optional()?;
+        restore_intents(&conn, found.iter_mut())?;
+        Ok(found)
     }
 
+    /// The states of these spans, without their intent.
     pub fn get_span_evals_for_ids(
         &self,
         span_ids: &[String],
@@ -209,7 +221,8 @@ impl EvalStore {
         for chunk in span_ids.chunks(500) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE span_id IN ({placeholders})"
+                "SELECT {} FROM span_evals WHERE span_id IN ({placeholders})",
+                SPAN_EVAL_SELECT.replacen("intent", "'' AS intent", 1)
             );
             let args: Vec<SqlValue> = chunk.iter().cloned().map(SqlValue::Text).collect();
             let mut stmt = conn.prepare(&sql)?;
@@ -253,17 +266,15 @@ impl EvalStore {
         &self,
         trace_id: &str,
     ) -> Result<HashMap<String, SpanEvalState>> {
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE trace_id = ?"
         ))?;
-        let rows = stmt.query_map([trace_id], read_span_eval)?;
-        let mut out = HashMap::new();
-        for row in rows {
-            let item = row?;
-            out.insert(item.span_id.clone(), item);
-        }
-        Ok(out)
+        let mut found: Vec<SpanEvalState> =
+            stmt.query_map([trace_id], read_span_eval)?.collect::<duckdb::Result<_>>()?;
+        restore_intents(&conn, found.iter_mut())?;
+        Ok(found.into_iter().map(|item| (item.span_id.clone(), item)).collect())
     }
 
     pub fn get_trajectory_eval(&self, trace_id: &str) -> Result<Option<TrajectoryEvalState>> {
@@ -300,7 +311,8 @@ impl EvalStore {
             .optional()?;
 
         match existing {
-            Some((state, claimed_at)) => {
+            Some((mut state, claimed_at)) => {
+                restore_intents(&conn, [&mut state])?;
                 if state.has_score
                     && (state.fingerprint.is_empty() || state.fingerprint == fingerprint)
                 {
@@ -370,9 +382,22 @@ impl EvalStore {
         let now = now_ms();
         let metrics_json = serde_json::to_string(&state.metrics)?;
         let partial_json = serde_json::to_string(&state.partial)?;
-        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
-
-        let updated = conn.execute(
+        let mut conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn.transaction()?;
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT intent FROM span_evals WHERE span_id = ? AND has_score = FALSE",
+                [&state.span_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = old.as_deref().and_then(plain_place) {
+            tx.execute("DELETE FROM texts WHERE id = ?", [id])?;
+        }
+        let mut texts = TextWriter::new(&tx, &self.text_ids)?;
+        let intent = texts.plain_text(None, &state.intent)?;
+        texts.finish()?;
+        let updated = tx.execute(
             "UPDATE span_evals
              SET trace_id = ?, version = ?, intent = ?, fingerprint = ?, has_score = ?,
                  score = ?, metrics = ?, partial = ?, attempts = ?, error = ?,
@@ -381,7 +406,7 @@ impl EvalStore {
             params![
                 state.trace_id,
                 state.version as i32,
-                state.intent,
+                intent,
                 state.fingerprint,
                 state.has_score,
                 state.score,
@@ -395,12 +420,13 @@ impl EvalStore {
         )?;
         let stored_final = updated > 0 && state.has_score;
         if stored_final {
-            conn.execute(
+            tx.execute(
                 "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
                  VALUES ('span', ?, ?, ?, ?, ?)",
                 params![state.span_id, state.trace_id, state.score, metrics_json, now],
             )?;
         }
+        tx.commit()?;
         Ok(stored_final)
     }
 
@@ -511,6 +537,7 @@ impl EvalStore {
                 .map(|e| &e.trace_id),
         )?;
         let tx = conn.transaction()?;
+        let mut texts = TextWriter::new(&tx, &self.text_ids)?;
         let mut spans = held(
             &tx,
             "span_evals",
@@ -561,10 +588,13 @@ impl EvalStore {
                     .get("version")
                     .and_then(Value::as_i64)
                     .unwrap_or(1) as i32,
-                evaluation
-                    .get("intent")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
+                texts.plain_text(
+                    None,
+                    evaluation
+                        .get("intent")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                )?,
                 // The fingerprint belongs to the attributes as the backend named them. An empty
                 // one keeps the score final.
                 "",
@@ -649,6 +679,7 @@ impl EvalStore {
         }
         history.flush()?;
         drop(history);
+        texts.finish()?;
         tx.commit()?;
         Ok(added.len())
     }
@@ -712,6 +743,18 @@ fn drop_unfinished<'a>(
     let ids: Vec<&String> = ids.collect();
     if !ids.is_empty() {
         let marks = vec!["?"; ids.len()].join(", ");
+        if table == "span_evals" {
+            // Their intents go with them.
+            conn.execute(
+                &format!(
+                    "DELETE FROM texts WHERE id IN (
+                         SELECT json_extract(intent, '$.\"$text\"[0]')::BIGINT FROM span_evals
+                         WHERE NOT {finished} AND {column} IN ({marks}) AND intent LIKE '{{\"$text\":%'
+                     )"
+                ),
+                params_from_iter(&ids),
+            )?;
+        }
         conn.execute(
             &format!("DELETE FROM {table} WHERE NOT {finished} AND {column} IN ({marks})"),
             params_from_iter(ids),
@@ -738,6 +781,14 @@ fn held<'a>(
         .query_map(params_from_iter(ids), |row| row.get(0))?
         .collect::<duckdb::Result<_>>()?;
     Ok(found)
+}
+
+/// Puts back the intents that were stored apart.
+fn restore_intents<'s>(
+    conn: &Connection,
+    states: impl IntoIterator<Item = &'s mut SpanEvalState>,
+) -> Result<()> {
+    restore_plain(conn, states.into_iter().map(|state| &mut state.intent))
 }
 
 fn object_text(value: Option<&Value>) -> String {
@@ -796,6 +847,86 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A database whose queries may use `megabytes`, as a project's database is.
+    fn small_store(name: &str, megabytes: u64) -> (EvalStore, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("evals-{name}-{}.duckdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&trace_types::settings_sql(&path, Some(megabytes << 20)))
+            .unwrap();
+        (EvalStore::from_shared_connection(conn, 2).unwrap(), path)
+    }
+
+    /// Distinct words, so that compression does not hide the size.
+    fn input(seed: u64, bytes: usize) -> String {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut text = String::with_capacity(bytes + 16);
+        while text.len() < bytes {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            text.push_str(&format!("{:x} ", x % 1_000_003));
+        }
+        text
+    }
+
+    #[test]
+    fn scores_of_long_inputs_stay_within_a_small_memory_limit() {
+        let (store, path) = small_store("intents", 64);
+        let past = |n: u64| PastEval {
+            span_id: format!("{n:016x}"),
+            trace_id: format!("{:032x}", n / 4),
+            evaluation: json!({ "score": 0.9, "intent": input(n, 150 << 10), "metrics": {} }),
+            at_ms: 1,
+        };
+        // A block of these inputs needs several times the memory, which once locked the database.
+        for batch in (0..2_100).collect::<Vec<u64>>().chunks(100) {
+            let evals: Vec<PastEval> = batch.iter().map(|n| past(*n)).collect();
+            assert_eq!(store.import_past(&evals).unwrap(), evals.len());
+        }
+        let mut live = SpanEvalState::empty("live", "trace-live");
+        store.claim_span("live", "trace-live", "").unwrap();
+        live.intent = input(7, 3 << 20);
+        live.has_score = true;
+        assert!(store.persist_span_eval(&live).unwrap());
+
+        let found = store.get_span_eval(&format!("{:016x}", 2_099)).unwrap().unwrap();
+        assert_eq!(found.intent, input(2_099, 150 << 10));
+        let trace = store.get_span_evals_for_trace("trace-live").unwrap();
+        assert_eq!(trace["live"].intent, live.intent);
+        assert_eq!(
+            store.get_span_evals_for_ids(&["live".into()]).unwrap()["live"].intent,
+            "",
+            "a check of many spans leaves their intents out"
+        );
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_replaced_intent_takes_its_text_with_it() {
+        let (store, path) = small_store("replaced", 64);
+        let texts = |store: &EvalStore| -> i64 {
+            let conn = store.reader().unwrap();
+            conn.query_row("SELECT count(DISTINCT id) FROM texts", [], |r| r.get(0))
+                .unwrap()
+        };
+        store.claim_span("s", "t", "").unwrap();
+        let mut state = SpanEvalState::empty("s", "t");
+        state.intent = input(1, 40_000);
+        store.persist_span_eval(&state).unwrap();
+        state.intent = input(2, 40_000);
+        store.persist_span_eval(&state).unwrap();
+        assert_eq!(texts(&store), 1);
+        assert_eq!(store.get_span_eval("s").unwrap().unwrap().intent, state.intent);
+        // An unfinished score gives way to a past one, and so does its text.
+        let past = PastEval { span_id: "s".into(), trace_id: "t".into(), evaluation: json!({ "score": 1.0, "intent": "short" }), at_ms: 1 };
+        assert_eq!(store.import_past(&[past]).unwrap(), 1);
+        assert_eq!(texts(&store), 0);
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn a_past_score_replaces_an_unfinished_one_and_never_a_final_one() {

@@ -3,6 +3,7 @@ pub mod model;
 pub mod semconv;
 pub mod source;
 pub mod span_type;
+pub mod texts;
 pub mod usage;
 
 pub use db_config::{OpenFile, cleanup_stale_temp_dir, memory_sql, settings_sql, temp_dir_for_db};

@@ -275,6 +275,7 @@ fn spawn_unified_worker(
             tokio::select! {
                 _ = &mut stop => break,
                 _ = signals_tick.tick() => {
+                    pool.close_failed();
                     pool.close_surplus();
                     for pid in pool.open_project_ids() {
                         if !stop.is_empty() {

@@ -13,13 +13,13 @@ use std::{
 use anyhow::{Context, Result};
 use duckdb::{Appender, Connection, Transaction, params};
 use serde_json::{Map, Value, json};
-use trace_types::{LogEntry, SpanEventRecord, SpanRecord, short_values};
+use crate::{LogEntry, SpanEventRecord, SpanRecord, short_values};
 
-pub(crate) const SCHEMA: &str = "
+pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS texts (
     id BIGINT NOT NULL,
     part INTEGER NOT NULL,
-    -- The span that goes together with the text.
+    -- The span whose row names the text, which goes with it. A score's text has none.
     span_id VARCHAR,
     body VARCHAR NOT NULL
 );
@@ -57,23 +57,48 @@ fn head(text: &str, bytes: usize) -> &str {
     &text[..end]
 }
 
+/// Where a writer takes the IDs of new texts from. Two writers of one database count in opposite
+/// directions, so that they never take the same ID.
+pub struct TextIds {
+    next: AtomicI64,
+    step: i64,
+}
+
+impl TextIds {
+    /// IDs from 1 up.
+    pub fn up(conn: &Connection) -> Result<Self> {
+        let last: i64 = conn.query_row("SELECT COALESCE(max(id), 0) FROM texts", [], |r| r.get(0))?;
+        Ok(Self { next: AtomicI64::new(last.max(0) + 1), step: 1 })
+    }
+
+    /// IDs from -1 down.
+    pub fn down(conn: &Connection) -> Result<Self> {
+        let last: i64 = conn.query_row("SELECT COALESCE(min(id), 0) FROM texts", [], |r| r.get(0))?;
+        Ok(Self { next: AtomicI64::new(last.min(0) - 1), step: -1 })
+    }
+
+    fn take(&self) -> i64 {
+        self.next.fetch_add(self.step, Ordering::Relaxed)
+    }
+}
+
 /// Stores the long texts of one transaction's rows.
-pub(crate) struct TextWriter<'a> {
+pub struct TextWriter<'a> {
     appender: Appender<'a>,
-    next: &'a AtomicI64,
+    ids: &'a TextIds,
 }
 
 impl<'a> TextWriter<'a> {
-    pub fn new(tx: &'a Transaction<'_>, next: &'a AtomicI64) -> Result<Self> {
+    pub fn new(tx: &'a Transaction<'_>, ids: &'a TextIds) -> Result<Self> {
         Ok(Self {
             appender: tx.appender("texts")?,
-            next,
+            ids,
         })
     }
 
     /// Stores `text` apart and returns its place.
     fn put(&mut self, span_id: Option<&str>, text: &str) -> Result<Value> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let id = self.ids.take();
         let (mut rest, mut part) = (text, 0);
         while !rest.is_empty() {
             let body = head(rest, PART_BYTES);
@@ -118,17 +143,26 @@ impl<'a> TextWriter<'a> {
     }
 
     /// As `whole_text`, for a column of plain text.
-    pub fn plain_text<'s>(&mut self, span_id: &str, text: &'s str) -> Result<Cow<'s, str>> {
+    pub fn plain_text<'s>(&mut self, span_id: Option<&str>, text: &'s str) -> Result<Cow<'s, str>> {
         if text.len() <= ROW_BYTES && !text.starts_with(TEXT_START) {
             return Ok(text.into());
         }
         let whole = Value::from(text).to_string();
-        Ok(json!({ TEXT: self.put(Some(span_id), &whole)? }).to_string().into())
+        Ok(json!({ TEXT: self.put(span_id, &whole)? }).to_string().into())
     }
 
     pub fn finish(mut self) -> Result<()> {
         Ok(self.appender.flush()?)
     }
+}
+
+/// The text that a column of plain text names, if it names one.
+pub fn plain_place(text: &str) -> Option<i64> {
+    text.starts_with(TEXT_START)
+        .then(|| serde_json::from_str::<Value>(text).ok())
+        .flatten()
+        .and_then(|value| reference(&value))
+        .map(|(id, _)| id)
 }
 
 /// Puts the texts that were stored apart back into `values`.
@@ -169,7 +203,7 @@ fn restore(conn: &Connection, values: &mut [&mut Value]) -> Result<()> {
 }
 
 /// Puts texts from a column of plain text back.
-pub(crate) fn restore_plain<'s>(
+pub fn restore_plain<'s>(
     conn: &Connection,
     texts: impl IntoIterator<Item = &'s mut String>,
 ) -> Result<()> {
@@ -222,7 +256,7 @@ fn read(conn: &Connection, wanted: &[(i64, i64)]) -> Result<HashMap<i64, String>
     Ok(texts)
 }
 
-pub(crate) fn restore_spans<'s>(
+pub fn restore_spans<'s>(
     conn: &Connection,
     spans: impl IntoIterator<Item = &'s mut SpanRecord>,
 ) -> Result<()> {
@@ -241,12 +275,12 @@ pub(crate) fn restore_spans<'s>(
     restore_plain(conn, spans.into_iter().map(|span| &mut span.status_message))
 }
 
-pub(crate) fn restore_events(conn: &Connection, events: &mut [SpanEventRecord]) -> Result<()> {
+pub fn restore_events(conn: &Connection, events: &mut [SpanEventRecord]) -> Result<()> {
     let mut values: Vec<&mut Value> = events.iter_mut().map(|e| &mut e.attributes).collect();
     restore(conn, &mut values)
 }
 
-pub(crate) fn restore_logs(conn: &Connection, logs: &mut [LogEntry]) -> Result<()> {
+pub fn restore_logs(conn: &Connection, logs: &mut [LogEntry]) -> Result<()> {
     let mut values: Vec<&mut Value> = Vec::with_capacity(logs.len() * 3);
     for log in logs {
         values.extend([&mut log.body, &mut log.attributes, &mut log.resource_attrs]);
