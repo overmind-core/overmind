@@ -13,7 +13,6 @@ use server::{
 };
 
 const LEASE_PING: Duration = Duration::from_secs(30);
-const DAYS_INTERVAL: Duration = Duration::from_secs(60);
 /// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
 const WORKER_STOP: Duration = Duration::from_secs(20);
 
@@ -99,15 +98,20 @@ async fn main() -> anyhow::Result<()> {
         worker_stopped,
     );
 
-    let (stop_backfill, backfill_stopped) = tokio::sync::watch::channel(false);
+    let (stop_tasks, tasks_stopped) = tokio::sync::watch::channel(false);
     let backfill = tokio::spawn(
         Backfill {
             pg: controlplane.clone(),
             pool: Arc::clone(&pool),
-            stop: backfill_stopped,
+            stop: tasks_stopped.clone(),
         }
         .run(),
     );
+    let days = tokio::spawn(trace_days::keep(
+        controlplane.clone(),
+        Arc::clone(&pool),
+        tasks_stopped,
+    ));
 
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
         .ok()
@@ -181,10 +185,10 @@ async fn main() -> anyhow::Result<()> {
     // A tick that already started holds project files on a blocking thread, which
     // abort() cannot stop.
     let _ = stop_worker.send(());
-    let _ = stop_backfill.send(true);
+    let _ = stop_tasks.send(true);
     if tokio::time::timeout(WORKER_STOP, async {
         let _ = (&mut worker_handle).await;
-        let _ = backfill.await;
+        let _ = tokio::join!(backfill, days);
     })
     .await
     .is_err()
@@ -235,9 +239,6 @@ fn spawn_unified_worker(
 
         let mut graph_tick = tokio::time::interval_at(now + Duration::from_secs(5), graph_interval);
         graph_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-        let mut days_tick = tokio::time::interval_at(now + Duration::from_secs(5), DAYS_INTERVAL);
-        days_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let eval_interval = eval_state
             .as_ref()
@@ -304,22 +305,6 @@ fn spawn_unified_worker(
                             Err(error) => {
                                 tracing::warn!(project_id = %pid, ?error, "background graph tick panicked");
                             }
-                        }
-                    }
-                }
-                _ = days_tick.tick() => {
-                    for ctx in pool.open_projects() {
-                        if ctx.trace_store.is_invalidated() {
-                            continue;
-                        }
-                        let Some(seq) = ctx.days_need_count() else {
-                            continue;
-                        };
-                        match trace_days::record(&controlplane, &ctx).await {
-                            Ok(()) => ctx.mark_days_counted(seq),
-                            Err(error) => tracing::warn!(
-                                project_id = %ctx.project_id, ?error, "counting trace days failed"
-                            ),
                         }
                     }
                 }

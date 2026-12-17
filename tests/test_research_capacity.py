@@ -64,6 +64,7 @@ def scan_to_completion(trigger):
     raise AssertionError("The bounded scan did not settle")
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_large_healthy_source_makes_bounded_progress_without_starving_another_project():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)
@@ -121,6 +122,7 @@ def test_finite_burst_over_two_pages_drains_and_does_not_starve_a_cold_project()
     )
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_large_retained_manifest_pages_exact_evidence_and_suppresses_a_subset():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)
@@ -147,11 +149,12 @@ def test_large_retained_manifest_pages_exact_evidence_and_suppresses_a_subset():
         research_triggers.inspect(other, evidence_fire=first.pk)
     with after_window(experiment.project, recent):
         subset = scan_to_completion(trigger)
-    assert subset.pk != first.pk and subset.evidence["failing"] == 200
-    assert research_triggers.admit(first.pk).state == "admitted"
-    assert research_triggers.admit(subset.pk).reason_code == "unchanged_evidence"
+        assert subset.pk != first.pk and subset.evidence["failing"] == 200
+        assert research_triggers.admit(first.pk).state == "admitted"
+        assert research_triggers.admit(subset.pk).reason_code == "unchanged_evidence"
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_corrupt_oldest_manifest_fails_without_blocking_other_projects():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)
@@ -190,6 +193,7 @@ def finish_source_flow(assignment_id):
 @pytest.mark.covers("capacity")
 @pytest.mark.load
 @pytest.mark.covers("capacity")
+@pytest.mark.usefixtures("trace_collector")
 def test_healthy_page_boundaries_do_not_create_another_failure_occurrence():
     experiment, user, _ = setup_experiment()
     trigger, capability = failure_subscription(experiment, user)

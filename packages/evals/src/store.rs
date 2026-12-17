@@ -447,86 +447,146 @@ impl EvalStore {
     pub fn import_past(&self, evals: &[PastEval]) -> Result<usize> {
         let mut conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
         let tx = conn.transaction()?;
-        let mut imported = 0;
+        let mut spans = held(
+            &tx,
+            "span_evals",
+            "span_id",
+            evals.iter().map(|e| &e.span_id),
+        )?;
+        let mut traces = held(
+            &tx,
+            "trajectory_evals",
+            "trace_id",
+            evals.iter().map(|e| &e.trace_id),
+        )?;
+        let mut added = Vec::new();
         for past in evals {
-            let Some(span_score) = past.evaluation.get("score") else {
-                continue;
-            };
-            let metrics = object_text(past.evaluation.get("metrics"));
-            let intent = past.evaluation.get("intent").and_then(Value::as_str);
-            let version = past.evaluation.get("version").and_then(Value::as_i64);
-            // The fingerprint belongs to the attributes as the backend named them. An empty one
-            // keeps the score final.
-            let added = tx.execute(
-                "INSERT INTO span_evals (
-                     span_id, trace_id, version, intent, fingerprint, has_score, score,
-                     metrics, partial, attempts, error, claimed_at_ms, updated_at_ms
-                 ) VALUES (?, ?, ?, ?, '', TRUE, ?, ?, '{}', 1, '', NULL, ?)
-                 ON CONFLICT DO NOTHING",
-                params![
-                    past.span_id,
-                    past.trace_id,
-                    version.unwrap_or(1) as i32,
-                    intent.unwrap_or_default(),
-                    span_score.as_f64(),
-                    metrics,
-                    past.at_ms,
-                ],
-            )?;
-            if added == 0 {
-                continue;
+            if past.evaluation.get("score").is_some() && spans.insert(past.span_id.clone()) {
+                let trajectory = past.evaluation.get("trajectory").filter(|t| t.is_object());
+                added.push((
+                    past,
+                    trajectory.filter(|_| traces.insert(past.trace_id.clone())),
+                ));
             }
-            imported += added;
-            let mut history = tx.prepare_cached(
-                "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
-                 VALUES (?, ?, ?, ?, ?, ?)",
-            )?;
-            history.execute(params![
-                "span",
+        }
+
+        let mut rows = tx.appender_with_columns(
+            "span_evals",
+            &[
+                "span_id",
+                "trace_id",
+                "version",
+                "intent",
+                "fingerprint",
+                "has_score",
+                "score",
+                "metrics",
+                "partial",
+                "attempts",
+                "error",
+                "claimed_at_ms",
+                "updated_at_ms",
+            ],
+        )?;
+        for (past, _) in &added {
+            let evaluation = &past.evaluation;
+            rows.append_row(params![
                 past.span_id,
                 past.trace_id,
-                span_score.as_f64(),
-                metrics,
-                past.at_ms
+                evaluation
+                    .get("version")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(1) as i32,
+                evaluation
+                    .get("intent")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                // The fingerprint belongs to the attributes as the backend named them. An empty
+                // one keeps the score final.
+                "",
+                true,
+                evaluation.get("score").and_then(Value::as_f64),
+                object_text(evaluation.get("metrics")),
+                "{}",
+                1,
+                "",
+                None::<i64>,
+                past.at_ms,
             ])?;
-            let Some(trajectory) = past.evaluation.get("trajectory").filter(|t| t.is_object())
-            else {
+        }
+        rows.flush()?;
+        drop(rows);
+
+        let mut rows = tx.appender_with_columns(
+            "trajectory_evals",
+            &[
+                "trace_id",
+                "root_span_id",
+                "span_count",
+                "has_trajectory",
+                "score",
+                "passed",
+                "metrics",
+                "attempts",
+                "updated_at_ms",
+            ],
+        )?;
+        for (past, trajectory) in &added {
+            let Some(trajectory) = trajectory else {
                 continue;
             };
-            let score = trajectory.get("score").and_then(Value::as_f64);
-            let metrics = object_text(trajectory.get("metrics"));
-            let added = tx.execute(
-                "INSERT INTO trajectory_evals (
-                     trace_id, root_span_id, span_count, has_trajectory, score, passed,
-                     metrics, attempts, updated_at_ms
-                 ) VALUES (?, ?, ?, TRUE, ?, ?, ?, 1, ?)
-                 ON CONFLICT DO NOTHING",
-                params![
+            rows.append_row(params![
+                past.trace_id,
+                past.span_id,
+                trajectory
+                    .get("span_count")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0) as i32,
+                true,
+                trajectory.get("score").and_then(Value::as_f64),
+                trajectory.get("passed").and_then(Value::as_bool),
+                object_text(trajectory.get("metrics")),
+                1,
+                past.at_ms,
+            ])?;
+        }
+        rows.flush()?;
+        drop(rows);
+
+        let mut history = tx.appender_with_columns(
+            "eval_scores",
+            &[
+                "source_type",
+                "source_id",
+                "trace_id",
+                "score",
+                "metrics",
+                "created_at_ms",
+            ],
+        )?;
+        for (past, trajectory) in &added {
+            let sources = [
+                ("span", &past.span_id, Some(&past.evaluation)),
+                ("trajectory", &past.trace_id, *trajectory),
+            ];
+            for (kind, id, evaluation) in sources {
+                let Some(evaluation) = evaluation else {
+                    continue;
+                };
+                history.append_row(params![
+                    kind,
+                    id,
                     past.trace_id,
-                    past.span_id,
-                    trajectory
-                        .get("span_count")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0) as i32,
-                    score,
-                    trajectory.get("passed").and_then(Value::as_bool),
-                    metrics,
-                    past.at_ms,
-                ],
-            )?;
-            if added > 0 {
-                history.execute(params![
-                    "trajectory",
-                    past.trace_id,
-                    past.trace_id,
-                    score,
-                    metrics,
+                    evaluation.get("score").and_then(Value::as_f64),
+                    object_text(evaluation.get("metrics")),
                     past.at_ms
                 ])?;
             }
         }
+        history.flush()?;
+        drop(history);
         tx.commit()?;
-        Ok(imported)
+        Ok(added.len())
     }
 
     /// Returns trace IDs that have at least one final `span_evals` row updated since
@@ -576,6 +636,26 @@ impl EvalStore {
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(rows)
     }
+}
+
+/// Those of `ids` that the table has.
+fn held<'a>(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    ids: impl ExactSizeIterator<Item = &'a String>,
+) -> Result<HashSet<String>> {
+    if ids.len() == 0 {
+        return Ok(HashSet::new());
+    }
+    let marks = vec!["?"; ids.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {column} FROM {table} WHERE {column} IN ({marks})"
+    ))?;
+    let found = stmt
+        .query_map(params_from_iter(ids), |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    Ok(found)
 }
 
 fn object_text(value: Option<&Value>) -> String {
