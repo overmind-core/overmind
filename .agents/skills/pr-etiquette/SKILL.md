@@ -103,7 +103,7 @@ needs, and the `agent-docs-size` hook enforces its size.
 
 ## Creating
 
-`gh pr create --body-file <file>` works normally. Write the body to a temp file in the scratchpad, never inline via `--body` (quoting breaks on long bodies). Fill in `.github/PULL_REQUEST_TEMPLATE.md` — the Verification section takes the commands you actually ran, not the ones you would run.
+`gh pr create --body-file <file>` works normally. Write the body to a temp file in the scratchpad, never inline via `--body` (quoting breaks on long bodies). Fill in `.github/PULL_REQUEST_TEMPLATE.md`. Summary always starts with a concise problem statement, then says what the PR does to solve it, then the table. The Verification section takes the commands you actually ran, not the ones you would run.
 
 ## Editing title/body — use REST, not gh pr edit
 

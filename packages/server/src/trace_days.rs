@@ -45,6 +45,8 @@ pub async fn keep(
         let stopping = *stop.borrow();
         for project in pool.changed_projects() {
             let counted = match pool.get_or_open_async(&project).await {
+                // Its counts wait for its older rows.
+                Ok(ctx) if !ctx.trace_store.is_complete() => continue,
                 Ok(ctx) => record(&pg, &ctx).await,
                 Err(error) => Err(error),
             };

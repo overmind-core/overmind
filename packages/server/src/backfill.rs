@@ -26,6 +26,7 @@ const ID_PAGE: i64 = 5_000;
 const BATCH_SPANS: usize = 500;
 /// Compressed JSONB per batch. Spans can carry snapshots of several megabytes.
 const BATCH_BYTES: u64 = 1024 * 1024;
+const OLD_ROWS_WAIT: Duration = Duration::from_secs(1);
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -217,10 +218,18 @@ impl Backfill {
 
     /// Called for each batch: the pool may close an idle project between two of them.
     async fn open(&self, project: Uuid) -> Result<Arc<ProjectContext>> {
-        if *self.stop.borrow() {
-            bail!("the server is stopping");
+        loop {
+            if *self.stop.borrow() {
+                bail!("the server is stopping");
+            }
+            let ctx = self.pool.get_or_open_async(&project.to_string()).await?;
+            // Until then its database seems to lack spans that it has.
+            if ctx.trace_store.is_complete() {
+                return Ok(ctx);
+            }
+            drop(ctx);
+            tokio::time::sleep(OLD_ROWS_WAIT).await;
         }
-        self.pool.get_or_open_async(&project.to_string()).await
     }
 }
 

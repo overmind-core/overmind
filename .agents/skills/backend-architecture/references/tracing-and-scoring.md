@@ -20,7 +20,9 @@ The collector keeps any project within its memory (`packages/server/src/memory.r
 
 Every write gives its spans a `change_seq`. The signal runner and the graph builder each save how far they read, so opening a project starts no scan. A changed signal setting judges the whole window again in the background, after new spans. Bump `change_seq` in any new code that updates stored spans.
 
-A query over many spans reads the columns of `SpanColumns` (`capability_id`, `conversation_id`, `labels`), never `attributes`, whose text can be megabytes per span. `fill_columns` gives them to databases from before they existed, one project at a time; the signals, graph and scores of a project wait for it.
+A query over many spans reads the columns `capability_id`, `conversation_id` and `labels`, never `attributes`. DuckDB unpacks 2,048 rows of a column together, so no row may hold a long text: `texts.rs` stores it in 16 KB parts in the `texts` table, and the row keeps `{"$text": [id, bytes]}`. Write spans, events and logs through `TextWriter`, and pass what you read through `restore_spans`, `restore_events` or `restore_logs`.
+
+A database from before `texts` gets new tables when it opens, and `move_old_rows` moves its rows over in the background, one project at a time, newest first. Until then its older traces are missing from lists, and its signals, graph, scores and day counts wait.
 
 One process writes. `WriterLease` takes over from a holder that has been silent for 30 seconds, because RDS Proxy can keep a dead task's session, and its lock, for minutes.
 
