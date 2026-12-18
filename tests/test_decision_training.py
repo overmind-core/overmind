@@ -118,11 +118,11 @@ def test_a_foundation_trains_decisions_on_the_qualified_decision_runtime():
     from modal_shared.decisions import DECISION_OBJECTIVES
     from modal_shared.stacks import (
         NATIVE_FOUNDATION_STACKS,
-        TRAIN_CLEF2,
-        TRAIN_DECISION,
-        TRAIN_GAVEL,
+        TRAIN_CLEF2_GDN,
+        TRAIN_DECISION_GDN,
+        TRAIN_GAVEL_GDN,
         TRAIN_KEV,
-        TRAIN_QEV,
+        TRAIN_QEV_GDN,
     )
     from overbae.modal.model_registry import get_unsloth_image
     from overbae.services.training_preparation import training_stack
@@ -130,12 +130,12 @@ def test_a_foundation_trains_decisions_on_the_qualified_decision_runtime():
     decision = next(iter(DECISION_OBJECTIVES))
     # A foundation offered for decision training has a chat image without the encoder.
     assert get_unsloth_image("ornith-ai/Ornith-1.5-9B") in NATIVE_FOUNDATION_STACKS
-    assert training_stack("ornith-ai/Ornith-1.5-9B", decision) == TRAIN_DECISION
+    assert training_stack("ornith-ai/Ornith-1.5-9B", decision) == TRAIN_DECISION_GDN
     # Kev's trainer brings its own runtime; chat training keeps the family's image.
     assert training_stack("jaredpalmer/kev-4b", decision) == TRAIN_KEV
-    assert training_stack("baselabs/joey-1", decision) == TRAIN_QEV
-    assert training_stack("Cloudflare/clef-2", decision) == TRAIN_CLEF2
-    assert training_stack("grafanalabs/gavel-1-nano", decision) == TRAIN_GAVEL
+    assert training_stack("baselabs/joey-1", decision) == TRAIN_QEV_GDN
+    assert training_stack("Cloudflare/clef-2", decision) == TRAIN_CLEF2_GDN
+    assert training_stack("grafanalabs/gavel-1-nano", decision) == TRAIN_GAVEL_GDN
     assert training_stack("ornith-ai/Ornith-1.5-9B", "sft") == get_unsloth_image(
         "ornith-ai/Ornith-1.5-9B"
     )

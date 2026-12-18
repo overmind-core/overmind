@@ -2,7 +2,7 @@ import pytest
 
 from modal_shared.modelfam import resolve
 from modal_shared.serving.decision_http import decision_endpoint_name, qev_serve_command
-from modal_shared.stacks import SERVE_QEV, TRAIN_QEV
+from modal_shared.stacks import SERVE_QEV, TRAIN_QEV_GDN
 from overbae.services.sft_assets.qev_engine import (
     admit_baselabs_row,
     baselabs_row,
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.covers("model-runtime")
 def test_baselabs_family_uses_the_qev_runtime() -> None:
     spec = resolve("baselabs/mammoth-1")
     assert spec.key == "baselabs"
-    assert spec.train_image == TRAIN_QEV
+    assert spec.train_image == TRAIN_QEV_GDN
     assert spec.serve_image == SERVE_QEV
     assert decision_endpoint_name("baselabs/joey-1") == "QevEndpoint"
     assert decision_endpoint_name("Cloudflare/clef") == "DecisionEndpoint"

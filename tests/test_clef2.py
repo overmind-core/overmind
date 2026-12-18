@@ -20,7 +20,7 @@ from modal_shared.serving.decision_http import (
     decision_endpoint_name,
     validate_clef2_request,
 )
-from modal_shared.stacks import SERVE_CLEF2, TRAIN_CLEF2
+from modal_shared.stacks import SERVE_CLEF2, TRAIN_CLEF2_GDN
 from overbae.services import serving_lease
 from overbae.services.sft_assets.clef2_engine import (
     require_distribution_rows,
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.covers("model-runtime")
 def test_clef2_resolves_before_clef() -> None:
     spec = resolve("Cloudflare/clef-2")
     assert spec.key == "clef2"
-    assert spec.train_image == TRAIN_CLEF2
+    assert spec.train_image == TRAIN_CLEF2_GDN
     assert spec.serve_image == SERVE_CLEF2
     assert resolve("Cloudflare/clef").key == "clef"
     assert resolve("Cloudflare/clef-flash").key == "clef"

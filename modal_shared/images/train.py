@@ -12,12 +12,18 @@ from modal_shared.images.qev import build as build_qev
 from modal_shared.stacks import (
     KEV_REV,
     TRAIN_CLEF2,
+    TRAIN_CLEF2_GDN,
     TRAIN_DECISION,
+    TRAIN_DECISION_GDN,
     TRAIN_GAVEL,
+    TRAIN_GAVEL_GDN,
+    TRAIN_GDN,
     TRAIN_INKLING,
     TRAIN_KEV,
     TRAIN_QEV,
+    TRAIN_QEV_GDN,
     TRAIN_QWEN4,
+    TRAIN_QWEN4_GDN,
     TRAIN_U2026_7,
     TRAIN_U2026_8_18,
     TRAIN_U2026_8_GPOS,
@@ -41,6 +47,13 @@ _base_cuda = modal.Image.from_registry(
     add_python="3.11",
 ).apt_install("git")
 
+# Torch 2.13 is cu130. causal-conv1d compiles with the image nvcc, and torch
+# refuses a 12.8 compiler against a 13.0 wheel.
+_base_cuda13 = modal.Image.from_registry(
+    "nvidia/cuda:13.0.2-devel-ubuntu22.04",
+    add_python="3.11",
+).apt_install("git")
+
 
 def _mamba_kernels(image: modal.Image, torch_pin: str) -> modal.Image:
     # Nemotron-H needs fused Mamba kernels. Re-pin torch in the same call —
@@ -50,6 +63,28 @@ def _mamba_kernels(image: modal.Image, torch_pin: str) -> modal.Image:
         "mamba-ssm>=2.2.0",
         "causal-conv1d>=1.4.0",
         extra_options="--no-build-isolation",
+    )
+
+
+def _torch213() -> modal.Image:
+    return _base_cuda13.pip_install(
+        "torch==2.13.0",
+        "torchvision==0.28.0",
+        index_url="https://download.pytorch.org/whl/cu130",
+    )
+
+
+def _fla_kernels(image: modal.Image) -> modal.Image:
+    # causal-conv1d builds against the torch already in the image. The CUDA 13
+    # base has no host compiler torch will accept, so this layer supplies g++.
+    return (
+        image.apt_install("build-essential")
+        .env({"CC": "gcc", "CXX": "g++", "CUDAHOSTCXX": "g++"})
+        .pip_install(
+            "causal-conv1d==1.7.0",
+            "flash-linear-attention==0.5.2",
+            extra_options="--no-build-isolation",
+        )
     )
 
 
@@ -440,6 +475,65 @@ _kev = _finish(
     },
 )
 
+
+def _unsloth_213() -> modal.Image:
+    # The extra pins torch==2.13.0+cu130, which PyPI does not publish.
+    return _torch213().pip_install(
+        "unsloth[cu130-torch2130]==2026.12.11",
+        "unsloth_zoo==2026.12.9",
+        "datasets>=3.0.0",
+        "huggingface_hub>=0.34.0",
+        "sentencepiece",
+        "protobuf",
+        extra_options="--extra-index-url https://download.pytorch.org/whl/cu130",
+    )
+
+
+_gdn = _finish(
+    _fla_kernels(_clone_trl(_unsloth_213().pip_install("transformers==5.19.0"))).run_commands(
+        _assert_versions("gdn_2026_12_11-ok", torch_prefix="2.13", tf_min=(5, 19)),
+        'python -c "import fla, causal_conv1d; from unsloth import FastLanguageModel"',
+    ),
+    {
+        **_SFT_ENV,
+        "TRL_SRC": "/opt/trl_src",
+        "UNSLOTH_IMAGE": TRAIN_GDN,
+    },
+)
+
+_decision_gdn = _finish(
+    _fla_kernels(
+        _unsloth_213().pip_install(
+            "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+        )
+    ).run_commands(
+        _assert_versions("decision_gdn_2026_12-ok", torch_prefix="2.13", tf_min=(5, 17)),
+        'python -c "import fla, causal_conv1d, importlib; '
+        "m=importlib.import_module('unsloth.models.decision'); "
+        'assert m.DecisionTrainer and m.FastDecisionModel"',
+    ),
+    {
+        **_SFT_ENV,
+        "UNSLOTH_IMAGE": TRAIN_DECISION_GDN,
+        "UNSLOTH_DISABLE_STATISTICS": "1",
+        "UNSLOTH_COMPILE_DISABLE": "1",
+    },
+)
+
+_qwen4_gdn = _finish(
+    _fla_kernels(
+        _clone_trl(_unsloth_213().pip_install("transformers==5.26.0", "xgrammar", "tiktoken"))
+    ).run_commands(
+        _assert_versions("qwen4_gdn_2026_12-ok", torch_prefix="2.13", tf_min=(5, 26)),
+        'python -c "import fla, causal_conv1d; from unsloth import FastModel"',
+    ),
+    {
+        **_SFT_ENV,
+        "TRL_SRC": "/opt/trl_src",
+        "UNSLOTH_IMAGE": TRAIN_QWEN4_GDN,
+    },
+)
+
 _qev = attach_sft_assets(
     attach_modelfam(
         build_qev(_base_cuda)
@@ -454,11 +548,44 @@ _qev = attach_sft_assets(
     )
 )
 
+_qev_gdn = attach_sft_assets(
+    attach_modelfam(
+        build_qev(
+            _base_cuda13,
+            torch="2.13.0",
+            vision="0.28.0",
+            cuda="cu130",
+            host_compiler=True,
+        )
+        .pip_install("jsonschema==4.26.0")
+        .run_commands(
+            'python -c "import torch, triton; '
+            "assert torch.__version__.startswith('2.13'), torch.__version__; "
+            "parts=tuple(int(p) for p in triton.__version__.split('.')[:3]); "
+            "assert parts>=(3,7,1), triton.__version__; "
+            'import fla, causal_conv1d"'
+        )
+        .env(
+            {
+                **_SFT_ENV,
+                "UNSLOTH_IMAGE": TRAIN_QEV_GDN,
+                "PYTHONPATH": "/opt/OneJev",
+            }
+        )
+    )
+)
+
 TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_DECISION: _decision,
+    TRAIN_DECISION_GDN: _decision_gdn,
     TRAIN_GAVEL: _decision,
+    TRAIN_GAVEL_GDN: _decision_gdn,
     TRAIN_KEV: _kev,
     TRAIN_QEV: _qev,
+    TRAIN_QEV_GDN: _qev_gdn,
+    TRAIN_GDN: _gdn,
+    TRAIN_QWEN4_GDN: _qwen4_gdn,
+    TRAIN_CLEF2_GDN: _qwen4_gdn,
     TRAIN_U2026_7: _u2026_7,
     TRAIN_U2026_8_TF510: _u2026_8_tf510,
     TRAIN_U2026_8_TF515: _u2026_8_tf515,

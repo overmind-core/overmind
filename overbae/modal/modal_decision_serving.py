@@ -27,7 +27,13 @@ from modal_shared.serving.decision_http import (
     qev_serve_command,
     systemone_body,
 )
-from modal_shared.stacks import SERVE_CLEF2, SERVE_GAVEL, SERVE_QEV, TRAIN_DECISION
+from modal_shared.stacks import (
+    SERVE_CLEF2,
+    SERVE_GAVEL,
+    SERVE_QEV,
+    TRAIN_DECISION,
+    TRAIN_DECISION_GDN,
+)
 from modal_shared.training_release import serving_identity
 
 RELEASE = (
@@ -272,7 +278,7 @@ def _decision_worker(cls_name, *, engine="vllm"):
                 base = read_base_manifest(base_path)
                 if base["identity"] != artifact["training"]["base_identity"]:
                     raise ValueError("Serving base identity differs")
-                if config["UNSLOTH_IMAGE"] != TRAIN_DECISION:
+                if config["UNSLOTH_IMAGE"] not in {TRAIN_DECISION, TRAIN_DECISION_GDN}:
                     raise ValueError("Decision artifact requires another runtime")
                 merged = merged_path(self.artifact_identity)
                 if not (merged / "joint_head.safetensors").is_file():

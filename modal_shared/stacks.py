@@ -43,9 +43,17 @@ KEV_REV = "051142bf849c2c6ad3f23e17a7b5aea2686d9a91"
 # Base Labs decision checkpoints. OneJev at this commit plus the vendored serve patch.
 TRAIN_QEV = "qev_2026_12"
 QEV_REV = "81ce62f1597c91e46767d4d02d6ac2e18534fe94"
+# Gated-delta families. Torch 2.13 ships Triton 3.7.1, which is the first
+# Triton fla 0.5.2 will train with on H100 and H200.
+TRAIN_GDN = "gdn_2026_12_11"
+TRAIN_DECISION_GDN = "decision_gdn_2026_12"
+TRAIN_GAVEL_GDN = "gavel_gdn_2026_12"
+TRAIN_QEV_GDN = "qev_gdn_2026_12"
+TRAIN_QWEN4_GDN = "qwen4_gdn_2026_12"
+TRAIN_CLEF2_GDN = "clef2_gdn_2026_12"
 
 # Chat images eligible as a native decision foundation.
-NATIVE_FOUNDATION_STACKS = frozenset({TRAIN_U2026_8_18, TRAIN_U2026_10_7})
+NATIVE_FOUNDATION_STACKS = frozenset({TRAIN_U2026_8_18, TRAIN_U2026_10_7, TRAIN_GDN})
 
 TRAIN_STACKS: tuple[str, ...] = (
     TRAIN_U2026_7,
@@ -63,6 +71,12 @@ TRAIN_STACKS: tuple[str, ...] = (
     TRAIN_GAVEL,
     TRAIN_KEV,
     TRAIN_QEV,
+    TRAIN_GDN,
+    TRAIN_DECISION_GDN,
+    TRAIN_GAVEL_GDN,
+    TRAIN_QEV_GDN,
+    TRAIN_QWEN4_GDN,
+    TRAIN_CLEF2_GDN,
 )
 
 # Historical FamilySpec / models.json keys. Lookup must normalize.
@@ -90,6 +104,12 @@ TRAIN_STACK_PINS: dict[str, str] = {
     TRAIN_GAVEL: "decision image; native pplx/d3 LoRA plus the readout head",
     TRAIN_KEV: "torch==2.8.0 / transformers==5.17.0 / peft==0.22.0 / huggingface_hub==1.33.0 / kev@051142bf",
     TRAIN_QEV: "torch==2.10.0 / transformers==5.19.0 / peft==0.21.2 / OneJev@81ce62f + baselabs serve patch",
+    TRAIN_GDN: "unsloth[cu130-torch2130]==2026.12.11 / unsloth_zoo==2026.12.9 / torch==2.13.0 / triton==3.7.1 / transformers==5.19.0 / flash-linear-attention==0.5.2 / causal-conv1d==1.7.0",
+    TRAIN_DECISION_GDN: "unsloth[cu130-torch2130]==2026.12.11 / torch==2.13.0 / triton==3.7.1 / flash-linear-attention==0.5.2 / causal-conv1d==1.7.0",
+    TRAIN_GAVEL_GDN: "decision_gdn image; native pplx/d3 LoRA plus the readout head",
+    TRAIN_QEV_GDN: "torch==2.13.0 / triton==3.7.1 / transformers==5.19.0 / flash-linear-attention==0.5.2 / causal-conv1d==1.7.0 / OneJev@81ce62f",
+    TRAIN_QWEN4_GDN: "unsloth[cu130-torch2130]==2026.12.11 / torch==2.13.0 / triton==3.7.1 / transformers==5.26.0 / flash-linear-attention==0.5.2 / causal-conv1d==1.7.0",
+    TRAIN_CLEF2_GDN: "qwen4_gdn image; Qwen4 joint schema head",
     TRAIN_U2026_7: "unsloth[cu128-torch270]==2026.7.5 / torch==2.7.0 / transformers>=5.2 / trl v1.10.0",
     TRAIN_U2026_8_TF510: "unsloth[cu128-torch2100]==2026.8.5 / torch==2.10.0 / transformers>=5.10.2 / trl v1.10.0",
     TRAIN_U2026_8_TF515: "unsloth[cu128-torch2100]==2026.8.5 / torch==2.10.0 / transformers>=5.15 / trl v1.10.0",
@@ -243,10 +263,12 @@ class TrainCanary:
 
 TRAIN_CANARIES: tuple[TrainCanary, ...] = (
     TrainCanary(TRAIN_DECISION, "Qwen/Qwen3-0.6B", "Lora", 0.6, "pr"),
-    # LoRA loads the Unsloth Qwen3.5 0.8B checkpoint this stack trains in production.
-    # Full stays on dense Qwen3-0.6B, which shares the image.
-    TrainCanary(TRAIN_U2026_10_7, "unsloth/Qwen3.5-0.8B", "Lora", 0.8, "pr"),
+    TrainCanary(TRAIN_U2026_10_7, "Qwen/Qwen3-0.6B", "Lora", 0.6, "pr"),
     TrainCanary(TRAIN_U2026_10_7, "Qwen/Qwen3-0.6B", "Full", 0.6, "pr"),
+    TrainCanary(TRAIN_GDN, "unsloth/Qwen3.5-0.8B", "Lora", 0.8, "pr"),
+    TrainCanary(TRAIN_GDN, "Qwen/Qwen3.5-0.8B", "Full", 0.8, "pr"),
+    TrainCanary(TRAIN_DECISION_GDN, "Qwen/Qwen3.5-0.8B", "Lora", 0.8, "pr"),
+    TrainCanary(TRAIN_QWEN4_GDN, "Qwen/Qwen4-35B-A3B", "Lora", 35.0, "nightly"),
     TrainCanary(TRAIN_U2026_9_2, "Qwen/Qwen3-0.6B", "Lora", 0.6, "pr"),
     TrainCanary(TRAIN_U2026_9_2, "Qwen/Qwen3-0.6B", "Full", 0.6, "pr"),
     TrainCanary(TRAIN_U2026_8_18, "LiquidAI/LFM2.5-230M", "Lora", 0.23, "pr"),

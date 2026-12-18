@@ -17,7 +17,7 @@ from modal_shared.decision_artifact import read_artifact
 from modal_shared.images.train import TRAIN_IMAGES
 from modal_shared.preparation import training_fingerprint
 from modal_shared.serving.artifacts import atomic_json, digest_file
-from modal_shared.stacks import TRAIN_DECISION
+from modal_shared.stacks import TRAIN_DECISION, TRAIN_DECISION_GDN
 from modal_shared.training_release import evaluation_identity
 from modal_shared.training_telemetry import read_telemetry
 
@@ -131,7 +131,7 @@ def prediction_environment(directory, model, work, base_only, inference):
             },
         }
     )
-    if training["model_config"]["UNSLOTH_IMAGE"] != TRAIN_DECISION:
+    if training["model_config"]["UNSLOTH_IMAGE"] not in {TRAIN_DECISION, TRAIN_DECISION_GDN}:
         raise ValueError("Decision evaluation requires the qualified training stack")
     shutil.copy2(directory / "preparation.json", work / "preparation.json")
     shutil.copytree(model / "final" if model else directory / "tokenizer", work / "tokenizer")

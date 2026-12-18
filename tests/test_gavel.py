@@ -7,7 +7,7 @@ from modal_shared.decision_artifact import inventory
 from modal_shared.gavel_server import argument_parser
 from modal_shared.modelfam import resolve
 from modal_shared.serving.decision_http import decision_endpoint_name, gavel_serve_command
-from modal_shared.stacks import TRAIN_GAVEL
+from modal_shared.stacks import TRAIN_GAVEL_GDN
 from overbae.services.benchmarks.artifact import scores_for
 from overbae.services.dedicated_runtime import worker_class_name
 from overbae.services.sft_assets.gavel_engine import (
@@ -26,8 +26,8 @@ def test_gavel_family_uses_its_own_trainer() -> None:
     for model_id in ("grafanalabs/gavel-1-flash", "grafanalabs/gavel-1-nano"):
         spec = resolve(model_id)
         assert spec.key == "gavel"
-        assert spec.train_image == TRAIN_GAVEL
-    assert training_stack("grafanalabs/gavel-1-flash", "decision_cross_entropy") == TRAIN_GAVEL
+        assert spec.train_image == TRAIN_GAVEL_GDN
+    assert training_stack("grafanalabs/gavel-1-flash", "decision_cross_entropy") == TRAIN_GAVEL_GDN
 
 
 def test_native_question_matches_the_decision_schema() -> None:
