@@ -10,17 +10,19 @@ from modal_shared.stacks import (
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_QWEN4,
-    TRAIN_CLEF2,
+    TRAIN_CLEF2_GDN,
     TRAIN_DECISION,
-    TRAIN_GAVEL,
+    TRAIN_DECISION_GDN,
+    TRAIN_GAVEL_GDN,
+    TRAIN_GDN,
     TRAIN_INKLING,
     TRAIN_KEV,
-    TRAIN_QEV,
+    TRAIN_QEV_GDN,
     TRAIN_QWEN4,
+    TRAIN_QWEN4_GDN,
     TRAIN_U2026_8_GPOS,
     TRAIN_U2026_8_TF510,
     TRAIN_U2026_8_TF515,
-    TRAIN_U2026_9_2,
     TRAIN_U2026_10_7,
     TRAIN_U2026_11_9,
 )
@@ -41,7 +43,7 @@ _MUSE_PARALLEL_HINT = (
 BASELABS = FamilySpec(
     key="baselabs",
     patterns=("baselabs/",),
-    train_image=TRAIN_QEV,
+    train_image=TRAIN_QEV_GDN,
     serve_image=SERVE_QEV,
     notes="slot_lm readout. Trains with OneJev train.sft and serves the merged checkpoint.",
 )
@@ -57,7 +59,7 @@ KEV = FamilySpec(
 CLEF2 = FamilySpec(
     key="clef2",
     patterns=("cloudflare/clef-2",),
-    train_image=TRAIN_CLEF2,
+    train_image=TRAIN_CLEF2_GDN,
     serve_image=SERVE_CLEF2,
     # 8,192 tokens OOM on H100 (70 GB at 2,048). 16,384 fits on one H200.
     max_train_gpus=1,
@@ -72,14 +74,14 @@ CLEF = FamilySpec(
         "overmindlab/qwen-3.5-0.8b-decision",
         "overmindlab/qwen-3.5-2b-decision",
     ),
-    train_image=TRAIN_DECISION,
+    train_image=TRAIN_DECISION_GDN,
     notes="Typed decision head; only the qualified native decision runtime may train it.",
 )
 
 GAVEL = FamilySpec(
     key="gavel",
     patterns=("grafanalabs/gavel-1",),
-    train_image=TRAIN_GAVEL,
+    train_image=TRAIN_GAVEL_GDN,
     serve_image=SERVE_GAVEL,
     notes="Native pplx or d3 readout. LoRA on the language-model linears plus the readout head.",
 )
@@ -87,7 +89,7 @@ GAVEL = FamilySpec(
 D3 = FamilySpec(
     key="d3",
     patterns=("vllm-sr/d3",),
-    train_image=TRAIN_DECISION,
+    train_image=TRAIN_DECISION_GDN,
     notes="Typed D3 runtime remains unavailable pending exact preparation and verified serving.",
 )
 
@@ -376,14 +378,14 @@ LLAMA = FamilySpec(
 QWEN38 = FamilySpec(
     key="qwen38",
     patterns=("qwen3.8",),
-    train_image=TRAIN_U2026_9_2,
+    train_image=TRAIN_GDN,
     tool_call_parser="qwen3_coder",
     pretok_headers=(r"<\|im_start\|>(\w+)\n",),
     natively_multimodal=True,
     # "qwen3-8-" not "qwen3-8": after dot→dash, Qwen3-8B is "qwen3-8b".
     multimodal_id_tokens=("qwen3-8-",),
     config_fixups=("nest_qwen3_5_text",),
-    notes="Qwen3.8 XML tool calls; natively multimodal; Unsloth 2026.9.2 train image.",
+    notes="Qwen3.8 XML tool calls; natively multimodal. Gated-delta train image.",
     hooks_module="families.qwen35",
     string_content_as_parts=True,
 )
@@ -391,7 +393,7 @@ QWEN38 = FamilySpec(
 QWEN35 = FamilySpec(
     key="qwen35",
     patterns=("qwen3.5", "qwen3.6", "ornith", "fara", "dr-tulu"),
-    train_image=TRAIN_U2026_10_7,
+    train_image=TRAIN_GDN,
     tool_call_parser="qwen3_coder",
     pretok_headers=(r"<\|im_start\|>(\w+)\n",),
     natively_multimodal=True,
@@ -427,7 +429,7 @@ QWEN_MM = FamilySpec(
 QWEN4 = FamilySpec(
     key="qwen4",
     patterns=("qwen4",),
-    train_image=TRAIN_QWEN4,
+    train_image=TRAIN_QWEN4_GDN,
     serve_image=SERVE_SGLANG_QWEN4,
     trust_remote_code=True,
     tool_call_parser="qwen4",

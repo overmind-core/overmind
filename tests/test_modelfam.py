@@ -26,7 +26,6 @@ from modal_shared.stacks import (
     TRAIN_U2026_8_GPOS,
     TRAIN_U2026_8_TF510,
     TRAIN_U2026_8_TF515,
-    TRAIN_U2026_9_2,
     TRAIN_U2026_10_7,
     TRAIN_U2026_11_9,
 )
@@ -152,13 +151,13 @@ def test_gemma4_train_image() -> None:
     assert resolve("unsloth/Muse-Glimmer-30B").train_image == TRAIN_U2026_8_TF515
     assert resolve("unsloth/Muse-Glimmer-30B").serve_image == "vllm"
     assert resolve("Qwen/Qwen3-8B").train_image == TRAIN_U2026_10_7
-    assert resolve("Qwen/Qwen3.5-2B").train_image == TRAIN_U2026_10_7
+    assert resolve("Qwen/Qwen3.5-2B").train_image == "gdn_2026_12_11"
     assert resolve("meta-llama/Llama-3.1-8B-Instruct").train_image == TRAIN_U2026_10_7
     assert resolve("Qwen/Qwen3-Coder-30B-A3B-Instruct").train_image == TRAIN_U2026_10_7
     assert resolve("LiquidAI/LFM2.5-230M").train_image == TRAIN_U2026_8_18
     assert resolve("Qwen/Qwen2.5-VL-7B-Instruct").train_image == TRAIN_U2026_8_18
-    assert resolve("Qwen/Qwen3.8-27B").train_image == TRAIN_U2026_9_2
-    assert resolve("unsloth/Qwen3.8-27B").train_image == TRAIN_U2026_9_2
+    assert resolve("Qwen/Qwen3.8-27B").train_image == "gdn_2026_12_11"
+    assert resolve("unsloth/Qwen3.8-27B").train_image == "gdn_2026_12_11"
     assert resolve("Qwen/Qwen3-8B").serve_image == "vllm"
 
 
@@ -449,7 +448,7 @@ def test_glm47_uses_the_xml_tool_parser() -> None:
 def test_qwen4_resolves_before_generic_qwen() -> None:
     spec = resolve("Qwen/Qwen4-35B-A3B")
     assert spec.key == "qwen4"
-    assert spec.train_image == "qwen4_56397f9"
+    assert spec.train_image == "qwen4_gdn_2026_12"
     assert spec.serve_image == "sglang_qwen4"
     assert spec.tool_call_parser == "qwen4"
     assert spec.reasoning_parser == "qwen4"

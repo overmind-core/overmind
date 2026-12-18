@@ -142,7 +142,7 @@
           }
         },
         "real_max_context_length": 262144,
-        "unsloth_image": "u2026_10_7"
+        "unsloth_image": "gdn_2026_12_11"
       },
       "num_attn_layers": 8,
       "num_kv_heads": 4,

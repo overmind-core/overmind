@@ -11,7 +11,15 @@ from __future__ import annotations
 import os
 
 from modal_shared.decisions import DECISION_OBJECTIVES
-from modal_shared.stacks import TRAIN_CLEF2, TRAIN_GAVEL, TRAIN_KEV, TRAIN_QEV
+from modal_shared.stacks import (
+    TRAIN_CLEF2,
+    TRAIN_CLEF2_GDN,
+    TRAIN_GAVEL,
+    TRAIN_GAVEL_GDN,
+    TRAIN_KEV,
+    TRAIN_QEV,
+    TRAIN_QEV_GDN,
+)
 from modal_shared.training_telemetry import record_stage
 
 if __name__ == "__main__":
@@ -20,11 +28,11 @@ if __name__ == "__main__":
     if os.environ.get("TRAINING_OBJECTIVE") in DECISION_OBJECTIVES:
         if os.environ.get("UNSLOTH_IMAGE") == TRAIN_KEV:
             from kev_engine import main
-        elif os.environ.get("UNSLOTH_IMAGE") == TRAIN_QEV:
+        elif os.environ.get("UNSLOTH_IMAGE") in {TRAIN_QEV, TRAIN_QEV_GDN}:
             from qev_engine import main
-        elif os.environ.get("UNSLOTH_IMAGE") == TRAIN_CLEF2:
+        elif os.environ.get("UNSLOTH_IMAGE") in {TRAIN_CLEF2, TRAIN_CLEF2_GDN}:
             from clef2_engine import main
-        elif os.environ.get("UNSLOTH_IMAGE") == TRAIN_GAVEL:
+        elif os.environ.get("UNSLOTH_IMAGE") in {TRAIN_GAVEL, TRAIN_GAVEL_GDN}:
             from gavel_engine import main
         else:
             from decision_engine import main

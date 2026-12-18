@@ -25,10 +25,14 @@ from modal_shared.preparation import processor_fingerprint as asset_fingerprint
 from modal_shared.preparation import validate_preparation_report
 from modal_shared.stacks import (
     TRAIN_CLEF2,
+    TRAIN_CLEF2_GDN,
     TRAIN_DECISION,
+    TRAIN_DECISION_GDN,
     TRAIN_GAVEL,
+    TRAIN_GAVEL_GDN,
     TRAIN_KEV,
     TRAIN_QEV,
+    TRAIN_QEV_GDN,
     train_function_name,
 )
 from modal_shared.training_data import file_digest
@@ -77,12 +81,24 @@ def training_stack(model: str, objective: str) -> str:
     (Kev); a foundation's chat image does not carry that encoder."""
     if objective not in DECISION_OBJECTIVES:
         return get_unsloth_image(model)
-    family = resolve(get_hf_base(model) or model).train_image
-    return (
-        family
-        if family in {TRAIN_DECISION, TRAIN_GAVEL, TRAIN_KEV, TRAIN_QEV, TRAIN_CLEF2}
-        else TRAIN_DECISION
-    )
+    spec = resolve(get_hf_base(model) or model)
+    family = spec.train_image
+    if family in {
+        TRAIN_DECISION,
+        TRAIN_DECISION_GDN,
+        TRAIN_GAVEL,
+        TRAIN_GAVEL_GDN,
+        TRAIN_KEV,
+        TRAIN_QEV,
+        TRAIN_QEV_GDN,
+        TRAIN_CLEF2,
+        TRAIN_CLEF2_GDN,
+    }:
+        return family
+    # Qwen3.5 and Qwen3.8 chat images do not carry the decision encoder.
+    if spec.key in {"qwen35", "qwen38"}:
+        return TRAIN_DECISION_GDN
+    return TRAIN_DECISION
 
 
 def request_preparation(

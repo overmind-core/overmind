@@ -204,6 +204,20 @@ def require_publishable_policy(policy: dict) -> None:
     )
 
 
+def _fla_trains() -> bool:
+    # fla 0.5.2 aborts the H100 and H200 backward on Triton older than 3.7.1.
+    try:
+        import triton
+    except ImportError:
+        return False
+    parts: list[int] = []
+    for piece in triton.__version__.split(".")[:3]:
+        if not piece.isdigit():
+            break
+        parts.append(int(piece))
+    return tuple(parts + [0, 0, 0])[:3] >= (3, 7, 1)
+
+
 def onejev_command(base: Path, data: Path, train_root: Path, merged: Path) -> list[str]:
     per_device = int(os.environ.get("PER_DEVICE_BATCH", "1"))
     grad_accum = max(1, int(os.environ.get("GRAD_ACCUM", "1")))
@@ -252,13 +266,14 @@ def onejev_command(base: Path, data: Path, train_root: Path, merged: Path) -> li
         "--attention",
         checkpoint_attention(base),
         "--no-augment",
-        "--disable-fla-kernels",
         "--merge",
         "--device",
         "cuda:0",
         "--seed",
         os.environ.get("SEED", "0"),
     ]
+    if not _fla_trains():
+        command.insert(command.index("--merge"), "--disable-fla-kernels")
     targets = os.environ.get("LORA_TARGET_MODULES", "")
     if targets and targets != "all-linear":
         command.extend(["--target-modules", targets])
