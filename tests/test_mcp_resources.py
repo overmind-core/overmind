@@ -58,7 +58,7 @@ def _rpc(method: str, params: dict | None = None) -> dict:
 
 @asgi_db
 @pytest.mark.parametrize(
-    ("base_url", "edge_proto", "trust_proxy", "expected_scheme"),
+    ("base_url", "forwarded_proto", "trust_proxy", "expected_scheme"),
     [
         ("http://testserver", None, True, "http"),
         ("https://testserver", None, True, "https"),
@@ -68,14 +68,13 @@ def _rpc(method: str, params: dict | None = None) -> dict:
     ],
 )
 def test_discovery_reports_the_connected_endpoint_and_permission_scoped_catalog(
-    settings, base_url, edge_proto, trust_proxy, expected_scheme
+    settings, base_url, forwarded_proto, trust_proxy, expected_scheme
 ):
-    if not trust_proxy:
-        settings.SECURE_PROXY_SSL_HEADER = None
+    settings.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if trust_proxy else None
     project, key = _project()
     headers = {"X-Api-Key": key, "Accept": "application/json"}
-    if edge_proto:
-        headers["X-Edge-Proto"] = edge_proto
+    if forwarded_proto:
+        headers["X-Forwarded-Proto"] = forwarded_proto
     with TestClient(create_mcp_application(), base_url=base_url) as client:
         server = client.post(
             "/api/mcp/",

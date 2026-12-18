@@ -28,7 +28,7 @@
 	handle {
 		reverse_proxy {$DJANGO_UPSTREAM:127.0.0.1:8000} {
 			# The internal ALB rewrites X-Forwarded-Proto to http; Django reads this one
-			# (SECURE_PROXY_SSL_HEADER). Setting it replaces any value a client sent.
+			# when DJANGO_PROXY_SSL_HEADER=HTTP_X_EDGE_PROTO. Setting it replaces a client's value.
 			header_up X-Edge-Proto {http.request.header.X-Forwarded-Proto}
 			flush_interval -1
 			health_uri /health
