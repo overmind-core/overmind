@@ -19,6 +19,7 @@ use server::{
 
 /// How long one project may hold up the others in one round of signals or graph work.
 const PROJECT_SLICE: Duration = Duration::from_secs(10);
+const REOPEN_INTERVAL: Duration = Duration::from_secs(15);
 const MOVE_INTERVAL: Duration = Duration::from_secs(5);
 /// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
 const WORKER_STOP: Duration = Duration::from_secs(20);
@@ -124,7 +125,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&pool),
         tasks_stopped.clone(),
     ));
-    let moving = tokio::spawn(move_old_rows(Arc::clone(&pool), tasks_stopped));
+    let moving = tokio::spawn(move_old_rows(Arc::clone(&pool), tasks_stopped.clone()));
+    let reopening = tokio::spawn(reopen_failed(Arc::clone(&pool), tasks_stopped));
 
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
         .ok()
@@ -208,7 +210,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = stop_tasks.send(true);
     if tokio::time::timeout(WORKER_STOP, async {
         let _ = (&mut worker_handle).await;
-        let _ = tokio::join!(backfill, days, moving);
+        let _ = tokio::join!(backfill, days, moving, reopening);
     })
     .await
     .is_err()
@@ -272,30 +274,10 @@ fn spawn_unified_worker(
         let mut eval_tick = tokio::time::interval_at(now + Duration::from_secs(10), eval_interval);
         eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        // Projects closed after a fatal error. Nothing else may open them again soon, and their
-        // background work waits for them.
-        let mut reopen: HashSet<String> = HashSet::new();
         loop {
             tokio::select! {
                 _ = &mut stop => break,
                 _ = signals_tick.tick() => {
-                    let pending = std::mem::take(&mut reopen);
-                    let recovering = Arc::clone(&pool);
-                    let recovery = tokio::task::spawn_blocking(move || {
-                        let mut ids = pending;
-                        ids.extend(recovering.close_failed());
-                        // Opening waits until nothing holds the failed instance any more.
-                        ids.retain(|id| {
-                            recovering.get_or_open(id).inspect_err(|error| {
-                                tracing::warn!(project_id = %id, ?error, "opening a failed project database again failed");
-                            }).is_err()
-                        });
-                        ids
-                    });
-                    match recovery.await {
-                        Ok(left) => reopen = left,
-                        Err(error) => tracing::warn!(?error, "reopening failed project databases panicked"),
-                    }
                     pool.close_surplus();
                     for pid in pool.open_project_ids() {
                         if !stop.is_empty() {
@@ -390,6 +372,37 @@ fn spawn_unified_worker(
             }
         }
     })
+}
+
+/// Opens again each project whose database stopped after a fatal error. It runs apart from the
+/// other workers: opening one waits until nothing holds its failed instance, which can take long.
+async fn reopen_failed(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    // Nothing else may open them again soon, and their background work waits for them.
+    let mut reopen: HashSet<String> = HashSet::new();
+    loop {
+        let (recovering, pending) = (Arc::clone(&pool), std::mem::take(&mut reopen));
+        let recovery = tokio::task::spawn_blocking(move || {
+            let mut ids = pending;
+            ids.extend(recovering.close_failed());
+            ids.retain(|id| {
+                recovering
+                    .get_or_open(id)
+                    .inspect_err(|error| {
+                        tracing::warn!(project_id = %id, ?error, "opening a failed project database again failed");
+                    })
+                    .is_err()
+            });
+            ids
+        });
+        match recovery.await {
+            Ok(left) => reopen = left,
+            Err(error) => tracing::warn!(?error, "reopening failed project databases panicked"),
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            () = tokio::time::sleep(REOPEN_INTERVAL) => {}
+        }
+    }
 }
 
 /// Moves the older rows of projects, a slice of each in turn, so that a small project does not wait
