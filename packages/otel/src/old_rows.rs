@@ -1,7 +1,8 @@
-//! Moves the rows of a database from before `texts` into the current layout.
+//! Moves the rows of an older database into the current layout.
 //!
 //! Its tables hold whole prompts, and a checkpoint that rewrites them needs memory for 2,048 at
-//! once. So nothing writes to them any more: they get another name when the database opens, new
+//! once: the span tables before `texts`, and the scores, whose intent is the agent's whole input,
+//! before layout 2. So nothing writes to them any more: they get another name when the database opens, new
 //! tables take their place, and the rows move over while the project is in use, newest first.
 
 use std::{
@@ -11,6 +12,7 @@ use std::{
 };
 
 use anyhow::Result;
+use trace_types::texts::TextWriter;
 use duckdb::{
     Connection, OptionalExt, Row, Transaction, params, params_from_iter, types::Value as SqlValue,
 };
@@ -20,11 +22,18 @@ use crate::{
         EVENT_SELECT, LOG_SELECT, SIMPLE_ROOTS_UNKNOWN, SPAN_COLUMNS, SPAN_SELECT, Store,
         append_events, append_logs, append_spans, known_span_ids, read_event, read_log, read_span,
     },
-    texts::TextWriter,
 };
 
 /// Spans go first: the Console lists them.
-const TABLES: [&str; 3] = ["spans", "span_events", "logs"];
+const TABLES: [&str; 4] = ["spans", "span_events", "logs", "span_evals"];
+/// The tables that each layout gave whole texts, and what each layout dropped to rename them.
+const LAYOUTS: [(&[&str], &str); 2] = [
+    (&["spans", "span_events", "logs"], ""),
+    (
+        &["span_evals"],
+        "DROP INDEX IF EXISTS span_evals_trace_idx; DROP INDEX IF EXISTS span_evals_updated_idx;",
+    ),
+];
 /// The text to move in one transaction.
 const STEP_BYTES: usize = 16 * 1024 * 1024;
 const STEP_ROWS: i64 = 2_048;
@@ -37,6 +46,7 @@ CREATE TABLE IF NOT EXISTS old_rows (
 );
 -- Spans that arrived again before their old row moved. Their old events stay behind.
 CREATE TABLE IF NOT EXISTS old_replaced (span_id VARCHAR NOT NULL);
+CREATE TABLE IF NOT EXISTS layout (version INTEGER NOT NULL);
 ";
 
 fn old(table: &str) -> String {
@@ -62,13 +72,26 @@ fn is_out_of_memory(error: &anyhow::Error) -> bool {
 /// rows wait for `Store::move_old_rows`, also after a stop in between.
 pub(crate) fn set_aside(conn: &Connection) -> Result<bool> {
     conn.execute_batch(PROGRESS)?;
-    let is_current = exists(conn, "texts")?;
+    let version: Option<i32> = conn.query_row("SELECT max(version) FROM layout", [], |row| row.get(0))?;
+    let version = match version {
+        Some(version) => version as usize,
+        None if exists(conn, "texts")? => 1,
+        None => 0,
+    };
+    for (tables, before) in &LAYOUTS[version.min(LAYOUTS.len())..] {
+        for table in *tables {
+            if !exists(conn, &old(table))? && exists(conn, table)? {
+                conn.execute_batch(&format!("{before} ALTER TABLE {table} RENAME TO {};", old(table)))?;
+            }
+        }
+    }
+    conn.execute_batch(&format!(
+        "DELETE FROM layout; INSERT INTO layout VALUES ({});",
+        LAYOUTS.len()
+    ))?;
     let mut waiting = false;
     for table in TABLES {
         let name = old(table);
-        if !is_current && !exists(conn, &name)? && exists(conn, table)? {
-            conn.execute_batch(&format!("ALTER TABLE {table} RENAME TO {name};"))?;
-        }
         if exists(conn, &name)? {
             // It also keeps DuckDB from numbering the rows again, which it does after deletes in a
             // table without an index.
@@ -87,6 +110,23 @@ enum Rows {
     Spans(Vec<(trace_types::SpanRecord, i64)>),
     Events(Vec<trace_types::SpanEventRecord>),
     Logs(Vec<trace_types::LogEntry>),
+    /// Rows of the scores table, in the order of `columns`.
+    Scores { columns: Vec<String>, rows: Vec<Vec<SqlValue>> },
+}
+
+/// The columns that both the old and the current scores table have.
+fn score_columns(conn: &Connection) -> Result<Vec<String>> {
+    let found = conn
+        .prepare(
+            "SELECT o.column_name FROM information_schema.columns o
+             JOIN information_schema.columns n
+               ON n.table_name = 'span_evals' AND n.column_name = o.column_name
+             WHERE o.table_name = 'old_span_evals'
+             ORDER BY o.ordinal_position",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    Ok(found)
 }
 
 /// Reads the rows that `filter` finds and that are in `wanted`.
@@ -136,6 +176,14 @@ fn read_rows(
             })?)
         }
         "span_events" => Rows::Events(rows(conn, &all(EVENT_SELECT), value, wanted, 8, read_event)?),
+        "span_evals" => {
+            let columns = score_columns(conn)?;
+            let n = columns.len();
+            let rows = rows(conn, &all(&columns.join(", ")), value, wanted, n, |row| {
+                (0..n).map(|i| row.get::<_, SqlValue>(i)).collect()
+            })?;
+            Rows::Scores { columns, rows }
+        }
         _ => Rows::Logs(rows(conn, &all(LOG_SELECT), value, wanted, 13, read_log)?),
     })
 }
@@ -151,6 +199,51 @@ fn without_known(
     }
     spans.retain(|(span, _)| !known.contains(&span.span_id));
     Ok(spans)
+}
+
+/// A score that was written since keeps its new row.
+fn append_scores(
+    tx: &Transaction<'_>,
+    texts: &mut TextWriter<'_>,
+    columns: &[String],
+    mut rows: Vec<Vec<SqlValue>>,
+) -> Result<()> {
+    let at = |name: &str| columns.iter().position(|c| c == name);
+    let (Some(id), intent) = (at("span_id"), at("intent")) else {
+        anyhow::bail!("the old scores table has no span_id");
+    };
+    let text = |value: &SqlValue| match value {
+        SqlValue::Text(text) => text.clone(),
+        _ => String::new(),
+    };
+    let ids: Vec<String> = rows.iter().map(|row| text(&row[id])).collect();
+    let known = known_ids(tx, "span_evals", &ids)?;
+    rows.retain(|row| !known.contains(&text(&row[id])));
+    let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let mut appender = tx.appender_with_columns("span_evals", &names)?;
+    for mut row in rows {
+        if let Some(i) = intent {
+            let kept = texts.plain_text(None, &text(&row[i]))?.into_owned();
+            row[i] = SqlValue::Text(kept);
+        }
+        let values: Vec<&dyn duckdb::ToSql> = row.iter().map(|v| v as &dyn duckdb::ToSql).collect();
+        appender.append_row(values.as_slice())?;
+    }
+    appender.flush()?;
+    Ok(())
+}
+
+/// Those of `ids` that `table` has in its `span_id` column.
+fn known_ids(tx: &Transaction<'_>, table: &str, ids: &[String]) -> Result<HashSet<String>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let marks = vec!["?"; ids.len()].join(", ");
+    let found = tx
+        .prepare(&format!("SELECT span_id FROM {table} WHERE span_id IN ({marks})"))?
+        .query_map(params_from_iter(ids), |row| row.get(0))?
+        .collect::<duckdb::Result<_>>()?;
+    Ok(found)
 }
 
 fn without_replaced(
@@ -195,6 +288,7 @@ fn sizes(conn: &Connection, table: &str, start: i64) -> Result<Vec<usize>> {
     let columns: &[&str] = match table {
         "spans" => &["attributes", "events", "links", "resource_attrs", "status_message"],
         "span_events" => &["attributes"],
+        "span_evals" => &["intent", "metrics", "partial"],
         _ => &["body", "attributes", "resource_attrs"],
     };
     let mut sizes = vec![0; STEP_ROWS as usize];
@@ -227,6 +321,10 @@ impl Store {
             let name = old(table);
             if !exists(&reader, &name)? {
                 continue;
+            }
+            // The score store makes its table after this store opens.
+            if !exists(&reader, table)? {
+                return Ok(true);
             }
             let moved_from: Option<i64> = reader
                 .query_row(
@@ -320,7 +418,7 @@ impl Store {
 
         let mut conn = self.idle_writer()?;
         let tx = conn.transaction()?;
-        let mut texts = TextWriter::new(&tx, &self.next_text)?;
+        let mut texts = TextWriter::new(&tx, &self.text_ids)?;
         let mut latest = 0;
         match found {
             Rows::Spans(spans) => {
@@ -333,6 +431,7 @@ impl Store {
                 append_events(&tx, &mut texts, &without_replaced(&tx, events)?)?;
             }
             Rows::Logs(logs) => append_logs(&tx, &mut texts, &logs)?,
+            Rows::Scores { columns, rows } => append_scores(&tx, &mut texts, &columns, rows)?,
         }
         texts.finish()?;
         tx.execute("DELETE FROM old_rows WHERE name = ?", [table])?;

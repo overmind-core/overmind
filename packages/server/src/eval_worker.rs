@@ -438,6 +438,12 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
 
     for pid in project_ids {
         let ctx = pool.get_or_open_async(&pid).await?;
+        // Until its old rows move, a project lacks scores that it has.
+        while !ctx.trace_store.is_complete() {
+            let (moving, config) = (Arc::clone(&ctx), pool.config().clone());
+            tokio::task::spawn_blocking(move || moving.move_old_rows(&config, Duration::from_secs(60)))
+                .await??;
+        }
         let runner = runner_for_project(
             &ctx,
             Arc::clone(&matrix_provider),

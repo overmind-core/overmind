@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -271,10 +272,30 @@ fn spawn_unified_worker(
         let mut eval_tick = tokio::time::interval_at(now + Duration::from_secs(10), eval_interval);
         eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+        // Projects closed after a fatal error. Nothing else may open them again soon, and their
+        // background work waits for them.
+        let mut reopen: HashSet<String> = HashSet::new();
         loop {
             tokio::select! {
                 _ = &mut stop => break,
                 _ = signals_tick.tick() => {
+                    let pending = std::mem::take(&mut reopen);
+                    let recovering = Arc::clone(&pool);
+                    let recovery = tokio::task::spawn_blocking(move || {
+                        let mut ids = pending;
+                        ids.extend(recovering.close_failed());
+                        // Opening waits until nothing holds the failed instance any more.
+                        ids.retain(|id| {
+                            recovering.get_or_open(id).inspect_err(|error| {
+                                tracing::warn!(project_id = %id, ?error, "opening a failed project database again failed");
+                            }).is_err()
+                        });
+                        ids
+                    });
+                    match recovery.await {
+                        Ok(left) => reopen = left,
+                        Err(error) => tracing::warn!(?error, "reopening failed project databases panicked"),
+                    }
                     pool.close_surplus();
                     for pid in pool.open_project_ids() {
                         if !stop.is_empty() {

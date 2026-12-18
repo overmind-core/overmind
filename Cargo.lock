@@ -3433,6 +3433,7 @@ name = "trace-types"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "duckdb",
  "serde",
  "serde_json",
 ]

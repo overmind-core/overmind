@@ -116,20 +116,21 @@ impl Backfill {
                 .await?;
             let Some(last) = page.last() else { break };
             after = Some(last.span_id.clone());
-            let unscored: Vec<String> = page
+            let unscored: Vec<PgSpanId> = page
                 .iter()
                 .filter(|id| id.scored && !stored.scores.contains(&id.span_id))
-                .map(|id| id.span_id.clone())
+                .cloned()
                 .collect();
             let missing: Vec<PgSpanId> = page
                 .into_iter()
                 .filter(|id| !stored.spans.contains(&id.span_id))
                 .collect();
             // Scores land first: the scoring worker never sees one of these spans without its own.
-            for batch in unscored.chunks(BATCH_SPANS) {
+            // A score holds the agent's whole input as its intent, so these batches are as small.
+            for batch in batches(unscored) {
                 let past: Vec<PastEval> = self
                     .pg
-                    .fetch_evaluations(batch)
+                    .fetch_evaluations(&batch)
                     .await?
                     .into_iter()
                     .map(|row| PastEval {

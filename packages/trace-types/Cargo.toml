@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.104"
+duckdb = "1.20000.2"
 serde = { workspace = true, features = ["derive"] }
 # Payloads keep the key order their sender wrote.
 serde_json = { version = "1.0.154", features = ["preserve_order"] }

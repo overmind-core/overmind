@@ -16,7 +16,9 @@ use crate::pb::{
     GetTelemetryMetricsRequest, ListEventsRequest, ListLogsRequest, ListMetricsRequest,
     ListTracesRequest, OrderField, QueryMetricsRequest,
 };
-use crate::texts::{self, TextWriter, restore_events, restore_logs, restore_plain, restore_spans};
+use trace_types::texts::{
+    self, TextIds, TextWriter, restore_events, restore_logs, restore_plain, restore_spans,
+};
 use trace_types::{group_key, span_capability, span_labels, span_session};
 pub use trace_types::{
     LogEntry, MetricPoint, OpenFile, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
@@ -344,7 +346,7 @@ pub struct Store {
     invalidated: Arc<AtomicBool>,
     /// Whether the rows of an older layout are all moved.
     pub(crate) complete: Arc<AtomicBool>,
-    pub(crate) next_text: Arc<AtomicI64>,
+    pub(crate) text_ids: Arc<TextIds>,
     pub(crate) last_change: Arc<AtomicI64>,
     /// Last, so that the connections close before it is let go.
     _file: Option<Arc<OpenFile>>,
@@ -580,12 +582,11 @@ impl Store {
         } else {
             SIMPLE_ROOTS_TRUE
         };
-        let (last_change, next_text): (i64, i64) = conn.query_row(
-            "SELECT (SELECT COALESCE(max(change_seq), 0) FROM spans),
-                    (SELECT COALESCE(max(id), 0) + 1 FROM texts)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let last_change: i64 =
+            conn.query_row("SELECT COALESCE(max(change_seq), 0) FROM spans", [], |row| {
+                row.get(0)
+            })?;
+        let text_ids = Arc::new(TextIds::up(&conn)?);
         tracing::info!(has_spans, waiting, "initialized otel duckdb store");
         let readers = (0..read_pool_size)
             .map(|_| conn.try_clone())
@@ -598,7 +599,7 @@ impl Store {
             recent_span_ids: Arc::new(Mutex::new(RecentSpanIds::new(RECENT_SPAN_IDS_CAP))),
             invalidated: Arc::new(AtomicBool::new(false)),
             complete: Arc::new(AtomicBool::new(!waiting)),
-            next_text: Arc::new(AtomicI64::new(next_text)),
+            text_ids,
             last_change: Arc::new(AtomicI64::new(last_change)),
             _file: None,
         })
@@ -806,7 +807,7 @@ impl Store {
         let change = self.next_change();
         let result = insert_rows(
             &mut conn,
-            &self.next_text,
+            &self.text_ids,
             &latest,
             &colliding_ids,
             &metrics,
@@ -2327,7 +2328,7 @@ pub(crate) fn append_spans<'s>(
         let owner = Some(s.span_id.as_str());
         let resource = texts.row_text(owner, &s.resource_attrs)?;
         let attributes = texts.row_text(owner, &s.attributes)?;
-        let status_message = texts.plain_text(&s.span_id, &s.status_message)?;
+        let status_message = texts.plain_text(Some(&s.span_id), &s.status_message)?;
         let events = texts.row_text(owner, &s.events)?;
         let links = texts.row_text(owner, &s.links)?;
         appender.append_row(params![
@@ -2526,7 +2527,7 @@ pub(crate) fn known_span_ids<'i>(
 #[allow(clippy::too_many_arguments)]
 fn insert_rows(
     conn: &mut Connection,
-    next_text: &AtomicI64,
+    text_ids: &TextIds,
     latest: &HashMap<String, SpanRecord>,
     delete_ids: &[&str],
     metrics: &[MetricPoint],
@@ -2579,7 +2580,7 @@ fn insert_rows(
             )?;
         }
     }
-    let mut texts = TextWriter::new(&tx, next_text)?;
+    let mut texts = TextWriter::new(&tx, text_ids)?;
     if !latest.is_empty() {
         let spans = latest.values().map(|span| (span, change_seq));
         append_spans(&tx, &mut texts, spans)?;
