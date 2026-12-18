@@ -181,6 +181,100 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: zstd -T0 -3 --rm /tmp/collector.tar
 
+  # The collector's own tests. Some of them read and write Django's tables, so the job
+  # migrates a database while the tests compile. Skips itself unless their inputs changed.
+  rust:
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: postgres://overbae:overbae@127.0.0.1:5432/overbae
+      DUCKDB_LIB_DIR: /opt/duckdb
+      DUCKDB_INCLUDE_DIR: /opt/duckdb
+      LD_LIBRARY_PATH: /opt/duckdb
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Detect Rust or schema changes
+        id: changed
+        run: |
+          inputs=(Cargo.toml Cargo.lock buf.yaml buf.lock api packages scripts/connect_rust.rs
+            overbae/innermind/checks overbae/migrations .github/workflows/ci.yml)
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] && git diff --quiet HEAD^1 HEAD -- "${inputs[@]}"; then
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+            echo "No change to the Rust workspace or its schema: nothing to test."
+          else
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: astral-sh/setup-uv@v7
+        if: steps.changed.outputs.relevant == 'true'
+        with:
+          version: "0.11.0"
+          enable-cache: false
+          python-version: "3.13"
+
+      - name: Read the runner image version
+        if: steps.changed.outputs.relevant == 'true'
+        id: image
+        run: echo "version=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+      # The same key as the backend action's, so the jobs share one environment.
+      - name: Cache the Python environment
+        if: steps.changed.outputs.relevant == 'true'
+        id: venv
+        uses: actions/cache@v5
+        with:
+          path: |
+            .venv
+            ${{ env.UV_PYTHON_INSTALL_DIR }}
+          key: venv-${{ steps.image.outputs.version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+
+      - name: Start Postgres and the Python environment
+        if: steps.changed.outputs.relevant == 'true'
+        run: |
+          touch .env
+          bash .github/scripts/ci_backend_setup.sh start postgres ${{ steps.venv.outputs.cache-hit != 'true' && 'environment' || '' }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.changed.outputs.relevant == 'true'
+
+      - uses: bufbuild/buf-action@v1
+        if: steps.changed.outputs.relevant == 'true'
+        with:
+          setup_only: true
+
+      - name: Install protoc and DuckDB
+        if: steps.changed.outputs.relevant == 'true'
+        run: |
+          bash .github/scripts/ci_apt_install.sh ~/apt-protoc protobuf-compiler
+          sudo mkdir -p /opt/duckdb
+          curl -fsSL https://install.duckdb.org/v2.0.0/duckdb-shared-libs-linux-amd64.tar.gz \
+            | sudo tar -xzf - -C /opt/duckdb
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.changed.outputs.relevant == 'true'
+
+      - name: Migrate the database while the tests compile
+        if: steps.changed.outputs.relevant == 'true'
+        run: |
+          bash .github/scripts/ci_backend_setup.sh wait postgres ${{ steps.venv.outputs.cache-hit != 'true' && 'environment' || '' }}
+          bash .github/scripts/ci_backend_setup.sh start schema
+
+      # Without default features the crates link the prebuilt DuckDB, as the image does,
+      # in place of compiling it from source.
+      - name: Compile the tests
+        if: steps.changed.outputs.relevant == 'true'
+        run: cargo test --workspace --locked --no-default-features --no-run
+
+      - name: Run the tests
+        if: steps.changed.outputs.relevant == 'true'
+        run: |
+          bash .github/scripts/ci_backend_setup.sh wait schema
+          cargo test --workspace --locked --no-default-features
+
   test:
     name: test (${{ matrix.shard }})
     if: github.event_name == 'push' || github.event.pull_request.draft == false

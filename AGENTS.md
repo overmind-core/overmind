@@ -15,7 +15,7 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 - Frontend (Bun, from `frontend/`): `bun run typecheck`, `bun run lint` (Biome; no ESLint or Prettier), `bun run test` (vitest), `bun run check:all` (design, contrast and controls scripts). There is no `node` on this machine; run scripts with `bun`.
 - Backend (uv): `make test` (parallel pytest on the compose Postgres), `make test-journeys` (end-to-end journeys on the live ASGI app, the real worker loop and compose Redis), `make test-serial`, `make lint-backend` (ruff), `make check-migrations` (after a model change, rebased on `origin/main`), `uv run <cmd>`.
 - SDK (uv): `make -C overmind test`, `make -C overmind lint-check`.
-- CI (`.github/workflows/ci.yml`) runs lint, frontend, test and journeys on `main` and ready PRs, plus migrations on ready PRs; draft PRs skip it. SDK CI runs on `overmind/` changes.
+- CI (`.github/workflows/ci.yml`) runs lint, frontend, test, journeys and the Rust workspace tests on `main` and ready PRs, plus migrations on ready PRs; draft PRs skip it. SDK CI runs on `overmind/` changes.
 - A local deployment already runs through `docker compose` with hot reload. Do not start dev servers to verify a change. The worker restarts through watchmedo; `docker compose restart worker` if in doubt.
 - After changing the backend API surface: `make generate_api_client` (api-endpoints skill).
 - Run `pre-commit run --files <changed files>` at the end of a multi-file task, before committing.

@@ -28,6 +28,7 @@ HOSTED = {
     "DJANGO_SECRET_KEY": "a" * 50,
     "FIELD_ENCRYPTION_KEY": "Ysb0VvVb7yU0B8n7uQ5sN1tWm0bJvN4wqk2m2gIcY8w=",
     "CLERK_API_SECRET_KEY": "sk_test_fake",
+    "DJANGO_PROXY_SSL_HEADER": "HTTP_X_EDGE_PROTO",
     "STRIPE_SECRET_KEY": "sk_test_fake",
     "STRIPE_WEBHOOK_SECRET": "whsec_fake",
 }
@@ -144,6 +145,13 @@ def test_a_missing_required_variable_stops_startup_and_is_named(blank, named):
     assert result.returncode != 0
     assert "ImproperlyConfigured" in result.stderr
     assert named in result.stderr.strip().splitlines()[-1]
+
+
+def test_a_proxy_ssl_header_outside_request_meta_stops_startup_and_is_named():
+    result = _setup(_environment(DJANGO_PROXY_SSL_HEADER="X-Edge-Proto"))
+    assert result.returncode != 0
+    assert "ImproperlyConfigured" in result.stderr
+    assert "DJANGO_PROXY_SSL_HEADER" in result.stderr.strip().splitlines()[-1]
 
 
 STORAGE = (

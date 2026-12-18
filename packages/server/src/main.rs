@@ -147,9 +147,14 @@ async fn main() -> anyhow::Result<()> {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            let api_url = std::env::var("CLERK_API_URL")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "https://api.clerk.com".into());
             tracing::info!("clerk session tokens are accepted");
             Some(
-                ClerkAuthExtension::new(controlplane.clone(), secret, parties)
+                ClerkAuthExtension::new(controlplane.clone(), secret, &api_url, parties)
                     .context("building clerk auth")?,
             )
         }

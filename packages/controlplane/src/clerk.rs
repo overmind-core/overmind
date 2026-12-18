@@ -5,7 +5,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, errors::ErrorKind, jwk::JwkSet};
 use serde::Deserialize;
 
 use crate::{
@@ -14,7 +14,6 @@ use crate::{
     store::PgControlPlaneStore,
 };
 
-const JWKS_URL: &str = "https://api.clerk.com/v1/jwks";
 const JWKS_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// Verifies a Clerk session JWT (RS256) and resolves `sub` to an existing Django user.
@@ -27,6 +26,7 @@ pub struct ClerkAuthExtension {
 struct ClerkInner {
     store: PgControlPlaneStore,
     secret: String,
+    jwks_url: String,
     authorized_parties: Vec<String>,
     keys: Mutex<Option<CachedKeys>>,
 }
@@ -48,22 +48,12 @@ struct ClerkClaims {
     azp: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Jwks {
-    keys: Vec<Jwk>,
-}
-
-#[derive(Deserialize)]
-struct Jwk {
-    kid: String,
-    n: String,
-    e: String,
-}
-
 impl ClerkAuthExtension {
+    /// `api_url` is the Clerk Backend API base URL, such as `https://api.clerk.com`.
     pub fn new(
         store: PgControlPlaneStore,
         secret: impl Into<String>,
+        api_url: &str,
         authorized_parties: Vec<String>,
     ) -> Result<Self> {
         let secret = secret.into();
@@ -76,6 +66,7 @@ impl ClerkAuthExtension {
             inner: Arc::new(ClerkInner {
                 store,
                 secret,
+                jwks_url: format!("{}/v1/jwks", api_url.trim_end_matches('/')),
                 authorized_parties,
                 keys: Mutex::new(None),
             }),
@@ -134,8 +125,14 @@ impl ClerkInner {
         let key = self.decoding_key(&kid)?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.validate_aud = false;
-        let data = decode::<ClerkClaims>(token, &key, &validation)
-            .map_err(|_| unauthorized("invalid clerk token"))?;
+        let data = decode::<ClerkClaims>(token, &key, &validation).map_err(|err| {
+            tracing::warn!(error = %err, kid = %kid, "clerk token rejected");
+            unauthorized(match err.kind() {
+                ErrorKind::ExpiredSignature => "clerk token has expired",
+                ErrorKind::InvalidSignature => "clerk token signature does not verify",
+                _ => "malformed clerk token",
+            })
+        })?;
         if !self.authorized_parties.is_empty() {
             let azp = data.claims.azp.as_deref().unwrap_or("");
             if !self.authorized_parties.iter().any(|party| party == azp) {
@@ -168,18 +165,26 @@ impl ClerkInner {
 
     fn refresh_jwks(&self) -> Result<()> {
         let auth = format!("Bearer {}", self.secret);
-        let mut response = ureq::get(JWKS_URL)
+        let mut response = ureq::get(&self.jwks_url)
             .header("Authorization", &auth)
             .call()
             .map_err(|err| ControlPlaneError::Storage(anyhow::anyhow!("clerk jwks: {err}")))?;
-        let jwks: Jwks = read_json(response.body_mut())?;
-        let mut by_kid = HashMap::new();
-        for key in jwks.keys {
-            let decoding = DecodingKey::from_rsa_components(&key.n, &key.e).map_err(|err| {
-                ControlPlaneError::Storage(anyhow::anyhow!("clerk jwk {}: {err}", key.kid))
-            })?;
-            by_kid.insert(key.kid, decoding);
-        }
+        let jwks: JwkSet = read_json(response.body_mut())?;
+        // A key this cannot load is skipped: one odd key in Clerk's set must not stop the others.
+        let by_kid = jwks
+            .keys
+            .iter()
+            .filter_map(|jwk| {
+                let kid = jwk.common.key_id.clone()?;
+                match DecodingKey::from_jwk(jwk) {
+                    Ok(key) => Some((kid, key)),
+                    Err(err) => {
+                        tracing::warn!(error = %err, kid = %kid, "clerk jwk skipped");
+                        None
+                    }
+                }
+            })
+            .collect();
         *self.keys.lock().unwrap_or_else(|err| err.into_inner()) = Some(CachedKeys {
             fetched_at: Instant::now(),
             by_kid,

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import itertools
 import json
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
@@ -16,6 +19,7 @@ _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _PEM = _KEY.private_bytes(
     serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
 )
+_NEXT_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _KID = "ins_fake"
 _ids = itertools.count(1)
 
@@ -86,13 +90,65 @@ class ClerkAPI:
         return user_id
 
     def token(self, user_id: str, *, party: str = "http://localhost:5173") -> str:
+        # The shape Clerk issues today: a v2 session token whose header carries non-string
+        # fields (`oiat`). A verifier that reads the header strictly refuses it.
         now = int(time.time())
-        claims = {"sub": user_id, "azp": party, "iat": now, "nbf": now, "exp": now + 600}
-        return jwt.encode(claims, _PEM, algorithm="RS256", headers={"kid": _KID})
+        claims = {
+            "azp": party,
+            "exp": now + 600,
+            "fva": [0, -1],
+            "iat": now,
+            "iss": "https://clerk.fake.test",
+            "nbf": now - 10,
+            "sid": f"sess_fake{next(_ids)}",
+            "sts": "active",
+            "sub": user_id,
+            "v": 2,
+        }
+        headers = {"kid": _KID, "cat": "cl_fake", "oiat": now}
+        return jwt.encode(claims, _PEM, algorithm="RS256", headers=headers)
 
     def _jwks(self) -> dict[str, Any]:
-        key = json.loads(RSAAlgorithm.to_jwk(_KEY.public_key()))
-        return {"keys": [{**key, "kid": _KID, "use": "sig", "alg": "RS256"}]}
+        # Clerk publishes a second key beside the one that signs sessions.
+        keys = ((_KID, _KEY), (f"{_KID}:jwk_next", _NEXT_KEY))
+        return {
+            "keys": [
+                {
+                    **json.loads(RSAAlgorithm.to_jwk(key.public_key())),
+                    "kid": kid,
+                    "use": "sig",
+                    "alg": "RS256",
+                }
+                for kid, key in keys
+            ]
+        }
+
+    @contextmanager
+    def serve(self):
+        """The Backend API over HTTP, for a process outside this one (the collector)."""
+        clerk = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                status, headers, body = clerk.handle("GET", clerk.host + self.path, None)
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def invite(self, email: str) -> dict[str, Any]:
         invitation = {

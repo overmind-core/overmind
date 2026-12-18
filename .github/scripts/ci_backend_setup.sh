@@ -33,6 +33,9 @@ ocr() {
 }
 # Compiled once here, or every pytest worker compiles the same packages again.
 environment() { uv sync --frozen --no-default-groups --group test --compile-bytecode; }
+# The collector's Rust tests read and write Django's tables. Start it once postgres and the
+# environment are ready.
+schema() { DJANGO_SETTINGS_MODULE=tests.settings uv run --no-sync python manage.py migrate --noinput; }
 
 start() {
   for part in "$@"; do

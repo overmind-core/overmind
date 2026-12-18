@@ -594,7 +594,13 @@ def django_db_setup(django_db_setup, django_db_blocker):
 def _collector_server(django_db_setup, django_db_blocker):
     from collector import collector_server
 
-    with django_db_blocker.unblock(), collector_server() as url:
+    # The collector verifies Console session tokens against the Clerk fake's keys, which
+    # every ClerkAPI shares.
+    with (
+        django_db_blocker.unblock(),
+        ClerkAPI().serve() as clerk_url,
+        collector_server(clerk_url=clerk_url) as url,
+    ):
         yield url
 
 
