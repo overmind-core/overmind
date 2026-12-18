@@ -8,7 +8,7 @@ from pydantic import Field
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import AgentAction, Cell, DatasetPipelineRun, Project
 from overbae.services import context_graph, experiment_source, research_model_catalog
-from overbae.services.agents import findings, tasks, trace_payloads
+from overbae.services.agents import findings, product_comparisons, tasks, trace_payloads
 from overbae.services.agents.contracts import NativeObservation
 from overbae.services.agents.decisions import dispatch_authority
 from overbae.services.datasets import (
@@ -57,7 +57,13 @@ def consumer_format(caller, args):
             "fingerprint": cell.fingerprint,
             "fit": fit,
             **(
-                {"criteria_eval": use.rubric_readiness(cell)}
+                {
+                    "comparison_partition": product_comparisons.comparison_partition(
+                        caller.project, cell.pk
+                    ),
+                    "expected_output": use.generation_readiness(cell),
+                    "criteria_eval": use.rubric_readiness(cell),
+                }
                 if args.consumer == "model_eval"
                 else {}
             ),
@@ -156,6 +162,13 @@ def saved_consumer_format(caller, result):
     if not result.get("cell"):
         return result
     current = cell_read(caller, result)
+    if "comparison_partition" in current:
+        return {
+            **current,
+            "comparison_partition": product_comparisons.comparison_partition(
+                caller.project, current["cell"]
+            ),
+        }
     if "training_partition" in current:
         cell = source(caller.project, result["cell"], result["fingerprint"])
         return {**current, "training_partition": training_partition(caller, cell)}
@@ -764,6 +777,8 @@ OPERATIONS = (
             "fingerprint",
             "fit",
             "training_partition",
+            "expected_output",
+            "comparison_partition",
             "criteria_eval",
             "consumer",
             "format",
@@ -829,6 +844,7 @@ OPERATIONS = (
         ),
         receipt_collection="preview_rows",
         settle_action=settle,
+        completion_event=True,
         cancel_action=cancel,
     ),
 )

@@ -23,6 +23,7 @@ from overbae.models import (
     WorkshopTask,
 )
 from overbae.services import research_wakes
+from overbae.services.agents import tasks as agent_tasks
 from overbae.services.datasets import heartbeat, land, lineage, paths, rows, store, use
 from overbae.services.datasets.examples import field_value, native_decision, prepare_native_record
 from overbae.services.datasets.partition import GROUP_ALIASES
@@ -413,6 +414,7 @@ def build(plan_id):
         if taken == "exhausted":
             plan.state, plan.error = "failed", heartbeat.STOPPED
             plan.save(update_fields=["state", "error", "attempt", "lease_until", "updated_at"])
+            agent_tasks.wake_for_request(plan)
             return
         plan.state, plan.error = "running", ""
         plan.save(
@@ -568,6 +570,7 @@ def build(plan_id):
         )
     finally:
         beat.set()
+        agent_tasks.wake_for_request(plan)
         research_wakes.native_request(plan.request_key)
 
 

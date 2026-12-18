@@ -271,6 +271,7 @@ OPERATIONS = (
         check_acceptance=check_acceptance,
         cancellation="physical",
         settle_action=settle,
+        completion_event=True,
         cancel_action=cancel,
         artifact_fields=("workshop", "published", "publications", "state"),
         receipt_fields=(

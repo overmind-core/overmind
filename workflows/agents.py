@@ -29,7 +29,12 @@ class AgentTaskWorkflow:
             if result["terminal"]:
                 return result
             if result["wait"]:
+                deadline = result.get("wake_deadline")
+                # Only lease contention needs a short retry. External work signals this workflow.
+                timeout = max(0, deadline - workflow.now().timestamp()) if deadline else 30
                 with suppress(TimeoutError):
-                    await workflow.wait_condition(lambda: self.woken, timeout=timedelta(seconds=30))
+                    await workflow.wait_condition(
+                        lambda: self.woken, timeout=timedelta(seconds=timeout)
+                    )
             if workflow.info().is_continue_as_new_suggested():
                 workflow.continue_as_new(task)

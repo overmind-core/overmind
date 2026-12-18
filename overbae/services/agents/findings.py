@@ -18,8 +18,12 @@ from overbae.services.datasets import rows
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 Reference = Annotated[str, Field(min_length=1, max_length=512)]
-OutputKind = Literal["read", "artifact", "execution", "review", "product_verdict"]
+OutputKind = Literal[
+    "proposal", "launch", "read", "artifact", "execution", "review", "product_verdict"
+]
 ValidatorID = Literal[
+    "proposal.pinned.v1",
+    "launch.accepted.v1",
     "receipt.read.v1",
     "artifact.retained.v1",
     "artifact.file.v1",
@@ -114,6 +118,8 @@ ValidatorParameters = (
 )
 
 PARAMETER_MODELS = {
+    "proposal.pinned.v1": ReadParameters,
+    "launch.accepted.v1": ReadParameters,
     "receipt.read.v1": ReadParameters,
     "artifact.retained.v1": ArtifactParameters,
     "artifact.file.v1": FileParameters,
@@ -123,6 +129,8 @@ PARAMETER_MODELS = {
 }
 
 DEFAULT_VALIDATORS = {
+    "proposal": "proposal.pinned.v1",
+    "launch": "launch.accepted.v1",
     "read": "receipt.read.v1",
     "artifact": "artifact.retained.v1",
     "execution": "execution.completed.v1",
@@ -429,8 +437,67 @@ def completed_native(caller, action, request, observation, outputs, *, stamps=No
     return checked
 
 
+def plan_stamp(action):
+    return context_graph.fingerprint(
+        {
+            "action": str(action.pk),
+            "operation": action.operation,
+            "parameters": action.arguments.get("validated_parameters"),
+            "plan": action.result.get("plan"),
+        }
+    )
+
+
+def check_boundary(caller, operation, action, request):
+    from overbae.services.platform_operations.contracts import (
+        Caller,  # Operation contracts import findings.
+    )
+
+    task = action.run.task
+    producer = Caller(task.project, task.event.created_at, task=task, action=action)
+    if caller.task and caller.task.pk != task.pk:
+        require_read_scope(caller, action)
+    if not operation.allowed(producer):
+        return unavailable("source_unavailable", "The producer no longer has operation access")
+    if request.validator == "proposal.pinned.v1":
+        if (
+            (action.result.get("state") != "proposed" and not operation.proposal_source)
+            or action.native_state
+            or not (operation.start_action or operation.proposal_source)
+            or not action.result.get("plan")
+            or action.retained.get("proposal_stamp") != plan_stamp(action)
+        ):
+            return unavailable("invalid_proposal", "A pinned proposal is required")
+        if request.validity == "revalidate":
+            # Rebuild the plan through the proposal handler only. Calling execute would dispatch.
+            try:
+                parameters = operation.arguments.model_validate(
+                    action.arguments["validated_parameters"]
+                )
+                plan = operation.handler(producer, parameters)["plan"]
+            except (ValidationError, SourceReadError) as error:
+                return unavailable("source_unavailable", str(error)[:512])
+            identity = operation.proposal_identity or context_graph.fingerprint
+            if identity(plan) != identity(action.result["plan"]):
+                return unavailable(
+                    "source_changed",
+                    "The inputs or configuration of the proposed operation changed",
+                )
+        ref = f"action:{action.pk}"
+        return certify_outputs(action, request, {"proposal": [ref]}, {ref: plan_stamp(action)})
+    if action.native_state not in {"running", "succeeded"} or not operation.native_identity:
+        return unavailable("launch_unconfirmed", "The platform has not confirmed this launch")
+    permit = native_evidence(action)
+    stamps = {f"{r.kind}:{r.id}": r.fingerprint for r in permit.references}
+    return certify_outputs(action, request, {"launch": list(stamps)}, stamps)
+
+
 def check_operation(caller, operation, action, request):
     try:
+        if request.validator in {"proposal.pinned.v1", "launch.accepted.v1"}:
+            return check_boundary(caller, operation, action, request)
+        if action.result.get("state") in {"proposed", "not_authorized"} and operation.start_action:
+            return unavailable("not_executed", "This receipt does not establish an executed result")
         return CheckedEvidence.model_validate(operation.check_acceptance(caller, action, request))
     except (InputValidationError, ObjectDoesNotExist, rows.RowStoreError, OSError) as error:
         return unavailable("source_unavailable", str(error)[:512])
@@ -504,10 +571,14 @@ def operation_evidence(caller, request, obligation):
                 "wrong_arguments", "The receipt does not satisfy the operation constraints"
             )
         selected = request
-        if request.references:
+        if request.validator == "launch.accepted.v1":
+            # The launch validator derives job identities from the permit before filtering.
+            selected = request.model_copy(update={"references": []})
+        elif request.references:
             nominated = (
                 [f"action:{action.pk}"]
-                if request.validator in {"receipt.read.v1", "product.comparison.v1"}
+                if request.validator
+                in {"receipt.read.v1", "product.comparison.v1", "proposal.pinned.v1"}
                 else [
                     reference
                     for group in (

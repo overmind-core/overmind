@@ -120,7 +120,7 @@ def capture_dispatch(action):
         raise InputValidationError("The assignment changed before dispatch")
     starts_work = (
         action.operation not in decision_contracts.COORDINATION_FIELDS
-        or action.operation in {"revise_plan", "continue_assignment"}
+        or action.operation in {"delegate_task", "revise_plan", "continue_assignment"}
     )
     if starts_work and action.run.packet.get("assignment_contract") != plans.execution_fingerprint(
         task
@@ -222,7 +222,17 @@ def require_authority(action, reference):
         or action.native_state not in {"prepared", "running", "submission_unknown"}
         or action.native_deadline is None
         or action.native_deadline <= timezone.now()
-        or objective.state not in {"active", "waiting"}
+        or (
+            objective.state not in {"active", "waiting"}
+            and not (
+                objective.state == "completed"
+                and objective.outcome == "achieved"
+                and objective.grant.get("deliverable") == "launch"
+                and task.grant.get("deliverable") == "launch"
+                and task.state == "succeeded"
+                and f"action:{action.pk}" in task.result.get("evidence", [])
+            )
+        )
         or objective.authority_revision != permit.authority_revision
         or objective.owner_membership_id != permit.initiating_membership
         or not ProjectMembership.objects.filter(
@@ -262,6 +272,23 @@ def pending():
             | ~Q(retained__native_observation__attachment="detached")
         )
     )
+
+
+def wake_deadline(task):
+    deadline = task.deadline
+    native = (
+        pending()
+        .filter(run__task=task, native_next_attempt_at__isnull=False)
+        .only("operation", "native_state", "native_next_attempt_at", "native_lease_until")
+    )
+    for action in native:
+        if action.native_state == "running" and operation_for(action).completion_event:
+            continue
+        due = action.native_next_attempt_at
+        if action.native_lease_until:
+            due = max(due, action.native_lease_until)
+        deadline = min(deadline, due)
+    return deadline
 
 
 def waiting(task):
@@ -381,8 +408,10 @@ def apply_observation(action, observed):
     current.native_state = state
     current.native_lease_until = None
     current.native_claim_token = None
+    # A missed completion callback is eligible for recovery after the observation lease.
+    callback = state == "running" and operation_for(current).completion_event
     current.native_next_attempt_at = (
-        None if state in TERMINAL else timezone.now() + timedelta(seconds=10)
+        None if state in TERMINAL else timezone.now() + timedelta(seconds=60 if callback else 10)
     )
     fields = [
         "result",
@@ -399,6 +428,7 @@ def apply_observation(action, observed):
     current.save(update_fields=fields)
     task = current.run.task
     activity.schedule_trace_export(task)
+    activity.changed(task)
     if state in TERMINAL:
         # The native effect belongs to its assignment until that owner stops. Late results
         # go to the continuing objective, even when the original episode has expired.

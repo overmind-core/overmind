@@ -498,7 +498,9 @@ def test_catalogue_distinguishes_the_selected_version_from_the_latest_cell():
 
     dataset.active_id = None
     dataset.save(update_fields=["active"])
-    assert read()["active_version"] == {
+    record = read()
+    assert record["source_version"]["reference"] == f"cell:{source.pk}"
+    assert record["active_version"] == {
         "reference": f"cell:{newer.pk}",
         "title": newer.title,
         "rows": 1,
@@ -595,6 +597,8 @@ def test_dataset_query_receipt_rechecks_source_visibility_before_returning_rows(
         json.loads(exact.structuredContent["result"]["value_chunk"])
         == source.result["rows"][0]["examples"]
     )
+    (preview,) = tasks.describe_task(task)["result"]["data_cells"]
+    assert (preview["dataset"], preview["cell"]) == (str(dataset.pk), str(cell))
     assignment(project=ctx.project, user=ctx.user, sealed_cells=[cell])
     hidden = call_tool(
         "read_project_operation",
@@ -603,6 +607,7 @@ def test_dataset_query_receipt_rechecks_source_visibility_before_returning_rows(
     )
     assert hidden.isError
     assert call_tool("read_project_operation", field_read, ctx).isError
+    assert "data_cells" not in tasks.describe_task(task)["result"]
     assert receipts.display(source, task) == {"unavailable": True}
 
 

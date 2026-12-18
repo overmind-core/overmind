@@ -11,6 +11,7 @@ from agent_fixtures import (
     plan_decision,
     select_operation,
 )
+from asgiref.sync import async_to_sync, sync_to_async
 from django.utils import timezone
 from factories import make_project, make_span, make_user
 from rest_framework.test import APIClient
@@ -138,6 +139,41 @@ def test_chat_retries_and_project_isolation():
     )
     other, _ = setup()
     assert other.get(f"/api/agent-chats/{chat.pk}/").status_code == 404
+
+
+@pytest.mark.django_db(transaction=True)
+def test_chat_stream_delivers_committed_updates_and_stops_on_revoked_access():
+    client, chat = setup()
+    path = f"/api/agent-chats/{chat.pk}/live/"
+    other, _ = setup()
+    assert other.get(path).status_code == 404
+    response = client.get(path)
+    assert response["Content-Type"] == "text/event-stream"
+
+    async def read():
+        async for line in response.streaming_content:
+            if line.startswith(b"data: "):
+                return json.loads(line[6:])
+        pytest.fail("Stream ended before a record arrived")
+
+    async def exercise():
+        assert (await read())["record"]["messages"] == []
+        await sync_to_async(tasks.send)(chat, text="Check inventory", request_key="stream")
+        updated = await read()
+        assert updated["record"]["messages"][0]["text"] == "Check inventory"
+        await ProjectMembership.objects.filter(project=chat.project_id).adelete()
+        assert (await read())["type"] == "unavailable"
+
+    async_to_sync(exercise)()
+
+
+def test_chat_reports_usage_without_an_implicit_call_limit():
+    client, chat = setup()
+    task = tasks.send(chat, text="Check the inventory", request_key="read")
+    assert runtime.claim(task.pk)
+    detail = client.get(f"/api/agent-chats/{chat.pk}/").data["tasks"][0]
+    assert detail["result"]["usage"]["call_budget_consumed"] == 1
+    assert detail.get("model_call_limit") is None
 
 
 def test_missing_input_returns_chat_outcome_without_waiting_for_a_reply(fake_llm):
@@ -1296,13 +1332,14 @@ def test_parent_can_adopt_the_saved_output_of_a_stalled_specialist(fake_llm):
     assert child.result["completion"] == "partial"
     root.grant["operations"] = ["inspect_receipt"]
     assert not any(
-        s["action"] == str(saved.pk) for s in runtime.predecessor_result(child, root)["sources"]
+        s["action"] == str(saved.pk)
+        for s in runtime.predecessor_result(child, root).get("produced", [])
     )
     del root.grant["operations"]
     result = runtime.predecessor_result(child, root)
     assert any(
         s["action"] == str(saved.pk) and s["evidence"] == {"artifact": [artifact]}
-        for s in result["sources"]
+        for s in result["produced"]
     )
     select_operation(fake_llm, root, "finish")
     reply(

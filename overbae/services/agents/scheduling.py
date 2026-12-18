@@ -4,7 +4,7 @@ from uuid import UUID
 from django.db import transaction
 
 from overbae.core.errors import InputValidationError
-from overbae.models import AgentTask, AgentTaskEvent, ManagedAgent, Project
+from overbae.models import AgentAction, AgentTask, AgentTaskEvent, ManagedAgent, Project
 from overbae.services.agents import findings, receipts
 
 
@@ -161,6 +161,65 @@ def nominated_evidence(task, prerequisite):
     )
 
 
+def recover_outputs(controller, plan, controlled):
+    from overbae.services.agents import plans  # Plans use the scheduler for admission.
+    from overbae.services.platform_operations.contracts import Caller
+
+    interrupted = {
+        item.task_id: item
+        for item in plan.assignments
+        if item.key in controlled and item.task_id and item.state == "unmet"
+    }
+    if not interrupted:
+        return
+    caller = Caller(controller.project, controller.event.created_at, task=controller)
+    obligations = {item.key: item for item in plan.obligations}
+    for producer in AgentTask.objects.filter(
+        pk__in=interrupted,
+        objective_record_id=controller.objective_record_id,
+        state="failed",
+        result__reason__in=["handoff_limit", "no_new_evidence", "deadline"],
+    ):
+        assignment = interrupted[producer.pk]
+        owner = plans.AssignmentRef(key=assignment.key, revision=assignment.revision)
+        for reference in assignment.obligation_ids:
+            obligation = obligations[reference.key]
+            if (
+                not obligation.operation
+                or obligation.validator not in {"artifact.retained.v1", "execution.completed.v1"}
+                or obligation.revision != reference.revision
+                or nominated_evidence(
+                    controller, plans.Prerequisite(assignment=owner, obligation=reference)
+                )
+            ):
+                continue
+            matches = list(
+                AgentAction.objects.filter(
+                    run__task=producer,
+                    state="succeeded",
+                    native_state="succeeded",
+                    operation=obligation.operation,
+                ).values_list("pk", flat=True)[:2]
+            )
+            # Ambiguous results require explicit selection. The original validator owns acceptance.
+            if len(matches) != 1:
+                continue
+            request = findings.AcceptanceRequest(
+                objective=controller.objective_record_id,
+                assignment_key=owner.key,
+                assignment_revision=owner.revision,
+                obligation_key=reference.key,
+                obligation_revision=reference.revision,
+                validator=obligation.validator,
+                validator_parameters=obligation.validator_parameters,
+                validity=obligation.validity,
+                actions=matches,
+                references=obligation.references,
+                cause=f"recovery:{producer.pk}:{matches[0]}",
+            )
+            findings.resolve_acceptance(caller, request)
+
+
 def advance(controller, *, cause, keys=None):
     from overbae.services.agents import (
         objectives,
@@ -179,6 +238,7 @@ def advance(controller, *, cause, keys=None):
             and not item.task_id
             and item.state in {"planned", "ready", "waiting"}
         ]
+    recover_outputs(controller, current, controlled)
     admitted, waiting = [], []
     for reference in candidates:
         current = plans.snapshot(controller)

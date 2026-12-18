@@ -8,9 +8,13 @@ class Specialty:
     instructions: str
     writes: frozenset[str] = frozenset()
 
+    workspace: bool = True
+
     def can_write(self, operation):
+        if operation == "execute_workspace":
+            return self.workspace
         return (
-            operation in {"publish_graph_interpretation", "execute_workspace", "cancel_workspace"}
+            operation in {"publish_graph_interpretation", "cancel_workspace"}
             or operation in self.writes
         )
 
@@ -39,8 +43,9 @@ SPECIALTIES = {
     "training": Specialty(
         "Training",
         "finetuning",
-        "Produce retained checkpoints from qualified data and supported training recipes. Select scale from measured behavior and verified cases. Use the model-training procedure. A checkpoint alone does not establish improvement.",
+        "Use only train_model. Return a pinned plan for proposals, a verified job for launch requests, and a retained checkpoint for completed training. Request Data preparation if the published cell is unsuitable. Select scale from measured behavior and verified cases. Use the model-training procedure. A checkpoint alone does not establish improvement.",
         frozenset({"train_model"}),
+        workspace=False,
     ),
     "benchmarking": Specialty(
         "Benchmarking",

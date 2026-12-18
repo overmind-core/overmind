@@ -173,6 +173,18 @@ def record_input(objective, *, task, key, kind, payload, recipient_key=None):
     )
 
 
+def addressed_inputs(task):
+    query = AgentTaskEvent.objects.filter(
+        objective_record_id=task.objective_record_id, recipient_key=task.assignment_key
+    ).select_related("task")
+    if task.assignment_key:
+        query = query.filter(
+            Q(payload__input__recipient__revision__isnull=True)
+            | Q(payload__input__recipient__revision=task.assignment_revision)
+        )
+    return query
+
+
 def pending_inputs(task):
     handled = (
         AgentTaskEvent.objects.filter(
@@ -183,10 +195,10 @@ def pending_inputs(task):
         .annotate(source=Cast("payload__input__event", BigIntegerField()))
         .filter(source=OuterRef("pk"))
     )
-    query = (
-        AgentTaskEvent.objects.filter(
-            objective_record_id=task.objective_record_id,
-            recipient_key=task.assignment_key,
+    return (
+        addressed_inputs(task)
+        .filter(
+            ~Exists(handled),
             kind__in=[
                 "input_received",
                 "native_settled",
@@ -196,16 +208,30 @@ def pending_inputs(task):
                 "dependency_needed",
             ],
         )
-        .filter(~Exists(handled))
-        .select_related("task")
         .order_by("id")
     )
+
+
+def latest_direction(task):
+    from overbae.services.agents import receipts  # Receipt access uses objective authority.
+
+    events = addressed_inputs(task)
     if task.assignment_key:
-        query = query.filter(
-            Q(payload__input__recipient__revision__isnull=True)
-            | Q(payload__input__recipient__revision=task.assignment_revision)
-        )
-    return query
+        events = events.filter(kind="feedback_received", task_id=task.parent_id)
+    else:
+        events = events.filter(kind="input_received")
+    latest = events.order_by("-pk").first()
+    if not latest:
+        return None
+    data = receipts.feedback_projection(task, latest)
+    message = data.get("summary") if task.assignment_key else data.get("text")
+    if not message or data.get("unavailable") or message == task.objective:
+        return None
+    return {
+        "event": latest.pk,
+        "source": "parent" if task.assignment_key else "user",
+        "text": message,
+    }
 
 
 def offered_inputs(task, *, limit=20):

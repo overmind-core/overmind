@@ -12,7 +12,7 @@ class TaskLimits(BaseModel):
     max_decision_spend_usd: Decimal | None = Field(
         default=None, ge=0, max_digits=12, decimal_places=6
     )
-    max_steps: int = Field(default=30, ge=1, le=100)
+    max_steps: int | None = Field(default=None, ge=1)
     max_concurrent: int = Field(default=6, ge=1, le=6)
     operation_timeout_seconds: int = Field(default=7200, ge=60, le=604800)
 
@@ -21,9 +21,9 @@ class ObjectiveGrant(TaskLimits):
     families: list[Literal["read", "delegate"]] = Field(
         default_factory=lambda: ["read", "delegate"], max_length=2
     )
-    deliverable: Literal["answer", "proposal", "artifact", "execution", "product_verdict"] = (
-        "answer"
-    )
+    deliverable: Literal[
+        "answer", "proposal", "launch", "artifact", "execution", "product_verdict"
+    ] = "answer"
     operations: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
         default=None, max_length=200
     )

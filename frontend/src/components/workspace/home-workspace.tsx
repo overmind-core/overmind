@@ -24,6 +24,7 @@ import { LoadingState, Spinner } from "@/components/ui/spinner";
 import { AgentTaskActivity } from "@/components/workspace/agent-task-activity";
 import { WhatsNewDialog } from "@/components/workspace/whats-new-dialog";
 import { useProjectDatasetsQuery } from "@/hooks/use-datasets";
+import { hasLiveWork, useLiveDetail } from "@/hooks/use-live-detail";
 import { datasetWorkspaces } from "@/lib/dataset-workspaces";
 import type { MentionEntity } from "@/lib/entity-mentions";
 import { errorMessage } from "@/lib/notify";
@@ -97,16 +98,13 @@ function OvermindChat({
     enabled: !!chatId,
     queryFn: () => api.agentChats.agentChatsRetrieve({ id: chatId! }),
     queryKey,
-    refetchInterval: (q) =>
-      q.state.data?.tasks.some((task) => ["queued", "running", "waiting"].includes(task.state))
-        ? 1500
-        : false,
   });
   const messages = chat.data?.messages ?? [];
   const tasks = chat.data?.tasks ?? [];
   const activeTask = tasks.find((task) => ["queued", "running", "waiting"].includes(task.state));
   const sessionTitle = chat.data?.title?.trim() || "New chat";
   const running = !!activeTask;
+  useLiveDetail("agent-chat", chatId, active && tasks.some(hasLiveWork), projectId);
   useEffect(() => {
     const id = session ? `chat:${session}` : "home";
     onSessionChange(`${projectId}:${id}`, { running, title: sessionTitle });

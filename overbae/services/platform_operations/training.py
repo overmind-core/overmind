@@ -1,3 +1,4 @@
+from copy import deepcopy
 from typing import Literal
 
 from pydantic import Field
@@ -156,6 +157,22 @@ def definition(project, args):
 def propose(caller, args):
     _, plan = definition(caller.project, args)
     return {"plan": plan}
+
+
+def check_proposal(caller, action, request):
+    from overbae.services.platform_operations import OPERATIONS  # Registry includes training.
+
+    return findings.check_boundary(caller, OPERATIONS[action.operation], action, request)
+
+
+def proposal_identity(plan):
+    # A price refresh changes the observation time even when every rate is identical.
+    terms = deepcopy(plan)
+    terms.pop("fingerprint", None)
+    forecast = terms.get("forecast") or {}
+    if card := forecast.get("rate_card"):
+        card.pop("fetched_at", None)
+    return context_graph.fingerprint(terms)
 
 
 def start(action):
@@ -499,6 +516,10 @@ OPERATIONS = (
         Train,
         propose,
         TrainingProposal,
+        proposal_identity=proposal_identity,
+        proposal_source=lambda plan: f"cell:{plan['cell']}",
+        check_acceptance=check_proposal,
+        acceptance_validators=("proposal.pinned.v1",),
         evidence_fields=("plan",),
     ),
     Operation(
@@ -520,6 +541,7 @@ OPERATIONS = (
         "propose",
         "bot",
         start_action=start,
+        proposal_identity=proposal_identity,
         execution="async",
         native_identity=native_identity,
         acceptance_validators=("artifact.retained.v1", "execution.completed.v1"),
@@ -532,6 +554,7 @@ OPERATIONS = (
         outputs=training_outputs,
         native_record=TRAINING,
         settle_action=settle,
+        completion_event=True,
         cancel_action=cancel,
     ),
 )

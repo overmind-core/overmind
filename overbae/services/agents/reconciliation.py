@@ -181,7 +181,7 @@ def commit(claimed, receipt):
     run.state = "superseded"
     run.epoch = uuid4()
     run.save(update_fields=["state", "epoch"])
-    if existing or not budgets.remaining(task):
+    if existing or budgets.remaining(task) == 0:
         task.state = "blocked"
         task.result = {
             **task.result,

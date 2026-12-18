@@ -357,6 +357,18 @@
   color: var(--foreground);
   background: var(--background);
 }
+.cliStep .terminal {
+  width: 100%;
+  min-width: 640px;
+  height: 100%;
+}
+.cliStep [data-slot="terminal-result-body"] {
+  min-height: 100%;
+  font-size: 14px;
+}
+.cliStep [data-slot="terminal-result-body"] > div {
+  line-height: 28px;
+}
 .reveal {
   animation: content-in 200ms ease-out both;
 }

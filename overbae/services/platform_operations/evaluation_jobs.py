@@ -15,7 +15,7 @@ from overbae.models import AgentAction, Cell, EvalRun, EvalRunRow, EvalScore
 from overbae.services import context_graph
 from overbae.services.agents import budgets, findings, product_comparisons, tasks, trace_payloads
 from overbae.services.agents.contracts import NativeObservation
-from overbae.services.datasets import partition_plans
+from overbae.services.datasets import partition_plans, use
 from overbae.services.datasets import rows as row_store
 from overbae.services.platform_operations import lifecycle as native_lifecycle
 from overbae.services.platform_operations.contracts import (
@@ -155,6 +155,13 @@ def scores(caller, args):
         ),
         "criteria_fingerprint": context_graph.fingerprint(run.matrix),
         "grading": {
+            "generation_strategy": (run.params or {}).get("generation_strategy", "replay")
+            if run.mode == EvalRun.Mode.GENERATE
+            else None,
+            "expected_output": use.generation_readiness(run.cell),
+            "comparison_partition": product_comparisons.comparison_partition(
+                caller.project, run.cell_id
+            ),
             "reference": (run.params or {}).get("grading_reference", "expected_output"),
             "method": "categorical_rubric" if run.judge_context.get("rubric_model") else "matrix",
             "rubric_model": run.judge_context.get("rubric_model"),
@@ -559,6 +566,16 @@ def definition(task, action, args):
         context={"request": SimpleNamespace(user=task.created_by)},
     )
     if not serializer.is_valid():
+        if "dataset" in serializer.errors and args.models:
+            supervised = use.generation_readiness(cell)
+            remedy = (
+                "This cell supports expected_output. Keep the original grading reference for matched comparisons."
+                if args.grading_reference == "criteria_only" and supervised["ok"]
+                else "Inspect this cell with inspect_dataset_contract consumer=model_eval. If no compatible version exists, request Data preparation."
+            )
+            raise InputValidationError(
+                f"Dataset rejected for {args.grading_reference}: {str(serializer.errors['dataset'][0])[:900]}. {remedy}"
+            )
         raise InputValidationError(
             "Evaluation request rejected: "
             + json.dumps(serializer.errors, ensure_ascii=False)[:1500]
@@ -917,6 +934,7 @@ OPERATIONS = (
         inspect_output=inspect_output,
         cancellation="cooperative",
         settle_action=settle,
+        completion_event=True,
         cancel_action=cancel,
         output_kinds=("execution",),
         outputs=outputs,
@@ -926,7 +944,7 @@ OPERATIONS = (
     ),
     Operation(
         "inspect_evaluation_scores",
-        "Read measured scores on a pinned dataset and criteria. Use view=group to compare every participant by case with provider identities and criteria fingerprints. Use view=coverage for expected cases, missing criteria and linked repairs. The detailed view includes grading evidence. Recorded outputs have no generation attribution.",
+        "Find saved results with read_project_records kind=evaluation_run, query=<candidate model ID>. Reuse matching cases and criteria unless a fresh run was requested. Use view=group to compare every participant by case with provider identities and criteria fingerprints. Use view=coverage for expected cases, missing criteria and linked repairs. The detailed view includes grading evidence. Recorded outputs have no generation attribution.",
         ScorePage,
         scores,
         Scores,
@@ -967,7 +985,7 @@ OPERATIONS = (
     ),
     Operation(
         "evaluate",
-        "Grade recorded outputs or compare model responses on a pinned dataset and suite. For unlabelled pre-response requests select grading_reference=criteria_only and generation_strategy=single_completion with a self-contained rubric.",
+        "Reuse the grading reference and strategy from inspect_evaluation_scores for matched cases. With workload, require comparison_partition.eligible and matching sessions first. For new cells check inspect_dataset_contract consumer=model_eval. Use expected_output for supervised rows. Only use criteria_only with criteria_eval.ok, single_completion and a self-contained rubric.",
         Evaluate,
         propose,
         EvaluationPlan,
@@ -986,6 +1004,7 @@ OPERATIONS = (
         outputs=outputs,
         native_record=EVALUATION,
         settle_action=settle,
+        completion_event=True,
         cancel_action=cancel,
     ),
 )

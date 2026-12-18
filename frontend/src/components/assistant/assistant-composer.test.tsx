@@ -17,7 +17,11 @@ vi.mock("@/client", () => ({
       datasetsList: () => Promise.resolve({ results: [] }),
       datasetsRetrieve: ({ id }: { id: string }) =>
         Promise.resolve({
-          cells: [{ fingerprint: "saved", id: `version-${id}`, state: "ok" }],
+          active: "development",
+          cells: [
+            { fingerprint: "saved", id: `version-${id}`, position: 0, state: "ok" },
+            { fingerprint: "subset", id: "development", position: 1, state: "ok" },
+          ],
           id,
           state: "ready",
         }),

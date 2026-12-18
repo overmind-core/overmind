@@ -16,7 +16,7 @@ from agent_runtime.observations import stream_text
 from overbae.core.errors import InputValidationError
 from overbae.models import AgentAction, AgentArtifact, Project
 from overbae.services import context_graph
-from overbae.services.agents import budgets, findings, receipts, workspaces
+from overbae.services.agents import activity, budgets, findings, receipts, workspaces
 from overbae.services.agents.contracts import NativeObservation
 from overbae.services.datasets import rows
 from overbae.services.platform_operations import lifecycle, preparation, resources
@@ -456,6 +456,7 @@ def retain(action, **updates):
     }
     current.save(update_fields=["retained"])
     action.retained = current.retained
+    activity.changed(action.run.task)
 
 
 def require_claim(action):

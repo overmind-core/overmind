@@ -2021,7 +2021,7 @@ def admit_specialist(root, name, *, obligations=(), receipts=(), agent=None):
         brief="Inspect the assigned evidence",
         scope=plans.AssignmentScope(
             operations=root.grant.get("operations") or list(platform_operations.OPERATIONS),
-            limits={"max_steps": root.grant["max_steps"]},
+            limits={},
             decision_allowance=8,
             max_children=0,
             receipt_bindings=list(receipts),
@@ -2219,6 +2219,8 @@ def test_lead_discovers_delegated_output_contracts_without_execution_authority()
     assert {item["id"] for item in contract["acceptance_validators"]} == {
         "artifact.retained.v1",
         "execution.completed.v1",
+        "proposal.pinned.v1",
+        "launch.accepted.v1",
     }
     assert "cell" in contract["input_schema"]["properties"]
     assert "train_model" not in {op["name"] for op in runtime.packet(root)["operations"]}

@@ -120,6 +120,10 @@ def invoke(payload, context):
 
 class OvermindChat(MCPModel):
     operation: Literal["create", "message", "inspect", "cancel"]
+    deliverable: Literal["answer", "proposal"] | None = Field(
+        default=None,
+        description="Message only. Choose proposal to return pinned plans without dispatching them. Follow-ups retain the active task's deliverable.",
+    )
     chat: UUID | None = None
     task: UUID | None = None
     text: str = Field(default="", max_length=15000)
@@ -132,6 +136,8 @@ class ChatReceipt(MCPModel):
 
 def chat_invoke(payload, context):
     try:
+        if payload.operation != "message" and payload.deliverable is not None:
+            raise InputValidationError("Only messages accept a deliverable")
         if payload.operation == "create":
             if not payload.request_key:
                 raise InputValidationError("Supply a request key")
@@ -146,7 +152,11 @@ def chat_invoke(payload, context):
                 if not payload.request_key:
                     raise InputValidationError("Supply a request key")
                 tasks.send(
-                    chat, text=payload.text, request_key=payload.request_key, task_id=payload.task
+                    chat,
+                    text=payload.text,
+                    request_key=payload.request_key,
+                    task_id=payload.task,
+                    deliverable=payload.deliverable,
                 )
             elif payload.operation == "cancel":
                 tasks.cancel(chat, payload.task)
@@ -195,9 +205,9 @@ class OvermindTask(MCPModel):
         max_length=100,
         description="Optional operation grant at admission. Delegated tasks inherit its restrictions.",
     )
-    deliverable: Literal["answer", "proposal", "execution", "artifact", "product_verdict"] = (
-        "answer"
-    )
+    deliverable: Literal[
+        "answer", "proposal", "launch", "execution", "artifact", "product_verdict"
+    ] = "answer"
     plan_cursor: int | None = Field(
         default=None,
         ge=0,
@@ -334,9 +344,9 @@ def task_receipt(task, cursor=None):
 
 
 class AgentTriggerInput(MCPModel):
-    deliverable: Literal["answer", "proposal", "execution", "artifact", "product_verdict"] = (
-        "answer"
-    )
+    deliverable: Literal[
+        "answer", "proposal", "launch", "execution", "artifact", "product_verdict"
+    ] = "answer"
     operation: Literal["create", "inspect", "configure", "receive", "take_ownership", "occurrences"]
     cursor: UUID | None = None
     page_size: int = Field(default=50, ge=1, le=100)
@@ -456,7 +466,12 @@ def trigger_invoke(payload, context):
                     expected_revision=payload.expected_authority_revision,
                 )
             elif payload.operation == "configure":
-                triggers.configure(row, context.user, enabled=payload.enabled)
+                triggers.configure(
+                    row,
+                    context.user,
+                    enabled=payload.enabled if "enabled" in payload.model_fields_set else None,
+                    limits=payload.limits,
+                )
             elif payload.operation == "receive":
                 if row.source != "webhook":
                     raise InputValidationError("Only webhook triggers accept external events")
@@ -521,7 +536,7 @@ def register_managed_agent_tools(catalog):
         ToolDefinition(
             name="agent_triggers",
             title="Agent triggers",
-            description="Configure or inspect durable agent wakeups from signals, schedules and webhooks. Submit authenticated webhook events with stable source IDs.",
+            description="Configure or inspect durable agent wakeups from signals, schedules and webhooks. Use stable webhook source IDs. Configure patches only supplied limits for future tasks. Set max_steps to null to remove the shared call cap.",
             input_model=AgentTriggerInput,
             output_model=AgentTriggerReceipt,
             read_only=False,

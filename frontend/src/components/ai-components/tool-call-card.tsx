@@ -80,12 +80,11 @@ export function summarizeToolResult(action: AgentAction): string {
   return "";
 }
 
-function textPair(payload: unknown): { before: string; after: string; file: string } | null {
+export function textPair(payload: unknown): { before: string; after: string; file: string } | null {
   if (!payload || typeof payload !== "object") return null;
   const record = payload as Record<string, unknown>;
-  const before = typeof record.before === "string" ? record.before : "";
-  const after = typeof record.after === "string" ? record.after : "";
-  if (!before.trim() || !after.trim() || before === after) return null;
+  const { before, after } = record;
+  if (typeof before !== "string" || typeof after !== "string" || before === after) return null;
   return { after, before, file: typeof record.file === "string" ? record.file : "data" };
 }
 

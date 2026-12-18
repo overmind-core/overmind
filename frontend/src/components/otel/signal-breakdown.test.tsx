@@ -187,3 +187,30 @@ it("applies custom dates and prevents reversed ranges", () => {
   fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
   expect(onRangeChange).toHaveBeenCalledWith("2026-12-01", "2026-12-04");
 });
+
+it("opens investigations on the signal day and leaves other columns unmarked", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const select = vi.fn();
+  render(
+    <SignalBreakdown
+      activityDays={{ "2026-12-04": 2 }}
+      days={7}
+      insights={[
+        create(SignalInsightSchema, {
+          dailyCounts: [
+            { count: 1n, date: "2026-12-03" },
+            { count: 2n, date: "2026-12-04" },
+          ],
+          signalType: "tool_errors",
+          title: "Tool errors",
+          totalCount: 3n,
+        }),
+      ]}
+      loading={false}
+      onActivityDay={select}
+      onRetry={() => {}}
+    />
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Show investigations/ }));
+  expect(select).toHaveBeenCalledWith("2026-12-04");
+});

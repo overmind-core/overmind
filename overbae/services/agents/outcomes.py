@@ -13,7 +13,7 @@ from overbae.services.agents import (
 from overbae.services.platform_operations import records, resources
 from overbae.services.platform_operations.contracts import Caller
 
-Deliverable = Literal["answer", "artifact", "proposal", "execution", "product_verdict"]
+Deliverable = Literal["answer", "artifact", "proposal", "launch", "execution", "product_verdict"]
 
 
 class MissingEvidenceError(InputValidationError):
@@ -60,19 +60,18 @@ def cited_sources(task, identifiers, *, validation=None):
     return reads, outputs
 
 
-def gap(task, summary, identifiers):
-    own_failures = {
-        str(pk)
-        for pk in AgentAction.objects.filter(
-            run__task=task, pk__in=identifiers, state="failed"
-        ).values_list("pk", flat=True)
-    }
+def partial_sources(task, identifiers):
+    failures = set()
     sources, related_effects = [], []
     caller = Caller(task.project, task.event.created_at, task=task)
     for identifier in dict.fromkeys(identifiers):
-        if str(identifier) in own_failures:
+        action = receipts.diagnostic_action(task, identifier)
+        if action.state == "failed":
+            failures.add(str(action.pk))
             continue
-        action = receipts.accessible(task, identifier)
+        if action.result.get("state") == "not_authorized":
+            related_effects.append(f"action:{action.pk}")
+            continue
         operation = platform_operations.OPERATIONS.get(action.operation)
         if operation and operation.execution == "async" and action.native_state != "succeeded":
             resources.receipt_details(caller, resources.Receipt(action=action.pk), action)
@@ -84,18 +83,19 @@ def gap(task, summary, identifiers):
         else:
             sources.append(identifier)
     evidence, outputs = cited_sources(task, sources)
+    related = {
+        **({"failed_actions": [f"action:{pk}" for pk in sorted(failures)]} if failures else {}),
+        **({"related_actions": outputs + related_effects} if outputs or related_effects else {}),
+    }
+    return evidence, related
+
+
+def gap(task, summary, identifiers):
+    evidence, related = partial_sources(task, identifiers)
     if not evidence:
         raise InputValidationError(
             "Cite a successful source read that establishes the missing prerequisite"
         )
-    related = {
-        **(
-            {"failed_actions": [f"action:{pk}" for pk in sorted(own_failures)]}
-            if own_failures
-            else {}
-        ),
-        **({"related_actions": outputs + related_effects} if outputs or related_effects else {}),
-    }
     return "failed", {
         "reason": "unmet_prerequisite",
         "completion": "partial",
@@ -112,9 +112,12 @@ def completed_work(producer, consumer, *, visible_outputs_only=False):
         return []
     producers = {name: op for name, op in platform_operations.OPERATIONS.items() if op.outputs}
     work = []
-    for action in AgentAction.objects.filter(
-        run__task=producer, state="succeeded", operation__in=producers
-    ).order_by("run__step"):
+    caller = Caller(consumer.project, consumer.event.created_at, task=consumer)
+    for action in (
+        AgentAction.objects.filter(run__task=producer, state="succeeded", operation__in=producers)
+        .select_related("run__task")
+        .order_by("run__step")
+    ):
         refs = producers[action.operation].outputs(action.result)
         if not any(refs.values()):
             continue
@@ -124,18 +127,30 @@ def completed_work(producer, consumer, *, visible_outputs_only=False):
             receipts.evidence_source(consumer, action, allow_outputs=True)
         except InputValidationError:
             continue
-        work.append({"operation": action.operation, "action": str(action.pk), "evidence": refs})
-    if work and producer.pk != consumer.pk and not receipts.shareable_result(producer, consumer):
-        # The child's narrative may contain restricted inputs. Each native output has its own access check.
-        caller = Caller(consumer.project, consumer.event.created_at, task=consumer)
-        if not visible_outputs_only:
-            return []
-        visible = []
-        for item in work:
-            evidence = records.visible_outputs(caller, item["evidence"])
-            if evidence:
-                visible.append({**item, "evidence": evidence})
-        return visible
+        item = {"operation": action.operation, "action": str(action.pk)}
+        if producer.pk != consumer.pk:
+            refs, readers = records.shared_action_outputs_with_readers(
+                caller, producers[action.operation], action
+            )
+            if not any(refs.values()):
+                continue
+            if readers:
+                item["required_readers"] = sorted(readers)
+            if action.operation in {"prepare_dataset", "partition_dataset"}:
+                outputs = action.result.get("members") or [action.result]
+                item["versions"] = [
+                    {key: row[key] for key in ("cell", "role", "rows", "fingerprint") if key in row}
+                    for row in outputs
+                    if f"cell:{row.get('cell')}" in refs.get("artifact", ())
+                ]
+        work.append({**item, "evidence": refs})
+    if (
+        work
+        and producer.pk != consumer.pk
+        and not visible_outputs_only
+        and not receipts.shareable_result(producer, consumer)
+    ):
+        return []
     return work
 
 
@@ -165,6 +180,76 @@ def retain_completed_work(task, result):
     }
 
 
+def direct_output(task, kind, evidence, *, artifacts=()):
+    caller = Caller(task.project, task.event.created_at, task=task)
+    candidates = AgentAction.objects.filter(
+        run__task=task, state="succeeded", arguments__has_key="validated_parameters"
+    ).select_related("run__task__project", "run__task__event")
+    if kind == "proposal":
+        candidates = candidates.filter(retained__has_key="proposal_stamp")
+    elif kind == "launch":
+        candidates = candidates.filter(native_state__in=["running", "succeeded"])
+    else:
+        candidates = candidates.filter(
+            operation__in=[
+                name
+                for name, op in platform_operations.OPERATIONS.items()
+                if kind in op.output_kinds
+            ]
+        )
+    origins = []
+    for action in candidates:
+        operation = platform_operations.OPERATIONS.get(action.operation)
+        if (
+            not operation
+            or findings.DEFAULT_VALIDATORS[kind] not in operation.acceptance_validators
+        ):
+            continue
+        if kind == "artifact" and (
+            action.result.get("state") in {"not_authorized", "proposed"}
+            or not operation.outputs
+            or not operation.outputs(action.result).get(kind)
+        ):
+            continue
+        if artifacts and (
+            not operation.proposal_source
+            or operation.proposal_source(action.result["plan"]) not in artifacts
+        ):
+            continue
+        origins.append((action, operation))
+    selected = [pair for pair in origins if f"action:{pair[0].pk}" in evidence]
+    if kind == "proposal" and not artifacts and not selected:
+        # A formal proposal takes precedence over exploratory estimates.
+        selected = [pair for pair in origins if pair[1].start_action]
+    if len(selected or origins) != 1:
+        if artifacts and origins:
+            raise InputValidationError("Select one matching plan in evidence_actions")
+        return []
+    origin, operation = (selected or origins)[0]
+    if (
+        not operation.allowed(caller)
+        or origin.retained.get("native_migration", {}).get("disposition") == "unavailable"
+        or (kind == "artifact" and operation.missing_output_readers(caller, origin))
+    ):
+        return []
+    checked = findings.check_operation(
+        caller,
+        operation,
+        origin,
+        findings.OutputSelection(
+            validator=findings.DEFAULT_VALIDATORS[kind], validity="revalidate"
+        ),
+    )
+    if checked.status != "accepted":
+        if artifacts:
+            raise MissingEvidenceError("proposal")
+        return []
+    ref = f"action:{origin.pk}"
+    if ref not in evidence:
+        evidence.append(ref)
+    return checked.outputs
+
+
 def finish(
     task,
     summary,
@@ -175,11 +260,16 @@ def finish(
     limitations=(),
     validation=None,
 ):
-    reads, output_refs = cited_sources(task, evidence_actions, validation=validation)
-    evidence = list(dict.fromkeys(reads + output_refs))
+    diagnostics = {}
+    if unresolved:
+        evidence, diagnostics = partial_sources(task, evidence_actions)
+    else:
+        reads, output_refs = cited_sources(task, evidence_actions, validation=validation)
+        evidence = list(dict.fromkeys(reads + output_refs))
     outputs = {}
     required = task.grant.get("deliverable", "answer")
     required_sources = set(task.grant.get("required_operations", ()))
+    draft_accepted = False
     accepted = []
     for item in (validation or {}).get("acceptances", []):
         if item["result"]["status"] != "accepted":
@@ -196,6 +286,8 @@ def finish(
         evidence.extend(f"action:{identifier}" for identifier in request["actions"])
         if obligation.operation:
             required_sources.discard(obligation.operation)
+        if obligation.operation == "propose_evaluation" and obligation.output_kind == "artifact":
+            draft_accepted = True
         accepted.append(item["event"])
     result = {
         "summary": summary,
@@ -214,14 +306,44 @@ def finish(
     if unresolved:
         return "failed", {
             **result,
+            **diagnostics,
             "completion": "partial",
             "reason": "unmet_prerequisite",
             "unresolved": list(unresolved),
         }
     if required_sources:
         raise MissingEvidenceError(", ".join(sorted(required_sources)))
-    if required in {"artifact", "execution", "product_verdict", "proposal"} and not outputs.get(
-        "artifact" if required == "proposal" else required
+    if (
+        required in {"artifact", "proposal", "launch"}
+        and not outputs.get(required)
+        and not plans.snapshot(task).obligations
+        and (refs := direct_output(task, required, result["evidence"]))
+    ):
+        outputs[required] = result["outputs"][required] = refs
+    if (
+        required == "artifact"
+        and outputs.get("artifact")
+        and not outputs.get("proposal")
+        and (
+            refs := direct_output(
+                task, "proposal", result["evidence"], artifacts=outputs["artifact"]
+            )
+        )
+    ):
+        result["outputs"]["proposal"] = refs
+    if required == "launch":
+        outstanding = AgentAction.objects.filter(
+            run__task=task, native_state="running", native_owner_id__isnull=True
+        )
+        if any(
+            f"action:{identifier}" not in result["evidence"]
+            for identifier in outstanding.values_list("pk", flat=True)
+        ):
+            raise MissingEvidenceError("launch receipts for all active jobs")
+    if required == "proposal" and not outputs.get("proposal") and not draft_accepted:
+        raise MissingEvidenceError(required)
+    if required in {"artifact", "execution", "product_verdict", "launch"} and not outputs.get(
+        required
     ):
         raise MissingEvidenceError(required)
     if plans.snapshot(task).obligations and validation is None:

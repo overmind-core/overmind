@@ -6,10 +6,11 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from overbae.api.agent_tasks import AgentTaskDetailSerializer
+from overbae.api.live_detail import LiveDetailMixin
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.models import AgentChat, Project
-from overbae.services.agents import tasks
+from overbae.services.agents import activity, tasks
 
 
 class ChatCreateSerializer(serializers.Serializer):
@@ -50,10 +51,13 @@ class ChatSummarySerializer(serializers.Serializer):
     created_at = serializers.DateTimeField()
 
 
-class AgentChatViewSet(viewsets.GenericViewSet):
+class AgentChatViewSet(LiveDetailMixin, viewsets.GenericViewSet):
     serializer_class = ChatSerializer
     filterset_fields = ["project"]
     search_fields = ["title"]
+
+    def live_channel(self):
+        return activity.chat_channel(self.kwargs["pk"])
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):

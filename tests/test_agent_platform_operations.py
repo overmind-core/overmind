@@ -50,6 +50,7 @@ from overbae.services import (
     research,
 )
 from overbae.services.agents import (
+    budgets,
     findings,
     observations,
     outcomes,
@@ -1199,6 +1200,36 @@ def test_preview_receipt_reads_redacted_output_until_its_source_is_sealed():
         platform_operations.execute("inspect_receipt", reader, field)
 
 
+def test_training_specialist_requires_a_platform_checkpoint_instead_of_a_workspace_bundle():
+    ctx = mcp_context()
+    roles = {agent.specialty: agent for agent in managed_agents.install_specialists(ctx.project)}
+    root = tasks.submit_request(ctx.project, ctx.user, text="Train a model", request_key="train")
+    assignment = assignment_definition(
+        root,
+        roles["training"],
+        key="fit",
+        brief="Fit a classifier",
+        obligation_ids=[{"key": "model", "revision": 1}],
+    )
+    obligation = {
+        "key": "model",
+        "description": "Fitted model",
+        "validator_parameters": {"content_kind": "binary"},
+        "output_kind": "artifact",
+        "validator": "artifact.file.v1",
+        "validity": "revalidate",
+    }
+    with pytest.raises(InputValidationError, match="train_model"):
+        admit_assignment(root, assignment, obligations=[obligation])
+    obligation.update(
+        operation="train_model", validator="artifact.retained.v1", validator_parameters={}
+    )
+    trainer = admit_assignment(root, assignment, obligations=[obligation])
+    caller = Caller(ctx.project, timezone.now(), task=trainer)
+    assert platform_operations.OPERATIONS["train_model"].allowed(caller)
+    assert not platform_operations.OPERATIONS["execute_workspace"].allowed(caller)
+
+
 def test_training_delegate_can_read_workshop_outputs_without_the_assembler_role(fake_llm):
     ctx = mcp_context()
     specialists = {
@@ -1531,7 +1562,9 @@ def test_export_finding_rechecks_relationship_grant_and_current_source(fake_llm)
 
 
 @pytest.mark.parametrize("expected_calls", [2, 4, 8])
-def test_nested_investigation_returns_with_capacity_for_its_requester(fake_llm, expected_calls):
+def test_nested_investigation_returns_with_capacity_for_its_requester(
+    fake_llm, expected_calls, settings
+):
     ctx = mcp_context()
     agents = [
         ManagedAgent.objects.create(
@@ -1568,6 +1601,7 @@ def test_nested_investigation_returns_with_capacity_for_its_requester(fake_llm, 
     runtime.advance(root.pk)
     scheduling.advance(root, cause="release")
     builder = root.children.get()
+    settings.AGENT_SPECIALIST_MAX_ITERATIONS = expected_calls
     reply(
         fake_llm,
         **plan_decision(
@@ -1595,7 +1629,7 @@ def test_nested_investigation_returns_with_capacity_for_its_requester(fake_llm, 
     analyst.refresh_from_db()
     assert analyst.steps == expected_calls and analyst.result["reason"] == "handoff_limit"
     packet = runtime.packet(builder)
-    assert packet["remaining_calls"] == 9 - expected_calls
+    assert packet["remaining_calls"] == 10 - expected_calls
     assert packet["children"][0]["result"]["sources"]
     source = analyst.runs.get(action__operation="inspect_deployments", step=2).action
     _, result = outcomes.finish(builder, "Inspected deployments.", evidence_actions=[source.pk])
@@ -1613,7 +1647,9 @@ def test_nested_investigation_returns_with_capacity_for_its_requester(fake_llm, 
     assert builder.result["evidence"] == [f"action:{source.pk}"]
 
 
-def test_parallel_delegate_cannot_spend_another_branchs_returns(fake_llm):
+def test_parallel_delegates_have_independent_iterations_under_an_explicit_objective_limit(
+    fake_llm, settings
+):
     ctx = mcp_context()
     actors = [
         ManagedAgent.objects.create(
@@ -1634,6 +1670,7 @@ def test_parallel_delegate_cannot_spend_another_branchs_returns(fake_llm):
         limits={"max_steps": 12},
     )
     for role, allowance, children in [(actors[0], 6, 1), (actors[1], 3, 0)]:
+        settings.AGENT_SPECIALIST_MAX_ITERATIONS = allowance
         reply(
             fake_llm,
             **plan_decision(
@@ -1652,6 +1689,7 @@ def test_parallel_delegate_cannot_spend_another_branchs_returns(fake_llm):
         scheduling.advance(root, cause="release")
     builder = root.children.get(agent=actors[0])
     sibling = root.children.get(agent=actors[1])
+    settings.AGENT_SPECIALIST_MAX_ITERATIONS = 2
     reply(
         fake_llm,
         **plan_decision(
@@ -1675,14 +1713,14 @@ def test_parallel_delegate_cannot_spend_another_branchs_returns(fake_llm):
         assert runtime.claim(task.pk) is None
         task.refresh_from_db()
         assert task.steps == calls and task.result["reason"] == "handoff_limit"
-    assert runtime.packet(builder)["remaining_calls"] == 3
+    assert runtime.packet(builder)["remaining_calls"] == 4
     select_operation(fake_llm, builder, "inspect_deployments")
     reply(fake_llm, operation="inspect_deployments")
     runtime.advance(builder.pk)
     assert builder.runs.latest("step").action.state == "succeeded"
 
 
-def test_delegation_preserves_the_last_return_without_waking_an_empty_child(fake_llm):
+def test_explicit_objective_limit_counts_child_calls_without_reserving_parent_calls(fake_llm):
     ctx = mcp_context()
     bot = ManagedAgent.objects.create(
         project=ctx.project,
@@ -1715,18 +1753,15 @@ def test_delegation_preserves_the_last_return_without_waking_an_empty_child(fake
     runtime.advance(root.pk)
     scheduling.advance(root, cause="release")
     attempt = root.runs.get()
-    assert attempt.action.state == "succeeded" and not root.children.exists()
-    assignment = plans.snapshot(root).assignments[0]
-    assert assignment.state == "waiting" and assignment.task_id is None
-    assert root.objective_record.events.filter(kind="dependency_needed").exists()
-    select_operation(fake_llm, root, "report_missing_input")
-    reply(fake_llm, operation="report_missing_input", text="No verified inventory is available.")
-    runtime.advance(root.pk)
-    root.refresh_from_db()
-    assert root.state == "failed" and root.steps == 2
+    assert attempt.action.state == "succeeded"
+    child = root.children.get()
+    assert runtime.claim(child.pk)
+    assert budgets.remaining(root) == 0
+    assert runtime.claim(root.pk) is None
 
 
-def test_exhausted_child_returns_source_receipts_and_preserves_parent_decision(fake_llm):
+def test_exhausted_child_returns_source_receipts_and_preserves_parent_decision(fake_llm, settings):
+    settings.AGENT_SPECIALIST_MAX_ITERATIONS = 2
     ctx = mcp_context()
     bot = ManagedAgent.objects.create(
         project=ctx.project,
@@ -2267,30 +2302,39 @@ def test_training_scale_counts_independent_sessions_and_declared_synthetic_rows(
     }
 
 
-@pytest.mark.parametrize("method", [None, "full"])
+@pytest.mark.parametrize("actor,method", [("bot", None), ("bot", "full"), ("lead", None)])
 def test_native_training_dispatches_automatically_and_rechecks_grant(
-    fake_llm, monkeypatch, django_capture_on_commit_callbacks, method
+    fake_llm, monkeypatch, django_capture_on_commit_callbacks, actor, method
 ):
     ctx = mcp_context()
     _, dataset, _, _ = training_setup(ctx)
-    agent = ManagedAgent.objects.create(
-        project=ctx.project,
-        created_by=ctx.user,
-        name="Trainer",
-        goal="Train candidates",
-        request_key="train",
-        fingerprint="a" * 64,
-    )
-    task = tasks.admit(
-        ctx.project,
-        ctx.user,
-        agent=agent,
-        source="chat",
-        event_key="run",
-        objective="Train a model",
-        payload={},
-        chat=tasks.create_chat(ctx.project, ctx.user, "training-chat"),
-    )
+    chat = tasks.create_chat(ctx.project, ctx.user, "training-chat")
+    if actor == "lead":
+        roles = {role.specialty: role for role in managed_agents.install_specialists(ctx.project)}
+        task = tasks.send(
+            chat,
+            text=f"Train [source](/datasets/{dataset.pk}?projectId={ctx.project.pk})",
+            request_key="run",
+        )
+    else:
+        agent = ManagedAgent.objects.create(
+            project=ctx.project,
+            created_by=ctx.user,
+            name="Trainer",
+            goal="Train candidates",
+            request_key="train",
+            fingerprint="a" * 64,
+        )
+        task = tasks.admit(
+            ctx.project,
+            ctx.user,
+            agent=agent,
+            source="chat",
+            event_key="run",
+            objective="Train a model",
+            payload={},
+            chat=chat,
+        )
     submitted = []
     monkeypatch.setattr(
         "overbae.tasks.finetuning.run_finetuning.apply_async",
@@ -2315,6 +2359,12 @@ def test_native_training_dispatches_automatically_and_rechecks_grant(
     assert job.hyperparameters["training_type"]["type"] == ("Full" if method else "Lora")
     assert submitted == [{"kwargs": {"job_id": str(job.pk)}}]
     training.require_submission_authority(job)
+    if actor == "lead":
+        assert not task.children.exists()
+        managed_agents.configure(roles["training"], ctx.user, enabled=False)
+        with pytest.raises(InputValidationError, match="role policy"):
+            training.require_submission_authority(job)
+        return
     task.grant = {**task.grant, "operations": []}
     task.save(update_fields=["grant"])
     with pytest.raises(InputValidationError, match="train_model"):
@@ -3288,6 +3338,32 @@ def test_connector_fetch_releases_locks_and_fences_late_publication(fake_llm, ch
     else:
         assert sync.status == ("cancelled" if change == "cancel" else "failed"), sync.error
     assert sync.result["pages"] == 0 and sync.spans_created == 0
+
+
+def test_compaction_keeps_the_current_read_after_a_shortened_tool_description():
+    lookup = {
+        "id": "description",
+        "operation": "describe_operation",
+        "state": "succeeded",
+        "round": "first",
+        "result": {"name": "read_project_records", "compacted": True},
+    }
+    read = {
+        "id": "records",
+        "operation": "read_project_records",
+        "state": "succeeded",
+        "round": "second",
+        "result": {"records": [], "total": 0},
+    }
+    context = {
+        "continuation": {"task": "source"},
+        "inputs": {"offered_ids": [], "high_water": 0, "has_more": False},
+        "messages": [{"text": "older evidence" * 1000}],
+        "actions": [lookup, read],
+    }
+    view = observations.packet(context, 7200)
+    assert observations.size(view) <= 7200
+    assert view["actions"] == [lookup, read]
 
 
 def test_compaction_preserves_full_recent_tool_results_when_they_fit():

@@ -1,6 +1,6 @@
 // Adapted from AI SDK Agents thinking-state; see NOTICE.md.
 
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
@@ -43,6 +43,8 @@ export interface ThinkingStateProps {
   status: ThinkingStatus;
   steps: readonly ThinkingStep[];
   label: string;
+  meta?: ReactNode;
+  recent?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   classNames?: ThinkingStateClassNames;
@@ -308,6 +310,8 @@ export const ThinkingState = ({
   status,
   steps,
   label,
+  meta,
+  recent,
   open,
   onOpenChange,
   classNames,
@@ -320,11 +324,16 @@ export const ThinkingState = ({
   const tool = mark === "run" || !working ? undefined : activeTool(steps);
   const finished = mark === "run" && (status === "done" || status === "settled");
   const hasSteps = steps.length > 0;
+  const [history, setHistory] = useState(false);
+  const earlier = recent ? Math.max(0, steps.length - recent) : 0;
+  const visible = history
+    ? steps
+    : steps.filter((step, index) => index >= earlier || step.status === "active");
   const liveWork =
     mark === "run" && !open && working
       ? [...steps].reverse().find((step) => stepStatus(step) === "active")?.label
       : undefined;
-  const headerLabel = liveWork || label;
+  const headerLabel = liveWork ? `${label} · ${liveWork}` : label;
   return (
     <section
       aria-label="Assistant activity"
@@ -357,7 +366,11 @@ export const ThinkingState = ({
           data-slot="thinking-state-mark"
           data-status={working ? "working" : finished ? "done" : status}
         >
-          <HeaderMark blinking={blinking} finished={finished} tool={tool} />
+          {mark === "run" && status === "error" ? (
+            <AppIcon.failed aria-hidden className="size-4 text-destructive" />
+          ) : (
+            <HeaderMark blinking={blinking} finished={finished} tool={tool} />
+          )}
         </span>
         <output
           aria-live="polite"
@@ -365,6 +378,7 @@ export const ThinkingState = ({
         >
           <RollingLabel label={headerLabel} shimmer={working} />
         </output>
+        {meta}
         {hasSteps ? (
           <ComponentIcon
             aria-hidden="true"
@@ -387,15 +401,27 @@ export const ThinkingState = ({
             key="steps"
             transition={{ duration: reduce ? 0 : 0.25, ease: EASE }}
           >
+            {earlier > 0 && (history || visible.length < steps.length) && (
+              <button
+                aria-expanded={history}
+                className="mt-2 ml-8 text-xs text-muted-foreground hover:text-foreground"
+                onClick={() => setHistory(!history)}
+                type="button"
+              >
+                {history
+                  ? "Show recent steps"
+                  : `Show earlier steps (${steps.length - visible.length})`}
+              </button>
+            )}
             <ul
               className={cn("m-0 flex list-none flex-col p-0 pt-3", classNames?.steps)}
               data-slot="thinking-state-steps"
             >
-              {steps.map((step, index) => (
+              {visible.map((step, index) => (
                 <ThinkingStepRow
                   classNames={classNames}
                   isFirst={index === 0}
-                  isLast={index === steps.length - 1}
+                  isLast={index === visible.length - 1}
                   key={step.id}
                   statusMarks={statusMarks}
                   step={step}

@@ -200,7 +200,7 @@ export function planView(
   names: ReadonlyMap<string, string>
 ): PlanView | null {
   const steps = planSteps(tasks, names);
-  const title = clip(root.objective, 120);
+  const title = root.objective;
   const live = LIVE.has(root.state);
   if (steps.length === 0) return live && title ? { phase: "drafting", steps, title } : null;
   const failed = steps.some((step) => step.status === "error");
@@ -209,7 +209,16 @@ export function planView(
   if (complete || (root.state === "succeeded" && !moving && !failed)) {
     return { phase: "finished", steps, title };
   }
-  if (!live) return { phase: "stopped", steps, title };
+  if (!live)
+    return {
+      phase: "stopped",
+      steps: steps.map((step) =>
+        step.status === "active" || root.result?.open_obligations?.includes?.(step.id)
+          ? { ...step, status: "error" }
+          : step
+      ),
+      title,
+    };
   return { phase: "running", steps, title };
 }
 
@@ -281,7 +290,7 @@ export function AgentPlan({
                     <span className="shrink-0 text-xs text-muted-foreground">{step.tool}</span>
                   )}
                 </span>
-                {step.detail && (
+                {step.detail && step.status === "active" && (
                   <span className="mt-0.5 block text-xs leading-4 text-muted-foreground">
                     <RefText projectId={projectId} refs={refs} text={step.detail} />
                   </span>

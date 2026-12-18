@@ -14,6 +14,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from overbae.api.eval_serializers import EvalCriterionSerializer
+from overbae.api.live_detail import LiveDetailMixin
 from overbae.api.workbench import ProjectPipelineViewSet
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, Project, WorkshopTask
@@ -195,7 +196,7 @@ class WorkshopListSerializer(serializers.Serializer):
     tasks = WorkshopTaskSerializer(many=True)
 
 
-class WorkshopTaskViewSet(ProjectPipelineViewSet):
+class WorkshopTaskViewSet(LiveDetailMixin, ProjectPipelineViewSet):
     @extend_schema(request=WorkshopMessageControlSerializer, responses=WorkshopMessageSerializer)
     @action(detail=True, methods=["post"], url_path="messages/control")
     def messages_control(self, request, pk=None):

@@ -8,6 +8,7 @@ export type AgentRunRef = {
   detail?: string;
   state?: string;
   cellId?: string;
+  evaluationFormat?: "decision";
 };
 
 const UUID =
@@ -71,7 +72,8 @@ function collectFromResult(
 
   const evalIds: string[] = [];
   const runId = stringId(r.evaluation) ?? stringId(r.eval_run) ?? stringId(r.run_id);
-  if (runId && (op.includes("eval") || op.includes("comparison"))) evalIds.push(runId);
+  if (runId && (op.includes("eval") || op.includes("comparison") || op === "benchmark_checkpoint"))
+    evalIds.push(runId);
   if (Array.isArray(r.runs)) {
     for (const item of r.runs) {
       const id = stringId(item) ?? stringId(asRecord(item)?.id);
@@ -80,6 +82,7 @@ function collectFromResult(
   }
   for (const id of evalIds) {
     pushRef(out, seen, {
+      evaluationFormat: op === "benchmark_checkpoint" ? "decision" : undefined,
       id,
       kind: "evalRun",
       label: op.includes("comparison") ? "Model comparison" : "Evaluation run",
@@ -131,7 +134,13 @@ function collectFromResult(
       pushRef(out, seen, { id, kind: "capability", label: "Capability", state });
     else if (kind === "trace") pushRef(out, seen, { id, kind: "trace", label: "Trace", state });
     else if (kind === "native_evaluation" || kind === "eval_run")
-      pushRef(out, seen, { id, kind: "evalRun", label: "Evaluation run", state });
+      pushRef(out, seen, {
+        evaluationFormat: kind === "native_evaluation" ? "decision" : undefined,
+        id,
+        kind: "evalRun",
+        label: "Evaluation run",
+        state,
+      });
     else if (kind === "finetuning_job" || kind === "job")
       pushRef(out, seen, { id, kind: "job", label: "Training job", state });
     else if (kind === "model") pushRef(out, seen, { id, kind: "model", label: "Model", state });

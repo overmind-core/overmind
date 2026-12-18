@@ -39,6 +39,7 @@ from overbae.api.filters import (
     EvalRunRowFilter,
     EvalScoreFilter,
 )
+from overbae.api.live_detail import LiveDetailMixin
 from overbae.api.scoping import project_ids_for
 from overbae.api.serializers import ModelCatalogResponseSerializer
 from overbae.core.model_registry import model_defaults
@@ -199,6 +200,7 @@ class EvalSetViewSet(viewsets.ModelViewSet):
     retrieve=extend_schema(summary="Get an evaluation run"),
 )
 class EvalRunViewSet(
+    LiveDetailMixin,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
     mixins.DestroyModelMixin,
@@ -210,7 +212,7 @@ class EvalRunViewSet(
     lookup_field = "id"
 
     def get_serializer_class(self):
-        if self.action == "retrieve":
+        if self.action in {"retrieve", "live"}:
             return EvalRunDetailSerializer
         return EvalRunSerializer
 

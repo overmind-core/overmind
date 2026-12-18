@@ -220,11 +220,11 @@ def observed_cases(member, population):
     return cases
 
 
-def cohort(task, cell_id, population):
+def held_out_member(project, cell_id):
     member = (
         DataPartitionMember.objects.select_related("plan__source_cell__dataset", "cell__dataset")
         .filter(
-            plan__project=task.project,
+            plan__project=project,
             plan__state="completed",
             role__in=["calibration", "final"],
             cell_id=cell_id,
@@ -242,6 +242,24 @@ def cohort(task, cell_id, population):
         raise InputValidationError("Missing verified partition overlap check")
     if not member.plan.report.get("assignments_sha256"):
         raise InputValidationError("The partition is missing its immutable assignment manifest")
+    return member
+
+
+def comparison_partition(project, cell_id):
+    try:
+        member = held_out_member(project, cell_id)
+    except InputValidationError as error:
+        return {"eligible": False, "reason": str(error.detail)}
+    return {
+        "eligible": True,
+        "role": member.role,
+        "partition": str(member.plan_id),
+        "requires": "Verify all cases against the observed workload.",
+    }
+
+
+def cohort(task, cell_id, population):
+    member = held_out_member(task.project, cell_id)
     cases = observed_cases(member, population)
     if not cases:
         raise InputValidationError("The held-out comparison has no cases")

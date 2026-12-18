@@ -1,5 +1,6 @@
 import json
 
+from agent_runtime.hermes import stall_guards
 from agent_runtime.observations import compact
 from agent_runtime.tool_contract import argument_limits
 from overbae.core.utils import fingerprint
@@ -390,6 +391,16 @@ def discovery_index(result, offset=0, limit=10):
     }
 
 
+def call_signature(arguments):
+    return fingerprint(
+        {
+            key: value
+            for key, value in arguments.items()
+            if key not in {"handled_inputs", "validated_parameters"}
+        }
+    )
+
+
 def read_progress(action, parameters, result):
     # Observation times and receipt identifiers change even when source evidence is identical.
     evidence = {k: v for k, v in result.items() if k not in {"observed_at", "selection", "receipt"}}
@@ -425,7 +436,7 @@ def read_progress(action, parameters, result):
     previous = (
         history.filter(retained__observation__request=request)
         .order_by("-run__step")
-        .values("pk", "run__step", "retained__observation__signature")
+        .values("pk", "retained__observation__signature", "retained__observation__count")
         .first()
     )
     unchanged = previous is not None and previous["retained__observation__signature"] == signature
@@ -439,6 +450,7 @@ def read_progress(action, parameters, result):
     recent = last.get("recent_revisits", []) if last.get("version") == version else []
     progress = {
         "version": version,
+        "call": call_signature(action.arguments),
         "batch_unchanged": unchanged and streak >= action.run.call_metrics.get("call_index", 0),
         "request": request,
         "signature": signature,
@@ -447,12 +459,41 @@ def read_progress(action, parameters, result):
     }
     if unchanged:
         progress.update(
+            count=(previous["retained__observation__count"] or 1) + 1,
             previous=str(previous["pk"]),
             next_action="This read returned the same evidence as its previous receipt.",
         )
     action.retained = {**action.retained, "observation": progress}
     action.save(update_fields=["retained"])
     return progress
+
+
+def repeated_calls(history, version, available):
+    repeats = {}
+    seen = set()
+    for action in reversed(history):
+        if action.result.get("code") in {"unchanged_read", "repeated_failure"}:
+            break
+        if entry := action.retained.get("observation"):
+            seen.add(entry.get("call"))
+            key, group, count = entry["request"], "repeated_reads", entry.get("count", 1)
+        elif entry := action.retained.get("failure"):
+            key, group, count = entry["signature"], "repeated_failures", entry["exact"]
+        else:
+            break
+        if entry.get("version") != version:
+            break
+        if key in seen:
+            continue
+        seen.add(key)
+        if count < stall_guards.NO_PROGRESS_WARN_AFTER or action.operation not in available:
+            continue
+        entries = repeats.setdefault(group, [])
+        if len(entries) < 5:
+            entries.append(
+                {"operation": action.operation, "action": str(action.pk), "count": count}
+            )
+    return repeats
 
 
 def compact_operations(descriptors, budget):
@@ -496,9 +537,23 @@ def compact_handoff(item, budget):
     if size(item) <= budget:
         return item
     outcome = item.get("result", {})
-    result = {k: outcome[k] for k in ("state", "reason", "handoff_read") if k in outcome}
+    result = {
+        k: outcome[k]
+        for k in ("state", "reason", "handoff_read", "completion", "model_calls")
+        if k in outcome
+    }
     row = {k: item[k] for k in ("id", "state", "agent") if k in item}
     row["result"] = result
+    if produced := outcome.get("produced"):
+        result["produced"] = []
+        result["omitted_outputs"] = len(produced)
+        for item in reversed(produced):
+            handle = {k: item[k] for k in ("action", "operation", "evidence")}
+            result["produced"].insert(0, handle)
+            if size(row) > budget:
+                result["produced"].pop(0)
+                break
+            result["omitted_outputs"] -= 1
     if records := outcome.get("cited_records"):
         result["cited_records"] = []
         result["omitted_records"] = len(records)
@@ -655,7 +710,7 @@ def compact_packet(context, limit=PACKET_BYTES, *, expand=None):
             result[key] = roster
         elif key == "shared_plan":
             result[key] = compact_plan(value, limit // 4)
-        elif key in {"read_recovery", "selected_tool"}:
+        elif key in {"read_recovery", "selected_tool", "execution_limits", "blocked_operation"}:
             result[key] = value
         elif isinstance(value, list):
             result[key] = []
@@ -668,6 +723,8 @@ def compact_packet(context, limit=PACKET_BYTES, *, expand=None):
         latest.get("operation") in {"search_tools", "describe_operation"}
         and latest.get("state") == "succeeded"
         and not resolve_action(latest, expand)["result"].get("unavailable")
+        # The last item in older history can already be a shortened description.
+        and (latest["operation"] == "search_tools" or "input_schema" in latest["result"])
     ):
         # A schema excerpt is already paged. Keep its cursor and bytes together on a retry.
         page = latest["result"]
@@ -712,7 +769,7 @@ def compact_packet(context, limit=PACKET_BYTES, *, expand=None):
         "shared_sources": 4,
         "operations": 4,
         "actions": 4,
-        "children": 2,
+        "children": 5,
         "predecessors": 4,
         "messages": 2,
     }
@@ -728,6 +785,8 @@ def compact_packet(context, limit=PACKET_BYTES, *, expand=None):
             if key == "actions" and not items:
                 row_limit = min(budget, max(row_limit, 4600))
             if key in {"children", "predecessors"}:
+                if not items and item.get("result", {}).get("produced"):
+                    row_limit = min(budget, max(row_limit, 2400))
                 row = compact_handoff(item, row_limit)
             else:
                 reference = (
@@ -949,11 +1008,21 @@ def packet(context, limit=PACKET_BYTES, *, expand=None):
     protected = {"continuation": context["continuation"], "inputs": offered, "compacted": True}
     if context.get("objective"):
         protected["objective"] = observed(context["objective"], max(100, min(4000, limit // 6)))
+    if direction := context.get("latest_direction"):
+        protected["latest_direction"] = {
+            **direction,
+            "text": compact(direction["text"], text_limit=min(4000, limit // 6)),
+        }
     for key in (
         "actor",
         "remaining_calls",
+        "dataset_versions",
         "decision_feedback",
+        "execution_limits",
+        "blocked_operation",
         "read_recovery",
+        "repeated_reads",
+        "repeated_failures",
         "result_readbacks",
     ):
         if context.get(key) and size({**protected, key: context[key]}) <= limit * 0.6:

@@ -25,8 +25,8 @@ export function FileDiff({
 }) {
   const [open, setOpen] = useState(false);
   const reduce = useReducedMotion();
-  const oldLines = before.split("\n");
-  const newLines = after.split("\n");
+  const oldLines = before ? before.split("\n") : [];
+  const newLines = after ? after.split("\n") : [];
   let prefix = 0;
   while (
     prefix < oldLines.length &&

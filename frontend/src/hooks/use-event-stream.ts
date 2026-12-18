@@ -30,7 +30,7 @@ export function useEventStream<T extends StreamEvent>(
       let controller: AbortController | null = null;
 
       const consume = (line: string) => {
-        if (!line.startsWith("data: ")) return;
+        if (cancelled || !line.startsWith("data: ")) return;
         try {
           const event = JSON.parse(line.slice(6)) as T;
           if (event.type === "connected") {

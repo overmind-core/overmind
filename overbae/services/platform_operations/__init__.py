@@ -1,5 +1,6 @@
 from overbae.core.errors import InputValidationError, SourceReadError
 from overbae.services import otel_collector
+from overbae.services.agent_specialties import SPECIALTIES
 from overbae.services.platform_operations import (
     catalogue,
     connectors,
@@ -65,5 +66,18 @@ def descriptions(caller):
 def describe(name, caller):
     operation = OPERATIONS.get(name.strip().removeprefix("native:"))
     if operation is None or not operation.allowed(caller):
-        raise InputValidationError("Choose an available operation")
+        if caller.task and caller.task.assignment_key:
+            owners = [
+                role.name
+                for role in SPECIALTIES.values()
+                if operation and role.can_write(operation.name)
+            ]
+            hint = f" Ask the lead for {', '.join(owners)}." if owners else ""
+            raise InputValidationError(
+                "Choose one available operation name. If the required tool is unavailable, report_missing_input to the lead now."
+                + hint
+            )
+        raise InputValidationError(
+            "Choose an available operation. Use one exact name per call and batch independent descriptions."
+        )
     return {**operation.describe(), **operation.contract()}

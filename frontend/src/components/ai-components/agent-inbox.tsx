@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { LoadingState } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { AgentTaskActivity } from "@/components/workspace/agent-task-activity";
+import { useAgentExecution } from "@/hooks/use-live-detail";
 import { formatCost, formatDuration } from "@/lib/formatters";
 import { errorMessage } from "@/lib/notify";
 import { TITLE } from "@/lib/typography";
@@ -253,15 +254,7 @@ export function AgentInbox({
 
   const runsQuery = useInboxRuns(projectId, page, search, selectedAgent, view, sort);
 
-  const detailQuery = useQuery({
-    enabled: !!selectedRun,
-    queryFn: () => api.agentTasks.agentTasksRetrieve({ id: selectedRun! }),
-    queryKey: ["agent-execution", projectId, selectedRun],
-    refetchInterval: (q) =>
-      q.state.data && ["failed", "cancelled", "succeeded"].includes(q.state.data.state)
-        ? false
-        : 2000,
-  });
+  const detailQuery = useAgentExecution(projectId, selectedRun ?? undefined);
 
   const rawRuns = runsQuery.data?.results ?? [];
   const filteredRuns = useMemo(() => {

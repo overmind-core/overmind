@@ -7,6 +7,11 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { OverviewTab } from "@/components/otel/metrics/overview-tab";
 import { SignalBreakdown } from "@/components/otel/signal-breakdown";
 import { SignalEventsPanel } from "@/components/otel/signal-events-panel";
+import {
+  DAY,
+  SignalInvestigations,
+  useInvestigations,
+} from "@/components/otel/signal-investigations";
 import { SignalsTimePicker } from "@/components/otel/signals-time-picker";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -62,18 +67,22 @@ function ReportingPage() {
   }
   return (
     <PageShell
-      className="w-full max-w-none pb-0"
+      className="w-full max-w-none space-y-4 pb-0"
       header={
         <PageHeader
           actions={
-            (services.data?.serviceNames.length ?? 0) > 1 ? (
+            service || (services.data?.serviceNames.length ?? 0) > 1 ? (
               <Select
                 onValueChange={(value) =>
                   updateMetrics({ service: value === "all" ? undefined : value })
                 }
                 value={service || "all"}
               >
-                <SelectTrigger aria-label="Service" className="max-w-60" size="sm">
+                <SelectTrigger
+                  aria-label="Service"
+                  className="max-w-[min(45vw,15rem)] text-xs [&>[data-slot=select-value]]:truncate"
+                  size="sm"
+                >
                   <SelectValue placeholder="All services" />
                 </SelectTrigger>
                 <SelectContent>
@@ -87,6 +96,30 @@ function ReportingPage() {
               </Select>
             ) : undefined
           }
+          className="flex-wrap gap-2"
+          meta={
+            <ButtonGroup aria-label="Reporting view">
+              {(["signals", "metrics"] as const).map((option) => (
+                <Button
+                  aria-controls={view === option ? `reporting-${option}-panel` : undefined}
+                  aria-pressed={view === option}
+                  className={cn(
+                    "text-xs motion-reduce:transition-none",
+                    view === option
+                      ? "bg-foreground text-background hover:bg-foreground/90"
+                      : "text-muted-foreground hover:bg-wash-subtle hover:text-foreground"
+                  )}
+                  key={option}
+                  onClick={() => update({ view: option === "signals" ? undefined : option })}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  {option === "signals" ? "Signals" : "Metrics"}
+                </Button>
+              ))}
+            </ButtonGroup>
+          }
           title="Reporting"
           variant="workspace"
         />
@@ -95,7 +128,13 @@ function ReportingPage() {
       <ReportingSignals
         days={signalDays}
         end={search.signalEnd}
-        key={scope}
+        key={JSON.stringify([
+          scope,
+          signalDays,
+          selectedType,
+          search.signalStart,
+          search.signalEnd,
+        ])}
         onDaysChange={(days) =>
           update({
             call: undefined,
@@ -126,37 +165,6 @@ function ReportingPage() {
         service={service}
         start={search.signalStart}
       />
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <ButtonGroup aria-label="Reporting view">
-          {(["signals", "metrics"] as const).map((option) => (
-            <Button
-              aria-controls={view === option ? `reporting-${option}-panel` : undefined}
-              aria-pressed={view === option}
-              className={cn(
-                "text-xs motion-reduce:transition-none",
-                view === option
-                  ? "bg-foreground text-background hover:bg-foreground/90"
-                  : "text-muted-foreground hover:bg-wash-subtle hover:text-foreground"
-              )}
-              key={option}
-              onClick={() => update({ view: option === "signals" ? undefined : option })}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
-              {option === "signals" ? "Signals" : "Metrics"}
-            </Button>
-          ))}
-        </ButtonGroup>
-        {view === "metrics" && search.model && (
-          <div className="flex items-center gap-2 text-xs">
-            <span>{search.model}</span>
-            <Button onClick={() => update({ model: undefined })} size="xs" variant="secondary">
-              Clear model
-            </Button>
-          </div>
-        )}
-      </div>
       <AnimatePresence initial={false} mode="wait">
         <motion.div
           animate={{ filter: "blur(0px)", opacity: 1 }}
@@ -168,6 +176,19 @@ function ReportingPage() {
         >
           {view === "metrics" ? (
             <section aria-label="Metrics">
+              {search.model && (
+                <div className="mb-3 flex items-center gap-2 text-xs">
+                  <span className="truncate">{search.model}</span>
+                  <Button
+                    onClick={() => update({ model: undefined })}
+                    size="xs"
+                    variant="secondary"
+                  >
+                    Clear model
+                  </Button>
+                </div>
+              )}
+
               <OverviewTab
                 embedded
                 search={{ model: search.model, range: "30d", service }}
@@ -215,6 +236,20 @@ function ReportingSignals({
   selectedType: string | null;
   onSelect: (type: string) => void;
 }) {
+  const selection = Route.useSearch();
+  const project = useConsoleProjectId();
+  const until = end ? Date.parse(end) + DAY : (Math.floor(Date.now() / DAY) + 1) * DAY;
+  const since = start ? Date.parse(start) : until - days * DAY;
+  const scope = {
+    project,
+    service: service || undefined,
+    signal: selectedType ?? undefined,
+    since,
+    until,
+  };
+  const report = useInvestigations(scope);
+  const [expanded, setExpanded] = useState(false);
+  const [day, setDay] = useState<string>();
   const queryDays = start
     ? Math.min(
         365,
@@ -239,10 +274,15 @@ function ReportingSignals({
       role="region"
     >
       <SignalBreakdown
+        activityDays={report.data?.days}
         days={days}
         error={insights.isError ? errorMessage(insights.error) : undefined}
         insights={groups}
         loading={insights.isPending}
+        onActivityDay={(date) => {
+          setDay(date);
+          setExpanded(true);
+        }}
         onDaysChange={onDaysChange}
         onRetry={() => void insights.refetch()}
         onSelect={onSelect}
@@ -256,6 +296,18 @@ function ReportingSignals({
             start={start}
           />
         }
+      />
+      <SignalInvestigations
+        day={day}
+        key={day ?? "all"}
+        onDayChange={setDay}
+        onOpenChange={(value) => {
+          setExpanded(value);
+          if (!value) setDay(undefined);
+        }}
+        open={expanded}
+        scope={scope}
+        selection={selection}
       />
     </Card>
   );

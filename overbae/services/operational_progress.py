@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from overbae.models import FinetuningJob, OperationalEvent, OperationalRun
 from overbae.services.activity import update_task
+from overbae.services.agents import tasks as agent_tasks
 
 FACTS = frozenset(
     {
@@ -257,6 +258,8 @@ def training(job):
     progress = job.progress or {}
     diagnostics = progress.get("diagnostics") or {}
     terminal = job.status in TERMINAL
+    if terminal:
+        agent_tasks.wake_for_request(job)
     return record(
         job.project_id,
         "finetune_job",

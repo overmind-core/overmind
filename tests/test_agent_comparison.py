@@ -145,6 +145,13 @@ def test_native_comparison_freezes_observed_sessions_without_creating_an_automat
     runtime.advance(task.pk)
     source = task.runs.latest("step").action
     assert source.result["baseline_verified"], source.result
+    checked = execute(
+        "inspect_dataset_contract",
+        Caller(project, timezone.now()),
+        {"consumer": "model_eval", "cell": str(member.cell_id)},
+    )
+    assert checked["comparison_partition"]["eligible"]
+    assert checked["comparison_partition"]["partition"] == str(plan.pk)
     cases = product_comparisons.observed_cases(member, source.retained["requests"])
     assert len(cases) == member.cell.rows > 0
     with pytest.raises(InputValidationError):
@@ -1540,3 +1547,34 @@ def test_diagnostic_continuation_links_a_different_tool_only_within_its_observed
     assert [item["action"] for item in result.structuredContent["result"]["examples"]] == [
         str(lead.actions.get(request_key="model-observed").pk)
     ]
+
+
+def test_supervised_cases_remain_reusable_when_reference_free_grading_is_invalid():
+    ctx = mcp_context()
+    dataset = Dataset.objects.create(project=ctx.project, name="Existing supervised cases")
+    land.land_rows(dataset, [{"input": "What is two plus two?", "expected_output": "four"}])
+    dataset.refresh_from_db()
+    cell = dataset.active_cell
+    run = EvalRun.objects.create(
+        project=ctx.project,
+        cell=cell,
+        name="Original scores",
+        mode=EvalRun.Mode.GENERATE,
+        model_name="example/baseline",
+        params={"generation_strategy": "single_completion"},
+        request_key="pinned-scores",
+    )
+    caller = Caller(ctx.project, timezone.now())
+    saved = execute("inspect_evaluation_scores", caller, {"run": str(run.pk)})
+    contract = execute(
+        "inspect_dataset_contract", caller, {"consumer": "model_eval", "cell": str(cell.pk)}
+    )
+    assert saved["grading"]["generation_strategy"] == "single_completion"
+    assert saved["grading"]["expected_output"] == contract["expected_output"]
+    assert contract["expected_output"]["evaluate"] == {
+        "cell": str(cell.pk),
+        "grading_reference": "expected_output",
+    }
+    assert not contract["criteria_eval"]["ok"]
+    assert not contract["comparison_partition"]["eligible"]
+    assert saved["grading"]["comparison_partition"] == contract["comparison_partition"]

@@ -14,7 +14,7 @@ function participantsOf(task: AgentTaskDetail): AgentTaskDetail[] {
   return rows.map((row) => AgentTaskDetailFromJSON(row));
 }
 
-function familyOf(tasks: AgentTaskDetail[]): AgentTaskDetail[] {
+export function familyOf(tasks: AgentTaskDetail[]): AgentTaskDetail[] {
   const seen = new Set<string>();
   const family: AgentTaskDetail[] = [];
   const add = (task: AgentTaskDetail) => {

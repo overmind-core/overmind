@@ -25,6 +25,19 @@ LINK_QUERIES = {
 }
 
 
+def conversation(caller, accepted, *, read_records):
+    task = caller.task
+    parent_messages = []
+    if task.parent_id:
+        messages = task.parent.messages.all()
+        if any(item.get("unavailable") for item in accepted["acceptances"]):
+            messages = messages.filter(role="user")
+        parent_messages = list(messages.order_by("-pk").values("role", "text")[:32])[::-1]
+    user_messages = list(task.messages.order_by("-pk").values("role", "text")[:32])[::-1]
+    mentions = user_mentions(caller, parent_messages + user_messages, read_records=read_records)
+    return parent_messages, user_messages, mentions
+
+
 def user_mentions(caller, messages, *, read_records):
     task = caller.task
     texts = [m["text"] for m in messages if m["role"] == "user"]
@@ -69,6 +82,24 @@ def user_mentions(caller, messages, *, read_records):
         for job in jobs.order_by("pk").values_list("pk", flat=True):
             references[f"training_run:{job}"] = None
     return list(references)
+
+
+def dataset_versions(caller, references):
+    from overbae.services.platform_operations import records  # The registry imports agent context.
+
+    accepted = plans.accepted_inputs(caller.task)["acceptances"]
+    references = [
+        *references,
+        *(ref for item in accepted for ref in item.get("observation", item).get("outputs", [])),
+    ]
+    datasets = {UUID(ref[8:]) for ref in references if ref.startswith("dataset:")}
+    pins = {UUID(ref[5:]) for ref in references if ref.startswith("cell:")}
+    if not datasets and not pins:
+        return []
+    cells = records.visible(caller, "cell")
+    if pins:
+        datasets.update(cells.filter(pk__in=pins).values_list("dataset_id", flat=True))
+    return records.dataset_versions(caller, datasets, cells)
 
 
 def versions(task):
@@ -377,7 +408,9 @@ def result_page(caller, round_id, offset, limit):
         run__task=task, state__in=["succeeded", "failed"], retained__has_key="round"
     ).order_by("run__step")
     if round_id is None:
-        anchors = list(dict.fromkeys(records.values_list("retained__round", flat=True)))
+        # Indexing the inspection itself changes the next page without new evidence.
+        indexed = records.exclude(operation="inspect_task_context")
+        anchors = list(dict.fromkeys(indexed.values_list("retained__round", flat=True)))
         total = len(anchors)
         items = [{"round_id": key} for key in anchors[offset : offset + limit]]
     else:

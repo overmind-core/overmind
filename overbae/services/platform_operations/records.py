@@ -9,7 +9,7 @@ from pydantic import ConfigDict, Field, model_validator
 from typing_extensions import TypedDict
 
 from overbae.core.errors import InputValidationError
-from overbae.models import ConnectorSyncRun, DataPartitionMember
+from overbae.models import Cell, ConnectorSyncRun, DataPartitionMember
 from overbae.services import context_graph, graph_members, graph_memory
 from overbae.services.agents import tasks
 from overbae.services.platform_operations.contracts import Arguments, Operation, Result
@@ -176,6 +176,7 @@ class RecordItem(TypedDict):
     id: str
     facts: dict
     related: dict[str, str]
+    source_version: NotRequired[dict]
     active_version: NotRequired[dict]
     manifest_read: NotRequired[dict]
     resource_type: NotRequired[str]
@@ -425,6 +426,119 @@ def checked_action_outputs(caller, operation, action):
     return outputs
 
 
+def dataset_versions(caller, datasets, cells):
+    # Resolve source identity independently of the mutable notebook selection.
+    # Each partition member lands in its own dataset. Follow visible members back to
+    # the notebook that published the split, even on a development-only link.
+    member_sources = DataPartitionMember.objects.filter(
+        plan__project=caller.project,
+        plan__state="completed",
+        plan__source_fingerprint=F("plan__source_cell__fingerprint"),
+        plan__source_cell_id__in=cells.values("pk"),
+        cell_id__in=cells.filter(dataset_id__in=datasets).values("pk"),
+        role__in=("train", "development"),
+    ).values_list("plan__source_cell__dataset_id", flat=True)
+    datasets = datasets.union(member_sources)
+    versions = list(
+        Cell.objects.filter(pk__in=cells.values("pk"), dataset_id__in=datasets)
+        .exclude(fingerprint="")
+        .only(
+            "id",
+            "dataset_id",
+            "title",
+            "position",
+            "fingerprint",
+            "input_fingerprint",
+            "rows",
+            "intent_report",
+        )
+        .order_by("position", "dataset_id")
+    )
+    if not versions:
+        return []
+    ids = {row.pk for row in versions}
+    parents = {
+        output: (str(run), str(source))
+        for run, source, output in visible(caller, "transformation_run")
+        .filter(
+            state="completed",
+            mode="publish",
+            source_id__in=ids,
+            output_id__in=ids,
+            source_fingerprint=F("source__fingerprint"),
+        )
+        .order_by("created_at")
+        .values_list("pk", "source_id", "output_id")
+    }
+    partitions = {}
+    members = (
+        DataPartitionMember.objects.filter(
+            plan__project=caller.project,
+            plan__state="completed",
+            plan__source_cell_id__in=ids,
+            plan__source_fingerprint=F("plan__source_cell__fingerprint"),
+            cell_id__in=cells.values("pk"),
+            role__in=("train", "development"),
+        )
+        .select_related("cell", "plan")
+        .only("role", "plan__source_cell_id", "plan__report", "cell__rows", "cell__fingerprint")
+        .order_by("-plan__created_at", "role")
+    )
+    roles = {}
+    for member in members:
+        plan = member.plan
+        roles[member.cell_id] = {
+            "role": member.role,
+            "partition": str(plan.pk),
+            "parent_cell": str(plan.source_cell_id),
+        }
+        partitions.setdefault(plan.source_cell_id, {}).setdefault(
+            str(plan.pk),
+            {
+                "counts": plan.report.get("counts"),
+                "overlap": plan.report.get("overlap"),
+                "members": {},
+            },
+        )["members"][member.role] = {
+            "cell": str(member.cell_id),
+            "fingerprint": member.cell.fingerprint,
+            "rows": member.cell.rows,
+        }
+    result = {}
+    for row in versions:
+        item = {
+            "cell": str(row.pk),
+            "fingerprint": row.fingerprint,
+            "rows": row.rows,
+            "title": row.title,
+            "fits": [kind for kind, fit in row.fit().items() if fit["ok"]],
+        }
+        if row.pk in roles:
+            item.update(roles[row.pk])
+        if row.is_source:
+            result[row.dataset_id] = {
+                "dataset": str(row.dataset_id),
+                "source": item,
+                "versions": [],
+            }
+        elif row.dataset_id in result:
+            if row.pk in parents:
+                item["publication"], item["parent_cell"] = parents[row.pk]
+            elif row.input_fingerprint:
+                item["input_fingerprint"] = row.input_fingerprint
+            result[row.dataset_id]["versions"].append(item)
+        if row.pk in partitions:
+            item["partitions"] = dict(list(partitions[row.pk].items())[:4])
+            item["partition_count"] = len(partitions[row.pk])
+    for dataset in result.values():
+        derived = dataset["versions"]
+        derived.reverse()
+        derived.sort(key=lambda version: "partitions" not in version)
+        dataset["derived_count"] = len(derived)
+        del derived[12:]
+    return list(result.values())
+
+
 def output_partitions(caller, outputs):
     cells = {UUID(ref[5:]) for ref in outputs.get("artifact", ()) if ref.startswith("cell:")}
     if not cells:
@@ -491,27 +605,29 @@ def items(caller, rows, kind, fields=None):
         selected = list(rows.values("pk", *fields))
     related = {}
     versions = {}
+    sources = {}
     if kind == "dataset" and "active_id" in fields and selected:
         # Dataset.active_cell falls back to the latest successful version if no selection stands.
-        cells = (
-            visible(caller, "cell")
-            .filter(dataset_id__in=[row["pk"] for row in selected])
-            .order_by(
-                "dataset_id", Case(When(pk=F("dataset__active_id"), then=0), default=1), "-position"
-            )
-            .distinct("dataset_id")
-        )
-        versions = {
-            dataset: {
-                "reference": f"cell:{pk}",
-                "title": title,
-                "rows": count,
-                "fingerprint": fingerprint,
+        candidates = visible(caller, "cell").filter(dataset_id__in=[row["pk"] for row in selected])
+        cells = candidates.order_by(
+            "dataset_id", Case(When(pk=F("dataset__active_id"), then=0), default=1), "-position"
+        ).distinct("dataset_id")
+
+        def summaries(query):
+            return {
+                dataset: {
+                    "reference": f"cell:{pk}",
+                    "title": title,
+                    "rows": count,
+                    "fingerprint": fingerprint,
+                }
+                for dataset, pk, title, count, fingerprint in query.values_list(
+                    "dataset_id", "pk", "title", "rows", "fingerprint"
+                )
             }
-            for dataset, pk, title, count, fingerprint in cells.values_list(
-                "dataset_id", "pk", "title", "rows", "fingerprint"
-            )
-        }
+
+        sources = summaries(candidates.filter(position=0))
+        versions = summaries(cells)
     for field in rows.model._meta.concrete_fields:
         if field.attname not in fields or not field.is_relation:
             continue
@@ -537,6 +653,7 @@ def items(caller, rows, kind, fields=None):
                     "reference": f"{kind}:{row['pk']}",
                     **graph_members.navigation(f"{kind}:{row['pk']}"),
                     "id": str(row["pk"]),
+                    **({"source_version": sources[row["pk"]]} if row["pk"] in sources else {}),
                     **({"active_version": versions[row["pk"]]} if row["pk"] in versions else {}),
                     "facts": {
                         name: row[name]
@@ -807,7 +924,7 @@ def bind_source(caller, reference):
 OPERATIONS = (
     Operation(
         "read_project_records",
-        "Read current project records, by typed reference, ID, label, or lifecycle states. Supply query alone to search public names across record kinds, then reopen the returned reference. For inventory audits use state_counts, then states or exclude_states with fields; total covers the full matching selection. Pass a related reference back verbatim. Returns typed references and declared facts for capabilities, datasets and cells, evaluations, training runs and checkpoints, models and deployments, connector sync runs and agents. A cell identifies a dataset version. Follow manifest_read for embedded definitions. Unavailable fields describe this projection. Follow typed references to resolve supporting records.",
+        "Read current project records, by typed reference, ID, label, or lifecycle states. Supply query alone to search public names across record kinds, then reopen the returned reference. For inventory audits use state_counts, then states or exclude_states with fields; total covers the full matching selection. Pass a related reference back verbatim. Returns typed references and declared facts for capabilities, datasets and cells, evaluations, training runs and checkpoints, models and deployments, connector sync runs and agents. A cell identifies a dataset version. Start from source_version. The active_version is the notebook selection. Follow manifest_read for embedded definitions. Unavailable fields describe this projection. Follow typed references to resolve supporting records.",
         RecordQuery,
         read,
         RecordPage,

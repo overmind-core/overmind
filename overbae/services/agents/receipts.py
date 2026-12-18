@@ -1,3 +1,4 @@
+import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import perf_counter
@@ -257,6 +258,20 @@ def _evidence_source(task, action, *, allow_outputs):
         if operation and operation.effect != "read" and allow_outputs:
             from overbae.services.platform_operations import records  # Registry includes receipts.
 
+            kind = action.run.task.grant.get("deliverable")
+            if kind in {"proposal", "launch"} and operation.start_action:
+                if task.pk != action.run.task_id:
+                    findings.require_read_scope(caller, action)
+                checked = findings.check_operation(
+                    caller,
+                    operation,
+                    action,
+                    findings.OutputSelection(
+                        validator=findings.DEFAULT_VALIDATORS[kind], validity="pinned_snapshot"
+                    ),
+                )
+                if checked.status == "accepted":
+                    return action
             if records.checked_action_outputs(caller, operation, action):
                 return action
         if (
@@ -500,6 +515,99 @@ def current_finding(task, result):
     }
 
 
+def display_cells(task, actions):
+    from overbae.services.platform_operations import records  # Registry includes receipts.
+    from overbae.services.platform_operations.contracts import Caller
+
+    identifiers = set()
+    produced = set()
+    training = set()
+    for action in actions:
+        result = action["result"]
+        plan = result.get("plan") or {}
+        operation = action["operation"]
+        if operation in {"query_dataset_version", "prepare_dataset"}:
+            identifiers.add(result.get("cell"))
+            identifiers.add(plan.get("source"))
+            if operation == "prepare_dataset":
+                produced.add(result.get("cell"))
+        elif operation == "partition_dataset":
+            identifiers.add(plan.get("source_cell"))
+            produced.update(member["cell"] for member in result.get("members", []))
+        elif operation == "evaluate":
+            identifiers.add(plan.get("request", {}).get("cell"))
+        elif operation == "train_model":
+            training.add(plan.get("cell"))
+        elif operation == "repair_evaluation_cells":
+            identifiers.add(plan.get("cell"))
+        elif operation == "execute_workspace":
+            for item in plan.get("inputs", []):
+                ref = item.get("reference", "")
+                if ref.startswith("cell:"):
+                    identifiers.add(ref[5:])
+        elif operation == "assemble_dataset":
+            for publication in result.get("publications") or [result.get("published")]:
+                if publication:
+                    produced.add(publication["prepared"]["cell"])
+                    produced.update(item["cell"] for item in publication["outputs"])
+    identifiers.update(produced, training)
+    identifiers.discard(None)
+    if not identifiers:
+        return []
+    caller = Caller(task.project, task.event.created_at, task=task)
+    cells = records.visible(caller, "cell", identifiers=identifiers)
+    return [
+        {
+            "cell": str(pk),
+            "dataset": str(dataset),
+            "dataset_name": name,
+            "title": title,
+            "produced": str(pk) in produced,
+            "training_input": str(pk) in training,
+        }
+        for pk, dataset, name, title in cells.order_by("dataset_id", "position").values_list(
+            "pk", "dataset_id", "dataset__name", "title"
+        )
+    ]
+
+
+def task_result(action, task):
+    result = display(action, task)
+    if result.get("unavailable"):
+        return result
+    native = native_execution(action)
+    if native and action.operation == "execute_workspace" and action.native_state == "running":
+        workspace = action.retained.get("workspace", {})
+        if action.result.get("state") == "cleanup_pending":
+            native["stage"] = "cleanup"
+        elif workspace.get("terminal_reply"):
+            native["stage"] = "collecting"
+        elif workspace.get("staged"):
+            native["stage"] = (
+                "executing"
+                if action.result.get("progress", {}).get("state") == "running"
+                else "submitting"
+            )
+        elif workspace.get("runtime"):
+            native["stage"] = "staging"
+        elif workspace.get("sandbox"):
+            native["stage"] = "checking_runtime"
+        elif workspace.get("creation_started"):
+            native["stage"] = "provisioning"
+        elif workspace:
+            native["stage"] = "preparing"
+    if native:
+        result = {**result, "native_execution": native}
+    if action.operation != "execute_workspace":
+        return result
+    code = action.arguments.get("validated_parameters", {}).get("code")
+    if isinstance(code, str) and hashlib.sha256(code.encode()).hexdigest() == result.get(
+        "plan", {}
+    ).get("code_sha256"):
+        return {**result, "source_code": code}
+    return result
+
+
 def display(action, task, *, history=False):
     from overbae.services.platform_operations import (
         OPERATIONS,
@@ -518,7 +626,7 @@ def display(action, task, *, history=False):
                 return {"outputs": outputs}
         except InputValidationError:
             return {"unavailable": True}
-    if action.state == "succeeded" and operation and not operation.allowed(caller):
+    if action.state == "succeeded" and operation and not operation.allowed(caller, reopening=True):
         return {"unavailable": True}
     if action.state == "succeeded" and operation and operation.project_saved_read:
         if (

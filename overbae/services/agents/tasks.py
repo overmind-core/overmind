@@ -1,5 +1,5 @@
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.db import transaction
 from django.db.models import Max, Q
@@ -25,16 +25,17 @@ from overbae.services.agents import activity, findings, objectives
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 STOPPED = TERMINAL | {"blocked"}
 LEAD_INSTRUCTIONS = (
-    "You are Overmind, the project lead. Discover the bots and authorized operations available "
-    "in this project. Select a recipient by its remit and the evidence or artifact it can produce. "
-    "When the goal needs outputs owned by different specialists, retain ownership of the goal, "
-    "assign those outputs separately and pass their originating receipts to the next owner. "
-    "Delegate the whole goal when one recipient can deliver it. Resolve missing "
-    "inputs through project evidence and specialist handoffs. Never invent bots, execution, scores, usage or artifacts. "
-    "Adapt to the user's objective; do not assume that the request requires training or evaluation. "
-    "Answer informational requests from inspected project facts without launching compute. "
-    "Return unavailable prerequisites in the task receipt. Report missing capabilities when the available bots cannot do "
-    "the task. Return measured results, or explicitly say what is still needed."
+    "You are Overmind. Handle straightforward work directly, including tools available through search_tools. "
+    "Use your own tools for a single workflow, including dependent steps across multiple specialties. "
+    "Batch independent lookups directly. Delegate substantial independent workstreams that benefit from "
+    "isolated reasoning or would flood your context. Each child starts fresh. "
+    "Pass exact source references and the requested outcome. Resolve dependency_needed by assigning "
+    "the prerequisite to an eligible role or using your own tools, then resume the dependent work. "
+    "If authority prevents recovery, report the unresolved work and its cause. "
+    "Use train_model for training and benchmark_checkpoint for checkpoint comparisons. "
+    "Never substitute workspace fitting or scoring for platform runs. "
+    "For a proposal, return the pinned plan only. For a launch, report the verified job state. "
+    "Completed training requires the retained checkpoint. Answer inspections without starting compute."
 )
 
 
@@ -61,6 +62,30 @@ def wake(task, key):
     from overbae.tasks.agents import dispatch
 
     transaction.on_commit(lambda: dispatch.delay(), robust=True)
+
+
+def wake_for_request(record):
+    key = record.request_key or ""
+    if not key.startswith("agent-"):
+        return
+    try:
+        identifier = UUID(key.partition(":")[2])
+    except ValueError:
+        return
+    project_id = record.project_id
+    reference = {"request_key": key, "id": str(record.pk)}
+
+    def notify_owner():
+        actions = AgentAction.objects.filter(
+            Q(pk=identifier) | Q(native_owner_id=identifier),
+            run__task__project_id=project_id,
+            retained__native_permit__references__contains=[reference],
+        )
+        for action in actions.values_list("pk", flat=True):
+            wake_for_receipt(project_id, action, key)
+
+    # Settlement locks the project. Release the worker's native row locks first.
+    transaction.on_commit(notify_owner, robust=True)
 
 
 def wake_for_receipt(project_id, action, waiting):
@@ -96,14 +121,17 @@ def create_chat(project, user, request_key):
 
 
 @transaction.atomic
-def send(chat, *, text, request_key, task_id=None):
+def send(chat, *, text, request_key, task_id=None, deliverable=None):
     Project.objects.lock(chat.project_id)
     chat = AgentChat.objects.select_related("project").get(pk=chat.pk)
     authorize(chat)
     text = text.strip()
     if not text or len(text) > 15000:
         raise InputValidationError("Supply a message of at most 15000 characters")
-    identity = context_graph.fingerprint({"text": text, "task": str(task_id) if task_id else None})
+    message = {"text": text, "task": str(task_id) if task_id else None}
+    if deliverable is not None:
+        message["deliverable"] = deliverable
+    identity = context_graph.fingerprint(message)
     previous = chat.messages.filter(request_key=request_key).first()
     if previous:
         if previous.fingerprint != identity:
@@ -125,8 +153,11 @@ def send(chat, *, text, request_key, task_id=None):
             objective=text,
             payload={"text": text},
             chat=chat,
+            deliverable=deliverable or "answer",
         )
     else:
+        if deliverable is not None and deliverable != task.grant["deliverable"]:
+            raise InputValidationError("A follow-up cannot change the active task's deliverable")
         if task.state == "blocked":
             raise InputValidationError("This task needs recovery before it can accept more work")
         task.invocations.filter(state="proposed").update(state="superseded")
@@ -279,7 +310,7 @@ def assignment_admission(controller, reference, *, expected_plan):
         )
         if owner.task_id:
             parent = objective.tasks.get(pk=owner.task_id)
-    if not budgets.remaining(controller, admitting=definition.key):
+    if budgets.remaining(controller, admitting=definition.key) == 0:
         raise InputValidationError("The assignment has no remaining decision allowance")
     return objective, current, definition, None, parent
 
@@ -359,8 +390,29 @@ def _admit_assignment(controller, reference, *, expected_plan, source_events, so
         raise InputValidationError("The assignment lacks an exact accepted prerequisite")
     bindings = scheduling.bind_inputs(controller, definition, source_events)
     grant = plans.scope_grant(definition.scope, objective.grant)
+    origin = (
+        plans.events(controller)
+        .filter(
+            payload__assignments__contains=[
+                {"key": definition.key, "revision": definition.revision}
+            ]
+        )
+        .order_by("pk")
+        .values_list("payload__action", flat=True)
+        .first()
+    )
+    if origin:
+        grant["assignment_action"] = origin
     grant.update(
-        deliverable="answer",
+        deliverable=objective.grant["deliverable"]
+        if objective.grant.get("deliverable") in {"proposal", "launch"}
+        and any(
+            item.output_kind == objective.grant["deliverable"]
+            and plans.AssignmentRef(key=item.key, revision=item.revision)
+            in definition.obligation_ids
+            for item in current.obligations
+        )
+        else "answer",
         shared_reads=sorted(str(identifier) for identifier in shared),
         accepted_inputs=bindings or {},
         bound_outputs=bound_outputs,
@@ -593,7 +645,6 @@ def admit(
             "deliverable": deliverable,
             **({"operations": operations} if operations is not None else {}),
             **({"prior_protocol": prior_protocol} if prior_protocol else {}),
-            "max_steps": 30,
             **(limits or {}),
             "max_children": 6,
             "approved_plans": approved_plans or [],
@@ -638,7 +689,7 @@ def describe_task(task):
             )
         for child in children:
             handoff = predecessor_result(child, task, cited_only=not limited)
-            if limited or handoff.get("sources"):
+            if limited or handoff.get("produced") or handoff.get("sources"):
                 result.setdefault("child_results", []).append(
                     {"id": str(child.pk), "state": child.state, "result": handoff}
                 )
@@ -664,10 +715,50 @@ def describe_task(task):
                 str(pk)
                 for pk in task.descendants.filter(state="succeeded").values_list("pk", flat=True)
             ]
-    if not task.parent_id:
-        from overbae.services.agents import budgets
+    from overbae.services.agents import budgets  # Budget accounting imports task authority.
 
+    if not task.parent_id:
         result["usage"] = budgets.report(task)
+    else:
+        result["usage"] = {
+            "call_budget_consumed": budgets.assignment_calls(task, task.assignment_key),
+            "decision_attempts": task.steps,
+        }
+    if task.assignment_key:
+        result["assignment"] = {"key": task.assignment_key, "revision": task.assignment_revision}
+    if task.state == "waiting":
+        from overbae.services.platform_operations import lifecycle  # Lifecycle imports tasks.
+
+        result["pending_operations"] = list(
+            lifecycle.pending()
+            .filter(run__task=task)
+            .values_list("operation", flat=True)
+            .distinct()
+        )
+    actions = [
+        dict(
+            id=a.pk,
+            span_id=tracing.span_id("tool", a.pk),
+            operation=a.operation,
+            state=a.state,
+            result=receipts.task_result(a, task),
+            created_at=a.created_at,
+        )
+        for a in task.runs.filter(action__isnull=False)
+        .select_related("action")
+        .order_by("-step")[:50]
+        for a in [a.action]
+    ][::-1]
+    limits = {
+        key: task.grant[key]
+        for key in ("max_steps", "max_spend_usd", "max_decision_spend_usd", "max_concurrent")
+        if key in task.grant
+    }
+    if "decision_allowance" in task.grant:
+        allowance = task.grant["decision_allowance"]
+        limits["max_steps"] = min(allowance, limits.get("max_steps") or allowance)
+    if cells := receipts.display_cells(task, actions):
+        result["data_cells"] = cells
     return dict(
         id=task.pk,
         trace_id=(task.root_id or task.pk).hex,
@@ -682,16 +773,7 @@ def describe_task(task):
         name=task.agent.name if task.agent_id else "Overmind",
         objective=task.objective,
         state=task.state,
-        limits={
-            k: task.grant[k]
-            for k in (
-                "max_steps",
-                "max_spend_usd",
-                "max_decision_spend_usd",
-                "max_concurrent",
-            )
-            if k in task.grant
-        },
+        limits=limits,
         result=result,
         created_at=task.created_at,
         decisions=[
@@ -717,20 +799,7 @@ def describe_task(task):
             )
             for e in task.activity.order_by("-id")[:100]
         ][::-1],
-        actions=[
-            dict(
-                id=a.pk,
-                span_id=tracing.span_id("tool", a.pk),
-                operation=a.operation,
-                state=a.state,
-                result=receipts.display(a, task),
-                created_at=a.created_at,
-            )
-            for a in task.runs.filter(action__isnull=False)
-            .select_related("action")
-            .order_by("-step")[:50]
-            for a in [a.action]
-        ][::-1],
+        actions=actions,
     )
 
 

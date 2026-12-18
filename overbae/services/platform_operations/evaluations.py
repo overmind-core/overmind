@@ -285,7 +285,7 @@ class EvaluationMetadata(Result):
 OPERATIONS = (
     Operation(
         "inspect_product_comparisons",
-        "Read existing comparison receipts and verified product verdicts for a project, service or invocation. Returns the exact count with a frozen product protocol, including when zero.",
+        "Inspect frozen product protocols and archived workflow comparisons. For paired evaluations, use read_project_records with kind=evaluation_run and query set to the candidate model ID. Zero frozen protocols does not rule out saved diagnostic scores.",
         ComparisonHistory,
         inspect_comparisons,
         ComparisonHistoryResult,

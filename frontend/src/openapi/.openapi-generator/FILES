@@ -59,6 +59,7 @@ models/Activity.ts
 models/ActivityAsset.ts
 models/ActivityAssetKindEnum.ts
 models/ActivityFeed.ts
+models/ActivityParticipant.ts
 models/ActivitySeenRequest.ts
 models/ActivitySeenResult.ts
 models/AgentAction.ts
@@ -312,6 +313,7 @@ models/InspectUploadRequest.ts
 models/IntegrationTypeEnum.ts
 models/Interaction.ts
 models/InteractionRequest.ts
+models/InvestigationReport.ts
 models/JudgeModelEnum.ts
 models/JudgeOption.ts
 models/JudgeOptionRequest.ts
@@ -466,6 +468,7 @@ models/ScopeEnum.ts
 models/SendMessageRequest.ts
 models/ServingContextPlan.ts
 models/Session.ts
+models/SignalInvestigation.ts
 models/SlackAuthorize.ts
 models/SlackDelivery.ts
 models/SlackRunNotification.ts

@@ -9,11 +9,12 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import CursorPagination
 from rest_framework.response import Response
 
+from overbae.api.live_detail import LiveDetailMixin
 from overbae.api.scoping import project_ids_for
 from overbae.api.workshop_agent import ChatQuestionSerializer
 from overbae.core.errors import InputValidationError
 from overbae.models import AgentObjective, AgentTask
-from overbae.services.agents import board, decisions, objectives, tasks
+from overbae.services.agents import board, decisions, investigations, objectives, tasks
 
 
 class AgentObjectiveSerializer(serializers.Serializer):
@@ -70,6 +71,7 @@ class AgentActionSerializer(serializers.Serializer):
 
 
 class AgentTaskDetailSerializer(serializers.Serializer):
+    model_call_limit = serializers.IntegerField(source="limits.max_steps", required=False)
     decision_state = serializers.CharField(required=False, allow_null=True)
     trace_id = serializers.CharField(required=False)
     id = serializers.UUIDField()
@@ -133,9 +135,58 @@ class AgentRecoverySerializer(serializers.Serializer):
     retry_model = serializers.BooleanField(default=False)
 
 
-class AgentTaskViewSet(viewsets.GenericViewSet):
+class InvestigationFilters(serializers.Serializer):
+    project = serializers.UUIDField()
+    since = serializers.IntegerField(min_value=1000000000000, max_value=9999999999999)
+    until = serializers.IntegerField(min_value=1000000000000, max_value=9999999999999)
+    service = serializers.CharField(required=False)
+    signal = serializers.CharField(required=False)
+    page = serializers.IntegerField(required=False, min_value=1, max_value=2147483647)
+
+
+class ActivityParticipantSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    icon = serializers.CharField()
+    state = serializers.CharField()
+    actions = serializers.IntegerField()
+
+
+class SignalInvestigationSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    run = serializers.UUIDField()
+    state = serializers.CharField()
+    source = serializers.CharField()
+    occurred = serializers.IntegerField()
+    signal = serializers.CharField()
+    service = serializers.CharField()
+    signal_id = serializers.CharField()
+    trace = serializers.CharField()
+    summary = serializers.CharField()
+    participants = ActivityParticipantSerializer(many=True)
+
+
+class InvestigationReportSerializer(serializers.Serializer):
+    runs = serializers.IntegerField()
+    days = serializers.DictField(child=serializers.IntegerField())
+    more = serializers.BooleanField()
+    items = SignalInvestigationSerializer(many=True)
+
+
+class AgentTaskViewSet(LiveDetailMixin, viewsets.GenericViewSet):
     serializer_class = AgentTaskDetailSerializer
     filterset_fields = ["project", "state"]
+
+    @extend_schema(parameters=[InvestigationFilters], responses=InvestigationReportSerializer)
+    @action(detail=False, methods=["get"], filter_backends=[], pagination_class=None)
+    def investigations(self, request):
+        filters = InvestigationFilters(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        scope = filters.validated_data
+        if scope["project"] not in project_ids_for(request.user, request.auth):
+            result = {"runs": 0, "days": {}, "more": False, "items": []}
+        else:
+            result = investigations.signal_activity(**scope)
+        return Response(InvestigationReportSerializer(result).data)
 
     @extend_schema(
         request=AgentObjectiveControlSerializer, responses=AgentObjectiveControlReceiptSerializer

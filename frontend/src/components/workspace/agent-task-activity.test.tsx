@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 // covers: console-logic
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const navigate = vi.hoisted(() => vi.fn());
 
 import { embedInlineRefs } from "@/components/ai-components/inline-refs";
+import { hasLiveWork } from "@/hooks/use-live-detail";
 import { type AgentTaskDetail, AgentTaskDetailToJSON } from "@/openapi";
 import { AgentTaskActivity } from "./agent-task-activity";
 
@@ -32,7 +34,10 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it("shows specialist tool-call rows and keeps raw JSON behind Raw", () => {
   const base: AgentTaskDetail = {
@@ -87,7 +92,7 @@ it("shows specialist tool-call rows and keeps raw JSON behind Raw", () => {
   expect(screen.queryByRole("button", { name: "Raw" })).toBeNull();
 });
 
-it("shows a chip for a launched job and hides lookup fields", () => {
+it("tracks the launched job through setup and training with the agent collapsed", async () => {
   const base: AgentTaskDetail = {
     actions: [],
     activity: [],
@@ -126,17 +131,57 @@ it("shows a chip for a launched job and hides lookup fields", () => {
     parent: "lead",
     state: "running",
   };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const key = ["finetuning-job", child.actions[1].result.job];
+  const record = {
+    base_model: "Base",
+    events: [],
+    id: key[1],
+    name: "Titanic classifier",
+    progress: { total_steps: 48, trained_steps: 12 },
+    status: "running",
+  };
+  vi.stubGlobal(
+    "fetch",
+    async (input: RequestInfo | URL) =>
+      new Response(
+        String(input).endsWith(`/${key[1]}/live/`)
+          ? `data: ${JSON.stringify({ record, type: "detail" })}\n\n`
+          : "",
+        { headers: { "Content-Type": "text/event-stream" } }
+      )
+  );
+  client.setQueryData(key, {
+    baseModel: "Base",
+    name: "Titanic classifier",
+    progress: {
+      preparation: { completed_rows: 20, stage: "tokenizing", state: "running", total_rows: 40 },
+    },
+    status: "preparing",
+  });
   render(
-    <AgentTaskActivity
-      onUpdate={async () => undefined}
-      tasks={[{ ...base, result: { participants: [AgentTaskDetailToJSON(child)] } }]}
-    />
+    <QueryClientProvider client={client}>
+      <AgentTaskActivity
+        onUpdate={async () => undefined}
+        tasks={[{ ...base, result: { participants: [AgentTaskDetailToJSON(child)] } }]}
+      />
+    </QueryClientProvider>
   );
 
   expect(screen.getAllByText("Data").length).toBeGreaterThan(0);
   expect(screen.queryByText("Kind")).toBeNull();
   expect(screen.queryByText("Total")).toBeNull();
   expect(screen.getByRole("button", { name: "Training job" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Data" }));
+  expect(screen.getByRole("progressbar", { name: "Tokenizing" })).toBeTruthy();
+  expect(screen.getByText("20 / 40 rows")).toBeTruthy();
+  expect(
+    (await screen.findByRole("progressbar", { name: "Training progress" })).getAttribute(
+      "aria-valuenow"
+    )
+  ).toBe("25");
+  fireEvent.click(screen.getByRole("button", { name: /open training run/i }));
+  expect(navigate.mock.calls.at(-1)?.[0].search.job).toBe(key[1]);
 });
 
 it("renders the research report body without a collapsed note", () => {
@@ -845,4 +890,264 @@ it("renders a reference as a chip that opens a console tab", () => {
   };
   expect(job.to).toBe("/training");
   expect(job.search?.workspaceTab).toMatch(/^\/training:/);
+});
+
+it("follows workspace output, then keeps the files and the failed handoff after the run stops", () => {
+  const createdAt = new Date();
+  const plan = {
+    inputs: [{ path: "bundle.zip" }],
+    outputs: [{ name: "metrics", path: "metrics.json" }],
+    title: "Score the frozen classifier",
+  };
+  const progress = { output: "Reading holdout", state: "accepted" };
+  const action = {
+    createdAt,
+    id: "score",
+    operation: "execute_workspace",
+    result: {
+      native_execution: { stage: "submitting", state: "running" },
+      plan,
+      progress,
+      source_code: "print(42)",
+    },
+    state: "running",
+  };
+  const task: AgentTaskDetail = {
+    actions: [action],
+    activity: [],
+    agent: null,
+    createdAt,
+    decisions: [],
+    id: "root",
+    modelCallLimit: 10,
+    name: "Overmind",
+    objective: "Evaluate the model",
+    parent: null,
+    project: "project",
+    result: { usage: { call_budget_consumed: 9, tool_calls: 8 } },
+    state: "running",
+  };
+  const view = (detail: AgentTaskDetail) => (
+    <AgentTaskActivity onUpdate={async () => undefined} showResult={false} tasks={[detail]} />
+  );
+  const stopped = { ...task, actions: [], state: "failed" };
+  expect(hasLiveWork({ ...stopped, result: { participants: [AgentTaskDetailToJSON(task)] } })).toBe(
+    true
+  );
+  expect(hasLiveWork(stopped)).toBe(false);
+  const { rerender } = render(view(task));
+  expect(
+    screen.getByRole("progressbar", { name: "Workspace stage" }).getAttribute("aria-valuetext")
+  ).toBe("Submitting code");
+  expect(screen.getByRole("region", { name: "Workspace code" }).textContent).toContain("print(42)");
+  expect(screen.getByText("Reading holdout")).toBeTruthy();
+  expect(screen.getByText("bundle.zip")).toBeTruthy();
+  expect(screen.queryByText(/saved/i)).toBeNull();
+  rerender(
+    view({
+      ...task,
+      actions: [
+        {
+          ...action,
+          result: {
+            artifacts: [{ name: "metrics", size: 381 }],
+            execution: {
+              output: JSON.stringify({
+                content: { name: "stdout", text: "Scored 33 rows" },
+                type: "stream",
+              }),
+              state: "completed",
+            },
+            plan,
+            progress,
+            state: "completed",
+          },
+          state: "succeeded",
+        },
+      ],
+      activity: [
+        {
+          createdAt,
+          id: 2,
+          kind: "acceptance_recorded",
+          payload: {
+            request: { cause: "recovery:producer:action", obligation_key: "training_partition" },
+            result: { status: "accepted" },
+          },
+        },
+        {
+          createdAt,
+          id: 1,
+          kind: "acceptance_recorded",
+          payload: {
+            request: { obligation_key: "evaluation_report" },
+            result: {
+              reasons: [{ code: "wrong_producer", detail: "Use the producing assignment" }],
+              status: "unavailable",
+            },
+          },
+        },
+      ],
+      result: {
+        open_obligations: ["evaluation_report"],
+        reason: "step_limit",
+        usage: {
+          call_budget_consumed: 10,
+          decisions_by_agent: [
+            { agent: null, calls: 3, name: "Overmind" },
+            { agent: "data", calls: 7, name: "Data" },
+          ],
+          tool_calls: 11,
+        },
+      },
+      state: "failed",
+    })
+  );
+  expect(screen.getByText(/evaluation report/i)).toBeTruthy();
+  expect(screen.getByText(/metrics.json/)).toBeTruthy();
+  expect(screen.getByText(/10 \/ 10 model calls/i)).toBeTruthy();
+  expect(screen.getByText("Data · 7 calls")).toBeTruthy();
+  expect(document.querySelector("[data-slot=agent-turn][data-state=live]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Overmind" }));
+  fireEvent.click(screen.getByRole("button", { name: /workspace output/i }));
+  expect(screen.getByText(/Recovered verified output · training partition/)).toBeTruthy();
+  expect(screen.getByText("Scored 33 rows")).toBeTruthy();
+  expect(screen.queryByText("Reading holdout")).toBeNull();
+  expect(document.querySelector("[data-slot=thinking-state-step][data-status=active]")).toBeNull();
+});
+
+it("shows a pinned cell once, compares reported changes and opens its exact version", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const cell = {
+    cell: "version",
+    dataset: "source",
+    dataset_name: "Passengers",
+    title: "Cleaned fares",
+  };
+  client.setQueryData(
+    ["datasets", "source", "rows", "version", { diff: true, limit: 5, offset: 0 }],
+    {
+      columns: [{ name: "source_row" }, { name: "fare" }],
+      limit: 5,
+      marks: { "7": { before: { fare: 19 } } },
+      offset: 0,
+      rows: [{ _index: 0, fare: 21, source_row: 7 }],
+      total: 1,
+    }
+  );
+  const task: AgentTaskDetail = {
+    actions: [
+      {
+        createdAt: new Date(),
+        id: "read",
+        operation: "query_dataset_version",
+        result: { cell: "version" },
+        state: "succeeded",
+      },
+    ],
+    activity: [],
+    agent: null,
+    createdAt: new Date(),
+    decisions: [],
+    id: "lead",
+    name: "Agent",
+    objective: "Prepare fares",
+    parent: null,
+    project: "project",
+    result: {
+      data_cells: [
+        { ...cell, produced: true },
+        { ...cell, training_input: true },
+      ],
+    },
+    state: "succeeded",
+  };
+  render(
+    <QueryClientProvider client={client}>
+      <AgentTaskActivity onUpdate={async () => undefined} showResult={false} tasks={[task]} />
+    </QueryClientProvider>
+  );
+  expect(screen.getByText(/Output cell · Training input · Cleaned fares/)).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "21" })).toBeTruthy();
+  expect(screen.queryByText("source_row")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /review changes/i }));
+  expect(screen.getByText(/fare = 19/)).toBeTruthy();
+  expect(screen.getByText(/fare = 21/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Cleaned fares/ }));
+  expect(navigate.mock.calls.at(-1)?.[0].search.cell).toBe("version");
+});
+
+it("keeps a running evaluation visible after the agent stops and opens the recorded run", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const id = "16b66478-795c-488c-bf23-7f662a5b8cd7";
+  client.setQueryData(["eval-run", id], {
+    name: "Holdout",
+    progress: { done: 12, phase: "scoring", rows: 50 },
+    status: "running",
+  });
+  const task: AgentTaskDetail = {
+    actions: [
+      {
+        createdAt: new Date(),
+        id: "score",
+        operation: "evaluate",
+        result: { runs: [{ id, state: "running" }] },
+        state: "running",
+      },
+    ],
+    activity: [],
+    agent: null,
+    createdAt: new Date(),
+    decisions: [],
+    id: "lead",
+    name: "Agent",
+    objective: "Evaluate",
+    parent: null,
+    project: "project",
+    result: {},
+    state: "failed",
+  };
+  render(
+    <QueryClientProvider client={client}>
+      <AgentTaskActivity onUpdate={async () => undefined} showResult={false} tasks={[task]} />
+    </QueryClientProvider>
+  );
+  expect(
+    screen.getByRole("progressbar", { name: "Scoring 12/50" }).getAttribute("aria-valuenow")
+  ).toBe("24");
+  fireEvent.click(screen.getByRole("button", { name: /open evaluation run/i }));
+  expect(navigate.mock.calls.at(-1)?.[0].to).toBe(`/evaluations/runs/${id}`);
+});
+
+it("compares only revisions of the same transformation on the same input", () => {
+  const actions = [
+    ["source", "x = 1"],
+    ["other", "x = 9"],
+    ["source", "x = 2"],
+  ].map(([source, python], index) => ({
+    createdAt: new Date(index),
+    id: String(index),
+    operation: "prepare_dataset",
+    result: { plan: { name: "Fill missing values", python, source } },
+    state: "succeeded",
+  }));
+  const task: AgentTaskDetail = {
+    actions,
+    activity: [],
+    agent: null,
+    createdAt: new Date(),
+    decisions: [],
+    id: "lead",
+    name: "Agent",
+    objective: "Prepare",
+    parent: null,
+    project: "project",
+    result: {},
+    state: "succeeded",
+  };
+  render(<AgentTaskActivity onUpdate={async () => undefined} showResult={false} tasks={[task]} />);
+  fireEvent.click(screen.getByRole("button", { name: /transform.py/ }));
+  expect(screen.getByText(/x = 1/)).toBeTruthy();
+  expect(screen.getByText(/x = 2/)).toBeTruthy();
+  expect(screen.queryByText(/x = 9/)).toBeNull();
 });

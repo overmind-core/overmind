@@ -99,7 +99,14 @@ def create(
         raise InputValidationError("Schedule intervals must be between one minute and one year")
     if source != "schedule" and every_seconds is not None:
         raise InputValidationError("Only schedules accept an interval")
-    if deliverable not in {"answer", "execution", "proposal", "artifact", "product_verdict"}:
+    if deliverable not in {
+        "answer",
+        "execution",
+        "proposal",
+        "launch",
+        "artifact",
+        "product_verdict",
+    }:
         raise InputValidationError("Select an available task deliverable")
     filters = filters or {}
     allowed = {
@@ -366,7 +373,7 @@ def tick():
 
 
 @transaction.atomic
-def configure(subscription, user, *, enabled):
+def configure(subscription, user, *, enabled=None, limits=None):
     Project.objects.lock(subscription.project_id)
     subscription.refresh_from_db()
     member = owner(subscription)
@@ -374,8 +381,24 @@ def configure(subscription, user, *, enabled):
         raise InputValidationError("Only the trigger owner can change its state")
     if enabled and subscription.source not in SOURCES:
         raise InputValidationError("This trigger source has been retired")
-    subscription.enabled = enabled
-    subscription.save(update_fields=["enabled"])
+    fields = []
+    if enabled is not None:
+        subscription.enabled = enabled
+        fields.append("enabled")
+    if limits is not None:
+        if subscription.objective_record_id:
+            raise InputValidationError("A bound trigger retains its objective's execution grant")
+        current = dict(subscription.policy.get("limits") or {})
+        for key, value in limits.model_dump(mode="json", exclude_unset=True).items():
+            if value is None:
+                current.pop(key, None)
+            else:
+                current[key] = value
+        subscription.policy = {**subscription.policy, "limits": current}
+        fields.append("policy")
+    if not fields:
+        raise InputValidationError("Supply an enabled state or limits to configure")
+    subscription.save(update_fields=fields)
     return subscription
 
 

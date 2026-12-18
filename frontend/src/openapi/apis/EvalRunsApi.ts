@@ -112,6 +112,10 @@ export interface EvalRunsListRequest {
     status?: EvalRunsListStatusEnum;
 }
 
+export interface EvalRunsLiveRetrieveRequest {
+    id: string;
+}
+
 export interface EvalRunsRetrieveRequest {
     id: string;
 }
@@ -734,6 +738,63 @@ export class EvalRunsApi extends runtime.BaseAPI {
      */
     async evalRunsList(requestParameters: EvalRunsListRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedEvalRunList> {
         const response = await this.evalRunsListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Stream changes to the authorized detail record
+     */
+    async evalRunsLiveRetrieveRaw(requestParameters: EvalRunsLiveRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Blob>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling evalRunsLiveRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/eval-runs/{id}/live/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.BlobApiResponse(response);
+    }
+
+    /**
+     * Stream changes to the authorized detail record
+     */
+    async evalRunsLiveRetrieve(requestParameters: EvalRunsLiveRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Blob> {
+        const response = await this.evalRunsLiveRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

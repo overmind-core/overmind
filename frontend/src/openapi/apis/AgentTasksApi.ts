@@ -20,6 +20,7 @@ import type {
   AgentObjectiveControlRequest,
   AgentRecoveryRequest,
   AgentTaskDetail,
+  InvestigationReport,
   PaginatedAgentBoardEntryList,
   PaginatedAgentExecutionList,
   PaginatedAgentTaskDetailList,
@@ -35,6 +36,8 @@ import {
     AgentRecoveryRequestToJSON,
     AgentTaskDetailFromJSON,
     AgentTaskDetailToJSON,
+    InvestigationReportFromJSON,
+    InvestigationReportToJSON,
     PaginatedAgentBoardEntryListFromJSON,
     PaginatedAgentBoardEntryListToJSON,
     PaginatedAgentExecutionListFromJSON,
@@ -63,6 +66,15 @@ export interface AgentTasksExecutionsListRequest {
     state?: string;
 }
 
+export interface AgentTasksInvestigationsRetrieveRequest {
+    project: string;
+    since: number;
+    until: number;
+    page?: number;
+    service?: string;
+    signal?: string;
+}
+
 export interface AgentTasksListRequest {
     agent?: string;
     ordering?: string;
@@ -71,6 +83,10 @@ export interface AgentTasksListRequest {
     project?: string;
     search?: string;
     state?: string;
+}
+
+export interface AgentTasksLiveRetrieveRequest {
+    id: string;
 }
 
 export interface AgentTasksObjectiveControlCreateRequest {
@@ -294,6 +310,98 @@ export class AgentTasksApi extends runtime.BaseAPI {
 
     /**
      */
+    async agentTasksInvestigationsRetrieveRaw(requestParameters: AgentTasksInvestigationsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<InvestigationReport>> {
+        if (requestParameters['project'] == null) {
+            throw new runtime.RequiredError(
+                'project',
+                'Required parameter "project" was null or undefined when calling agentTasksInvestigationsRetrieve().'
+            );
+        }
+
+        if (requestParameters['since'] == null) {
+            throw new runtime.RequiredError(
+                'since',
+                'Required parameter "since" was null or undefined when calling agentTasksInvestigationsRetrieve().'
+            );
+        }
+
+        if (requestParameters['until'] == null) {
+            throw new runtime.RequiredError(
+                'until',
+                'Required parameter "until" was null or undefined when calling agentTasksInvestigationsRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['page'] != null) {
+            queryParameters['page'] = requestParameters['page'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
+        }
+
+        if (requestParameters['service'] != null) {
+            queryParameters['service'] = requestParameters['service'];
+        }
+
+        if (requestParameters['signal'] != null) {
+            queryParameters['signal'] = requestParameters['signal'];
+        }
+
+        if (requestParameters['since'] != null) {
+            queryParameters['since'] = requestParameters['since'];
+        }
+
+        if (requestParameters['until'] != null) {
+            queryParameters['until'] = requestParameters['until'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/agent-tasks/investigations/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => InvestigationReportFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async agentTasksInvestigationsRetrieve(requestParameters: AgentTasksInvestigationsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<InvestigationReport> {
+        const response = await this.agentTasksInvestigationsRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
     async agentTasksListRaw(requestParameters: AgentTasksListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PaginatedAgentTaskDetailList>> {
         const queryParameters: any = {};
 
@@ -364,6 +472,63 @@ export class AgentTasksApi extends runtime.BaseAPI {
      */
     async agentTasksList(requestParameters: AgentTasksListRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedAgentTaskDetailList> {
         const response = await this.agentTasksListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Stream changes to the authorized detail record
+     */
+    async agentTasksLiveRetrieveRaw(requestParameters: AgentTasksLiveRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Blob>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling agentTasksLiveRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/agent-tasks/{id}/live/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.BlobApiResponse(response);
+    }
+
+    /**
+     * Stream changes to the authorized detail record
+     */
+    async agentTasksLiveRetrieve(requestParameters: AgentTasksLiveRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Blob> {
+        const response = await this.agentTasksLiveRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

@@ -2,7 +2,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
-from functools import cache
+from functools import cache, cached_property
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -11,6 +11,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationEr
 
 from agent_runtime.tool_contract import argument_limits
 from overbae.core.errors import DatasetError, InputValidationError, InvalidFieldError
+from overbae.models import ManagedAgent
 from overbae.services import context_graph
 from overbae.services.agent_specialties import SPECIALTIES
 from overbae.services.agents import decisions, receipts
@@ -58,6 +59,19 @@ class Caller:
     as_of: datetime
     action: object | None = None
     task: object | None = None
+
+    @cached_property
+    def lead_roles(self):
+        if (
+            not self.task
+            or self.task.agent_id
+            or "delegate" not in self.task.grant.get("families", ())
+        ):
+            return ()
+        roles = ManagedAgent.objects.filter(
+            project_id=self.project.pk, enabled=True, specialty__in=SPECIALTIES
+        ).values_list("specialty", flat=True)
+        return tuple(SPECIALTIES[key] for key in roles)
 
 
 @cache
@@ -109,7 +123,10 @@ class Operation:
     cancellation: Literal["unsupported", "cooperative", "physical"] | None = None
     stage_action: Callable | None = None
     start_action: Callable | None = None
+    proposal_identity: Callable | None = None
+    proposal_source: Callable[[dict], str] | None = None
     settle_action: Callable | None = None
+    completion_event: bool = False
     cancel_action: Callable | None = None
     publish_action: Callable | None = None
     native_identity: Callable | None = None
@@ -135,6 +152,15 @@ class Operation:
             raise ValueError(f"Workspace inputs need a retained source reader: {self.name}")
         if bool(self.acceptance_validators) != bool(self.check_acceptance):
             raise ValueError(f"Incomplete acceptance contract for {self.name}")
+        if self.proposal_source and (self.start_action or self.effect != "read"):
+            raise ValueError("A proposal source must be a non-dispatching read")
+        if self.start_action:
+            boundaries = ("proposal.pinned.v1",)
+            if self.execution == "async":
+                boundaries += ("launch.accepted.v1",)
+            object.__setattr__(
+                self, "acceptance_validators", self.acceptance_validators + boundaries
+            )
         if self.execution == "async" and (
             not self.start_action
             or not self.settle_action
@@ -169,7 +195,7 @@ class Operation:
         except OSError:
             return {"unavailable": True, "reason": "The retained source could not be read"}
 
-    def allowed(self, caller):
+    def allowed(self, caller, *, reopening=False):
         if self.audience == "catalogue":
             return caller.task is None or caller.task.project_id == caller.project.pk
         if self.audience == "operator":
@@ -179,7 +205,10 @@ class Operation:
                 return False
             if self.effect != "read" and caller.task.agent_id and caller.task.agent.specialty:
                 role = SPECIALTIES[caller.task.agent.specialty]
-                if not role.can_write(self.name):
+                # Reading a completed workspace receipt does not authorize launching a new one.
+                if not role.can_write(self.name) and not (
+                    reopening and self.name == "execute_workspace"
+                ):
                     return False
             names = caller.task.grant.get("operations")
             if names is not None and not {self.name, *self.requires_operations}.issubset(names):
@@ -193,7 +222,8 @@ class Operation:
         return (
             self.audience == "task"
             or caller.task.agent_id is not None
-            or self.name in (caller.task.grant.get("operations") or ())
+            or names is not None
+            or any(role.can_write(self.name) for role in caller.lead_roles)
         )
 
     def dependencies(self, action):

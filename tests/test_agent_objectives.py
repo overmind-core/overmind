@@ -478,7 +478,7 @@ def test_successor_keeps_prior_usage_and_shared_plan():
     control(objective, "pause", "pause")
     successor = AgentTask.objects.get(pk=control(objective, "resume", "resume")["task"])
     assert budgets.calls(successor) == 3
-    assert budgets.remaining(successor) == 27
+    assert budgets.remaining(successor) is None
     assert budgets.spending(successor) == (Decimal("0.42"), Decimal("0.50"), 1)
     AgentRun.objects.create(task=successor, step=1, state="calling", lease_until=timezone.now())
     assert budgets.active_calls(successor) == 1
@@ -536,7 +536,7 @@ def test_successor_does_not_reset_delegation_allowance():
     assert objective.tasks.filter(assignment_key__isnull=False).count() == 1
 
 
-def test_successor_preserves_live_specialist_decision_reservations():
+def test_successor_does_not_charge_child_iterations_against_the_lead():
     root, objective = root_task()
     definition = assignment(root, "ongoing", allowance=8)
     current = plans.update_assignments(
@@ -558,4 +558,5 @@ def test_successor_preserves_live_specialist_decision_reservations():
     successor = objectives.admit_episode(objective, input_event=input_event(objective, "continue"))
     assert successor.pk != root.pk
     assert budgets.calls(successor) == 2
-    assert budgets.remaining(successor) == 22
+    assert budgets.remaining(successor) is None
+    assert budgets.remaining(child) == 6

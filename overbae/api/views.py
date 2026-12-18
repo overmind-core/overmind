@@ -44,6 +44,7 @@ from overbae.api.filters import (
     SpanFilter,
 )
 from overbae.api.finetuning_runs import FinetuningRunOrderingSerializer
+from overbae.api.live_detail import LiveDetailMixin
 from overbae.api.native_evaluation import (
     NativeEvaluationRequestSerializer,
     NativeEvaluationSerializer,
@@ -729,7 +730,7 @@ _FINETUNING_FACET_PARAMETERS = [
     partial_update=extend_schema(summary="Update finetuning job metadata"),
     destroy=extend_schema(summary="Delete finetuning job"),
 )
-class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
+class FinetuningJobViewSet(LiveDetailMixin, TrainingLogsMixin, viewsets.ModelViewSet):
     @extend_schema(
         request=NativeEvaluationRequestSerializer, responses={202: NativeEvaluationSerializer}
     )

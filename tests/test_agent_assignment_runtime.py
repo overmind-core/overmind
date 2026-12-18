@@ -7,16 +7,27 @@ import pytest
 from agent_fixtures import admit_assignment, assignment_definition, decision_response
 from django.utils import timezone
 from factories import make_project, make_user
+from mcp_fixtures import call_tool, mcp_context, training_setup
 
 from overbae.core.errors import InputValidationError
-from overbae.models import AgentAction, AgentRun, Dataset, EvalSet, ManagedAgent
-from overbae.services import platform_operations
+from overbae.models import (
+    AgentAction,
+    AgentRun,
+    AgentTask,
+    Dataset,
+    EvalSet,
+    FinetuningJob,
+    ManagedAgent,
+)
+from overbae.services import managed_agents, platform_operations
 from overbae.services.agents import (
     budgets,
+    context,
     coordination,
     decision_contracts,
     objectives,
     plans,
+    provider_messages,
     receipts,
     reconciliation,
     runtime,
@@ -25,7 +36,7 @@ from overbae.services.agents import (
     tracing,
 )
 from overbae.services.datasets import land, partition_plans
-from overbae.services.platform_operations import lifecycle
+from overbae.services.platform_operations import lifecycle, resources, training
 from overbae.services.platform_operations.contracts import Caller
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
@@ -54,7 +65,7 @@ def definition(root, key, prerequisites=()):
         "brief": "Measure the available dataset inventory",
         "scope": {
             "operations": ["read_project_records"],
-            "limits": {"max_steps": 30},
+            "limits": {},
             "decision_allowance": 4,
             "max_children": 0,
         },
@@ -86,6 +97,39 @@ def decide(task, operation, **fields):
     runtime.apply(run)
     run.refresh_from_db()
     return run.action
+
+
+def test_long_running_specialist_does_not_use_the_lead_or_sibling_iterations():
+    root = root_task()
+    children = []
+    for key in ("first", "second"):
+        assigned = definition(root, key)
+        del assigned["scope"]["decision_allowance"]
+        children.append(
+            admit_assignment(
+                root,
+                plans.AssignmentDefinition.model_validate(assigned),
+                obligations=[obligation(key)],
+            )
+        )
+    first, second = children
+    first.steps = 31
+    first.save(update_fields=["steps"])
+    assert budgets.remaining(root) is None
+    assert budgets.remaining(first) == 219
+    assert budgets.remaining(second) == 250
+    assert runtime.claim(first.pk) is not None
+
+
+def test_unchanged_reads_stop_with_recoverable_evidence_when_no_job_can_wake_the_agent():
+    root = root_task()
+    for _ in range(5):
+        decide(root, "read_project_records", parameters={"kind": "dataset"})
+    root.refresh_from_db()
+    assert root.state == "failed"
+    assert root.result["reason"] == "no_new_evidence"
+    assert root.result["evidence"]
+    assert runtime.claim(root.pk) is None
 
 
 def test_repeated_validation_and_plan_reads_do_not_manufacture_progress():
@@ -1366,7 +1410,7 @@ def test_continuation_preserves_logical_allowance_and_authorized_receipt_history
     scheduling.advance(root, cause="continue")
     successor = root.children.get(assignment_revision=2)
     assert successor.pk != original.pk
-    assert budgets.remaining(successor) == 2
+    assert budgets.remaining(successor) == successor.grant["decision_allowance"] - 2
     assert receipts.accessible(successor, read.pk).pk == read.pk
     assert plans.snapshot(root).assignments[0].revision == 2
 
@@ -1489,13 +1533,152 @@ def test_finish_waits_for_native_results_without_consuming_more_decisions(feedba
     assert deferred.result == {"waiting": True, "completion": "deferred"}
 
 
+def test_interrupted_partition_reaches_controller_with_only_its_exact_accepted_outputs():
+    root = root_task()
+    specialists = {
+        agent.specialty: agent for agent in managed_agents.install_specialists(root.project)
+    }
+    dataset = Dataset.objects.create(project=root.project, name="Source")
+    land.land_rows(
+        dataset,
+        [
+            {
+                "messages": [
+                    {"role": "user", "content": f"question {i}"},
+                    {"role": "assistant", "content": f"answer {i}"},
+                ]
+            }
+            for i in range(16)
+        ],
+    )
+    source = dataset.source
+    assignment = definition(root, "data")
+    assignment["scope"].update(
+        operations=["read_project_records", "partition_dataset", "query_dataset_version"],
+        decision_allowance=2,
+    )
+    child = admit_assignment(
+        root,
+        plans.AssignmentDefinition.model_validate(assignment),
+        obligations=[
+            {
+                "key": "data",
+                "description": "Publish the grouped partitions",
+                "output_kind": "artifact",
+                "operation": "partition_dataset",
+                "validity": "pinned_snapshot",
+            }
+        ],
+    )
+    training = assignment_definition(
+        root,
+        specialists["training"],
+        key="fit",
+        brief="Train using the published training partition",
+        obligation_ids=[{"key": "model", "revision": 1}],
+        prerequisites=[
+            {
+                "assignment": {"key": "data", "revision": 1},
+                "obligation": {"key": "data", "revision": 1},
+            }
+        ],
+    )
+    plans.update_assignments(
+        root,
+        expected_revision=plans.snapshot(root).revision,
+        assignments=[training],
+        obligations=[
+            {
+                "key": "model",
+                "description": "Produce a checkpoint",
+                "output_kind": "artifact",
+                "operation": "train_model",
+                "validity": "pinned_snapshot",
+            }
+        ],
+        reason="Train after partitioning",
+        cause="plan-training",
+    )
+    scheduling.advance(root, cause="early")
+    assert not root.children.filter(assignment_key="fit").exists()
+    search = decide(child, "read_project_records", parameters={"kind": "cell"})
+    action = decide(
+        child,
+        "partition_dataset",
+        parameters={
+            "source_cell": str(source.pk),
+            "name": "Dataset split",
+            "recipe": {"seed": 42, "fractions": {"train": 0.75, "development": 0.25}},
+        },
+    )
+    assert runtime.claim(child.pk) is None
+    partition_plans.build(action.result["partition"])
+    lifecycle.reconcile(action.pk)
+    assert runtime.claim(child.pk) is None
+    child.refresh_from_db()
+    assert child.result["reason"] == "handoff_limit"
+    scheduling.advance(root, cause="recover")
+    scheduling.advance(root, cause="retry")
+    action.refresh_from_db()
+    expected = {f"cell:{item['cell']}" for item in action.result["members"]}
+    event = root.objective_record.events.get(
+        kind="acceptance_recorded", payload__request__cause__startswith="recovery:"
+    )
+    assert event.payload["result"]["status"] == "accepted"
+    assert set(event.payload["result"]["outputs"]) == expected
+    handoff = runtime.predecessor_result(child, root)
+    assert {item["action"] for item in handoff["sources"]} == {str(search.pk)}
+    assert set(handoff["produced"][0]["evidence"]["artifact"]) == expected
+    assert {item["role"] for item in handoff["produced"][0]["versions"]} == {"train", "development"}
+    assert source.partition_plans.count() == 1
+    caller = Caller(root.project, root.event.created_at, task=root)
+    [inventory] = context.dataset_versions(caller, [f"dataset:{dataset.pk}"])
+    assert inventory["source"]["cell"] == str(source.pk)
+    partition = inventory["source"]["partitions"][str(action.result["partition"])]
+    assert {f"cell:{member['cell']}" for member in partition["members"].values()} == expected
+    trainer = root.children.get(assignment_key="fit")
+    assert trainer.agent_id == specialists["training"].pk
+    development = partition["members"]["development"]["cell"]
+    linked = context.dataset_versions(caller, [f"cell:{development}"])
+    assert inventory in linked
+    assert any(entry["source"].get("role") == "development" for entry in linked)
+    packet = runtime.packet(trainer)
+    [prerequisite] = packet["shared_plan"]["accepted_prerequisites"]
+    assert set(prerequisite["observation"]["outputs"]) == expected
+    parent = next(
+        entry for entry in packet["dataset_versions"] if entry["dataset"] == str(dataset.pk)
+    )
+    train = parent["source"]["partitions"][str(action.result["partition"])]["members"]["train"][
+        "cell"
+    ]
+    assert train != development
+    launch = decide(
+        trainer,
+        "train_model",
+        parameters={
+            "name": "Recovered",
+            "base_model": "Qwen/Qwen3.5-9B",
+            "cell": train,
+            "epochs": 1,
+        },
+    )
+    assert launch.state == "succeeded", launch.result
+    assert str(FinetuningJob.objects.get(project=root.project).cell_id) == train
+    assert not trainer.runs.filter(action__operation="execute_workspace").exists()
+    usage = budgets.report(root)
+    assert {row["agent"]: row["calls"] for row in usage["decisions_by_agent"]} == {
+        str(child.agent_id): 2,
+        str(trainer.agent_id): 1,
+    }
+
+
 def test_partial_native_settlement_wakes_only_the_assignment_that_owns_the_work():
     root = root_task()
     dataset = Dataset.objects.create(project=root.project, name="Source")
     land.land_rows(dataset, [{"input": str(i), "expected_output": str(i)} for i in range(8)])
     dataset.refresh_from_db()
     assigned = definition(root, "data")
-    assigned["scope"]["operations"].append("partition_dataset")
+    assigned["scope"]["operations"].extend(["partition_dataset", "inspect_receipt"])
     child = admit_assignment(
         root, plans.AssignmentDefinition.model_validate(assigned), obligations=[obligation("data")]
     )
@@ -1513,7 +1696,8 @@ def test_partial_native_settlement_wakes_only_the_assignment_that_owns_the_work(
     ]
     first = decide(child, "partition_dataset", calls=calls)
     assert lifecycle.pending().filter(run__task=child).count() == 2
-    decide(child, "wait")
+    status = decide(child, "inspect_receipt", parameters={"action": str(first.pk)})
+    assert status.state == "succeeded", status.result
     assert runtime.claim(child.pk) is None
     partition_plans.build(first.result["partition"])
     lifecycle.reconcile(first.pk)
@@ -1599,8 +1783,8 @@ def test_native_assignment_survives_unrelated_plan_change_and_episode_expiry():
     assert len(final.result["outputs"]["artifact"]) == 2
 
 
-@pytest.mark.parametrize("deleted", [False, True])
-def test_retained_handle_cannot_satisfy_an_unvalidated_artifact_deliverable(deleted):
+@pytest.mark.parametrize("condition", ["available", "deleted", "ambiguous", "reader_revoked"])
+def test_direct_artifact_is_revalidated_before_delivery(condition):
     user = make_user()
     project = make_project(member=user)
     agent = ManagedAgent.objects.create(
@@ -1637,35 +1821,81 @@ def test_retained_handle_cannot_satisfy_an_unvalidated_artifact_deliverable(dele
         },
     )
     assert published.state == "succeeded", published.result
-    if deleted:
+    if condition == "deleted":
         EvalSet.objects.get(pk=published.result["eval_set"]).delete()
+    if condition == "reader_revoked":
+        task.grant["operations"] = ["publish_evaluation_set"]
+        task.save(update_fields=["grant"])
+    if condition == "ambiguous":
+        second = decide(
+            task,
+            "publish_evaluation_set",
+            parameters={**published.arguments["parameters"], "name": "Alternative"},
+        )
+        assert second.state == "succeeded", second.result
     final = decide(task, "finish", text="The grading suite is ready")
-    assert final.state == "failed", final.result
     task.refresh_from_db()
-    assert task.state == "running" and task.objective_record.outcome is None
-    change = decide(
-        task,
-        "revise_plan",
-        expected_plan_revision=0,
-        text="Validate the published output",
-        obligations=[
-            {
-                "key": "suite",
-                "description": "Retain the grading suite",
-                "output_kind": "artifact",
-                "operation": "publish_evaluation_set",
-                "validity": "revalidate",
-            }
-        ],
+    if condition != "available":
+        assert final.state == "failed" and task.state == "running"
+        if condition != "ambiguous":
+            return
+        final = decide(task, "finish", text="Use exact match", evidence_actions=[published.pk])
+        task.refresh_from_db()
+    assert final.state == "succeeded", final.result
+    assert task.result["outputs"]["artifact"] == [f"eval_set:{published.result['eval_set']}"]
+    assert task.result["evidence"] == [f"action:{published.pk}"]
+    assert not plans.snapshot(task).obligations
+
+
+def test_task_checklist_merges_without_assignments_or_evidence():
+    root = root_task()
+    todo = {"id": "a", "content": "Review inventory", "status": "in_progress"}
+    write = decide(root, "todo_list", todos=[todo])
+    assert write.result["todos"] == [todo]
+    done = {**todo, "status": "completed"}
+    child = {"id": "b", "parent": "a", "status": "pending", "content": "Verify evidence"}
+    merged = decide(root, "todo_list", todos=[done, child], merge=True)
+    assert merged.result["todos"] == [done, child]
+    assert merged.result["revision"] == write.result["revision"] + 1
+    assert decide(root, "todo_list").result == merged.result
+    other = tasks.submit_request(
+        root.project, root.created_by, text="Different task", request_key="other-list"
     )
-    assert change.state == "succeeded", change.result
-    checked = decide(
+    assert not decide(other, "todo_list").result["todos"]
+    assert not root.children.exists() and not plans.snapshot(root).obligations
+    assert decide(root, "finish", text="Reviewed").result["outputs"] == {}
+
+
+def test_headless_parallel_delegation_joins_before_reserving_a_turn():
+    task = root_task()
+    bots = managed_agents.install_specialists(task.project)
+    response = decide(
         task,
-        "finish",
-        text="The grading suite is validated",
-        nominations=[{"obligation": {"key": "suite", "revision": 1}, "actions": [published.pk]}],
+        "delegate_task",
+        tasks=[{"agent_id": str(bot.pk), "goal": "Investigate independently"} for bot in bots[:2]],
     )
-    assert checked.state == ("failed" if deleted else "succeeded"), checked.result
+    assert response.state == "succeeded", response.result
+    first, second = task.children.order_by("id")
+    assert decide(first, "finish", text="First finding").state == "succeeded"
+    assert runtime.claim(task.pk) is None
+    assert decide(second, "finish", text="Second finding").state == "succeeded"
+    resumed = runtime.claim(task.pk)
+    assert resumed.step == 2
+    events = objectives.pending_inputs(task).filter(
+        pk__in=resumed.packet["context"]["inputs"]["offered_ids"], kind="feedback_received"
+    )
+    assert set(events.values_list("task_id", flat=True)) == {first.pk, second.pk}
+
+
+def test_provider_prefix_is_stable_when_a_new_tool_round_arrives():
+    task = root_task()
+    decide(task, "read_project_records", parameters={"kind": "dataset"})
+    first = provider_messages.messages(runtime.decision_packet(task))
+    decide(task, "read_project_records", parameters={"kind": "dataset", "limit": 1})
+    second = provider_messages.messages(runtime.decision_packet(task))
+    end = max(i for i, m in enumerate(first) if m["role"] == "tool") + 1
+    assert first[:end] == second[:end]
+    assert len([m for m in second if m.get("name") == "read_project_records"]) == 2
 
 
 @pytest.mark.parametrize("deliverable", ["artifact", "execution", "product_verdict"])
@@ -1960,9 +2190,617 @@ def test_nested_decisions_follow_logical_ownership_before_parent_starts(admit_pa
     if admit_parent:
         start("parent")
     reader = start("first")
-    with pytest.raises(InputValidationError, match="decision allowance"):
-        start("second")
+    second_reader = start("second")
+    assert budgets.remaining(second_reader) == 4
     sibling = start("last")
     assert runtime.claim(reader.pk)
     assert runtime.claim(sibling.pk) is None
     assert budgets.remaining(sibling) == 1
+
+
+def test_results_index_cannot_make_progress_by_observing_itself():
+    task = root_task()
+    decide(task, "read_project_records", parameters={"kind": "dataset"})
+    pages = []
+    for index in range(9):
+        action = decide(
+            task,
+            "inspect_task_context",
+            parameters={
+                **context.versions(task),
+                "section": "results",
+                "item_offset": 0,
+                "item_limit": 50 if index % 2 else 100,
+            },
+        )
+        pages.append(action.result["fingerprint"])
+        task.refresh_from_db()
+        if task.state in tasks.STOPPED:
+            break
+    assert len(set(pages)) == 1
+    assert len(pages) < 9 and task.result["reason"] == "no_new_evidence"
+    assert runtime.claim(task.pk) is None
+
+
+@pytest.mark.parametrize(
+    "role,operation",
+    [
+        ("training", "train_model"),
+        ("data", "partition_dataset"),
+        ("benchmarking", "publish_evaluation_set"),
+    ],
+)
+def test_specialist_proposal_returns_through_plain_text_without_execution(
+    fake_llm, role, operation
+):
+    ctx = mcp_context()
+    if role == "training":
+        _, dataset, _, _ = training_setup(ctx)
+        parameters = {
+            "name": "Candidate",
+            "base_model": "Qwen/Qwen3.5-9B",
+            "cell": str(dataset.active_cell.pk),
+            "epochs": 1,
+        }
+    elif role == "data":
+        dataset = Dataset.objects.create(project=ctx.project, name="Source")
+        land.land_rows(
+            dataset,
+            [
+                {
+                    "messages": [
+                        {"role": "user", "content": f"question {i}"},
+                        {"role": "assistant", "content": f"answer {i}"},
+                    ]
+                }
+                for i in range(16)
+            ],
+        )
+        parameters = {
+            "source_cell": str(dataset.source.pk),
+            "name": "Split",
+            "recipe": {"seed": 42, "fractions": {"train": 0.75, "development": 0.25}},
+        }
+    else:
+        parameters = {
+            "name": "Criteria",
+            "description": "Proposed",
+            "criteria": [
+                {
+                    "name": "Delivered",
+                    "type": "deterministic",
+                    "source": "def evaluate(span):\n    return float(bool(span.output))",
+                }
+            ],
+        }
+    root = tasks.submit_request(
+        ctx.project, ctx.user, text="Propose only", request_key="proposal", deliverable="proposal"
+    )
+    agent = next(a for a in managed_agents.install_specialists(ctx.project) if a.specialty == role)
+    delegation = decide(
+        root,
+        "delegate_task",
+        tasks=[{"agent_id": str(agent.pk), "goal": "Return a plan", "operation": operation}],
+    )
+    assert delegation.state == "succeeded", delegation.result
+    child = root.children.get()
+    root.refresh_from_db()
+    assert root.state == "waiting"
+    assert runtime.advance(root.pk)["wake_deadline"] == root.deadline.timestamp()
+    assert runtime.claim(root.pk) is None
+    receipt = decide(child, operation, parameters=parameters)
+    assert receipt.state == "succeeded" and receipt.result["state"] == "proposed", receipt.result
+    assert not receipt.native_state
+    assert not FinetuningJob.objects.filter(project=ctx.project).exists()
+    fake_llm.on(lambda request: request.is_agent_turn, "Plan ready.")
+    runtime.advance(child.pk)
+    child.refresh_from_db()
+    assert child.state == "succeeded", child.runs.latest("step").action.result
+    assert child.result["outputs"]["proposal"] == [f"action:{receipt.pk}"]
+    assert not {
+        tool["function"]["name"] for tool in fake_llm.requests[-1].body["tools"]
+    }.intersection({"revise_plan", "continue_assignment", "delegate_task"})
+    assert not runtime.predecessor_result(child, root).get("unavailable")
+    caller = Caller(ctx.project, root.event.created_at, task=root)
+    shared = resources.inspect_receipt(caller, resources.Receipt(action=str(receipt.pk)))
+    assert shared["outputs"] == child.result["outputs"]
+    assert "plan" not in shared
+    fake_llm.on(lambda request: request.is_agent_turn, "Here is the proposed plan.")
+    runtime.advance(root.pk)
+    root.refresh_from_db()
+    assert (
+        root.state == "succeeded"
+        and root.result["outputs"]["proposal"] == child.result["outputs"]["proposal"]
+    )
+    assert root.steps == 2
+
+
+def test_text_answer_closes_without_fabricating_an_external_effect(fake_llm):
+    task = root_task()
+    fake_llm.on(lambda request: request.is_agent_turn, "The project is ready.")
+    runtime.advance(task.pk)
+    task.refresh_from_db()
+    assert task.state == "succeeded"
+    assert task.result["summary"] == "The project is ready."
+    assert not task.result["outputs"]
+    assert task.steps == 1
+
+
+def test_launch_completion_retains_authority_for_accepted_job():
+    ctx = mcp_context(["read", "write"])
+    _, dataset, _, _ = training_setup(ctx)
+    task = tasks.submit_request(
+        ctx.project,
+        ctx.user,
+        text="Launch only",
+        request_key="launch",
+        deliverable="launch",
+        operations=["train_model", "read_project_records"],
+    )
+    action = decide(
+        task,
+        "train_model",
+        parameters={
+            "name": "Candidate",
+            "base_model": "Qwen/Qwen3.5-9B",
+            "cell": str(dataset.active_cell.pk),
+            "epochs": 1,
+        },
+    )
+    assert action.native_state == "running", action.result
+    finish = decide(task, "finish", text="Queued")
+    task.refresh_from_db()
+    assert task.state == "succeeded", finish.result
+    job = FinetuningJob.objects.get(project=ctx.project)
+    assert str(job.pk) in str(task.result["outputs"]["launch"])
+    training.require_submission_authority(job)
+    task.grant["operations"] = ["read_project_records"]
+    task.save(update_fields=["grant"])
+    with pytest.raises(InputValidationError):
+        training.require_submission_authority(job)
+
+
+def test_invalid_tool_responses_end_after_three_strikes(fake_llm):
+    task = root_task()
+    for _ in range(3):
+        fake_llm.on(lambda request: request.is_agent_turn, '{"operation":"unregistered"}')
+        runtime.advance(task.pk)
+    task.refresh_from_db()
+    assert task.state == "failed" and task.result["completion"] == "partial"
+    assert not AgentAction.objects.filter(run__task=task).exists()
+
+
+def test_unchanged_failed_calls_stop_after_five_attempts():
+    task = root_task()
+    for _ in range(5):
+        action = decide(task, "describe_operation", text="no_such_operation")
+        assert action.state == "failed"
+    task.refresh_from_db()
+    assert task.state == "failed" and task.result["reason"] == "repeated_failure"
+
+
+def test_publication_and_matching_proposal_are_delivered_together():
+    ctx = mcp_context()
+    _, dataset, _, _ = training_setup(ctx)
+    task = tasks.submit_request(
+        ctx.project,
+        ctx.user,
+        text="Split then propose",
+        request_key="publish-propose",
+        deliverable="artifact",
+        operations=["partition_dataset", "estimate_training_plan", "read_project_records"],
+    )
+    split = decide(
+        task,
+        "partition_dataset",
+        parameters={
+            "name": "Split",
+            "source_cell": str(dataset.active_cell.pk),
+            "recipe": {"seed": 42, "fractions": {"train": 0.5, "development": 0.5}},
+        },
+    )
+    partition_plans.build(split.result["partition"])
+    lifecycle.reconcile(split.pk)
+    split.refresh_from_db()
+    train = next(member for member in split.result["members"] if member["role"] == "train")
+    estimate = decide(
+        task,
+        "estimate_training_plan",
+        parameters={
+            "name": "Candidate",
+            "base_model": "Qwen/Qwen3.5-9B",
+            "cell": train["cell"],
+            "epochs": 1,
+        },
+    )
+    assert estimate.state == "succeeded", estimate.result
+    result = decide(task, "finish", text="Prepared a candidate")
+    assert result.state == "succeeded", result.result
+    assert result.result["outputs"]["proposal"] == [f"action:{estimate.pk}"]
+    assert f"cell:{train['cell']}" in result.result["outputs"]["artifact"]
+    assert not FinetuningJob.objects.filter(project=ctx.project).exists()
+
+
+def test_read_only_training_plan_can_be_retained_without_launch_authority():
+    ctx = mcp_context()
+    _, dataset, _, _ = training_setup(ctx)
+    task = tasks.submit_request(
+        ctx.project,
+        ctx.user,
+        text="Propose training",
+        request_key="estimate",
+        deliverable="proposal",
+        operations=["estimate_training_plan", "read_project_records"],
+    )
+    estimate = decide(
+        task,
+        "estimate_training_plan",
+        parameters={
+            "name": "Candidate",
+            "base_model": "Qwen/Qwen3.5-9B",
+            "cell": str(dataset.active_cell.pk),
+            "epochs": 1,
+        },
+    )
+    assert estimate.state == "succeeded", estimate.result
+    result = decide(task, "finish", text="Ready")
+    assert result.result["outputs"]["proposal"] == [f"action:{estimate.pk}"]
+    assert not FinetuningJob.objects.filter(project=ctx.project).exists()
+
+
+def test_changed_training_source_cannot_certify_a_proposal():
+    ctx = mcp_context()
+    _, dataset, _, _ = training_setup(ctx)
+    task = tasks.submit_request(
+        ctx.project,
+        ctx.user,
+        text="Plan training",
+        request_key="source",
+        deliverable="proposal",
+        operations=["train_model", "read_project_records"],
+    )
+    cell = dataset.active_cell
+    action = decide(
+        task,
+        "train_model",
+        parameters={
+            "name": "Candidate",
+            "base_model": "Qwen/Qwen3.5-9B",
+            "cell": str(cell.pk),
+            "epochs": 1,
+        },
+    )
+    assert action.result["state"] == "proposed"
+    cell.fingerprint = "b" * 64
+    cell.save(update_fields=["fingerprint"])
+    assert decide(task, "finish", text="Ready").state == "failed"
+    assert not FinetuningJob.objects.filter(project=ctx.project).exists()
+
+
+def test_specialist_gets_one_correction_for_invalid_plain_completion(fake_llm):
+    root = root_task()
+    child = admit_assignment(
+        root,
+        plans.AssignmentDefinition.model_validate(definition(root, "reader")),
+        obligations=[obligation("reader")],
+    )
+    for _ in range(2):
+        fake_llm.on(lambda request: request.is_agent_turn, "Ready.")
+        runtime.advance(child.pk)
+    child.refresh_from_db()
+    assert child.state == "failed" and child.result["reason"] == "invalid_output"
+
+
+def test_advanced_plan_schema_expands_on_demand_without_relaxing_validation():
+    task = root_task()
+    packet = runtime.decision_packet(task)
+    contract = packet["decision_contract"]
+    assert len(json.dumps(contract["tools"])) < len(
+        json.dumps(decision_contracts.validation_tools(contract))
+    )
+    with pytest.raises(decision_contracts.InvalidDecisionError):
+        decision_contracts.decode(
+            packet["decision_contract"],
+            decision_response(
+                operation="revise_plan",
+                expected_plan_revision=0,
+                assignments=[{"key": "invalid"}],
+                text="Incomplete",
+            ),
+        )
+    decide(task, "inspect_plan")
+    expanded = runtime.decision_packet(task)
+    assert (
+        decision_contracts.validation_tools(expanded["decision_contract"])
+        == expanded["decision_contract"]["tools"]
+    )
+
+
+def test_training_proposal_survives_an_identical_rate_refresh_only():
+    def quote(time, rate):
+        return {
+            "forecast": {"rate_card": {"rates": {"gpu_hour_cost_h100": rate}, "fetched_at": time}},
+            "fingerprint": f"quote-{time}-{rate}",
+        }
+
+    original = training.proposal_identity(quote("10:00", 4.29))
+    assert training.proposal_identity(quote("10:05", 4.29)) == original
+    assert training.proposal_identity(quote("10:05", 4.30)) != original
+
+
+@pytest.mark.parametrize(
+    "path,operation",
+    [
+        ("capabilities", "inspect_workload"),
+        ("datasets", "partition_dataset"),
+        ("datasets", "train_model"),
+        ("evaluations/runs", "inspect_evaluation_scores"),
+    ],
+)
+def test_default_chat_offers_relevant_tools_without_a_handoff(path, operation):
+    ctx = mcp_context()
+    managed_agents.install_specialists(ctx.project)
+    chat = tasks.create_chat(ctx.project, ctx.user, "direct")
+    task = tasks.send(
+        chat,
+        text=f"Use [source](/{path}/{uuid4()}?projectId={ctx.project.pk})",
+        request_key="start",
+    )
+    packet = runtime.decision_packet(task)
+    assert operation in packet["decision_contract"]["operations"]
+    assert packet["context"]["delegation"]["available"]
+    assert not task.children.exists()
+
+
+def test_lead_uses_only_enabled_specialty_writes_under_the_task_grant():
+    task = root_task()
+    roles = {bot.specialty: bot for bot in managed_agents.install_specialists(task.project)}
+
+    def writes():
+        return {op["name"] for op in runtime.packet(task)["operations"] if op["effect"] != "read"}
+
+    assert {"partition_dataset", "train_model", "benchmark_checkpoint"} <= writes()
+    roles["training"].enabled = False
+    roles["training"].save(update_fields=["enabled"])
+    assert "train_model" not in writes()
+    assert "benchmark_checkpoint" in writes()
+    task.grant["operations"] = ["read_project_records"]
+    task.save(update_fields=["grant"])
+    assert not writes()
+
+
+def test_chat_proposal_uses_default_tools_and_stops_before_dispatch():
+    ctx = mcp_context("write")
+    _, dataset, _, _ = training_setup(ctx)
+    managed_agents.install_specialists(ctx.project)
+    chat = tasks.create_chat(ctx.project, ctx.user, "direct")
+    args = {
+        "operation": "message",
+        "chat": str(chat.pk),
+        "request_key": "plan",
+        "text": f"Train [source](/datasets/{dataset.pk}?projectId={ctx.project.pk})",
+        "deliverable": "proposal",
+    }
+    response = call_tool("overmind_chat", args, ctx)
+    assert not response.isError, response.content
+    task = AgentTask.objects.get(pk=response.structuredContent["chat"]["tasks"][0]["id"])
+    assert not call_tool("overmind_chat", args, ctx).isError
+    assert call_tool("overmind_chat", {**args, "deliverable": "answer"}, ctx).isError
+    assert call_tool(
+        "overmind_chat", {**args, "request_key": "change", "deliverable": "answer"}, ctx
+    ).isError
+    assert "operations" not in task.grant
+    receipt = decide(
+        task,
+        "train_model",
+        parameters={
+            "name": "Candidate",
+            "base_model": "Qwen/Qwen3.5-9B",
+            "cell": str(dataset.active_cell.pk),
+            "epochs": 1,
+        },
+    )
+    assert receipt.result["state"] == "proposed", receipt.result
+    assert task.runs.count() == 1
+    assert not task.children.exists()
+    assert not FinetuningJob.objects.filter(project=ctx.project).exists()
+
+
+@pytest.mark.parametrize("mode", ["explicit", "implicit", "nominated"])
+def test_specialist_returns_a_failed_operation_as_a_dependency_without_accepting_it(mode):
+    root = root_task()
+    child = admit_assignment(
+        root,
+        plans.AssignmentDefinition.model_validate(definition(root, "reader")),
+        obligations=[obligation("reader")],
+    )
+    failure = decide(
+        child,
+        "read_project_records",
+        parameters={"kind": "dataset", "fields": ["unavailable_field"]},
+    )
+    assert failure.state == "failed"
+    result = decide(
+        child,
+        "finish",
+        text="Cannot read the source. Supply the correct field.",
+        evidence_actions=[failure.pk],
+        unresolved=["Source field"] if mode == "explicit" else [],
+        nominations=[{"obligation": {"key": "reader", "revision": 1}, "actions": [failure.pk]}]
+        if mode == "nominated"
+        else [],
+    )
+    child.refresh_from_db()
+    assert result.state == "succeeded", result.result
+    assert child.state == "failed" and child.result["reason"] == "unmet_prerequisite"
+    assert child.result["failed_actions"] == [f"action:{failure.pk}"]
+    assert not child.result["evidence"] and not child.result["acceptances"]
+    assert any(
+        i["input"].get("outcome") == "dependency_needed"
+        for i in objectives.offered_inputs(root)["items"]
+    )
+
+
+def test_webhook_can_inspect_a_model_and_its_workload_on_the_first_turn():
+    user = make_user()
+    project = make_project(member=user)
+    managed_agents.install_specialists(project)
+    task = tasks.admit(
+        project,
+        user,
+        source="webhook",
+        event_key="model-release",
+        objective="Compare the model to our current workload",
+        payload={"model": {"id": "example/candidate"}},
+        limits={"max_spend_usd": "3.00"},
+    )
+    packet = runtime.decision_packet(task)
+    assert "evaluate" in packet["context"]["execution_limits"]["cannot_start"]
+    assert "inspect_evaluation_scores" not in packet["context"]["execution_limits"]["cannot_start"]
+    names = packet["decision_contract"]["operations"]
+    assert {
+        "search_inference_models",
+        "inspect_workload",
+        "inspect_evaluation_scores",
+        "inspect_dataset_contract",
+        "evaluate",
+    } <= names.keys()
+    task.grant["operations"] = ["inspect_workload"]
+    task.save(update_fields=["grant"])
+    restricted = runtime.decision_packet(task)
+    assert "evaluate" not in restricted["decision_contract"]["operations"]
+    assert "execution_limits" not in restricted["context"]
+
+
+def test_search_matches_can_be_called_together_without_description_rounds():
+    task = root_task()
+    result = decide(task, "search_tools", parameters={"query": "dataset"})
+    matches = [item["name"] for item in result.result["tools"][:3] if "operation" in item["invoke"]]
+    assert len(matches) >= 2
+    assert set(matches) <= runtime.decision_packet(task)["decision_contract"]["operations"].keys()
+
+
+def test_interleaved_reads_keep_a_per_request_warning_and_reset_on_change():
+    task = root_task()
+    for index in range(3):
+        seen = decide(task, "read_project_records", parameters={"kind": "dataset"})
+        decide(task, "search_tools", parameters={"query": f"query-{index}"})
+    packet = runtime.packet(task)
+    assert packet["repeated_reads"][0]["action"] == str(seen.pk)
+    assert packet["repeated_reads"][0]["count"] == 3
+    Dataset.objects.create(project=task.project, name="Fresh version")
+    changed = decide(task, "read_project_records", parameters={"kind": "dataset"})
+    assert changed.result["total"] == 1
+    assert not runtime.packet(task).get("repeated_reads")
+
+
+def test_handled_direction_stays_visible_without_acknowledging_it_again():
+    task = root_task()
+    message = "Execute the previously identified action directly"
+    event = objectives.record_input(
+        task.objective_record,
+        task=task,
+        key="adjustment",
+        kind="input_received",
+        payload={"text": message},
+    )
+    read = decide(task, "inspect_plan", handled_inputs=[event.pk])
+    assert read.state == "succeeded"
+    packet = runtime.decision_packet(task, limit=6000)
+    assert event.pk not in packet["context"]["inputs"]["offered_ids"]
+    assert message in json.dumps(provider_messages.messages(packet))
+
+
+def test_observed_direction_rechecks_access_after_acknowledgement():
+    task = root_task()
+    source = decide(task, "read_project_records", parameters={"kind": "dataset"})
+    child = admit_assignment(
+        task,
+        plans.AssignmentDefinition.model_validate(definition(task, "reader")),
+        obligations=[obligation("reader")],
+    )
+    feedback = decide(
+        task,
+        "send_feedback",
+        text="Use the pinned source",
+        feedback={
+            "recipient": {"key": "reader", "revision": 1},
+            "outcome": "delivered",
+            "actions": [source.pk],
+        },
+    )
+    read = decide(child, "inspect_plan", handled_inputs=[feedback.result["event"]])
+    assert read.state == "succeeded"
+    assert "Use the pinned source" in json.dumps(runtime.packet(child))
+    child.grant["operations"] = []
+    child.save(update_fields=["grant"])
+    assert "Use the pinned source" not in json.dumps(runtime.packet(child))
+
+
+def test_repeated_failed_lookup_is_recognized_across_successful_reads():
+    task = root_task()
+    for _ in range(2):
+        failure = decide(task, "describe_operation", text="no_such_operation")
+        decide(task, "describe_operation", text="read_project_records")
+    assert failure.retained["failure"]["exact"] == 2
+    assert failure.result.get("recovery")
+
+
+def test_duplicate_receipts_keep_call_pairs_and_one_copy_of_the_evidence():
+    task = root_task()
+    dataset = Dataset.objects.create(project=task.project, name="only once")
+    for _ in range(2):
+        decide(task, "read_project_records", parameters={"kind": "dataset"})
+    messages = provider_messages.messages(runtime.decision_packet(task))
+    reads = [
+        m
+        for m in messages
+        if m["role"] == "tool" and json.loads(m["content"])["operation"] == "read_project_records"
+    ]
+    assert len(reads) == 2
+    assert sum(dataset.name in m["content"] for m in reads) == 1
+    assert (
+        json.loads(reads[-1]["content"])["result"]["same_as"]
+        == json.loads(reads[0]["content"])["id"]
+    )
+
+
+def test_nonconsecutive_duplicate_is_blocked_without_stopping_independent_work():
+    task = root_task()
+    for i in range(5):
+        source = decide(task, "read_project_records", parameters={"kind": "dataset"})
+        decide(task, "search_tools", parameters={"query": f"unrelated-{i}"})
+    blocked = decide(task, "read_project_records", parameters={"kind": "dataset"})
+    assert blocked.state == "failed" and str(source.pk) in blocked.result["error"]
+    assert blocked.result["code"] == "unchanged_read" and not blocked.result.get(
+        "invalid_arguments"
+    )
+    assert (
+        decide(task, "read_project_records", parameters={"kind": "evaluation_set"}).state
+        == "succeeded"
+    )
+    Dataset.objects.create(project=task.project, name="new source")
+    changed = decide(task, "read_project_records", parameters={"kind": "dataset"})
+    assert changed.result["total"] == 1
+
+
+def test_batch_blocks_repeated_failures_but_allows_other_lookups():
+    task = root_task()
+    for index in range(6):
+        run = runtime.claim(task.pk)
+        assert runtime.mark_calling(run)
+        assert runtime.accept(
+            run,
+            decision_response(
+                operation="calls",
+                calls=[
+                    {"operation": "describe_operation", "text": "unavailable_operation"},
+                    {"operation": "search_tools", "parameters": {"query": f"source-{index}"}},
+                ],
+            ),
+            {},
+        )
+        runtime.apply(run)
+    assert run.action.result.get("code") == "repeated_failure"
+    assert task.runs.latest("step").action.state == "succeeded"
+    assert decide(task, "describe_operation", text="read_project_records").state == "succeeded"

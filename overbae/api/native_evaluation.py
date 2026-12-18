@@ -11,6 +11,7 @@ from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.response import Response
 
 from overbae.api.credit_gate import require_credits
+from overbae.api.live_detail import LiveDetailMixin
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, FinetuningJob, NativeEvaluationPlan, Project
@@ -254,6 +255,7 @@ class NativeMonitorSerializer(serializers.Serializer):
 
 
 class NativeEvaluationViewSet(
+    LiveDetailMixin,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
     mixins.DestroyModelMixin,

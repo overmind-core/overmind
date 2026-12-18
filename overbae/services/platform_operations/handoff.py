@@ -71,7 +71,9 @@ def inspect(caller, args):
             )
     producer = producers.filter(pk=args.producer).first()
     if producer is None:
-        raise InputValidationError("Select a producer available to this recipient")
+        raise InputValidationError(
+            "This producer is unavailable. Use an authorized shared receipt or ask the lead for the missing input via report_missing_input. A sibling task ID alone does not grant access."
+        )
     allowed = {name for name, op in REGISTRY.items() if op.allowed(caller)}
     cited = [ref[7:] for ref in producer.result.get("evidence", ()) if ref.startswith("action:")]
     # A relay cannot transfer ownership or extend the objective's receipt scope.

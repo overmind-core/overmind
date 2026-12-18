@@ -63,14 +63,20 @@ type PlotColumn = {
   height: number;
   segments: { id: string; grow: number; color: string; opacity: number }[];
 };
+type ActivityMarkers = {
+  activityDays?: Record<string, number>;
+  onActivityDay?: (day: string) => void;
+};
 function Plot({
+  activityDays,
+  onActivityDay,
   columns,
   ticks,
   ceiling,
   active,
   label,
   onActiveChange,
-}: {
+}: ActivityMarkers & {
   columns: PlotColumn[];
   ticks: { value: number; label: string }[];
   ceiling: number;
@@ -125,7 +131,6 @@ function Plot({
         ))}
       </div>
       <div
-        aria-hidden="true"
         className="absolute top-0 right-0 flex"
         style={{ height: PLOT_HEIGHT + AXIS_HEIGHT, left: gutter }}
       >
@@ -163,6 +168,17 @@ function Plot({
                 ))}
               </div>
             </div>
+            {activityDays?.[column.start] && onActivityDay ? (
+              <button
+                aria-label={`Show investigations for signals on ${column.start} · ${activityDays[column.start]} linked inputs`}
+                className="absolute top-0 flex h-5 w-full max-w-6 items-center justify-center rounded-xs focus-visible:ring-2 focus-visible:ring-ring hover:bg-wash-raised"
+                onClick={() => onActivityDay(column.start)}
+                title={`${column.start} · ${activityDays[column.start]} linked inputs`}
+                type="button"
+              >
+                <span className="size-2 rotate-45 border border-card bg-info" />
+              </button>
+            ) : null}
             {index % stride === 0 ? (
               <span
                 className={cn(
@@ -183,6 +199,8 @@ function Plot({
 }
 
 export function SignalBreakdown({
+  activityDays,
+  onActivityDay,
   insights,
   days,
   loading,
@@ -192,7 +210,7 @@ export function SignalBreakdown({
   onSelect,
   onDaysChange,
   timePicker,
-}: {
+}: ActivityMarkers & {
   insights: SignalInsight[];
   days: number;
   timePicker?: ReactNode;
@@ -369,10 +387,12 @@ export function SignalBreakdown({
           <div className={cn(ENTER_CLASS, "delay-150")}>
             <Plot
               active={column ? activeColumn : null}
+              activityDays={activityDays}
               ceiling={ceiling}
               columns={columns}
               label={`Signals by day, ${period}. Use arrow keys to read each day.`}
               onActiveChange={setActiveColumn}
+              onActivityDay={onActivityDay}
               ticks={ticks}
             />
           </div>

@@ -160,6 +160,7 @@ OPERATIONS = (
         check_acceptance=check_acceptance,
         cancellation="cooperative",
         settle_action=settle,
+        completion_event=True,
         cancel_action=cancel,
         receipt_fields=("state", "partition", "members"),
         artifact_fields=("members",),

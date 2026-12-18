@@ -34,7 +34,12 @@ def admit_plan(task, action, operation, plan):
         else:
             operation.start_action(action)
     except budgets.UnenforceableComputeLimitError:
-        return {**result, "state": "not_authorized", "reason": "unenforceable_spend_limit"}
+        return {
+            **result,
+            "state": "not_authorized",
+            "reason": "unenforceable_spend_limit",
+            "detail": "No job started. The executor cannot guarantee this task's total cost ceiling. Report the blocked operation and pinned plan. Retrying under the same grant cannot authorize it.",
+        }
     except budgets.MissingComputeGrantError:
         return {**result, "state": "not_authorized", "reason": "decision_spend_only"}
     return action.result

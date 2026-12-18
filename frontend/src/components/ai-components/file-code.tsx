@@ -50,12 +50,14 @@ export function FileCode({
   source,
   language = "text",
   title = language,
+  defaultOpen = true,
 }: {
   source: string;
   language?: string;
   title?: string;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(defaultOpen);
   const [all, setAll] = useState(false);
   const [highlighted, setHighlighted] = useState<{
     source: string;

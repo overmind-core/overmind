@@ -224,7 +224,7 @@ def test_owned_workshop_calls_are_retained_once(fake_llm, lost_stream, settings,
     assert sum(span["attributes"]["gen_ai.usage.output_tokens"] for span in models) == 10
     assert all("cost_usd" not in span["attributes"] for span in models)
     usage = first["summary"]["model_usage"]
-    assert usage["retained_calls"] == (5 if lost_stream else 4)
+    assert usage["retained_calls"] == (3 if lost_stream else 2) + task.runs.count()
     assert usage["incomplete_calls"] == int(lost_stream)
     attempts = [span for span in spans if span["kind"] == "workshop_attempt"]
     assert len(attempts) == (3 if lost_stream else 2)

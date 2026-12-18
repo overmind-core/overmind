@@ -12,6 +12,7 @@ from overbae.services import (
     training_submission,
 )
 from overbae.services.activity import asset, record, update_task
+from overbae.services.agents import tasks as agent_tasks
 from overbae.services.finetuning_eval import cancel_related_evals
 from overbae.services.finetuning_runner import get_runner
 
@@ -139,4 +140,5 @@ def cancel(job):
                 "cancellation": data,
             }
             current.save(update_fields=["provider_submission"])
+            agent_tasks.wake_for_request(current)
     return job

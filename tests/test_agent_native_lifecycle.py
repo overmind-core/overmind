@@ -238,7 +238,7 @@ def test_native_partition_finishes_after_episode_expiry_and_delivers_once(
     assert objective.events.filter(kind="native_settled").count() == 1
     assert objective.tasks.count() == 2
     assert objective.active_episode_id != task.pk
-    assert len(fake_llm.requests) == 2
+    assert len(fake_llm.requests) == 1
     queued.clear()
     with django_capture_on_commit_callbacks(execute=True):
         tasks.wake_for_receipt(task.project_id, action.pk, "partition")
@@ -266,14 +266,14 @@ def test_completion_callback_survives_an_older_reconciliation_claim(
     claimed = lifecycle.claim(action.pk)
     running = lifecycle.operation_for(claimed).settle_action(claimed)
     assert running.state == "running"
-    partition_plans.build(plan.pk)
     callbacks, retries = [], []
     monkeypatch.setattr(dispatch, "delay", lambda **kwargs: callbacks.append(kwargs))
     monkeypatch.setattr(
         dispatch, "apply_async", lambda args=(), kwargs=None, **options: retries.append(kwargs)
     )
     with django_capture_on_commit_callbacks(execute=True):
-        tasks.wake_for_receipt(task.project_id, action.pk, "partition")
+        partition_plans.build(plan.pk)
+    assert callbacks == [{"native_action": str(action.pk)}]
     dispatch.push_request(
         id=str(action.pk), called_directly=False, args=(), kwargs=callbacks[0], retries=0
     )

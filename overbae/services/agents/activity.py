@@ -5,6 +5,17 @@ from django.utils import timezone
 from overbae.models import AgentTask, AgentTaskEvent
 from overbae.services import activity as notifications
 from overbae.services import research_telemetry
+from overbae.services.datasets import events
+
+
+def chat_channel(chat_id):
+    return f"agent-chat:{chat_id}"
+
+
+def changed(task):
+    if task.chat_id:
+        channel = chat_channel(task.chat_id)
+        transaction.on_commit(lambda: events.signal(channel), robust=True)
 
 
 def schedule_trace_export(task):
@@ -39,6 +50,7 @@ def record(task, kind, key, **payload):
         },
     )[0]
 
+    changed(task)
     if kind == "blocked":
         from overbae.services.agents import coordination  # Coordination records task activity.
 

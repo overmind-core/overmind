@@ -16,8 +16,17 @@ import { userFacingJobError } from "@/components/finetuning/train/model-config";
 import { CreditsAmount } from "@/components/ui/credits";
 import { DateTime } from "@/components/ui/datetime";
 import { DeltaChip, fromScore } from "@/components/ui/delta-chip";
+import { BlockProgress, StageBlocks } from "@/components/ui/stage-blocks";
 import { datasetDetailQuery } from "@/hooks/use-datasets";
+import { useLiveDetail } from "@/hooks/use-live-detail";
+import { useTrainingSteps } from "@/hooks/use-training-steps";
 import { jobCostUsd } from "@/lib/finetuning-cost";
+import {
+  parseFinetuningProgress,
+  stageLabel,
+  trainingSetupMeasurement,
+  trainingSetupStage,
+} from "@/lib/finetuning-progress";
 import { StatusBadge } from "@/lib/job-status";
 import { traceClient } from "@/lib/otel-rpc/connect";
 import { scorePct } from "@/lib/utils";
@@ -26,7 +35,7 @@ import type { EvalRunProgress } from "@/openapi";
 const TERMINAL = new Set(["cancelled", "completed", "failed", "partially_completed", "succeeded"]);
 
 function livePoll(status: unknown) {
-  return typeof status === "string" && TERMINAL.has(status) ? (false as const) : 5_000;
+  return typeof status === "string" && !TERMINAL.has(status) ? 5_000 : (false as const);
 }
 
 function isTerminal(status: unknown) {
@@ -117,9 +126,8 @@ function DecisionEvalRunCard({ id, name }: { id: string; name: string }) {
   const { data, isPending } = useQuery({
     queryFn: () => apiClient.nativeEvaluations.nativeEvaluationsRetrieve({ id }),
     queryKey: ["native-evaluation", id],
-    refetchInterval: (query) =>
-      query.state.data?.deletedAt ? false : livePoll(query.state.data?.state),
   });
+  useLiveDetail("native-evaluation", id, !!data && !data.deletedAt && !isTerminal(data.state));
   if (isPending) return <EntityCardSkeleton kind="evalRun" name={name} />;
   if (!data) return <EntityCardMissing kind="evalRun" name={name} />;
   return (
@@ -140,8 +148,8 @@ function ChatEvalRunCard({ id, name }: { id: string; name: string }) {
   const { data, isPending } = useQuery({
     queryFn: () => apiClient.evalRuns.evalRunsRetrieve({ id }),
     queryKey: ["eval-run", id],
-    refetchInterval: (q) => livePoll((q.state.data as { status?: string } | undefined)?.status),
   });
+  useLiveDetail("eval-run", id, !!data && !isTerminal(data.status));
   if (isPending) return <EntityCardSkeleton kind="evalRun" name={name} />;
   if (!data) return <EntityCardMissing kind="evalRun" name={name} />;
 
@@ -165,6 +173,12 @@ function ChatEvalRunCard({ id, name }: { id: string; name: string }) {
       kind="evalRun"
       name={data.name || name}
     >
+      {progressLabel && data.progress && data.progress.rows > 0 && (
+        <BlockProgress
+          label={progressLabel}
+          percent={(100 * data.progress.done) / data.progress.rows}
+        />
+      )}
       <Row label="Capability">{data.capabilityName}</Row>
       <Row label="Dataset">{data.datasetName}</Row>
       {headline ? <Row label={headline.label}>{`${headline.pct}%`}</Row> : null}
@@ -176,18 +190,38 @@ export function JobCard({ id, name }: { id: string; name: string }) {
   const { data, isPending } = useQuery({
     queryFn: () => apiClient.finetuningJobs.finetuningJobsRetrieve({ id }),
     queryKey: ["finetuning-job", id],
-    refetchInterval: (q) => livePoll((q.state.data as { status?: string } | undefined)?.status),
   });
+  useLiveDetail("finetuning-job", id, !!data && !isTerminal(data.status));
+  const step = useTrainingSteps(id, data?.status === "running");
   if (isPending) return <EntityCardSkeleton kind="job" name={name} />;
   if (!data) return <EntityCardMissing kind="job" name={name} />;
 
-  const progress = (data.progress ?? {}) as Record<string, unknown>;
+  const recorded = (data.progress ?? {}) as Record<string, unknown>;
+  const progress: Record<string, unknown> =
+    step && (typeof recorded.trained_steps !== "number" || step.step > recorded.trained_steps)
+      ? {
+          ...recorded,
+          percent: Math.round((100 * step.step) / step.total),
+          total_steps: step.total,
+          trained_steps: step.step,
+        }
+      : recorded;
   const terminal = isTerminal(data.status);
   const percent = typeof progress.percent === "number" ? `${progress.percent}%` : null;
   const cost = jobCostUsd(data);
+  const parsed = parseFinetuningProgress(progress);
+  const setup = !terminal && trainingSetupStage(parsed, data.status);
+  const stage = stageLabel(parsed);
+  const measurement = setup ? trainingSetupMeasurement(parsed) : null;
 
   const trained = typeof progress.trained_steps === "number" ? progress.trained_steps : null;
   const totalSteps = typeof progress.total_steps === "number" ? progress.total_steps : null;
+  const trainingPercent =
+    typeof progress.percent === "number"
+      ? progress.percent
+      : trained != null && totalSteps != null && totalSteps > 0
+        ? (100 * trained) / totalSteps
+        : null;
   const stepLabel =
     !terminal && trained != null
       ? totalSteps != null
@@ -226,6 +260,21 @@ export function JobCard({ id, name }: { id: string; name: string }) {
       kind="job"
       name={data.name || name}
     >
+      {setup ? (
+        <>
+          <Row label={stage ?? "Setting up"}>
+            {measurement?.text ?? `Stage ${setup.current} of ${setup.total}`}
+          </Row>
+          <StageBlocks
+            active
+            {...setup}
+            label={stage ?? "Training setup"}
+            valueText={measurement?.text}
+          />
+        </>
+      ) : !terminal && trainingPercent != null ? (
+        <BlockProgress label="Training progress" percent={trainingPercent} />
+      ) : null}
       <Row label="Base model">{data.baseModel}</Row>
       {stepLabel ? <Row label="Step">{stepLabel}</Row> : null}
       {lossLabel ? <Row label="Loss">{lossLabel}</Row> : null}

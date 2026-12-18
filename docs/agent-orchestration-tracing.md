@@ -8,7 +8,7 @@ The [headless Hermes harness](../agent_runtime/hermes/README.md) accepts provide
 
 The provider adapter reconstructs complete call and result pairs from authorized receipts. Within one context projection, shared inputs have one verified value and repeated handoffs reuse the recipient's visibility check. Rebuilding context, acting on an input or publishing an output rechecks the source. Omitted assignment limits inherit from the objective and logical ancestors, including when the plan lists a child first.
 
-Overmind owns a continuing objective and a versioned plan of assignments and output obligations. Tasks are bounded decision episodes. Independent ready assignments run concurrently; dependent work requires accepted predecessor evidence. Specialists choose operations within objective authority, assignment scope and role policy. Native actions retain their own permits, source identities, request keys and deadlines; a native job may outlive its originating episode. Specialists nominate exact outputs with `validate_outputs` or `finish`. Acceptance records, including required independent review, gate downstream admission and objective completion. A successful child status or narrative alone is insufficient.
+Overmind owns a continuing objective and a versioned plan of assignments and output obligations. Tasks are bounded decision episodes. Independent ready assignments run concurrently; dependent work requires accepted predecessor evidence. Specialists choose operations within objective authority, assignment scope and role policy. Native actions retain their own permits, source identities, request keys and deadlines; a native job may outlive its originating episode. At the end of a turn the runtime can select a single matching receipt for an obligation. Use `validate_outputs` or `finish` for explicit nominations and review. Acceptance records, including required independent review, gate downstream admission and objective completion. A successful child status or narrative alone is insufficient.
 
 A finished task records optional unknowns in `limitations` and missing required work in `unresolved`. When a tool rejects its input, the caller sends complete corrected arguments in a new call. Each call retains its own receipt.
 
@@ -29,6 +29,14 @@ For earlier searches across record types, the context shows the saved selection 
 1. Configure `RESEARCH_TELEMETRY_CAPTURE_PAYLOADS=1` and `RESEARCH_TELEMETRY_PROJECT_ID` on the local workers for the project whose payloads you intend to retain. Credential fields and private model reasoning are removed before export. The collector retains exported payloads under the project's trace access rules. The additional operator read `inspect_agent_step` takes a run UUID and a section from `instructions`, `context`, `decision`, `arguments` and `result`.
 1. The live journal works during collector outages. Admission, model calls, actions and lifecycle transitions queue automatic export. Pending work can have an input before an output exists. A point marked `.started` or `.record_created` has no measured duration. For historical repair, run `manage.py rebuild_agent_traces --project PROJECT_UUID --include-retained` in the configured capture project. It only reads retained receipts. Older records can lack original messages or timestamps.
 1. Use `summarize_agent_performance` for a project window and optional ingress source. Check task outcomes, p50/p95 terminal latency, tool failures by operation, measured model usage and coverage. Use the individual trace to identify which bot, model decision or tool contributed to an outlier.
+
+## Interpret an agent turn
+
+A tool batch consumes one decision. A plain answer can close an eligible task. After background dispatch, an interim answer leaves the task waiting. Child results, user messages and native completion events wake the owner. The workflow keeps an episode deadline. Separate recovery scans retry undelivered wakes, unresolved submissions and expired leases. A workflow signal or recovery scan by itself consumes no model call.
+
+Use `proposal` for a pinned plan without execution. Use `launch` when platform acceptance of a native job fulfils the request. A queued job has its own permit and deadline. Provider acknowledgement and completed execution are separate evidence. Use `execution` for completion and `artifact` for the produced resource.
+
+The model span includes `tool_count`, `tool_bytes` and `context.bytes.*` when captured. These are local serialisation measurements. Use provider usage for billed tokens. The results index excludes its own inspections. A repeated unchanged read can therefore trigger a partial outcome or suspend until pending work completes.
 
 ## Qualify a model release through MCP
 

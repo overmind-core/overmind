@@ -18,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useAgentExecution } from "@/hooks/use-live-detail";
 import { formatCost, formatDuration } from "@/lib/formatters";
 import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
@@ -42,15 +43,7 @@ export function AgentExecutions({ projectId, agent }: { projectId: string; agent
     queryKey: ["agent-executions", projectId, agent, page, failed, sort],
     refetchInterval: 4000,
   });
-  const detail = useQuery({
-    enabled: !!selected,
-    queryFn: () => api.agentTasks.agentTasksRetrieve({ id: selected! }),
-    queryKey: ["agent-execution", projectId, selected],
-    refetchInterval: (q) =>
-      q.state.data && ["failed", "cancelled", "succeeded"].includes(q.state.data.state)
-        ? false
-        : 2000,
-  });
+  const detail = useAgentExecution(projectId, selected ?? undefined);
   const onSort = (key: Column) => {
     setPage(1);
     select(undefined);

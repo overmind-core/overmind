@@ -203,6 +203,28 @@ def shared_receipt_outputs(caller, action):
         names = caller.task.grant.get("operations")
         if names is not None and action.operation not in names:
             raise InputValidationError("The originating operation is unavailable")
+    if (
+        caller.task
+        and operation
+        and operation.start_action
+        and action.run.task_id != caller.task.pk
+        and action.state == "succeeded"
+        and action.run.task.grant.get("deliverable") in {"proposal", "launch"}
+    ):
+        kind = action.run.task.grant["deliverable"]
+        findings.require_read_scope(caller, action)
+        checked = findings.check_operation(
+            caller,
+            operation,
+            action,
+            findings.OutputSelection(
+                validator=findings.DEFAULT_VALIDATORS[kind], validity="pinned_snapshot"
+            ),
+        )
+        if checked.status == "accepted":
+            for reference in checked.outputs:
+                receipts.require_output(caller.task, action.pk, reference)
+            return {kind: checked.outputs}
     shared_preview = (
         action.operation == "prepare_dataset"
         and action.result.get("state") == "completed"
@@ -346,6 +368,8 @@ def receipt_details(caller, args, action, *, retain_for=None):
             raise InputValidationError("The originating outputs are unavailable")
     if outputs is not None:
         result["outputs"] = outputs
+        if "proposal" in outputs:
+            result["page"] = {"state": "proposed", "fingerprint": action.retained["proposal_stamp"]}
         if partitions := records.output_partitions(caller, outputs):
             result["partitions"] = partitions
         if (cell := action.result.get("cell")) and f"cell:{cell}" in outputs.get("artifact", ()):

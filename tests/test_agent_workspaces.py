@@ -141,6 +141,10 @@ def test_workspace_probe_retains_logs_without_claiming_an_artifact(fake_llm, loc
     lifecycle.reconcile(action.pk)
     action.refresh_from_db()
     assert action.native_state == "succeeded", action.result
+    execution = next(
+        item for item in tasks.describe_task(task)["actions"] if item["id"] == action.pk
+    )
+    assert execution["result"]["source_code"] == "print(6 * 7)"
     result = platform_operations.execute(
         "inspect_workspace",
         Caller(ctx.project, timezone.now(), task=task),
@@ -613,18 +617,21 @@ def test_one_finish_retains_every_verified_stage_of_a_derived_file(fake_llm, loc
 
 def test_lost_workspace_creation_reply_reuses_the_same_provider_instance(fake_llm, local_sandbox):
     cloud, root = local_sandbox
-    _, _, action = admitted(fake_llm)
+    _, task, action = admitted(fake_llm)
+    assert receipts.task_result(action, task)["native_execution"]["stage"] == "preparing"
     cloud.sandbox_create_error = TimeoutError("Creation reply lost")
     lifecycle.reconcile(action.pk)
     action.refresh_from_db()
     assert action.native_state == "running"
     assert not action.retained["workspace"].get("stopped_at")
     assert len(cloud.sandboxes) == 1
+    assert receipts.task_result(action, task)["native_execution"]["stage"] == "provisioning"
     cloud.sandbox_create_error = None
     lifecycle.reconcile(action.pk)
     settle(root, str(action.pk))
     lifecycle.reconcile(action.pk)
     action.refresh_from_db()
+    assert "stage" not in receipts.task_result(action, task)["native_execution"]
     assert action.native_state == "succeeded", action.result
     assert len(cloud.sandboxes) == 1
 

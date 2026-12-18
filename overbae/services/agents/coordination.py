@@ -3,10 +3,12 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from django.db import transaction
-from pydantic import Field
+from django.db.models import Q
+from pydantic import Field, ValidationError
 
+from agent_runtime.hermes.todo import TodoStore
 from overbae.core.errors import InputValidationError, InvalidFieldError
-from overbae.models import AgentTask, Project
+from overbae.models import AgentAction, AgentTask, Project
 from overbae.services import context_graph
 from overbae.services.agents import findings, objectives, plans, scheduling, tasks
 from overbae.services.platform_operations import lifecycle
@@ -39,6 +41,110 @@ class Feedback(findings.EvidenceContract):
     required_input: str | None = Field(default=None, max_length=1024)
     retryable: bool | None = None
     acknowledgement: Literal["not_submitted", "unknown", "acknowledged"] | None = None
+
+
+def joins_children(task):
+    return task is not None and (task.chat_id is None or bool(task.assignment_key))
+
+
+def delivery_instructions(task):
+    if joins_children(task):
+        return "The runtime joins child results automatically before your next decision."
+    return "Continue independent work, then end this turn with a short status. Child results arrive automatically."
+
+
+def checklist(task):
+    store = TodoStore()
+    latest = (
+        AgentAction.objects.filter(run__task=task, operation="todo_list", state="succeeded")
+        .order_by("-run__step")
+        .values_list("result", flat=True)
+        .first()
+    )
+    if latest:
+        store.restore(latest["todos"], revision=latest["revision"])
+    return store
+
+
+def update_checklist(task, decision):
+    store = checklist(task)
+    if decision.todos is not None:
+        store.write(
+            [item.model_dump(exclude_unset=True) for item in decision.todos], decision.merge
+        )
+    return store.snapshot()
+
+
+def delegate(action, requests):
+    from overbae.services import platform_operations  # Registry imports the coordinator.
+
+    task = action.run.task
+    current = plans.snapshot(task)
+    parent = plans.current_assignment(task, plan=current)
+    assignments = []
+    obligations = []
+    allowed = task.grant.get("operations")
+    ceiling = list(platform_operations.OPERATIONS) if allowed is None else allowed
+    boundary = task.objective_record.grant.get("deliverable")
+    for index, request in enumerate(requests):
+        key = f"child_{action.pk.hex[:16]}_{index}"
+        operation = platform_operations.OPERATIONS.get(request.operation)
+        if request.operation and (not operation or request.operation not in ceiling):
+            raise InputValidationError("Choose an authorized operation for delegation")
+        outcome = request.outcome
+        if operation and operation.start_action and boundary in {"proposal", "launch"}:
+            outcome = boundary
+        if operation and not outcome:
+            for kind in ("artifact", "execution", "read"):
+                if findings.DEFAULT_VALIDATORS[kind] in operation.acceptance_validators:
+                    outcome = kind
+                    break
+        if outcome and (not operation or outcome == "review"):
+            raise InputValidationError("Use revise_plan for review or provide the output operation")
+        try:
+            if outcome:
+                obligations.append(
+                    plans.Obligation.model_validate(
+                        {
+                            "key": key,
+                            "description": request.goal[:512],
+                            "operation": request.operation,
+                            "output_kind": outcome,
+                            "validity": "revalidate",
+                        }
+                    )
+                )
+            assignments.append(
+                plans.AssignmentDefinition(
+                    key=key,
+                    agent_id=request.agent_id,
+                    brief="\n".join(part for part in [request.goal, request.context] if part),
+                    parent_assignment=plans.AssignmentRef(key=parent.key, revision=parent.revision)
+                    if parent
+                    else None,
+                    scope=plans.AssignmentScope(
+                        operations=ceiling, sources=request.sources, max_children=0
+                    ),
+                    obligation_ids=[plans.AssignmentRef(key=key, revision=1)] if outcome else [],
+                )
+            )
+        except ValidationError as error:
+            raise InputValidationError("Invalid delegated scope or output contract") from error
+    updated = plans.update_assignments(
+        task,
+        expected_revision=current.revision,
+        assignments=assignments,
+        obligations=obligations,
+        reason="Delegate independent work",
+        cause=f"action:{action.pk}",
+        action=action,
+    )
+    return {
+        "revision": updated.revision,
+        "assignments": [item.key for item in assignments],
+        "status": "dispatched",
+        "delivery": delivery_instructions(task),
+    }
 
 
 def required_obligations(task, plan):
@@ -88,14 +194,68 @@ def closeout_fence(task):
     )
 
 
-def validate_outputs(action, nominations, *, closeout=False):
+def delivered_attempts(task, operation):
+    return AgentAction.objects.filter(
+        Q(result__state__isnull=True) | ~Q(result__state="not_authorized"),
+        run__task=task,
+        operation=operation,
+        state="succeeded",
+    )
+
+
+def blocked_attempt(task, obligation):
+    if not task.assignment_key or not obligation.operation:
+        return None
+    latest = (
+        AgentAction.objects.filter(run__task=task, operation=obligation.operation)
+        .order_by("-run__step")
+        .first()
+    )
+    if not latest or (latest.state != "failed" and latest.result.get("state") != "not_authorized"):
+        return None
+    if delivered_attempts(task, obligation.operation).exists():
+        return None
+    return latest
+
+
+def matching_nomination(task, plan, obligation):
+    if not obligation.operation or obligation.output_kind in {"review", "product_verdict"}:
+        return None
+    ref = target(plan, obligation)
+    owner = ref.assignment
+    if (task.assignment_key, task.assignment_revision) != (
+        owner.key if owner else None,
+        owner.revision if owner else None,
+    ):
+        return None
+    candidates = delivered_attempts(task, obligation.operation).filter(
+        arguments__validated_parameters__contains=obligation.argument_constraints,
+    )
+    actions = list(candidates.values_list("pk", flat=True)[:2])
+    if len(actions) != 1:
+        return None
+    return Nomination(obligation=ref.obligation, actions=actions, references=obligation.references)
+
+
+def validate_outputs(action, nominations, *, closeout=False, infer=False):
     task = action.run.task
     objective = objectives.require_task(task)
     plan = plans.snapshot(task)
     fence = closeout_fence(task)
     caller = Caller(task.project, task.event.created_at, task=task, action=action)
     events = {}
+    blocked = {}
     attempt = uuid4()
+    if closeout and infer:
+        supplied = {item.obligation.key for item in nominations}
+        nominations = list(nominations)
+        for required in required_obligations(task, plan):
+            if required.key in supplied or scheduling.nominated_evidence(
+                task, target(plan, required)
+            ):
+                continue
+            if match := matching_nomination(task, plan, required):
+                nominations.append(match)
     for nomination in nominations:
         obligation = next(
             (
@@ -108,6 +268,12 @@ def validate_outputs(action, nominations, *, closeout=False):
         )
         if obligation is None or obligation.key in events:
             raise InputValidationError("Nominate each current obligation once")
+        if (
+            closeout
+            and (failed := blocked_attempt(task, obligation))
+            and failed.pk in nomination.actions
+        ):
+            continue
         prerequisite = target(plan, obligation)
         review = nomination.review
         if obligation.output_kind == "review" and review is None:
@@ -143,6 +309,9 @@ def validate_outputs(action, nominations, *, closeout=False):
                 continue
             previous = scheduling.nominated_evidence(task, target(plan, obligation))
             if previous is None:
+                if failed := blocked_attempt(task, obligation):
+                    blocked[str(failed.pk)] = obligation.description
+                    continue
                 raise InputValidationError(f"Obligation {obligation.key} has no nominated evidence")
             request = findings.AcceptanceRequest.model_validate(previous.payload["request"])
             events[obligation.key] = findings.resolve_acceptance(
@@ -152,6 +321,7 @@ def validate_outputs(action, nominations, *, closeout=False):
             raise InputValidationError("The plan or authority changed during closeout")
     return {
         "fence": fence,
+        **({"blocked": blocked} if blocked else {}),
         "acceptances": [{"event": event.pk, **event.payload} for event in events.values()],
     }
 

@@ -69,6 +69,10 @@ export interface NativeEvaluationsListRequest {
     state?: string;
 }
 
+export interface NativeEvaluationsLiveRetrieveRequest {
+    id: string;
+}
+
 export interface NativeEvaluationsMonitorRetrieveRequest {
     id: string;
     key?: string;
@@ -461,6 +465,63 @@ export class NativeEvaluationsApi extends runtime.BaseAPI {
      */
     async nativeEvaluationsList(requestParameters: NativeEvaluationsListRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedNativeEvaluationList> {
         const response = await this.nativeEvaluationsListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Stream changes to the authorized detail record
+     */
+    async nativeEvaluationsLiveRetrieveRaw(requestParameters: NativeEvaluationsLiveRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Blob>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling nativeEvaluationsLiveRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/native-evaluations/{id}/live/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.BlobApiResponse(response);
+    }
+
+    /**
+     * Stream changes to the authorized detail record
+     */
+    async nativeEvaluationsLiveRetrieve(requestParameters: NativeEvaluationsLiveRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Blob> {
+        const response = await this.nativeEvaluationsLiveRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

@@ -24,6 +24,7 @@ from overbae.innermind.metrics import FAIL_BELOW
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalSet, FinetuningJob
 from overbae.services import research_wakes
 from overbae.services.activity import update_task
+from overbae.services.agents import tasks as agent_tasks
 from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets.alignment import system_prompt
@@ -337,6 +338,7 @@ def finish(run: EvalRun, *, where: Q = Q()) -> None:
 
 
 def on_terminal(run: EvalRun) -> None:
+    agent_tasks.wake_for_request(run)
     research_wakes.evaluation_finished(run)
     update_task(run.project_id, "eval_run", run.pk, run.status)
     # finetuning_eval imports this module to create its runs.

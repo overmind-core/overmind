@@ -431,9 +431,8 @@ def tree(task, *, task_scope=None):
     for row in rows:
         parent = span_id("task", row.pk)
         owner = span_id("task", row.parent_id) if row.parent_id else None
-        # Delegation keys are written by the coordinator and identify the spawning action.
-        if row.parent_id and row.request_key.startswith("delegate:"):
-            owner = span_id("tool", row.request_key.removeprefix("delegate:"))
+        if row.parent_id and row.grant.get("assignment_action"):
+            owner = span_id("tool", row.grant["assignment_action"])
         add(
             "task",
             row.pk,
@@ -549,7 +548,14 @@ def tree(task, *, task_scope=None):
                         "cost_usd": str(usage["response_cost"])
                         if usage.get("response_cost") is not None
                         else None,
+                        "gen_ai.usage.cache_read.input_tokens": usage.get("cached_tokens") or None,
                         "context_bytes": run.call_metrics.get("context_bytes"),
+                        "tool_count": run.call_metrics.get("tool_count"),
+                        "tool_bytes": run.call_metrics.get("tool_bytes"),
+                        **{
+                            f"context.bytes.{key}": value
+                            for key, value in run.call_metrics.get("context_sections", {}).items()
+                        },
                         "tool_catalogue_fingerprint": run.call_metrics.get(
                             "tool_catalogue_fingerprint"
                         ),

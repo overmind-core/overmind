@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { activeCellOf, datasetDisplayName, invalidateDataset } from "@/hooks/use-datasets";
+import { cellsOf, datasetDisplayName, invalidateDataset } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { useMentionEntities } from "@/hooks/use-mention-entities";
 import { useDatasetUploads } from "@/hooks/use-uploads";
@@ -113,13 +113,7 @@ export function AssistantComposer({
   const datasetSources = useMemo(
     () =>
       (inventory ?? []).map((d) => ({
-        description: [
-          d.activeVersion,
-          d.rows != null ? `${d.rows.toLocaleString()} rows` : null,
-          d.updatedAt?.toLocaleDateString(),
-        ]
-          .filter(Boolean)
-          .join(" · "),
+        description: ["Source", d.updatedAt?.toLocaleDateString()].filter(Boolean).join(" · "),
         group: "Datasets" as const,
         href: `/datasets/${d.id}?projectId=${projectId}`,
         id: d.id,
@@ -198,10 +192,12 @@ export function AssistantComposer({
             signal.throwIfAborted();
             dataset = await apiClient.datasets.datasetsRetrieve({ id }, { signal });
           }
-          const cell = activeCellOf(dataset);
+          const cell = cellsOf(dataset).find(
+            (item) => item.position === 0 && item.state === "ok" && item.fingerprint
+          );
           if (dataset.state === "error" || !cell)
             throw new Error(
-              "The attached data has no ready version. Check its import before sending."
+              "The attached data has no ready source. Check its import before sending."
             );
           return cell.id;
         })

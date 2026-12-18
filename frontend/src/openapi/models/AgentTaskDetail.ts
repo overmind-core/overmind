@@ -43,6 +43,12 @@ import {
 export interface AgentTaskDetail {
     /**
      *
+     * @type {number}
+     * @memberof AgentTaskDetail
+     */
+    modelCallLimit?: number;
+    /**
+     *
      * @type {string}
      * @memberof AgentTaskDetail
      */
@@ -156,6 +162,7 @@ export function AgentTaskDetailFromJSONTyped(json: any, ignoreDiscriminator: boo
     }
     return {
 
+        'modelCallLimit': json['model_call_limit'] == null ? undefined : json['model_call_limit'],
         'decisionState': json['decision_state'] == null ? undefined : json['decision_state'],
         'traceId': json['trace_id'] == null ? undefined : json['trace_id'],
         'id': json['id'],
@@ -184,6 +191,7 @@ export function AgentTaskDetailToJSONTyped(value?: AgentTaskDetail | null, ignor
 
     return {
 
+        'model_call_limit': value['modelCallLimit'],
         'decision_state': value['decisionState'],
         'trace_id': value['traceId'],
         'id': value['id'],

@@ -106,11 +106,15 @@ def decision_response(*, operation, parameters=None, calls=None, **fields):
             **item.get("parameters", {}),
             **{k: v for k, v in item.items() if k not in ("operation", "parameters")},
         }
+        arguments = to_jsonable_python(arguments)
+        if name in {"revise_plan", "continue_assignment"}:
+            for assignment in arguments.get("assignments", []):
+                assignment.get("scope", {}).pop("decision_allowance", None)
         result.append(
             {
                 "id": f"call_{index}",
                 "type": "function",
-                "function": {"name": name, "arguments": json.dumps(to_jsonable_python(arguments))},
+                "function": {"name": name, "arguments": json.dumps(arguments)},
             }
         )
     return {"content": None, "tool_calls": result}

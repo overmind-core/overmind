@@ -24,7 +24,7 @@ from overbae.models import (
     EvalSet,
     ManagedAgent,
 )
-from overbae.services import otel_collector
+from overbae.services import otel_collector, platform_operations
 from overbae.services.agents import delivery, tracing, triggers
 from overbae.services.agents.contracts import TaskLimits
 from overbae.services.datasets import land, paths, store
@@ -178,14 +178,20 @@ def task_client(mcp, project, worker):
 
 
 def read_packet(request):
-    packet = json.loads(next(m["content"] for m in request.messages if m["role"] == "user"))
-    results = {
-        row["id"]: row
-        for m in request.messages
-        if m["role"] == "tool"
-        for row in [json.loads(m["content"])]
-    }
-    packet["actions"] = [results.get(row["id"], row) for row in packet["actions"]]
+    packet = {}
+    results = []
+    for message in request.messages:
+        if message["role"] == "user":
+            packet.update(json.loads(message["content"]))
+        elif message["role"] == "tool":
+            results.append(json.loads(message["content"]))
+    packet["actions"].extend(results)
+    # The message lists deferred tools. The provider receives the other grants as functions.
+    packet["operations"].extend(
+        {"name": name}
+        for tool in request.body["tools"]
+        if (name := tool["function"]["name"]) in platform_operations.OPERATIONS
+    )
     return packet
 
 
@@ -223,7 +229,6 @@ def assign_work(packet, bot, operation, output_kind):
                         for key in TaskLimits.model_fields
                         if key in packet["limits"]
                     },
-                    "decision_allowance": 12,
                     "max_children": 0,
                 },
                 "obligation_ids": [{"key": "output", "revision": 1}],
@@ -578,9 +583,7 @@ def exercise_workspace(call, wait, mcp, fake_llm, project, bot, cell):
             request,
             {
                 "operation": "wait",
-                "handled_inputs": json.loads(
-                    next(m["content"] for m in request.messages if m["role"] == "user")
-                )["inputs"]["offered_ids"],
+                "handled_inputs": read_packet(request)["inputs"]["offered_ids"],
             },
         ),
     )

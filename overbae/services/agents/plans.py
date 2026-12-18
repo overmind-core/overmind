@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -13,6 +14,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from overbae.core.errors import InputValidationError, InvalidFieldError
 from overbae.models import (
@@ -78,7 +80,13 @@ class AssignmentScope(findings.EvidenceContract):
         default_factory=TaskLimits,
         description="Omit limits to inherit the controlling grants. Supply only narrower limits.",
     )
-    decision_allowance: int = Field(ge=0, le=100, strict=True)
+    # Persist the server-selected allowance with the assignment. The model cannot set it.
+    decision_allowance: SkipJsonSchema[int] = Field(
+        default_factory=lambda: settings.AGENT_SPECIALIST_MAX_ITERATIONS,
+        ge=0,
+        strict=True,
+        validate_default=True,
+    )
     max_children: int = Field(ge=0, le=12, strict=True)
 
     @model_validator(mode="after")
@@ -634,10 +642,8 @@ def require_scope(scope, ceiling):
         upper = inherited_limits[name]
         if upper is not None and (value is None or value > upper):
             raise InputValidationError(f"Assignment {name} exceeds its admitted authority")
-    if scope.max_children > ceiling.get(
-        "max_children", 0
-    ) or scope.decision_allowance > ceiling.get("decision_allowance", ceiling.get("max_steps", 30)):
-        raise InputValidationError("Assignment decision or delegation allowance exceeds its scope")
+    if scope.max_children > ceiling.get("max_children", 0):
+        raise InputValidationError("Assignment delegation allowance exceeds its scope")
 
 
 def require_obligation_validator(obligation):
@@ -679,6 +685,30 @@ def validate_assignment(task, assignment, plan, objective):
     caller = Caller(task.project, task.event.created_at, task=candidate)
     for reference in assignment.obligation_ids:
         obligation = next(item for item in plan.obligations if item.key == reference.key)
+        if (
+            agent.specialty == "training"
+            and obligation.output_kind in {"artifact", "execution", "proposal", "launch"}
+            and obligation.operation != "train_model"
+            and not (
+                obligation.output_kind == "proposal"
+                and obligation.operation == "estimate_training_plan"
+            )
+        ):
+            raise InputValidationError(
+                "Training requires train_model. Select the validator for the requested outcome. Assign preparation to Data."
+            )
+        if (
+            obligation.operation == "train_model"
+            and obligation.output_kind in {"artifact", "execution", "proposal", "launch"}
+            and agent.specialty != "training"
+            and (
+                agent.specialty
+                or ManagedAgent.objects.filter(
+                    project_id=task.project_id, specialty="training", enabled=True
+                ).exists()
+            )
+        ):
+            raise InputValidationError("Assign native training to the enabled Training specialist")
         require_obligation_validator(obligation)
         if obligation.operation:
             operation = platform_operations.OPERATIONS[obligation.operation]
@@ -803,6 +833,38 @@ def update_assignments(
     definitions = [AssignmentDefinition.model_validate(item) for item in assignments]
     definitions_by_key = {item.key: item for item in definitions}
     changes = [Obligation.model_validate(item) for item in obligations]
+    for index, item in enumerate(changes):
+        operation = platform_operations.OPERATIONS.get(item.operation)
+        if item.output_kind == "launch" and objective.grant.get("deliverable") != "launch":
+            raise InputValidationError(
+                "Launch-only completion requires an explicit launch objective"
+            )
+        if (
+            item.output_kind == "proposal"
+            and objective.grant.get("deliverable") != "proposal"
+            and not (operation and operation.proposal_source)
+        ):
+            raise InputValidationError("A proposal requires a proposal-only objective")
+        if (
+            objective.grant.get("deliverable") == "proposal"
+            and operation
+            and operation.start_action
+            and item.output_kind in {"artifact", "execution"}
+        ):
+            if (
+                item.references
+                or item.validator_parameters.model_dump(exclude_defaults=True)
+                or item.required_review
+            ):
+                raise InputValidationError(
+                    "A proposed plan cannot supply executed outputs or reviews"
+                )
+            changes[index] = Obligation.model_validate(
+                {
+                    **item.model_dump(exclude={"validator", "validator_parameters"}),
+                    "output_kind": "proposal",
+                }
+            )
     identity = context_graph.fingerprint(
         {
             "task": str(task.pk),
@@ -861,6 +923,8 @@ def update_assignments(
             and definition.revision != 1
         ):
             raise InputValidationError("A changed assignment must use its next revision")
+        if prior:
+            definition.scope.decision_allowance = prior.scope.decision_allowance
         entries[definition.key] = Assignment(**definition.model_dump())
     for key in cancel:
         if key not in controlled:

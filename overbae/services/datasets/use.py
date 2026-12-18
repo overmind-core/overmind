@@ -195,6 +195,15 @@ def decision_supervision(cell):
     }
 
 
+def generation_readiness(cell):
+    ok, reason = cell.fits("eval")
+    if ok:
+        reason = contract.evaluation_generation_error(cell.intent_report or {})
+    if not ok or reason:
+        return {"ok": False, "reason": reason}
+    return {"ok": True, "evaluate": {"cell": str(cell.pk), "grading_reference": "expected_output"}}
+
+
 def rubric_readiness(cell):
     try:
         check(cell.dataset, "criteria_eval", cell=cell)

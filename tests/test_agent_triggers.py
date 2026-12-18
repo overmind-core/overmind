@@ -4,6 +4,7 @@ from uuid import uuid4
 import pytest
 from django.utils import timezone
 from factories import make_project, make_user
+from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
@@ -227,3 +228,82 @@ def test_signal_admission_retains_subscription_budget_across_ownership_transfer(
     task = triggers.admit(event.pk).task
     assert task.grant["deliverable"] == "artifact"
     assert task.grant["max_spend_usd"] == "0.50" and task.grant["max_steps"] == 4
+
+
+def test_reporting_links_signal_inputs_to_shared_work_without_counting_a_run_twice():
+    user = make_user()
+    project = make_project(member=user)
+    target = tasks.submit_request(project, user, text="Investigate", request_key="case")
+    sub = triggers.create(
+        project,
+        user,
+        name="Monitor",
+        source="signal",
+        objective="Inspect",
+        request_key="monitor",
+        objective_id=target.objective_record_id,
+    )
+    for i, service in enumerate(("shop", "shop", "other")):
+        event = triggers.receive(
+            sub,
+            str(i),
+            {
+                "id": str(i),
+                "signalType": "tool_errors",
+                "serviceName": service,
+                "occurredAtMs": str(1735689600000 + i),
+            },
+        )
+        triggers.admit(event.pk)
+    client = APIClient()
+    client.force_authenticate(user)
+    url = "/api/agent-tasks/investigations/"
+    params = {
+        "project": project.pk,
+        "since": 1735689600000,
+        "until": 1735776000000,
+        "service": "shop",
+    }
+    response = client.get(url, params)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["runs"] == 1
+    assert data["days"] == {"2025-01-01": 2}
+    assert {row["signal_id"] for row in data["items"]} == {"0", "1"}
+    assert {row["run"] for row in data["items"]} == {str(target.pk)}
+    assert client.get(url, {**params, "until": 1735689600001}).json()["runs"] == 1
+    assert client.get(url, {**params, "signal": "errors"}).json()["runs"] == 0
+    client.force_authenticate(make_user())
+    assert client.get(url, params).json()["items"] == []
+
+
+def test_removing_the_shared_step_limit_only_changes_future_wakes():
+    ctx = mcp_context("write")
+    sub = triggers.create(
+        ctx.project,
+        ctx.user,
+        name="Release",
+        source="webhook",
+        objective="Investigate",
+        request_key="release",
+        limits={"max_steps": 22, "max_spend_usd": "3.00", "max_concurrent": 2},
+    )
+    first = triggers.admit(triggers.receive(sub, "release", {}).pk).task
+    triggers.configure(sub, ctx.user, enabled=False)
+    configured = call_tool(
+        "agent_triggers",
+        {"operation": "configure", "trigger": str(sub.pk), "limits": {"max_steps": None}},
+        ctx,
+    )
+    assert not configured.isError, configured.content
+    changed = configured.structuredContent["triggers"][0]
+    assert not changed["enabled"]
+    assert changed["limits"] == {"max_spend_usd": "3.00", "max_concurrent": 2}
+    triggers.configure(sub, ctx.user, enabled=True)
+    assert triggers.receive(sub, "release", {}).task_id == first.pk
+    first.refresh_from_db()
+    assert first.grant["max_steps"] == 22
+    tasks.stop_at_limit(first, "step_limit", "Test completed")
+    replay = triggers.admit(triggers.receive(sub, "replay", {}).pk).task
+    assert "max_steps" not in replay.objective_record.grant
+    assert replay.grant["max_spend_usd"] == "3.00"

@@ -1,3 +1,4 @@
+from collections import Counter
 from decimal import Decimal
 
 from django.db.models import Sum
@@ -44,73 +45,31 @@ def calls(root):
     return used
 
 
-def assignment_usage(task):
-    from overbae.services.agents import plans  # Plan authority uses task allowance admission.
-
-    plan = plans.snapshot(task)
-    children = {}
-    for assignment in plan.assignments:
-        parent = assignment.parent_assignment.key if assignment.parent_assignment else None
-        children.setdefault(parent, []).append(assignment.key)
-    counts = dict(
-        AgentTask.objects.filter(objective_record_id=task.objective_record_id)
-        .values("assignment_key")
-        .annotate(total=Sum("steps"))
-        .values_list("assignment_key", "total")
+def assignment_calls(task, key):
+    return (
+        AgentTask.objects.filter(
+            objective_record_id=task.objective_record_id, assignment_key=key
+        ).aggregate(total=Sum("steps"))["total"]
+        or 0
     )
-
-    def used(key):
-        return (counts.get(key) or 0) + sum(used(child) for child in children.get(key, ()))
-
-    return plan, children, used
 
 
 def remaining(task, *, admitting=None):
-    plan, children, used = assignment_usage(task)
-    definitions = {item.key: item for item in plan.assignments}
-    states = dict(
-        AgentTask.objects.filter(objective_record_id=task.objective_record_id).values_list(
-            "pk", "state"
-        )
-    )
+    from overbae.services.agents import plans  # Plan authority checks capacity on admission.
 
-    def available(key):
-        if key is None:
-            return task.objective_record.grant.get("max_steps", 30) - calls(task)
-        scope = definitions[key].scope
-        return min(scope.decision_allowance, scope.limits.max_steps) - used(key)
-
-    def reserved(key):
-        item = definitions[key]
-        if (
-            item.task_id
-            and item.state not in {"cancelled", "superseded", "delivered", "unmet"}
-            and states.get(item.task_id) not in {"failed", "succeeded", "cancelled", "blocked"}
-        ):
-            return max(0, available(key))
-        # Descendants can be admitted before their logical parent gets a task.
-        nested = sum(reserved(child) for child in children.get(key, ()))
-        return nested + 1 if nested else 0
-
+    objective_limit = task.objective_record.grant.get("max_steps")
+    limits = []
+    if objective_limit is not None:
+        limits.append(objective_limit - calls(task))
     key = admitting if admitting is not None else task.assignment_key
-    required = available(key) if admitting is not None else 1
-    path = None
-    returns = 0
-    free = None
-    while True:
-        capacity = (
-            available(key)
-            - returns
-            - sum(reserved(child) for child in children.get(key, ()) if child != path)
-        )
-        if admitting is not None and key != admitting and capacity < required:
-            return 0
-        free = capacity if free is None else min(free, capacity)
-        if key is None:
-            return max(0, free)
-        parent = definitions[key].parent_assignment
-        path, key = key, parent.key if parent else None
-        returns += 1
+    if key is not None:
+        assignment = next(item for item in plans.snapshot(task).assignments if item.key == key)
+        scope = assignment.scope
+        limit = scope.decision_allowance
+        if scope.limits.max_steps is not None:
+            limit = min(limit, scope.limits.max_steps)
+        limits.append(limit - assignment_calls(task, key))
+    return max(0, min(limits)) if limits else None
 
 
 def decision_branches(task):
@@ -257,6 +216,29 @@ class MissingComputeGrantError(InputValidationError):
     pass
 
 
+def execution_limits(task, available):
+    if task.grant.get("max_spend_usd") is None:
+        return {}
+    blocked = available & {
+        "train_model",
+        "benchmark_checkpoint",
+        "evaluate",
+        "repair_evaluation_cells",
+        "execute_workspace",
+        "assemble_dataset",
+    }
+    if not blocked:
+        return {}
+    return {
+        "execution_limits": {
+            "cannot_start": sorted(blocked),
+            "reason": "unenforceable_spend_limit",
+            "max_spend_usd": task.grant["max_spend_usd"],
+            "next": "These executors cannot guarantee the total cost ceiling. Delegation cannot override it. Check existing results, then report any missing outcome and what would enable it. Do not claim a new run.",
+        }
+    }
+
+
 def require_compute_allowance(task, action):
     if task.grant.get("max_spend_usd") is not None:
         raise UnenforceableComputeLimitError(
@@ -275,9 +257,20 @@ def report(root):
         task__objective_record_id=root.objective_record_id
     )
     charged, held, measured = spending(root)
-    tokens = [n for n in runs.values_list("usage__prompt_tokens", flat=True) if n is not None]
+    attempts = Counter()
+    tokens = []
+    for identifier, name, prompt in runs.values_list(
+        "task__agent_id", "task__agent__name", "usage__prompt_tokens"
+    ):
+        attempts[identifier, name or "Overmind"] += 1
+        if prompt is not None:
+            tokens.append(prompt)
     return {
-        "decision_attempts": runs.count(),
+        "decision_attempts": attempts.total(),
+        "decisions_by_agent": [
+            {"agent": str(identifier) if identifier else None, "name": name, "calls": count}
+            for (identifier, name), count in attempts.most_common()
+        ],
         "tool_calls": AgentAction.objects.filter(
             run__task__objective_record_id=root.objective_record_id
         ).count(),
