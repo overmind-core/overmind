@@ -309,12 +309,9 @@ impl DjangoJwtAuth {
             token_type: Some(token_type.into()),
             exp,
         };
-        encode(
-            &Header::new(Algorithm::HS256),
-            &claims,
-            &EncodingKey::from_secret(&self.secret),
-        )
-        .map_err(|err| ControlPlaneError::Storage(anyhow::anyhow!("signing jwt: {err}")))
+        EncodingKey::from_secret(&self.secret)
+            .and_then(|key| encode(&Header::new(Algorithm::HS256), &claims, &key))
+            .map_err(|err| ControlPlaneError::Storage(anyhow::anyhow!("signing jwt: {err}")))
     }
 
     /// `Ok(None)` when the token is not an HS256 JWT, so another verifier can run.
@@ -365,14 +362,15 @@ pub fn verify_hs256(secret: &[u8], token: &str) -> Result<Option<VerifiedJwt>> {
     }
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_aud = false;
-    let data = decode::<DjangoClaims>(token, &DecodingKey::from_secret(secret), &validation)
-        .map_err(|err| {
-            let message = match err.kind() {
-                jsonwebtoken::errors::ErrorKind::InvalidSignature => "invalid jwt signature",
-                _ => "invalid jwt",
-            };
-            ControlPlaneError::Unauthorized(message.into())
-        })?;
+    let key = DecodingKey::from_secret(secret)
+        .map_err(|err| ControlPlaneError::Storage(anyhow::anyhow!("jwt secret: {err}")))?;
+    let data = decode::<DjangoClaims>(token, &key, &validation).map_err(|err| {
+        let message = match err.kind() {
+            jsonwebtoken::errors::ErrorKind::InvalidSignature => "invalid jwt signature",
+            _ => "invalid jwt",
+        };
+        ControlPlaneError::Unauthorized(message.into())
+    })?;
     if data.claims.token_type.as_deref() == Some("refresh") {
         return Err(ControlPlaneError::Unauthorized(
             "refresh tokens are not accepted".into(),
@@ -492,7 +490,7 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(&secret),
+            &EncodingKey::from_secret(&secret).unwrap(),
         )
         .unwrap();
         let held_by_a_user = Some(VerifiedJwt {
@@ -513,7 +511,7 @@ mod tests {
                 token_type: "access".into(),
                 exp: 4_102_444_800,
             },
-            &EncodingKey::from_secret(&secret),
+            &EncodingKey::from_secret(&secret).unwrap(),
         )
         .unwrap();
         assert_eq!(verify_hs256(&secret, &string_id).unwrap(), held_by_a_user);

@@ -18,7 +18,7 @@ from overbae.services import otel_collector
 
 
 @contextmanager
-def collector_server(*, llm_url=None):
+def collector_server(*, llm_url=None, clerk_url=None):
     name = "overmind-collector-test-" + secrets.token_hex(6)
     database = connection.settings_dict
     host = "host.docker.internal"
@@ -41,6 +41,9 @@ def collector_server(*, llm_url=None):
         "OPENROUTER_BASE_URL": (llm_url or "").replace("127.0.0.1", host),
         "OPENROUTER_API_KEY": "sk-test" if llm_url else "",
         "EVALS_ENABLED": "true" if llm_url else "false",
+        "CLERK_API_SECRET_KEY": "sk_test_clerk" if clerk_url else "",
+        "CLERK_API_URL": (clerk_url or "").replace("127.0.0.1", host),
+        "CLERK_AUTHORIZED_PARTIES": "http://localhost:5173",
     }
     subprocess.run(
         [
@@ -73,6 +76,12 @@ def collector_server(*, llm_url=None):
             "OPENROUTER_BASE_URL",
             "-e",
             "OPENROUTER_API_KEY",
+            "-e",
+            "CLERK_API_SECRET_KEY",
+            "-e",
+            "CLERK_API_URL",
+            "-e",
+            "CLERK_AUTHORIZED_PARTIES",
             "-e",
             "EVALS_INTERVAL_SECS=5",
             "-e",
