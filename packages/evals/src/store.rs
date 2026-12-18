@@ -391,7 +391,11 @@ impl EvalStore {
                 |row| row.get(0),
             )
             .optional()?;
-        if let Some(id) = old.as_deref().and_then(plain_place) {
+        // A past score finished it meanwhile.
+        let Some(old) = old else {
+            return Ok(false);
+        };
+        if let Some(id) = plain_place(&old) {
             tx.execute("DELETE FROM texts WHERE id = ?", [id])?;
         }
         let mut texts = TextWriter::new(&tx, &self.text_ids)?;
@@ -518,16 +522,17 @@ impl EvalStore {
     /// Keeps finished scores from before this store. A score given here since then stays.
     pub fn import_past(&self, evals: &[PastEval]) -> Result<usize> {
         let mut conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn.transaction()?;
         // A live scoring that never finished gives way to the past score.
         drop_unfinished(
-            &conn,
+            &tx,
             "span_evals",
             "span_id",
             "has_score",
             evals.iter().map(|e| &e.span_id),
         )?;
         drop_unfinished(
-            &conn,
+            &tx,
             "trajectory_evals",
             "trace_id",
             "has_trajectory",
@@ -536,7 +541,6 @@ impl EvalStore {
                 .filter(|e| e.evaluation.get("trajectory").is_some())
                 .map(|e| &e.trace_id),
         )?;
-        let tx = conn.transaction()?;
         let mut texts = TextWriter::new(&tx, &self.text_ids)?;
         let mut spans = held(
             &tx,

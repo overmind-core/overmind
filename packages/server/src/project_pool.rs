@@ -567,29 +567,44 @@ impl ProjectStorePool {
     }
 
     /// Closes each project whose database stopped after a fatal error, which DuckDB clears only when
-    /// the database opens again. The next use opens it again, with the writes it had committed.
-    pub fn close_failed(&self) {
-        let failed: Vec<Arc<ProjectContext>> = {
-            let mut open = self.open.write().unwrap_or_else(|p| p.into_inner());
-            let ids: Vec<String> = open
-                .iter()
-                // A probe finds what the other stores of the database ran into.
-                .filter(|(_, ctx)| {
-                    let _ = ctx.trace_store.check_health();
-                    ctx.trace_store.is_invalidated()
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-            ids.iter().filter_map(|id| open.remove(id)).collect()
-        };
-        for ctx in failed {
-            tracing::error!(project_id = %ctx.project_id, "closing a project database after a fatal error");
-            if let Some(flusher) = ctx.take_flusher()
-                && let Ok(handle) = tokio::runtime::Handle::try_current()
-            {
-                handle.spawn(flusher.shutdown());
-            }
+    /// the database opens again, and returns their IDs. Opening one again gives it the writes it
+    /// had committed. It probes every open database, so call it off the async workers.
+    pub fn close_failed(&self) -> Vec<String> {
+        // A probe finds what the other stores of a database ran into.
+        let failed: Vec<Arc<ProjectContext>> = self
+            .open_projects()
+            .into_iter()
+            .filter(|ctx| {
+                let _ = ctx.trace_store.check_health();
+                ctx.trace_store.is_invalidated()
+            })
+            .collect();
+        if failed.is_empty() {
+            return Vec::new();
         }
+        let closed: Vec<Arc<ProjectContext>> = {
+            let mut open = self.open.write().unwrap_or_else(|p| p.into_inner());
+            failed
+                .into_iter()
+                .filter(|ctx| {
+                    // It can have been opened again meanwhile.
+                    let same = open.get(&ctx.project_id).is_some_and(|now| Arc::ptr_eq(now, ctx));
+                    same && open.remove(&ctx.project_id).is_some()
+                })
+                .collect()
+        };
+        closed
+            .into_iter()
+            .map(|ctx| {
+                tracing::error!(project_id = %ctx.project_id, "closing a project database after a fatal error");
+                if let Some(flusher) = ctx.take_flusher()
+                    && let Ok(handle) = tokio::runtime::Handle::try_current()
+                {
+                    handle.spawn(flusher.shutdown());
+                }
+                ctx.project_id.clone()
+            })
+            .collect()
     }
 
     /// Probes all currently open project DuckDB instances. Returns an error if any
@@ -750,7 +765,7 @@ mod tests {
             .unwrap();
         ctx.trace_store.mark_invalidated("a checkpoint failed");
         drop(ctx);
-        pool.close_failed();
+        assert_eq!(pool.close_failed(), [project.clone()]);
         let again = pool.get_or_open(&project).unwrap();
         assert!(!again.trace_store.is_invalidated());
         assert_eq!(again.signal_store.list_subscriptions(None).unwrap().len(), 1);
