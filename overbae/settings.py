@@ -473,12 +473,13 @@ POSTHOG_API_HOST = os.environ.get(
     "POSTHOG_API_HOST", POSTHOG_HOST.replace(".i.posthog.com", ".posthog.com")
 ).rstrip("/")
 
-# TLS terminates at the Fly proxy, which forwards X-Forwarded-Proto: trusting it
-# is how Django sees a client's HTTPS behind plain HTTP on the machine.
-SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# TLS ends at the public load balancer. The internal load balancer between the
+# Caddy edge (collector/Caddyfile) and Django rewrites X-Forwarded-Proto to its own
+# plain HTTP, so the edge copies the client's scheme into a header it leaves alone.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_EDGE_PROTO", "https")
 
-# The proxy already redirects (fly.toml: force_https = true). True here would
-# make redirect loops behind it.
+# The public load balancer already redirects HTTP. True here would make redirect
+# loops behind it.
 SECURE_SSL_REDIRECT = False
 
 if not DEBUG:
