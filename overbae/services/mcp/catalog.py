@@ -22,6 +22,7 @@ from overbae.services.mcp.context import MCPContext, project_context
 from overbae.services.mcp.errors import MCPError, error_result, internal_error
 from overbae.services.mcp.references import project_references
 from overbae.services.mcp.result_compat import tool_result
+from overbae.services.otel_collector import CollectorError
 
 logger = logging.getLogger(__name__)
 
@@ -351,11 +352,19 @@ class ToolCatalog:
             return _server_failure(
                 MCPError("invalid_output", "The tool returned an invalid result."), context
             )
-        except Exception:
+        except Exception as exc:
             if receipt:
                 await sync_to_async(mutations.mark_unknown, thread_sensitive=True)(receipt)
-            logger.exception(
-                "MCP tool %s failed for project %s", name, getattr(context.project, "id", None)
+            # The collector request that failed has its own error.
+            logger.log(
+                logging.WARNING if isinstance(exc, CollectorError) else logging.ERROR,
+                "MCP tool %s failed",
+                name,
+                exc_info=True,
+                extra={
+                    "project_name": context.project and context.project.name,
+                    "user_name": context.user.get_full_name(),
+                },
             )
             return _server_failure(internal_error(), context)
 
@@ -366,7 +375,7 @@ class ToolCatalog:
                 name, entry.definition, structured, context
             )
         except Exception:
-            logger.exception("Could not retain MCP activity for %s", name)
+            logger.warning("Could not retain MCP activity for %s", name, exc_info=True)
         if entry.definition.project_scoped and context.token.scope.get("scope") == "account":
             structured = project_references(structured, context.project.pk)
         response = tool_result(structured)

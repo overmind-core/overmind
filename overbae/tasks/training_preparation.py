@@ -4,7 +4,7 @@ from overbae.services import operational_progress
 from overbae.services.training_preparation import advance, next_look, sync_setup_jobs
 
 
-@task("background", recheck=60)
+@task("background", recheck=60, about="TrainingPreparation.cell__dataset__project")
 def inspect_preparation(preparation_id):
     try:
         advance(preparation_id)

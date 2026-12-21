@@ -446,7 +446,9 @@ def _launch_archive(deployed: DeployedModel) -> None:
                     deployed.serving_runtime = runtime
         raise
     except Exception:
-        logger.exception("Checkpoint archive did not start for deployment %s", deployed.pk)
+        logger.warning(
+            "Checkpoint archive did not start for deployment %s", deployed.pk, exc_info=True
+        )
         return
     with transaction.atomic():
         fresh = DeployedModel.objects.select_for_update().get(pk=deployed.pk)
@@ -654,7 +656,7 @@ def poll_operation(call_id: str) -> tuple[str, object]:
         if any(node.function_call_id == call_id and node.status in terminal for node in graph):
             if any(node.status == InputStatus.PENDING for node in _call_tree(graph)):
                 return "pending", None
-            logger.exception("Deployment remote operation %s failed", call_id)
+            logger.warning("Deployment remote operation %s failed", call_id, exc_info=True)
             detail = str(exc).lower()
             if "manifest" in detail:
                 reason = "Base-weight manifest missing or invalid."
@@ -997,6 +999,7 @@ def advance_deployment(deployment_id) -> None:
             )
             return
         if deployed.deployment_deadline and timezone.now() >= deployed.deployment_deadline:
+            logger.error("Deployment %s passed its deadline", deployed.pk)
             _finish(deployed, error="Deployment deadline exceeded. Checkpoint preserved.")
             return
         if deployed.deployment_call_id:
@@ -1014,7 +1017,7 @@ def advance_deployment(deployment_id) -> None:
                 try:
                     _complete_stage(deployed, result)
                 except (KeyError, TypeError, ValueError):
-                    logger.exception("Invalid result for deployment %s", deployed.pk)
+                    logger.warning("Invalid result for deployment %s", deployed.pk, exc_info=True)
                     state = "failed"
                     result = "Remote operation returned an invalid result."
                 else:
@@ -1034,6 +1037,7 @@ def advance_deployment(deployment_id) -> None:
                 elif deployed.deployment_attempts >= (
                     1 if serving_lease.policy(deployed) else MAX_ATTEMPTS
                 ):
+                    logger.error("Deployment %s failed for good: %s", deployed.pk, message)
                     _finish(deployed, error=message + " Retry limit reached. Checkpoint preserved.")
                 else:
                     next_poll = timezone.now() + timedelta(
@@ -1105,8 +1109,10 @@ def advance_deployment(deployment_id) -> None:
             deployment_cancel_pending=Q(status__in=("failed", "cancelled", "deleting", "deleted")),
         )
     except Exception:
-        logger.exception(
-            "Deployment observation failed for %s; retaining remote handle", deployed.pk
+        logger.warning(
+            "Deployment observation failed for %s; retaining remote handle",
+            deployed.pk,
+            exc_info=True,
         )
     finally:
         if _save(

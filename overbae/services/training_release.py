@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import modal
+from django.core.exceptions import ImproperlyConfigured
 
 from modal_shared.training_release import identity
 
@@ -9,7 +10,9 @@ from modal_shared.training_release import identity
 def current():
     environment = os.environ.get("MODAL_ENVIRONMENT", "").strip()
     if not environment:
-        raise ValueError("Set MODAL_ENVIRONMENT explicitly before preparing or launching training.")
+        raise ImproperlyConfigured(
+            "Set MODAL_ENVIRONMENT explicitly before preparing or launching training."
+        )
     return {**identity(Path(__file__).resolve().parents[2]), "environment": environment}
 
 

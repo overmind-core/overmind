@@ -17,7 +17,7 @@ def _renew(lock, timeout: int, stop: threading.Event) -> None:
         try:
             lock.extend(timeout, replace_ttl=True)
         except LockNotOwnedError:
-            logger.error("Lock %s lapsed while its holder still runs", lock.name)
+            logger.warning("Lock %s lapsed while its holder still runs", lock.name)
             return
         except Exception:  # noqa: BLE001 — the holder keeps running; retry on the next beat
             logger.warning("Could not renew lock %s", lock.name, exc_info=True)
@@ -61,6 +61,6 @@ def hold_one_slot(lock_name: str, slots: int, *, timeout: int):
                 try:
                     lock.release()
                 except LockNotOwnedError:
-                    logger.error("Lock %s:%s lapsed while its holder still runs", lock_name, slot)
+                    logger.warning("Lock %s:%s lapsed while its holder still runs", lock_name, slot)
             return
         time.sleep(0.5)

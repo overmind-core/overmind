@@ -1475,7 +1475,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                 except InputValidationError as exc:
                     raise serializers.ValidationError({"base_model": exc.detail}) from exc
                 except (ValueError, RuntimeError, OSError) as exc:
-                    logger.exception("Could not validate evaluation serving context")
+                    logger.warning("Could not validate evaluation serving context", exc_info=True)
                     raise serializers.ValidationError(
                         {"base_model": "Could not validate the evaluation workload for this model."}
                     ) from exc

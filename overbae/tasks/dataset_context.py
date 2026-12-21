@@ -8,7 +8,9 @@ from overbae.models import Dataset, DatasetContext
 logger = logging.getLogger(__name__)
 
 
-@task("background", once=True, retry=RetryStrategy(max_attempts=2, wait=30))
+@task(
+    "background", once=True, retry=RetryStrategy(max_attempts=2, wait=30), about="Dataset.project"
+)
 def refresh_dataset_context(dataset_id):
     """The API keeps serving the stale context until this lands."""
     # Lazy: overbae.tasks imports this module through the recommendation services.

@@ -132,7 +132,7 @@ async def _serve(workers, middleware, stop, threads=None):
         )
         if not stopping:
             # It lost its database connection. The supervisor starts the process again.
-            logger.error("The lane for %s stopped by itself", "+".join(queues))
+            logger.warning("The lane for %s stopped by itself", "+".join(queues))
             os._exit(1)
 
     if threads:
@@ -253,15 +253,13 @@ class Child:
     def enforce(self):
         """Kill a compute process whose job broke a limit; retire an idle one that kept
         most of its memory."""
-        from overbae.core import telemetry
-
         if self.started is None:
             return
         memory, started = self.memory(), self.started.value
         if started and time.monotonic() - started > self.limit.value:
-            telemetry.report_failure("A job passed its hard time limit", process=self.name)
+            logger.warning("A job in %s passed its hard time limit", self.name)
         elif started and memory > MEMORY_BYTES:
-            telemetry.report_failure("A job passed its memory limit", process=self.name)
+            logger.warning("A job in %s passed its memory limit", self.name)
         else:
             if not started and memory > MEMORY_BYTES / 2:
                 self.process.terminate()
@@ -290,7 +288,7 @@ def main():
             if not child.process.is_alive():
                 alive = False
                 if child.process.exitcode:
-                    logger.error("Worker process %s stopped; starting it again", child.name)
+                    logger.warning("Worker process %s stopped; starting it again", child.name)
                 child.start()
         if alive:
             HEALTH_FILE.touch()

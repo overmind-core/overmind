@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 
 from overbae.services import training_release
 
@@ -13,7 +14,7 @@ def test_release_requires_explicit_environment_and_pins_observers_to_saved_relea
     tmp_path, monkeypatch
 ):
     monkeypatch.delenv("MODAL_ENVIRONMENT", raising=False)
-    with pytest.raises(ValueError, match="MODAL_ENVIRONMENT"):
+    with pytest.raises(ImproperlyConfigured, match="MODAL_ENVIRONMENT"):
         training_release.current()
     monkeypatch.setenv("MODAL_ENVIRONMENT", "qualification")
     original = training_release.current()

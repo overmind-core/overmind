@@ -318,6 +318,7 @@ def advance(deployment_id: str) -> None:
             elif row.status == DedicatedDeployment.Status.WARMING:
                 state = dedicated_runtime.probe_state(row.probe_call_id)
                 if state == "failed":
+                    logger.error("Dedicated deployment %s failed: its worker did not start", row.pk)
                     _fail(row, dedicated_runtime.WORKER_UNAVAILABLE, now)
                 elif state == "ok":
                     count = dedicated_runtime.runner_count(instance, decision=decision)

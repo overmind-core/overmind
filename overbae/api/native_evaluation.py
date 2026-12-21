@@ -344,7 +344,7 @@ class NativeEvaluationViewSet(
         except (InputValidationError, DatasetError) as exc:
             raise ValidationError(exc.detail) from None
         except ValueError:
-            logger.exception("Workflow validation failed")
+            logger.warning("Workflow validation failed", exc_info=True)
             raise ValidationError("The comparison configuration could not be validated") from None
         return Response(NativeEvaluationSerializer(plan).data, status=201)
 
@@ -389,7 +389,7 @@ class NativeEvaluationViewSet(
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from None
         except ValueError:
-            logger.exception("Workflow validation failed")
+            logger.warning("Workflow validation failed", exc_info=True)
             raise ValidationError(
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe"
             ) from None
@@ -407,7 +407,7 @@ class NativeEvaluationViewSet(
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from None
         except ValueError:
-            logger.exception("Workflow validation failed")
+            logger.warning("Workflow validation failed", exc_info=True)
             raise ValidationError(
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe"
             ) from None

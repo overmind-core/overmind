@@ -1413,7 +1413,7 @@ def advance(plan_id, *, stage=None, run=True):
     )
     try:
         observed_at = time.perf_counter()
-        receipt = None
+        receipt = failure = None
         try:
             if stage == "verify_inputs":
                 receipt = verify_inputs(plan)
@@ -1449,6 +1449,7 @@ def advance(plan_id, *, stage=None, run=True):
             call.pop("consecutive_failures", None)
         except TimeoutError as exc:
             if local or external or reused or starting or receipt is not None:
+                failure = exc
                 record_failure(
                     call, exc, can_retry=local or external or reused or bool(call.get("id"))
                 )
@@ -1467,8 +1468,16 @@ def advance(plan_id, *, stage=None, run=True):
                         "Live worker progress is unavailable; retained results remain available."
                     )
         except Exception as exc:
-            logger.exception("Native evaluation stage failed: %s %s", plan_id, stage)
+            failure = exc
             record_failure(call, exc, can_retry=local or external or reused or bool(call.get("id")))
+        if failure:
+            logger.log(
+                logging.WARNING if call["state"] == "retrying" else logging.ERROR,
+                "Native evaluation stage failed: %s %s",
+                plan_id,
+                stage,
+                exc_info=failure,
+            )
         if call["state"] == "failed" and not local:
             if not external and not reused and call.get("id"):
                 try:
@@ -1484,8 +1493,11 @@ def advance(plan_id, *, stage=None, run=True):
                 call["receipt"] = retain_partial(plan, stage)
                 call["state"] = "completed"
             except Exception:
-                logger.exception(
-                    "Partial evaluation results could not be retained: %s %s", plan_id, stage
+                logger.warning(
+                    "Partial evaluation results could not be retained: %s %s",
+                    plan_id,
+                    stage,
+                    exc_info=True,
                 )
         elif call["state"] == "failed" and stage == "fit_calibration":
             calibration = {

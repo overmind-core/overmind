@@ -106,6 +106,7 @@ def advance_activation(activation_id) -> None:
     changes = {"next_poll_at": now + timedelta(seconds=15)}
     try:
         if activation.deadline <= now:
+            logger.error("Activation %s timed out during %s", activation.id, activation.stage)
             changes.update(
                 stage="failed",
                 failed_stage=activation.stage,
@@ -134,6 +135,7 @@ def advance_activation(activation_id) -> None:
             if state == "complete":
                 changes.update(stage="switching", next_poll_at=now)
             elif state == "failed":
+                logger.error("Activation %s failed verification: %s", activation.id, result)
                 changes.update(stage="failed", failed_stage="verifying", error=str(result))
         elif activation.stage == "switching":
             with transaction.atomic():
@@ -170,8 +172,15 @@ def advance_activation(activation_id) -> None:
                 owned.update(**changes, claim=None, claim_until=None)
                 return
     except Exception:
-        logger.exception("Activation %s failed during %s", activation.id, activation.stage)
-        if activation.stage == "checking":
+        ended = activation.stage == "checking"
+        logger.log(
+            logging.ERROR if ended else logging.WARNING,
+            "Activation %s failed during %s",
+            activation.id,
+            activation.stage,
+            exc_info=True,
+        )
+        if ended:
             changes.update(
                 stage="failed",
                 failed_stage="verifying",

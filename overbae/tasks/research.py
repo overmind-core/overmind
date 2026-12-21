@@ -4,20 +4,20 @@ from django.db.models import Q
 from procrastinate import RetryStrategy
 from temporalio.service import RPCError
 
-from overbae.jobs import enqueue, task
+from overbae.jobs import enqueue, failure_level, recovered, task
 from overbae.models import ResearchAgent, ResearchAssignment, ResearchExperiment
 
 logger = logging.getLogger(__name__)
 
 
-@task("background", deadline=1300)
+@task("background", deadline=1300, about="PredictionAttempt.row__prediction_set__project")
 def predict_row(attempt_id):
     from overbae.services import experiment_predictions
 
     experiment_predictions.execute(attempt_id)
 
 
-@task("background", deadline=1300)
+@task("background", deadline=1300, about="ComponentExecution.action__agent__assignment__project")
 def execute_component(execution_id):
     from overbae.services import component_execution
 
@@ -27,6 +27,7 @@ def execute_component(execution_id):
 @task(
     "control",
     retry=RetryStrategy(max_attempts=5, exponential_wait=2, retry_exceptions=[RPCError, OSError]),
+    about="ResearchAgent.assignment__project",
 )
 def advance(agent_id, wake=True):
     from overbae.services import research, research_orchestration
@@ -38,14 +39,14 @@ def advance(agent_id, wake=True):
     (research_orchestration.nudge if wake else research_orchestration.ensure)(agent_id)
 
 
-@task("interactive", deadline=220, alone=True)
+@task("interactive", deadline=220, alone=True, about="ResearchAssignment.project")
 def advance_flow(execution_id):
     from overbae.services import experiment_engine
 
     experiment_engine.advance(execution_id)
 
 
-@task("control", deadline=220, recheck=60)
+@task("control", deadline=220, recheck=60, about="ResearchAssignment.project")
 def follow_run(assignment_id):
     """Look at one research run until its cleanup is complete: its deadline, its stop, its
     native work, and the agents and flow that an event did not wake."""
@@ -65,7 +66,14 @@ def follow_run(assignment_id):
             research_agent.reconcile(run)
         except Exception:
             # The run's agents and flow go on; the next look settles it again.
-            logger.exception("Research reconciliation failed for assignment %s", assignment_id)
+            logger.log(
+                failure_level(f"research:{assignment_id}", 60),
+                "Research reconciliation failed for assignment %s",
+                assignment_id,
+                exc_info=True,
+            )
+        else:
+            recovered(f"research:{assignment_id}")
     for action in research_qualification.pending_actions([assignment_id]).select_related(
         "agent__assignment"
     ):
@@ -83,7 +91,7 @@ def follow_run(assignment_id):
     return 15
 
 
-@task("background", recheck=120)
+@task("background", recheck=120, about="ResearchExperiment.project")
 def follow_triggers(experiment_id):
     """Match an experiment's events and schedules to its triggers, and start what they fire."""
     from overbae.services import research_triggers
@@ -91,7 +99,7 @@ def follow_triggers(experiment_id):
     return research_triggers.look(ResearchExperiment.objects.filter(pk=experiment_id))
 
 
-@task("compute-batch", deadline=220, recheck=300)
+@task("compute-batch", deadline=220, recheck=300, about="ResearchAction.agent__assignment__project")
 def qualify(action_id):
     """Run a qualification once, then look at it until its sandbox has ended."""
     from overbae.services import research_qualification  # Training services import API serializers.

@@ -106,6 +106,12 @@ def _client(
     )
 
 
+def _refusal_level(response: httpx.Response) -> int:
+    """Our own token refused is the platform's fault, like a 5xx; the rest is the caller's."""
+    ours = response.status_code >= 500 or response.status_code in (401, 403)
+    return logging.ERROR if ours else logging.WARNING
+
+
 def _rpc(
     client: httpx.Client,
     path: str,
@@ -117,22 +123,27 @@ def _rpc(
     try:
         response = client.post(path, json=body)
     except httpx.HTTPError as exc:
-        logger.error("Collector request %s failed for project %s", path, project_id)
+        logger.warning(
+            "Collector request %s failed for project %s: %s", path, project_id, type(exc).__name__
+        )
         raise CollectorError("Trace collector is unreachable.") from exc
     if allow_not_found and response.status_code == 404:
         return None
     if response.status_code >= 400:
-        logger.error(
-            "Collector request %s returned %s for project %s",
+        logger.log(
+            _refusal_level(response),
+            "Collector request %s returned %s for project %s: %s",
             path,
             response.status_code,
             project_id,
+            response.text[:200],
+            extra={"project_id": project_id},
         )
         raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
     try:
         data = response.json()
     except ValueError as exc:
-        logger.error("Collector request %s returned non-JSON for project %s", path, project_id)
+        logger.warning("Collector request %s returned non-JSON for project %s", path, project_id)
         raise CollectorError("Trace collector returned an invalid response.") from exc
     return data if isinstance(data, dict) else {}
 
@@ -821,13 +832,15 @@ def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
             reason = f"Trace collector returned HTTP {response.status_code}."
             # 404 is the collector of the release before this one, while a deploy replaces it.
             if response.status_code < 500 and response.status_code != 404:
-                logger.error(
+                logger.log(
+                    _refusal_level(response),
                     "Collector refused to score for project %s: HTTP %s",
                     project_id,
                     response.status_code,
                 )
                 raise CollectorError(reason)
         if time.monotonic() >= deadline:
+            logger.error("Collector did not score for project %s in time: %s", project_id, reason)
             raise CollectorError(reason)
         time.sleep(_SCORE_RETRY_SECONDS)
 

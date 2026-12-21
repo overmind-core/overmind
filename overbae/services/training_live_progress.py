@@ -38,4 +38,6 @@ async def stream(call_id):
             for progress in decoder.feed(entry.message):
                 yield progress
     except Exception:
-        logger.exception("Live training progress unavailable for provider call %s", call_id)
+        logger.warning(
+            "Live training progress unavailable for provider call %s", call_id, exc_info=True
+        )

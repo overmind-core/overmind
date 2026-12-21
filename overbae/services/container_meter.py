@@ -19,6 +19,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from modal_shared import container_meter
+from overbae import jobs
 from overbae.models import (
     BillingService,
     DecisionPerformanceRun,
@@ -182,12 +183,14 @@ def charge_report(report: dict, card: dict) -> bool:
             else ({idle: Decimal(1)} if idle else {})
         )
         if not shares:
-            logger.error("Container time with no billing ref is absorbed: %s", report["container"])
+            logger.warning(
+                "Container time with no billing ref is absorbed: %s", report["container"]
+            )
         charged_jobs = set()
         for ref, share in shares.items():
             found = resolve(ref, report.get("function", ""))
             if found is None:
-                logger.error("Container time for an unknown billing ref is absorbed: %s", ref)
+                logger.warning("Container time for an unknown billing ref is absorbed: %s", ref)
                 continue
             if found.kind == "finetune_job":
                 charged_jobs.add(found.id)
@@ -238,8 +241,14 @@ def collect() -> int:
         try:
             done = charge_report(report, card)
         except Exception:
-            logger.exception("Container report was not charged: %s", key)
+            logger.log(
+                jobs.failure_level(f"container:{key}", 60),
+                "Container report was not charged: %s",
+                key,
+                exc_info=True,
+            )
             continue
+        jobs.recovered(f"container:{key}")
         charged += done
         if done and report.get("stopped"):
             MeteredContainer.objects.filter(pk=report["container"]).update(finished=True)

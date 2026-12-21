@@ -782,9 +782,7 @@ def run_tool(agent, action):
             agent, action, research_tools.argument_failure(exc), fence=fence, state="failed"
         )
     except Exception:
-        logger.exception(
-            "Research action outcome requires reconciliation", extra={"action": str(action.pk)}
-        )
+        logger.exception("Research action %s ended with an unknown outcome", action.pk)
         settle_tool(
             agent,
             action,
@@ -1013,8 +1011,10 @@ def prepare(agent):
             research_workshop.record(agent)
         except InputValidationError:
             # The flow keeps its previous inputs; the publication itself is unaffected.
-            logger.exception(
-                "Prepared data was not recorded on the flow", extra={"agent": str(agent.pk)}
+            logger.warning(
+                "Prepared data was not recorded on the flow",
+                extra={"agent": str(agent.pk)},
+                exc_info=True,
             )
     research_team.current_turn(agent)
     experiment_conversation.deliver(agent)

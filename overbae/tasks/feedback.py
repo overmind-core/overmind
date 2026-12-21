@@ -10,7 +10,7 @@ from overbae.services import feedback as feedback_service
 logger = logging.getLogger(__name__)
 
 
-@task("background")
+@task("background", about="Feedback.project")
 def post_to_slack(feedback_id: str) -> None:
     feedback = Feedback.objects.filter(pk=feedback_id).first()
     if feedback is None or not settings.SLACK_FEEDBACK_WEBHOOK_URL:

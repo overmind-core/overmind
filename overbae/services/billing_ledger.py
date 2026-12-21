@@ -170,7 +170,7 @@ def charge(
         return None
     found = found.resolve()
     if found.payer_id is None:
-        logger.error(
+        logger.warning(
             "Provider cost with no payer: project %s has no owner, %s absorbed",
             found.project_id,
             key,
@@ -221,7 +221,7 @@ def accrue(
     """Add a container's new seconds to its one row for this cause, or start that row."""
     found = found.resolve()
     if found.payer_id is None:
-        logger.error(
+        logger.warning(
             "Provider cost with no payer: project %s has no owner, %s absorbed",
             found.project_id,
             key,

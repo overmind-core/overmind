@@ -333,7 +333,7 @@ class ProjectInviteViewSet(
             try:
                 clerk_invitation_id = create_clerk_invitation(email)
             except Exception as exc:
-                logger.exception("Clerk invitation create failed for %s", email)
+                logger.warning("Clerk invitation create failed for %s", email, exc_info=True)
                 raise APIException("Failed to send the invitation email. Try again.") from exc
         invite = ProjectInvite.objects.create(
             project=project,
@@ -780,7 +780,7 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
         except InputValidationError as exc:
             raise drf_serializers.ValidationError(exc.detail) from exc
         except (ValueError, RuntimeError, OSError) as exc:
-            logger.exception("Could not prepare training job %s for retry", job.pk)
+            logger.warning("Could not prepare training job %s for retry", job.pk, exc_info=True)
             raise drf_serializers.ValidationError("Could not retry training. Try again.") from exc
         with transaction.atomic():
             FinetuningJob.objects.filter(pk=job.pk).update(
@@ -1093,7 +1093,7 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
         except InputValidationError as exc:
             raise drf_serializers.ValidationError({"detail": exc.detail}) from exc
         except (ValueError, RuntimeError, OSError) as exc:
-            logger.exception("Could not recommend models for dataset %s", dataset.pk)
+            logger.warning("Could not recommend models for dataset %s", dataset.pk, exc_info=True)
             raise drf_serializers.ValidationError(
                 {"detail": "Could not recommend models for this dataset. Try again."}
             ) from exc
@@ -1341,7 +1341,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             try:
                 result = get_adapter(tmp).verify()
             except Exception as exc:
-                logger.exception("Connector credential verification failed")
+                logger.warning("Connector credential verification failed", exc_info=True)
                 raise drf_serializers.ValidationError(
                     {"detail": "Connector verification failed. Check the credentials and endpoint."}
                 ) from exc
@@ -1457,7 +1457,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         try:
             result = get_adapter(credential).verify()
         except ValueError:
-            logger.exception("Connector verification failed")
+            logger.warning("Connector verification failed", exc_info=True)
             return Response(
                 {"ok": False, "detail": "Connector verification failed. Check the configuration."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1560,7 +1560,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
                 window_to=data.get("backfill_to"),
             )
         except Exception:
-            logger.exception("Connector record count failed")
+            logger.warning("Connector record count failed", exc_info=True)
             return Response(
                 {"detail": "Connector record count failed."}, status=status.HTTP_502_BAD_GATEWAY
             )
@@ -1635,7 +1635,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             # no CAPABILITY observations, where `candidates` finds nothing.
             shapes = profile_capability_candidates(traces, adapter.conventions)
         except Exception:
-            logger.exception("Connector capability discovery failed")
+            logger.warning("Connector capability discovery failed", exc_info=True)
             return Response(
                 {"detail": "Connector capability discovery failed."},
                 status=status.HTTP_502_BAD_GATEWAY,
@@ -1735,7 +1735,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         try:
             projects = get_adapter(credential).list_source_projects()
         except Exception:
-            logger.exception("Connector project discovery failed")
+            logger.warning("Connector project discovery failed", exc_info=True)
             return Response(
                 {"detail": "Connector project discovery failed."},
                 status=status.HTTP_502_BAD_GATEWAY,
@@ -1869,7 +1869,7 @@ class DeployedModelViewSet(
         except InputValidationError as exc:
             raise drf_serializers.ValidationError({"detail": exc.detail}) from exc
         except (ValueError, RuntimeError, OSError) as exc:
-            logger.exception("Could not deploy model %s", instance.pk)
+            logger.warning("Could not deploy model %s", instance.pk, exc_info=True)
             raise drf_serializers.ValidationError(
                 {"detail": "Could not start model deployment. Try again."}
             ) from exc
@@ -1916,7 +1916,7 @@ class DeployedModelViewSet(
         except InputValidationError as exc:
             raise drf_serializers.ValidationError({"detail": exc.detail}) from exc
         except (ValueError, RuntimeError, OSError) as exc:
-            logger.exception("Could not retry model deployment %s", instance.pk)
+            logger.warning("Could not retry model deployment %s", instance.pk, exc_info=True)
             raise drf_serializers.ValidationError(
                 {"detail": "Could not retry model deployment. Try again."}
             ) from exc

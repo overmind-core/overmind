@@ -778,15 +778,23 @@ def execute(task_id, inputs):
         try:
             _release_sources(run)
         except OSError:
-            logger.exception("could not clean up completed dataset import %s", run.pk)
+            logger.warning("could not clean up completed dataset import %s", run.pk, exc_info=True)
         return {"status": "ok", "rows": rows}
     except Exception as exc:  # noqa: BLE001 — a failed attempt retains its exact source
-        logger.exception("dataset import %s failed", run.pk)
-        if getattr(exc, "code", "") == "parser_unavailable" and run.attempts < MAX_ATTEMPTS:
+        code = getattr(exc, "code", None)
+        retrying = code == "parser_unavailable" and run.attempts < MAX_ATTEMPTS
+        # Any other coded error is a rule the source broke, and its uploader reads why.
+        ours = code in {None, "parser_unavailable", "parser_misconfigured"}
+        logger.log(
+            logging.ERROR if ours and not retrying else logging.WARNING,
+            "dataset import %s failed",
+            run.pk,
+            exc_info=True,
+        )
+        if retrying:
             # The import stays claimed until its lease lapses; admission then retries it.
-            retrying = True
             return {"status": "retry", "error": str(exc)}
-        fail(claimed, str(exc), code=getattr(exc, "code", "import_failed"))
+        fail(claimed, str(exc), code=code or "import_failed")
         return {"status": "failed", "error": str(exc)}
     except BaseException:
         fail(claimed, WORKER_STOPPED, code="worker_timeout")

@@ -32,6 +32,12 @@ class ParserUnavailableError(DocumentError):
     code = "parser_unavailable"
 
 
+class ParserMisconfiguredError(DocumentError):
+    """The platform's own setup refuses every document."""
+
+    code = "parser_misconfigured"
+
+
 def extract(
     path: Path,
     *,
@@ -44,7 +50,9 @@ def extract(
     if size > MAX_BYTES:
         raise DocumentError("Documents are capped at 100 MiB (104857600 bytes).")
     if not settings.SANDBOX_URL or not settings.SANDBOX_TOKEN:
-        raise DocumentError("The isolated document parser is not configured. No source was landed.")
+        raise ParserMisconfiguredError(
+            "The isolated document parser is not configured. No source was landed."
+        )
 
     languages = validate_languages(ocr_languages or [])
     with path.open("rb") as source:
@@ -90,7 +98,9 @@ def extract(
                         "The isolated document parser is busy or restarting. No source was landed."
                     )
                 if response.status_code != 200:
-                    raise DocumentError(
+                    # Any other refusal is about the document itself.
+                    ours = response.status_code >= 500 or response.status_code in (401, 403)
+                    raise (ParserMisconfiguredError if ours else DocumentError)(
                         f"The isolated document parser returned HTTP {response.status_code}. No source was landed."
                     )
                 for chunk in response.iter_bytes():

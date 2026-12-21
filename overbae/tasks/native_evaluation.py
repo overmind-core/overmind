@@ -17,14 +17,14 @@ SETTLED = (
 )
 
 
-@task("compute-interactive", deadline=1200, once=True)
+@task("compute-interactive", deadline=1200, once=True, about="NativeEvaluationPlan.project")
 def refresh_monitor(plan_id):
     plan = NativeEvaluationPlan.objects.filter(pk=plan_id, deleted_at=None).first()
     if plan is not None:
         refresh_safely(plan)
 
 
-@task("background", recheck=60)
+@task("background", recheck=60, about="NativeEvaluationPlan.project")
 def follow_evaluation(plan_id):
     """Start each stage of a plan as soon as the stages before it are done."""
     native_evaluation.advance(plan_id, run=False)
@@ -64,13 +64,13 @@ def _run(plan_id, stage):
         enqueue(call_stage, plan_id, stage, delay=2)
 
 
-@task("compute-batch", deadline=1200, once=True)
+@task("compute-batch", deadline=1200, once=True, about="NativeEvaluationPlan.project")
 def compute_stage(plan_id, stage):
     """Verify, calibrate or score on the plan's own files."""
     _run(plan_id, stage)
 
 
-@task("background", deadline=1200, once=True)
+@task("background", deadline=1200, once=True, about="NativeEvaluationPlan.project")
 def call_stage(plan_id, stage):
     """Submit a stage to its provider, or ask for its result."""
     _run(plan_id, stage)
