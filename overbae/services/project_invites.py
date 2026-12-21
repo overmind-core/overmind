@@ -46,7 +46,7 @@ def revoke_clerk_invitation(invitation_id: str) -> None:
         with Clerk(bearer_auth=settings.CLERK_API_SECRET_KEY) as clerk:
             clerk.invitations.revoke(invitation_id=invitation_id)
     except Exception:
-        logger.exception("Clerk invitation revoke failed for %s", invitation_id)
+        logger.warning("Clerk invitation revoke failed for %s", invitation_id, exc_info=True)
 
 
 def claim_pending_invites(user) -> None:

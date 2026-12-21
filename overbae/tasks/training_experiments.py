@@ -3,7 +3,12 @@ from overbae.models import TrainingExperiment
 from overbae.services.datasets import heartbeat
 
 
-@task("compute-interactive", deadline=1200, recheck=heartbeat.STALE_SECONDS)
+@task(
+    "compute-interactive",
+    deadline=1200,
+    recheck=heartbeat.STALE_SECONDS,
+    about="TrainingExperiment.project",
+)
 def prepare_experiment(identifier):
     # Serializers load training task modules while importing the service.
     from overbae.services.training_experiments import prepare
@@ -12,7 +17,7 @@ def prepare_experiment(identifier):
     return heartbeat.next_look(TrainingExperiment.objects, identifier)
 
 
-@task("background", recheck=60)
+@task("background", recheck=60, about="TrainingExperiment.project")
 def follow_experiment(identifier):
     """Copy the state of a launched experiment from its runs and its evaluation."""
     from overbae.services.training_experiments import OPEN, reconcile

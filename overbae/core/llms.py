@@ -452,8 +452,16 @@ def _cached_tokens(usage: Any) -> int:
         return 0
 
 
+def _first_choice(response):
+    """OpenRouter reports some upstream failures as a 200 with an ``error`` and no choices."""
+    if response.choices:
+        return response.choices[0]
+    error = _extra(response).get("error") or {}
+    raise ValueError(f"The provider sent no answer: {error.get('message') or 'no reason given'}")
+
+
 def _extract_llm_response(response) -> tuple[str, dict]:
-    message = response.choices[0].message
+    message = _first_choice(response).message
     content = message.content
     tool_calls = getattr(message, "tool_calls", None)
     if tool_calls:
@@ -780,12 +788,12 @@ def call_llm_tools(
         response = _do_openai_completion(
             _provider_client("openrouter"), completion_kwargs, {}, retry_deadline, max_attempts
         )
+        message = _first_choice(response).message
     except INTERRUPTIONS:
         raise
     except Exception as e:
         raise RuntimeError(f"Error calling LLM: {e}") from e
 
-    message = response.choices[0].message
     text = (message.content or "").strip()
     tool_calls = [tc.model_dump() for tc in (getattr(message, "tool_calls", None) or [])]
     stats = _tool_call_stats(

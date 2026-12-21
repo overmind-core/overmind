@@ -112,7 +112,7 @@ def _fail(dataset_id: Any, error: str, *, task_id=None) -> None:
         _emit(dataset_id, {"type": "land_failed", "error": error[:2000]})
 
 
-@task("control", recheck=120)
+@task("control", recheck=120, about="DatasetLandingWork.project")
 def follow_landing(task_id):
     """Admit a landing when its project's turn comes, and recover one that lost its worker."""
     admission.reconcile()
@@ -125,7 +125,7 @@ def dispatch_landings():
     admission.reconcile()
 
 
-@task("compute-interactive", deadline=55 * 60)
+@task("compute-interactive", deadline=55 * 60, about="DatasetLandingWork.project")
 def land(task_id, owner):
     """Read a landing's source and publish its rows. Landing records evidence and returns to
     idle without scheduling an agent."""
@@ -388,14 +388,14 @@ def execute_landing(
     return {"status": "ok", "rows": rows}
 
 
-@task("compute-batch", deadline=540, recheck=600)
+@task("compute-batch", deadline=540, recheck=600, about="DatasetPipelineBinding.project")
 def follow_binding(binding_id):
     from overbae.services.datasets import pipeline_bindings
 
     return pipeline_bindings.follow(binding_id)
 
 
-@task("interactive", deadline=1500, recheck=60)
+@task("interactive", deadline=1500, recheck=60, about="DatasetPipelineRun.dataset__project")
 def execute_pipeline(run_id):
     """Run a pipeline once its project has a free place, and follow it until it ends."""
     from overbae.services.datasets import pipeline_runner, workbench

@@ -170,7 +170,7 @@ def charge(
         return None
     found = found.resolve()
     if found.payer_id is None:
-        logger.error(
+        logger.warning(
             "Provider cost with no payer: project %s has no owner, %s absorbed",
             found.project_id,
             key,
@@ -202,7 +202,7 @@ def charge(
         if BillingTelemetry.objects.filter(idempotency_key=key).exists():
             logger.info("billing ledger idempotent skip key=%s", key)
         else:
-            logger.exception("Provider cost was not recorded and is absorbed: %s", key)
+            logger.warning("Provider cost was not recorded and is absorbed: %s", key, exc_info=True)
         return None
 
 
@@ -221,7 +221,7 @@ def accrue(
     """Add a container's new seconds to its one row for this cause, or start that row."""
     found = found.resolve()
     if found.payer_id is None:
-        logger.error(
+        logger.warning(
             "Provider cost with no payer: project %s has no owner, %s absorbed",
             found.project_id,
             key,

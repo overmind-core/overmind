@@ -17,7 +17,6 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae import jobs
-from overbae.core import telemetry
 from overbae.core.model_registry import TaskType, decision_model, model_chain
 from overbae.innermind import classes, comparison, dataset, generation
 from overbae.jobs import enqueue
@@ -347,7 +346,7 @@ def row_scores(run: EvalRun) -> dict[int, float | None]:
 def _reaped(run_id, reason: str, **kwargs) -> bool:
     failed = fail(run_id, reason, **kwargs)
     if failed:
-        telemetry.report_failure("Evaluation run reaped", eval_run_id=run_id, reason=reason)
+        logger.error("Evaluation run %s stopped: %s", run_id, reason)
     return failed
 
 

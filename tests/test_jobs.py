@@ -17,7 +17,15 @@ from fakes import jobs_probe
 from procrastinate.contrib.django.models import ProcrastinateJob
 from procrastinate.job_context import AbortReason
 
-from overbae.jobs import JobAborted, NextLookError, cancel, enqueue, execute, run_lost_again
+from overbae.jobs import (
+    FAILED_LOOKS,
+    JobAborted,
+    NextLookError,
+    cancel,
+    enqueue,
+    execute,
+    run_lost_again,
+)
 from overbae.models import Activity
 from overbae.worker import Interrupts, wait_process
 
@@ -219,10 +227,26 @@ def doing(job, *args):
     return ProcrastinateJob.objects.get(status="doing")
 
 
-def test_a_follower_killed_before_it_saved_its_next_look_is_looked_at_again():
+def errors(caplog):
+    return [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+
+
+def test_a_follower_killed_before_it_saved_its_next_look_is_looked_at_again(caplog):
     lost = doing(jobs_probe.count_to_three, "item")
     run_lost_again()
     assert ProcrastinateJob.objects.get(pk=lost.pk).status == "todo"
+    assert errors(caplog) == []
+
+
+def test_a_job_that_keeps_losing_its_worker_stays_failed_and_is_reported(caplog):
+    lost = doing(jobs_probe.count_to_three, "item")
+    with connections["default"].cursor() as cursor:
+        cursor.execute("UPDATE procrastinate_jobs SET attempts = 3 WHERE id = %s", [lost.pk])
+    run_lost_again()
+    assert ProcrastinateJob.objects.get(pk=lost.pk).status == "failed"
+    assert errors(caplog) == [
+        f"Job {lost.task_name} ({lost.pk}) lost its worker and does not run again"
+    ]
 
 
 def test_a_lost_follower_leaves_the_item_to_its_next_look():
@@ -231,6 +255,32 @@ def test_a_lost_follower_leaves_the_item_to_its_next_look():
     run_lost_again()
     assert ProcrastinateJob.objects.get(pk=lost.pk).status == "failed"
     assert waiting("item").count() == 1
+
+
+def test_a_job_that_comes_back_is_reported_once_it_keeps_failing(caplog):
+    def broken():
+        raise RuntimeError("still broken")
+
+    levels = []
+    for _ in range(FAILED_LOOKS):
+        caplog.clear()
+        enqueue(jobs_probe.count_to_three, "item")
+        row = waiting("item").get().procrastinate_job
+        with pytest.raises(RuntimeError):
+            execute(jobs_probe.count_to_three, row, broken)
+        levels += [r.levelname for r in caplog.records if "failed" in r.getMessage()]
+    assert levels == ["WARNING"] * (FAILED_LOOKS - 1) + ["ERROR"]
+
+
+def test_a_job_that_does_not_come_back_is_reported_at_once(caplog):
+    def broken():
+        raise RuntimeError("broken")
+
+    enqueue(jobs_probe.record, "once")
+    row = waiting("once").get().procrastinate_job
+    with pytest.raises(RuntimeError):
+        execute(jobs_probe.record, row, broken)
+    assert errors(caplog) == [f"Job {jobs_probe.record.name} failed"]
 
 
 def test_a_follower_that_cannot_save_its_next_look_is_tried_again():

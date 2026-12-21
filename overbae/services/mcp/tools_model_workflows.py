@@ -289,7 +289,7 @@ def handler(function):
                 fields=serializer_fields(exc.detail),
             ) from None
         except ValueError:
-            logger.exception("Workflow validation failed")
+            logger.warning("Workflow validation failed", exc_info=True)
             raise MCPError(
                 "invalid_input",
                 "The workflow configuration could not be validated; inspect the selected inputs and recipe",

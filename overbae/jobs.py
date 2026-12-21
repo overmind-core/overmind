@@ -6,6 +6,7 @@ The worker that runs them is ``overbae.worker``.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import logging
@@ -18,6 +19,7 @@ from uuid import UUID
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
+from django.core.cache import cache
 from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -52,6 +54,9 @@ class NextLookError(Exception):
     """A follow-up could not save its next look, so this look itself is tried again."""
 
 
+# A job that comes back by itself is reported once it has failed this often in a row.
+FAILED_LOOKS = 5
+
 FIRST_LOOK = RetryStrategy(wait=10, retry_exceptions=[NextLookError])
 
 
@@ -61,6 +66,7 @@ class Options:
     recheck: int | None = None
     once: bool = False
     alone: bool = False
+    about: str | None = None
 
 
 OPTIONS: dict[str, Options] = {}
@@ -75,9 +81,12 @@ def task(
     alone: bool = False,
     retry: RetryStrategy | None = None,
     cron: str | None = None,
+    about: str | None = None,
 ) -> Callable:
     """Register a job.
 
+    ``about``: what the first argument identifies, as ``Model.path__to__project``; an alert
+    names that project.
     ``deadline``: seconds after which the job is interrupted. A compute job needs one.
     ``alone``: the jobs for the same arguments run one at a time.
     ``once``: ``alone``, and at most one of them waits; the earlier one wins. Two transactions
@@ -100,7 +109,7 @@ def task(
         strategy = retry or (FIRST_LOOK if recheck else False)
         registered = app.task(queue=queue, retry=strategy)(function)
         single = once or recheck is not None
-        OPTIONS[registered.name] = Options(deadline, recheck, single, alone or single)
+        OPTIONS[registered.name] = Options(deadline, recheck, single, alone or single, about)
         if cron:
             # A tick that finds the last one waiting or running is dropped or waits its turn.
             app.periodic(
@@ -190,16 +199,39 @@ def cancel(job, /, **match) -> None:
         app.job_manager.cancel_job_by_id(identifier, abort=True)
 
 
+def still_failing(name: str, every: int) -> bool:
+    """Whether ``name``, which runs again after ``every`` seconds, keeps failing."""
+    key = f"failed-looks:{hashlib.sha256(name.encode()).hexdigest()}"
+    count = cache.get(key, 0) + 1
+    cache.set(key, count, timeout=3 * every)
+    return count >= FAILED_LOOKS
+
+
+def _subject(name: str, arguments: dict[str, Any]) -> tuple[str, Any] | None:
+    about = OPTIONS[name].about if name in OPTIONS else None
+    return (about, next(iter(arguments.values()))) if about and arguments else None
+
+
 def execute(job, row, run: Callable[[], Any]) -> Any:
     """Run the job of ``row``, with its telemetry and its next look already committed."""
     options, arguments = OPTIONS[job.name], row.task_kwargs
     postponed = None
-    with telemetry.job(job.name, queue=job.queue, arguments=arguments):
+    subject = _subject(job.name, arguments)
+    with telemetry.job(job.name, queue=job.queue, arguments=arguments, subject=subject):
         try:
             return _follow(job, arguments, run) if options.recheck else run()
+        except JobAborted:
+            raise
         except Exception as error:
             # Raised again below, outside the transaction: a retry is not a failure yet.
             if not job.get_retry_exception(error, row):
+                final = not options.recheck or still_failing(_key(job, arguments), options.recheck)
+                logger.log(
+                    logging.ERROR if final else logging.WARNING,
+                    "Job %s failed",
+                    job.name,
+                    exc_info=True,
+                )
                 raise
             logger.warning("Job %s will retry: %s", job.name, type(error).__name__)
             postponed = error
@@ -231,16 +263,25 @@ def run_lost_again() -> int:
         .filter(Q(worker=None) | Q(worker__last_heartbeat__lt=silent))
     )
     for row in lost:
-        telemetry.report_failure("A job lost its worker", task=row.task_name, job_id=row.pk)
         options = OPTIONS.get(row.task_name)
         followed = ProcrastinateJob.objects.filter(
             queueing_lock=row.queueing_lock, queueing_lock__isnull=False, status="todo"
         )
-        if options is None or row.attempts >= MAX_LOST or followed.exists():
+        next_look = followed.exists()
+        if options is None or row.attempts >= MAX_LOST or next_look:
+            if not next_look:
+                subject = _subject(row.task_name, row.args)
+                logger.error(
+                    "Job %s (%s) lost its worker and does not run again",
+                    row.task_name,
+                    row.pk,
+                    extra={"project_id": subject and telemetry.project_of(subject)},
+                )
             async_to_sync(app.job_manager.finish_job_by_id_async)(
                 row.pk, status=Status.FAILED, delete_job=False
             )
         else:
+            logger.warning("Job %s (%s) lost its worker and runs again", row.task_name, row.pk)
             app.job_manager.retry_job_by_id(row.pk, retry_at=timezone.now())
     return len(lost)
 

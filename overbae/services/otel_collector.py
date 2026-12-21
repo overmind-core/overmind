@@ -117,22 +117,27 @@ def _rpc(
     try:
         response = client.post(path, json=body)
     except httpx.HTTPError as exc:
-        logger.error("Collector request %s failed for project %s", path, project_id)
+        logger.warning(
+            "Collector request %s failed for project %s: %s", path, project_id, type(exc).__name__
+        )
         raise CollectorError("Trace collector is unreachable.") from exc
     if allow_not_found and response.status_code == 404:
         return None
     if response.status_code >= 400:
-        logger.error(
-            "Collector request %s returned %s for project %s",
+        logger.log(
+            logging.ERROR if response.status_code >= 500 else logging.WARNING,
+            "Collector request %s returned %s for project %s: %s",
             path,
             response.status_code,
             project_id,
+            response.text[:200],
+            extra={"project_id": project_id},
         )
         raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
     try:
         data = response.json()
     except ValueError as exc:
-        logger.error("Collector request %s returned non-JSON for project %s", path, project_id)
+        logger.warning("Collector request %s returned non-JSON for project %s", path, project_id)
         raise CollectorError("Trace collector returned an invalid response.") from exc
     return data if isinstance(data, dict) else {}
 
@@ -821,7 +826,7 @@ def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
             reason = f"Trace collector returned HTTP {response.status_code}."
             # 404 is the collector of the release before this one, while a deploy replaces it.
             if response.status_code < 500 and response.status_code != 404:
-                logger.error(
+                logger.warning(
                     "Collector refused to score for project %s: HTTP %s",
                     project_id,
                     response.status_code,

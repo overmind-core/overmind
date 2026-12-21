@@ -286,7 +286,7 @@ def start_before_evals(job) -> None:
         try:
             _verify_shared_base(job)
         except Exception:  # noqa: BLE001 — evaluation setup must not block GPU training
-            logger.exception("Base model check failed for FT job %s", job.id)
+            logger.warning("Base model check failed for FT job %s", job.id, exc_info=True)
     follow(job)
     tick_job_evals(job)
 
@@ -377,19 +377,19 @@ def tick_job_evals(job) -> list[dict[str, Any]]:
         if job.eval_model_before:
             ensure_target_eval(job, kind=FinetuningJobEval.Kind.MODEL_BEFORE)
     except Exception:  # noqa: BLE001
-        logger.exception("Baseline eval launch failed for FT job %s", job.id)
+        logger.warning("Baseline eval launch failed for FT job %s", job.id, exc_info=True)
     if after_training:
         try:
             if job.eval_incumbent_after:
                 ensure_target_eval(job, kind=FinetuningJobEval.Kind.INCUMBENT_AFTER)
             ensure_final_eval(job)
         except Exception:  # noqa: BLE001
-            logger.exception("After-training eval launch failed for FT job %s", job.id)
+            logger.warning("After-training eval launch failed for FT job %s", job.id, exc_info=True)
 
     try:
         result = sync_eval_scores(job)
     except Exception:  # noqa: BLE001
-        logger.exception("Eval score sync failed for FT job %s", job.id)
+        logger.warning("Eval score sync failed for FT job %s", job.id, exc_info=True)
         result = serialize_job_evals(job)
     return result
 

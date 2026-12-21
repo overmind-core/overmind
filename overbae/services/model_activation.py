@@ -170,8 +170,15 @@ def advance_activation(activation_id) -> None:
                 owned.update(**changes, claim=None, claim_until=None)
                 return
     except Exception:
-        logger.exception("Activation %s failed during %s", activation.id, activation.stage)
-        if activation.stage == "checking":
+        ended = activation.stage == "checking"
+        logger.log(
+            logging.ERROR if ended else logging.WARNING,
+            "Activation %s failed during %s",
+            activation.id,
+            activation.stage,
+            exc_info=True,
+        )
+        if ended:
             changes.update(
                 stage="failed",
                 failed_stage="verifying",

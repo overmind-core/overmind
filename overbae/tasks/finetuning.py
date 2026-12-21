@@ -56,7 +56,12 @@ STALL_S = 30 * 60
 POLL_ERROR_LIMIT = 20
 
 
-@task("background", once=True, retry=RetryStrategy(max_attempts=4, wait=30, linear_wait=60))
+@task(
+    "background",
+    once=True,
+    retry=RetryStrategy(max_attempts=4, wait=30, linear_wait=60),
+    about="FinetuningJob.project",
+)
 def collect_training_evidence(job_id):
     job = FinetuningJob.objects.filter(pk=job_id).first()
     if job is None or not job.remote_job_id:
@@ -368,7 +373,7 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
             job.refresh_from_db(fields=["progress"])
             progress = job.progress if isinstance(job.progress, dict) else progress
         except Exception:  # noqa: BLE001 — never abort training on eval errors
-            logger.exception("In-training eval tick failed for job %s", job.pk)
+            logger.warning("In-training eval tick failed for job %s", job.pk, exc_info=True)
 
     if moved:
         detail = progress.get("diagnostics") or {}
@@ -459,13 +464,13 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
     try:
         finetuning_eval.tick_job_evals(job)
     except Exception:  # noqa: BLE001
-        logger.exception("Final in-training eval tick failed for job %s", job.pk)
+        logger.warning("Final in-training eval tick failed for job %s", job.pk, exc_info=True)
     finetuning_eval.follow(job)
     ensure_training_deployment(str(job.pk))
     return {"status": "deploying", "job_id": remote}
 
 
-@task("background", recheck=60)
+@task("background", recheck=60, about="FinetuningJob.project")
 def follow_training(job_id):
     """Take a fine-tune from its first check to the deployment of its model, one look at a
     time. ``export_training`` and ``submit_training`` do the long steps between."""
@@ -488,7 +493,7 @@ def follow_training(job_id):
             if job.status in ACTIVE and not job.remote_job_id and _nothing_submitted(job):
                 _check(job)
         except Exception as exc:  # noqa: BLE001 - the job records why it failed
-            logger.exception("Fine-tuning check failed for job %s", job_id)
+            logger.warning("Fine-tuning check failed for job %s", job_id, exc_info=True)
             _handle_failure(job, str(exc))
     unfinished = FinetuningJob.objects.filter(UNFINISHED, pk=job_id).exists()
     return LOOK_SECONDS if unfinished else None
@@ -506,7 +511,9 @@ def _nothing_submitted(job) -> bool:
     try:
         training_submission.recover(job)
     except Exception:  # noqa: BLE001 - the next look asks again
-        logger.exception("Provider submission reconciliation unavailable for %s", job.pk)
+        logger.warning(
+            "Provider submission reconciliation unavailable for %s", job.pk, exc_info=True
+        )
     return False
 
 
@@ -618,7 +625,7 @@ def _stageable(job_id):
     )
 
 
-@task("compute-batch", deadline=3600)
+@task("compute-batch", deadline=3600, about="FinetuningJob.project")
 def export_training(job_id):
     """Split, export and validate the pinned rows, and leave their keys for the submission."""
     job = _stageable(job_id)
@@ -636,7 +643,7 @@ def export_training(job_id):
     except JobAborted:
         raise
     except Exception as exc:  # noqa: BLE001 - the job records why it failed
-        logger.exception("Training export failed for job %s", job_id)
+        logger.warning("Training export failed for job %s", job_id, exc_info=True)
         _handle_failure(job, str(exc))
 
 
@@ -688,7 +695,7 @@ def _select_training_rows(job, directory) -> tuple[dict, dict]:
             os.unlink(source)
 
 
-@task("background")
+@task("background", about="FinetuningJob.project")
 def submit_training(job_id, selections, split):
     """Upload the selected row keys and start the remote run."""
     job = _stageable(job_id)
@@ -697,7 +704,7 @@ def submit_training(job_id, selections, split):
     try:
         finetuning_eval.start_before_evals(job)
     except Exception:  # noqa: BLE001 — evaluator launch is independent of training
-        logger.exception("Baseline eval launch failed for job %s", job_id)
+        logger.warning("Baseline eval launch failed for job %s", job_id, exc_info=True)
     directory = paths.training_dir(job.pk)
     try:
         training_submission.claim(job)
@@ -733,7 +740,7 @@ def submit_training(job_id, selections, split):
         # Cancelled, or sent before: ``follow_training`` looks at what is saved.
         logger.info("Fine-tuning job %s was not submitted again", job_id)
     except Exception as exc:  # noqa: BLE001 - the job records why it failed
-        logger.exception("Fine-tuning submission failed for job %s", job_id)
+        logger.warning("Fine-tuning submission failed for job %s", job_id, exc_info=True)
         _handle_failure(job, str(exc))
     shutil.rmtree(directory, ignore_errors=True)
 
@@ -799,7 +806,7 @@ def observe_finetuning_job(job) -> dict[str, Any]:
     try:
         snap = runner.poll(remote)
     except Exception as exc:  # noqa: BLE001
-        logger.exception("Provider poll failed for job %s", job.id)
+        logger.warning("Provider poll failed for job %s", job.id, exc_info=True)
         _record_event(job, "error", message=f"poll failed: {exc}")
         progress = dict(job.progress or {})
         observe = dict(progress.get("observe") or {})
@@ -855,11 +862,16 @@ def _transient_name_resolution(job, error: str) -> bool:
 def _handle_failure(job, error: str) -> None:
     from overbae.services.finetuning_runner import sanitize_job_error
 
+    retried = job.retry_count + 1 <= job.max_retries or _transient_name_resolution(job, error)
     # Keep the raw reason in logs/events for ops; persist only the scrubbed form.
-    logger.error("Finetuning job %s failed: %s", job.pk, error)
-    replay = _transient_name_resolution(job, error)
+    logger.log(
+        logging.WARNING if retried else logging.ERROR,
+        "Finetuning job %s failed: %s",
+        job.pk,
+        error,
+    )
     error = sanitize_job_error(error)
-    if job.retry_count + 1 <= job.max_retries or replay:
+    if retried:
         FinetuningJob.objects.filter(pk=job.pk).update(
             retry_count=job.retry_count + 1,
             status=FinetuningJob.Status.QUEUED,

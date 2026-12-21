@@ -811,7 +811,7 @@ def materialize_due(limit=PAGE, *, experiments=None):
             ResearchExperimentTrigger.objects.filter(pk=identifier, version=version).update(
                 next_at=timezone.now() + RECHECK, note="source_retry"
             )
-            logger.exception("Trigger source %s will retry", identifier)
+            logger.warning("Trigger source %s will retry", identifier, exc_info=True)
         if count >= limit:
             break
     return count
@@ -1199,7 +1199,7 @@ def reconcile(limit=PAGE, *, experiments=None):
                 )
             except Exception:
                 defer(ResearchTriggerFire.objects.get(pk=identifier), "admission_retry")
-                logger.exception("Trigger admission %s will retry", identifier)
+                logger.warning("Trigger admission %s will retry", identifier, exc_info=True)
             considered += 1
     return considered
 

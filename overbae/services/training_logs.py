@@ -34,7 +34,9 @@ async def snapshot(value):
             worker = "".join(entry.message for entry in entries[-MAX_ENTRIES:])
             result["output"] = "\n".join(part for part in (result["output"], worker) if part)
         except Exception:
-            logger.exception("Training log read failed for provider call %s", value["call_id"])
+            logger.warning(
+                "Training log read failed for provider call %s", value["call_id"], exc_info=True
+            )
             result["unavailable"] = True
     encoded = result["output"].encode("utf-8")
     result["truncated"] |= len(encoded) > MAX_BYTES

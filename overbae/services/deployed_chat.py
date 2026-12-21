@@ -60,7 +60,7 @@ def is_cold_start(deployed: DeployedModel) -> bool:
             DeployedModel.objects.filter(pk=deployed.pk).update(warming_started_at=timezone.now())
         return cold
     except Exception:
-        logger.exception("Cold-start check failed for %s", deployed.model_id)
+        logger.warning("Cold-start check failed for %s", deployed.model_id, exc_info=True)
         return False
 
 
@@ -301,7 +301,7 @@ def record_inference_call(
             )
             active.update(last_application_request_at=call.created_at)
     except Exception:
-        logger.exception("Failed to record InferenceCall for %s", deployed.model_id)
+        logger.warning("Failed to record InferenceCall for %s", deployed.model_id, exc_info=True)
         return
     if not isinstance(messages, list) or not messages:
         return
@@ -319,4 +319,4 @@ def record_inference_call(
             started_at=started_at,
         )
     except Exception:
-        logger.exception("Failed to record inference span for %s", deployed.model_id)
+        logger.warning("Failed to record inference span for %s", deployed.model_id, exc_info=True)

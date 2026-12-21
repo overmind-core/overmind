@@ -12,29 +12,36 @@ from overbae.tasks import cleanup_modal, cleanup_tmp, connector_sync, guest_clea
 logger = logging.getLogger(__name__)
 
 
-def _each(*steps):
-    """One step's failure does not stop the others."""
+def _each(*steps, every=None):
+    """One step's failure does not stop the others. A step that runs again within minutes
+    is reported once it keeps failing."""
     for step in steps:
         try:
             step()
         except Exception:
-            logger.exception("Clock step %s failed", step.__name__)
+            once = every and not jobs.still_failing(f"clock:{step.__name__}", every)
+            logger.log(
+                logging.WARNING if once else logging.ERROR,
+                "Scheduled step %s failed",
+                step.__name__,
+                exc_info=True,
+            )
 
 
 @jobs.task("control", cron="* * * * *")
 def jobs_tick(timestamp):
-    _each(jobs.run_lost_again, queue_metrics.publish)
+    _each(jobs.run_lost_again, queue_metrics.publish, every=60)
 
 
 @jobs.task("background", cron="* * * * *")
 def meter_usage(timestamp):
     """Charge the Modal containers and workspaces that did customers' work."""
-    _each(container_meter.collect, workspaces.provider().bill)
+    _each(container_meter.collect, workspaces.provider().bill, every=60)
 
 
 @jobs.task("background", cron="* * * * *")
 def note_first_traces(timestamp):
-    activity.record_first_traces()
+    _each(activity.record_first_traces, every=60)
 
 
 @jobs.task("background", cron="17 3 * * *")

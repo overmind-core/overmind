@@ -66,7 +66,7 @@ def get_checkpoint_download_url(finetuning_job) -> dict | None:
         return None
     bucket = getattr(settings, "AWS_BUCKET_NAME", "") or ""
     if not bucket:
-        logger.error("Checkpoint downloads are not configured for job %s", finetuning_job.id)
+        logger.warning("Checkpoint downloads are not configured for job %s", finetuning_job.id)
         raise CheckpointArchiveError("Checkpoint downloads are not configured.")
 
     key = _s3_key(finetuning_job)

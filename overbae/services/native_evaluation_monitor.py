@@ -645,7 +645,7 @@ def refresh_safely(plan):
     try:
         refresh(plan)
     except Exception:
-        logger.exception("Native evaluation monitoring projection failed: %s", plan.pk)
+        logger.warning("Native evaluation monitoring projection failed: %s", plan.pk, exc_info=True)
         for role in plan.config["suites"]:
             path = directory(plan, role) / "monitor.json"
             if path.parent.exists():

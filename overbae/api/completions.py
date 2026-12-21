@@ -217,7 +217,9 @@ def _frontier_non_stream(
         return None, f"OpenRouter request failed: {exc}", None
     if not resp.ok:
         # The body stays server-side: it can carry request ids and URLs.
-        logger.error("OpenRouter %s for model %s: %s", resp.status_code, model_id, resp.text[:400])
+        logger.warning(
+            "OpenRouter %s for model %s: %s", resp.status_code, model_id, resp.text[:400]
+        )
         return (
             None,
             f"The model provider returned an error (HTTP {resp.status_code}).",
@@ -226,7 +228,7 @@ def _frontier_non_stream(
     try:
         return resp.json(), None, None
     except ValueError:
-        logger.error("OpenRouter non-JSON 200 for model %s: %r", model_id, resp.text[:200])
+        logger.warning("OpenRouter non-JSON 200 for model %s: %r", model_id, resp.text[:200])
         return None, "The model provider returned an invalid response. Try again.", None
 
 
@@ -248,7 +250,7 @@ def _frontier_stream(payload: dict):
                 decoded = line.decode("utf-8") if isinstance(line, bytes) else line
                 yield decoded + "\n\n"
     except _requests.exceptions.RequestException as exc:
-        logger.error("OpenRouter streaming error: %s", exc)
+        logger.warning("OpenRouter streaming error: %s", exc)
         yield 'data: {"error": {"message": "OpenRouter request failed.", "type": "server_error"}}\n\n'
         # Terminate so SSE clients waiting for the sentinel don't hang.
         yield "data: [DONE]\n\n"
@@ -542,7 +544,14 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
 
         result, err, upstream_status = _frontier_non_stream(model_id, payload)
         if err:
-            logger.error("OpenRouter error for model %s: %s", model_id, err)
+            # A refused key or empty account stops every customer; any other failure is theirs
+            # to retry.
+            logger.log(
+                logging.ERROR if upstream_status in (401, 402, 403) else logging.WARNING,
+                "OpenRouter error for model %s: %s",
+                model_id,
+                err,
+            )
             # 429 passes through so SDK retry logic works; every other upstream
             # failure is this gateway's problem → 502.
             if upstream_status == 429:
@@ -652,8 +661,12 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
             except Exception as exc:
                 # Broad on purpose: a chunk-parse bug would otherwise kill the
                 # generator mid-stream with no error frame.
-                logger.exception(
-                    "Inference request %s failed for model %s: %s", request_id, model_id, exc
+                logger.log(
+                    logging.WARNING if isinstance(exc, ContextBudgetError) else logging.ERROR,
+                    "Inference request %s failed for model %s",
+                    request_id,
+                    model_id,
+                    exc_info=True,
                 )
                 outcome = "failed"
                 error_code = (
@@ -731,8 +744,14 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
                 error_code="",
             )
         except Exception as exc:
-            logger.exception("Inference request %s failed for %s", request_id, model_id)
             context_error = isinstance(exc, ContextBudgetError)
+            logger.log(
+                logging.WARNING if context_error else logging.ERROR,
+                "Inference request %s failed for model %s",
+                request_id,
+                model_id,
+                exc_info=True,
+            )
             held.update(
                 error_code="context_length_exceeded" if context_error else "server_error",
                 status=400 if context_error else 502,
@@ -1219,7 +1238,7 @@ def model_detail(request: Request, model_id: str) -> Response:
     try:
         get_inference_client().delete_model(model_id)
     except (InferenceClientError, _requests.exceptions.RequestException) as exc:
-        logger.error("Failed to delete model %s from inference backend: %s", model_id, exc)
+        logger.warning("Failed to delete model %s from inference backend: %s", model_id, exc)
         DeployedModel.objects.filter(pk=deployed.pk).update(status=DeployedModel.Status.FAILED)
         return Response(
             {

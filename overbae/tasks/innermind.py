@@ -18,7 +18,7 @@ from overbae.services.datasets import heartbeat
 logger = logging.getLogger(__name__)
 
 
-@task("background", recheck=300)
+@task("background", recheck=300, about="EvalRun.project")
 def follow_eval_run(eval_run_id):
     """Start a run, then look at it until it ends: a lost scorer is replaced, and a stalled
     run fails."""
@@ -47,7 +47,7 @@ def dispatch_generation():
 
 # A claimed admission is never replayed: a heartbeat renews the row's lease, and the
 # dispatcher retries or records the row once it lapses.
-@task("background", deadline=1200)
+@task("background", deadline=1200, about="EvalRunRow.run__project")
 def generate_row(row_id, task_id):
     if not generation.claim(row_id, task_id):
         return
@@ -68,7 +68,7 @@ def generate_row(row_id, task_id):
     except DeadlineExceededError:
         record_row_error(row_id, task_id, "generation timed out")
     except Exception as exc:  # noqa: BLE001 — the row records the failure; the run carries on
-        logger.exception("generation failed for row %s", row_id)
+        logger.warning("generation failed for row %s", row_id, exc_info=True)
         record_row_error(row_id, task_id, str(exc))
     finally:
         beat.set()
@@ -81,7 +81,7 @@ def record_row_error(row_id: str, task_id: str, error: str) -> None:
     generation.owned(row_id, task_id).exclude(run__status__in=EvalRun.TERMINAL).update(error=error)
 
 
-@task("background", deadline=7000)
+@task("background", deadline=7000, about="EvalRun.project")
 def score_eval_run(eval_run_id, task_id):
     try:
         runs.score(eval_run_id, task_id)

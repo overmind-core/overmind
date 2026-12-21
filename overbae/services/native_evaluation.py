@@ -1467,8 +1467,14 @@ def advance(plan_id, *, stage=None, run=True):
                         "Live worker progress is unavailable; retained results remain available."
                     )
         except Exception as exc:
-            logger.exception("Native evaluation stage failed: %s %s", plan_id, stage)
             record_failure(call, exc, can_retry=local or external or reused or bool(call.get("id")))
+            logger.log(
+                logging.WARNING if call["state"] == "retrying" else logging.ERROR,
+                "Native evaluation stage failed: %s %s",
+                plan_id,
+                stage,
+                exc_info=True,
+            )
         if call["state"] == "failed" and not local:
             if not external and not reused and call.get("id"):
                 try:
@@ -1484,8 +1490,11 @@ def advance(plan_id, *, stage=None, run=True):
                 call["receipt"] = retain_partial(plan, stage)
                 call["state"] = "completed"
             except Exception:
-                logger.exception(
-                    "Partial evaluation results could not be retained: %s %s", plan_id, stage
+                logger.warning(
+                    "Partial evaluation results could not be retained: %s %s",
+                    plan_id,
+                    stage,
+                    exc_info=True,
                 )
         elif call["state"] == "failed" and stage == "fit_calibration":
             calibration = {

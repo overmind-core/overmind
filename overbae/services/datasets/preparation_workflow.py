@@ -193,5 +193,5 @@ def expire():
                 update(dataset, preparation_id, "cancelled", [])
                 expired += 1
         except Exception:
-            logger.exception("expiring dataset preparation %s failed", preparation_id)
+            logger.warning("expiring dataset preparation %s failed", preparation_id, exc_info=True)
     return expired

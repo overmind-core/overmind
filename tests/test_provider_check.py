@@ -21,7 +21,7 @@ def charge(project, usd, resource, when):
     )
 
 
-def test_the_daily_check_alerts_only_when_ledger_and_bills_differ_by_more_than_two_percent(
+def test_the_daily_check_alerts_only_when_ledger_and_bills_differ_by_real_money(
     fake_modal, fake_llm, monkeypatch, caplog
 ):
     monkeypatch.setenv("MODAL_ENVIRONMENT", "main")
@@ -39,10 +39,14 @@ def test_the_daily_check_alerts_only_when_ledger_and_bills_differ_by_more_than_t
     results = provider_check.check()
 
     assert [result["within_tolerance"] for result in results] == [True, True]
-    assert "differs from the provider bill" not in caplog.text
+    # Over two percent, but a few cents or dollars.
+    fake_llm.key_usage_monthly = 9.5
+    assert provider_check.check()[1]["within_tolerance"] is True
+    assert not caplog.records
 
-    fake_llm.key_usage_monthly = 6
+    fake_llm.key_usage_monthly = 40
     (_, openrouter) = provider_check.check()
     assert openrouter["within_tolerance"] is False
-    assert "differs from the provider bill by more than 2%" in caplog.text
+    assert "openrouter billed $40.00 and the ledger charged customers $5.00" in caplog.text
+    assert "$35.00 was not charged to anyone" in caplog.text
     assert list(BillingTelemetry.objects.values()) == before

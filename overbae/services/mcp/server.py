@@ -382,7 +382,7 @@ class MCPTransportMiddleware:
                             replace(get_context(), client_name=client_name[:100])
                         )
                     except Exception:
-                        logger.exception("Could not retain MCP connection milestone")
+                        logger.warning("Could not retain MCP connection milestone", exc_info=True)
             return
         await self.app(scope, replay, send)
 

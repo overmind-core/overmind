@@ -265,7 +265,7 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
     }
 
 
-@task("background", deadline=_CHUNK_DEADLINE, alone=True)
+@task("background", deadline=_CHUNK_DEADLINE, alone=True, about="ConnectorCredential.project")
 def import_connector_run(credential_id, run_id):
     """One chunk of an import that a request asked for."""
     from overbae.services.connectors import imports
@@ -273,7 +273,12 @@ def import_connector_run(credential_id, run_id):
     imports.advance(credential_id, run_id)
 
 
-@task("background", deadline=_CHUNK_DEADLINE, recheck=_CHUNK_DEADLINE + 60)
+@task(
+    "background",
+    deadline=_CHUNK_DEADLINE,
+    recheck=_CHUNK_DEADLINE + 60,
+    about="ConnectorCredential.project",
+)
 def follow_connector(credential_id):
     """Pull a connector's next slice when it is due: a backfill chains its slices, and
     auto-sync polls."""
@@ -342,7 +347,12 @@ def sync_connector_chunk(credential_id: str) -> dict:
         beat.set()
 
 
-@task("background", once=True, retry=RetryStrategy(max_attempts=10, linear_wait=30))
+@task(
+    "background",
+    once=True,
+    retry=RetryStrategy(max_attempts=10, linear_wait=30),
+    about="ConnectorCredential.project",
+)
 def relabel_connector(credential_id):
     """The spans are in the collector, so they follow the saved mapping instead of changing
     with it."""

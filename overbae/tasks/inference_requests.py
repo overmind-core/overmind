@@ -6,13 +6,18 @@ from overbae.services import inference_requests
 from overbae.services.provider_progress import collect
 
 
-@task("interactive", recheck=60)
+@task("interactive", recheck=60, about="InferenceRequest.project")
 def inspect_inference_request(request_id):
     inference_requests.advance(request_id)
     return inference_requests.next_look(request_id)
 
 
-@task("background", once=True, retry=RetryStrategy(max_attempts=5, wait=60))
+@task(
+    "background",
+    once=True,
+    retry=RetryStrategy(max_attempts=5, wait=60),
+    about="OperationalRun.project",
+)
 def collect_operation_progress(operation_id):
     run = OperationalRun.objects.filter(pk=operation_id).first()
     if run is None:

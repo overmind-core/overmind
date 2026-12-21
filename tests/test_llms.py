@@ -143,6 +143,12 @@ def test_a_bad_request_is_not_retried(fake_llm, slept):
     assert _attempts_until_refused(fake_llm, 400, "bad request") == 1
 
 
+def test_an_answer_with_no_choices_names_the_providers_error(fake_llm):
+    fake_llm.fail(lambda r: True, 200, "upstream overloaded")
+    with pytest.raises(RuntimeError, match="sent no answer: upstream overloaded"):
+        call_llm("hello", model="gpt-5-mini")
+
+
 @pytest.mark.parametrize("message", ["Missing credentials", "error code: authentication_error"])
 def test_a_credential_error_fails_on_the_first_attempt(fake_llm, slept, message):
     assert _attempts_until_refused(fake_llm, 500, message) == 1

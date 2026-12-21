@@ -445,8 +445,10 @@ def dispatch(identity, *, action_id, tool, arguments):
             ) as error:
                 result, state = research_tools.argument_failure(error), "failed"
             except Exception:
-                logger.exception(
-                    "SDK action outcome requires reconciliation", extra={"action": str(action.pk)}
+                logger.warning(
+                    "SDK action outcome requires reconciliation",
+                    extra={"action": str(action.pk)},
+                    exc_info=True,
                 )
                 result = {
                     "error": "Action outcome is unknown; reconcile its retained receipt before retrying"

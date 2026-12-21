@@ -82,7 +82,7 @@ def settle(
         logger.warning("OpenRouter answer without a generation id for model %s", model)
         return
     if found is None:
-        logger.error("OpenRouter generation without a billing cause: %s", generation)
+        logger.warning("OpenRouter generation without a billing cause: %s", generation)
         return
     usage = {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens}
     try:
@@ -108,7 +108,9 @@ def _charge(found: Cause, generation: str, priced: Decimal | None, model: str, u
             charge_generation(found, generation, priced, model, usage)
             return
     except Exception:
-        logger.exception("Charging OpenRouter generation %s failed; it is retried", generation)
+        logger.warning(
+            "Charging OpenRouter generation %s failed; it is retried", generation, exc_info=True
+        )
         # It may have failed because this thread's connection was dropped. A caller's open
         # transaction stays: closing its connection would undo the caller's own writes.
         if not connection.in_atomic_block:
@@ -120,7 +122,7 @@ def _charge(found: Cause, generation: str, priced: Decimal | None, model: str, u
     try:
         enqueue(price_generation, found.as_dict(), generation, model, cost, usage)
     except Exception:
-        logger.exception("OpenRouter generation charge is lost: %s", generation)
+        logger.warning("OpenRouter generation charge is lost: %s", generation, exc_info=True)
 
 
 def charge_generation(

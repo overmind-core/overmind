@@ -568,10 +568,11 @@ def external_step(plan, role, participant):
                     errors.append(RetryableEvaluationError(exc.reason))
             except Exception as exc:
                 if record.response is None or not isinstance(exc, InputValidationError):
-                    logger.exception(
+                    logger.warning(
                         "External decision request failed for plan %s participant %s",
                         plan.pk,
                         participant["key"],
+                        exc_info=True,
                     )
                 record.state = "failed" if record.response is not None else "submission_unknown"
                 record.error = str(exc)[:1000]

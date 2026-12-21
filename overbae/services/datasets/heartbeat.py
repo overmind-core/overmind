@@ -30,7 +30,7 @@ def start(touch: Callable[[], object], *, owner: str) -> threading.Event:
                 try:
                     touch()
                 except Exception:  # noqa: BLE001 — a database blip must not stop the beat
-                    logger.exception("heartbeat failed for %s", owner)
+                    logger.warning("heartbeat failed for %s", owner, exc_info=True)
         finally:
             connections.close_all()
 

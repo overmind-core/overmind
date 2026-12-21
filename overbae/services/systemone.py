@@ -255,7 +255,7 @@ def call_openrouter(found, body: dict) -> tuple[int, dict]:
             timeout=_OPENROUTER_TIMEOUT,
         )
     except requests.RequestException:
-        logger.exception("OpenRouter systemone request failed")
+        logger.warning("OpenRouter systemone request failed", exc_info=True)
         return _error(502, "The model provider request failed.", "server_error")
     if response.status_code == 429:
         return _error(
@@ -264,7 +264,11 @@ def call_openrouter(found, body: dict) -> tuple[int, dict]:
             "rate_limit_error",
         )
     if not response.ok:
-        logger.error("OpenRouter systemone HTTP %s", response.status_code)
+        logger.log(
+            logging.ERROR if response.status_code in (401, 402, 403) else logging.WARNING,
+            "OpenRouter systemone HTTP %s",
+            response.status_code,
+        )
         return _error(
             502,
             f"The model provider returned an error (HTTP {response.status_code}).",

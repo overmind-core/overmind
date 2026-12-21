@@ -416,7 +416,7 @@ def inspect_upload(
     except (gzip.BadGzipFile, EOFError) as exc:
         raise FileError("The file is not readable gzip.") from exc
     except (OSError, ValueError, csv.Error, pa.ArrowException) as exc:
-        logger.exception("Upload %s inspection failed", upload_id)
+        logger.warning("Upload %s inspection failed", upload_id, exc_info=True)
         message = (
             "The file is not readable Parquet."
             if bare.endswith(".parquet")

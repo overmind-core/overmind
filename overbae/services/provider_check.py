@@ -2,7 +2,7 @@
 
 It reads Modal's billing report and the usage of this environment's OpenRouter key, compares
 each with the ledger's charges of the same provider and window, and logs an error when they
-differ by more than ``TOLERANCE``. It never changes the ledger. What the platform absorbs
+differ by more than ``TOLERANCE`` and ``MINIMUM_USD``. It never changes the ledger. What the platform absorbs
 (gateways, internal checks, unattributed calls) shows up here as a difference.
 """
 
@@ -26,6 +26,8 @@ from overbae.models import BillingTelemetry
 logger = logging.getLogger(__name__)
 
 TOLERANCE = Decimal("0.02")
+# Rounding and work that spans the window's edge move a few dollars.
+MINIMUM_USD = Decimal(5)
 MODAL_DAYS = 7
 
 
@@ -68,7 +70,7 @@ def openrouter_billed() -> tuple[Decimal, datetime]:
 
 def _compare(provider: str, billed: Decimal, charged: Decimal, window: str) -> dict:
     difference = charged - billed
-    off = billed and abs(difference) / billed > TOLERANCE or not billed and charged > 0
+    off = abs(difference) > max(MINIMUM_USD, billed * TOLERANCE)
     result = {
         "provider": provider,
         "window": window,
@@ -78,11 +80,13 @@ def _compare(provider: str, billed: Decimal, charged: Decimal, window: str) -> d
     }
     if off:
         logger.error(
-            "Ledger differs from the provider bill by more than 2%%: %s %s billed %s charged %s",
+            "%s billed $%.2f and the ledger charged customers $%.2f for %s: $%.2f was %s",
             provider,
-            window,
             billed,
             charged,
+            window,
+            abs(difference),
+            "charged too much" if difference > 0 else "not charged to anyone",
         )
     return result
 
