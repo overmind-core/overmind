@@ -48,6 +48,8 @@ _ORDERING = [
     ("openai/gpt-oss-20b", "gpt_oss"),
     ("microsoft/Phi-4-mini-instruct", "phi4"),
     ("google/gemma-4-E4B-it", "gemma4"),
+    ("meta-models/Muse-Glimmer-1.5-30B", "muse_glimmer_15"),
+    ("unsloth/Muse-Glimmer-1.5-30B", "muse_glimmer_15"),
     ("unsloth/Muse-Glimmer-30B", "muse_glimmer"),
     ("LiquidAI/LFM3-1.7B", "lfm3"),
     ("LiquidAI/LFM2.5-1.2B-Instruct", "lfm2"),
@@ -150,6 +152,8 @@ def test_gemma4_train_image() -> None:
     assert resolve("google/gemma-4-E4B-it").train_image == TRAIN_U2026_11_9
     assert resolve("unsloth/Muse-Glimmer-30B").train_image == TRAIN_U2026_8_TF515
     assert resolve("unsloth/Muse-Glimmer-30B").serve_image == "vllm"
+    assert resolve("meta-models/Muse-Glimmer-1.5-30B").train_image == TRAIN_U2026_8_TF515
+    assert resolve("meta-models/Muse-Glimmer-1.5-30B").key == "muse_glimmer_15"
     assert resolve("Qwen/Qwen3-8B").train_image == TRAIN_U2026_10_7
     assert resolve("Qwen/Qwen3.5-2B").train_image == "gdn_2026_12_11"
     assert resolve("meta-llama/Llama-3.1-8B-Instruct").train_image == TRAIN_U2026_10_7
@@ -231,6 +235,7 @@ def test_multimodal_blob() -> None:
     assert is_natively_multimodal_blob("unsloth/Qwen3.8-27B")
     assert is_natively_multimodal_blob("google/gemma-4-E4B-it")
     assert is_natively_multimodal_blob("unsloth/Muse-Glimmer-30B")
+    assert is_natively_multimodal_blob("meta-models/Muse-Glimmer-1.5-30B")
     assert not is_natively_multimodal_blob("Qwen/Qwen3-8B")
 
 
@@ -391,6 +396,20 @@ def test_golden_vllm_argv_muse_glimmer() -> None:
     assert cmd[cmd.index("--reasoning-parser") + 1] == "muse_glimmer"
     kwargs_json = cmd[cmd.index("--default-chat-template-kwargs") + 1]
     assert '"reasoning_strength":"low"' in kwargs_json
+
+
+def test_golden_vllm_argv_muse_glimmer_15() -> None:
+    spec = resolve("meta-models/Muse-Glimmer-1.5-30B")
+    assert spec.tool_call_parser == "muse_glimmer"
+    assert spec.reasoning_parser == "muse_glimmer"
+    assert spec.suppress_reasoning_output is True
+    assert spec.default_chat_template_kwargs == (("reasoning_effort", "low"),)
+    cmd = _argv("meta-models/Muse-Glimmer-1.5-30B")
+    assert cmd[cmd.index("--tool-call-parser") + 1] == "muse_glimmer"
+    assert cmd[cmd.index("--reasoning-parser") + 1] == "muse_glimmer"
+    kwargs_json = cmd[cmd.index("--default-chat-template-kwargs") + 1]
+    assert '"reasoning_effort":"low"' in kwargs_json
+    assert "reasoning_strength" not in kwargs_json
 
 
 def test_strip_training_generation_markers() -> None:

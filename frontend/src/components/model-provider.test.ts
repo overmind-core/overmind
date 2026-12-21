@@ -39,6 +39,7 @@ describe("getModelProviderInfo", () => {
     expect(getModelProviderInfo("google/gemini-2.5-pro").id).toBe("google");
     expect(getModelProviderInfo("meta-llama/Llama-3.3-70B-Instruct").id).toBe("meta");
     expect(getModelProviderInfo("unsloth/Muse-Glimmer-30B").id).toBe("meta");
+    expect(getModelProviderInfo("meta-models/Muse-Glimmer-1.5-30B").id).toBe("meta");
     expect(getModelProviderInfo("unsloth/gemma-4-E2B-it").id).toBe("google");
     expect(getModelProviderInfo("unsloth/gpt-oss-20b-BF16").id).toBe("openai");
     expect(getModelProviderInfo("mistralai/Mistral-Small").id).toBe("mistral");

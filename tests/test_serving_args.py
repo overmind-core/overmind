@@ -216,6 +216,8 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
     assert engine_for("openai/gpt-oss-20b") == "sglang"
     assert engine_for("google/gemma-4-26B-A4B-it") == "vllm"
     assert engine_for("unsloth/Muse-Glimmer-30B") == "vllm"
+    assert engine_for("meta-models/Muse-Glimmer-1.5-30B") == "vllm"
+    assert serverless_engine("meta-models/Muse-Glimmer-1.5-30B") == "vllm"
     assert engine_for("Qwen/Qwen3-Coder-30B-A3B-Instruct") == "vllm"
     assert engine_for("meta-llama/Llama-3.1-8B-Instruct") == "vllm"
     assert engine_for("Qwen/Qwen3-0.6B") == "vllm"
@@ -385,6 +387,10 @@ def test_dflash_argv_for_the_three_bases(tmp_path: Path) -> None:
     assert draft_for("unsloth/Qwen3.8-27B") == ("z-lab/Qwen3.8-27B-DFlash2", 7)
     assert draft_for("Qwen/Qwen3.8-27B") == ("z-lab/Qwen3.8-27B-DFlash2", 7)
     assert draft_for("unsloth/Muse-Glimmer-30B") == ("z-lab/Muse-Glimmer-30B-DFlash2", 7)
+    assert draft_for("meta-models/Muse-Glimmer-1.5-30B") == (
+        "meta-models/Muse-Glimmer-1.5-30B-assistant",
+        7,
+    )
     assert draft_for("unsloth/Llama-3.1-8B-Instruct") == (
         "z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat",
         15,

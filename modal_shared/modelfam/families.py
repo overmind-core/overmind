@@ -157,6 +157,34 @@ GEMMA4 = FamilySpec(
     forced_tool_regex=_GEMMA_TOOL_REGEX,
 )
 
+MUSE_GLIMMER_15 = FamilySpec(
+    key="muse_glimmer_15",
+    patterns=("muse-glimmer-1.5", "muse_glimmer_1.5", "muse-glimmer-1-5"),
+    train_image=TRAIN_U2026_8_TF515,
+    tool_call_parser="muse_glimmer",
+    reasoning_parser="muse_glimmer",
+    # Template defaults to reasoning_effort=xhigh. low is the floor; hide CoT
+    # so answers land in content.
+    suppress_reasoning_output=True,
+    default_chat_template_kwargs=(("reasoning_effort", "low"),),
+    min_max_tokens=48,
+    pretok_headers=(
+        r"<\|start\|>(assistant)(?: to=[^<]+)?(?:<\|channel\|>[^<]+)?<\|message\|>",
+        r"<\|start\|>(user|system|developer)<\|message\|>",
+        r"<\|start\|>(tool) [^|<]+<\|message\|>",
+    ),
+    natively_multimodal=True,
+    multimodal_id_tokens=("muse-glimmer-1.5", "muse_glimmer_1.5", "muse-glimmer-1-5"),
+    notes=(
+        "Meta Muse Glimmer 1.5; FastModel; LoRA-only; u2026_8_tf515 train image. "
+        "Chat template already carries {% generation %} markers."
+    ),
+    hooks_module="families.muse_glimmer",
+    packing=False,
+    forced_tool_regex=_MUSE_TOOL_REGEX,
+    parallel_tool_hint=_MUSE_PARALLEL_HINT,
+)
+
 MUSE_GLIMMER = FamilySpec(
     key="muse_glimmer",
     patterns=("muse-glimmer", "muse_glimmer"),
