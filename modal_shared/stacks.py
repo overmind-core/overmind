@@ -279,7 +279,7 @@ TRAIN_CANARIES: tuple[TrainCanary, ...] = (
     TrainCanary(TRAIN_INKLING, "unsloth/Inkling-2-Mini", "Lora", 26.4, "nightly"),
     TrainCanary(TRAIN_QWEN4, "Qwen/Qwen4-35B-A3B", "Lora", 35.0, "nightly"),
     TrainCanary(TRAIN_U2026_7, "Qwen/Qwen3-0.6B", "Lora", 0.6, "nightly"),
-    TrainCanary(TRAIN_U2026_8_TF515, "meta-models/Muse-Glimmer-1.5-30B", "Lora", 29.6, "nightly"),
+    TrainCanary(TRAIN_U2026_8_TF515, "unsloth/Muse-Glimmer-30B", "Lora", 30.0, "nightly"),
     TrainCanary(
         TRAIN_U2026_8_GPOS, "unsloth/gpt-oss-20b-unsloth-bnb-4bit", "Lora", 21.5, "nightly"
     ),
