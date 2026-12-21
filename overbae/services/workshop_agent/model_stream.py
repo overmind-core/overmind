@@ -14,7 +14,8 @@ from overbae.core.model_registry import (
     resolve_model,
     resolve_openrouter_slug,
 )
-from overbae.models import WorkshopTask
+from overbae.models import BillingService, WorkshopTask
+from overbae.services import billing_ledger, model_meter
 from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.conversation import emit
 
@@ -243,6 +244,8 @@ class ModelStream:
         events = Queue(maxsize=64)
         stopped = Event()
         streams = []
+        # Kept as it arrives: a cancelled turn leaves events unread, and they may be billed.
+        response = {}
 
         def deliver(value):
             while not stopped.is_set():
@@ -257,9 +260,11 @@ class ModelStream:
                 with self.client.responses.create(**arguments, stream=True) as stream:
                     streams.append(stream)
                     for event in stream:
+                        event = event.model_dump(mode="json", exclude_unset=True)
+                        response.update(event.get("response") or {})
                         if stopped.is_set():
                             break
-                        deliver(event.model_dump(mode="json", exclude_unset=True))
+                        deliver(event)
                 deliver(UnknownResponseError("Provider stream ended without a complete response"))
             except Exception as exc:
                 deliver(exc)
@@ -341,5 +346,25 @@ class ModelStream:
                     }
         finally:
             stopped.set()
+            if response.get("id"):
+                self.charge(task, arguments["model"], dict(response))
             for stream in streams:
                 stream.close()
+
+    def charge(self, task, model, response):
+        """Charge a request the provider accepted, also one that was cut or failed."""
+        usage = response.get("usage") or {}
+        model_meter.settle(
+            response["id"],
+            usage.get("cost"),
+            model=response.get("model") or model,
+            prompt_tokens=usage.get("input_tokens"),
+            completion_tokens=usage.get("output_tokens"),
+            found=billing_ledger.cause(
+                task.project_id,
+                BillingService.DATA_WORKSHOP,
+                "workshop_task",
+                task.pk,
+                actor=task.created_by_id,
+            ),
+        )
