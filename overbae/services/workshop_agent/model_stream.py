@@ -244,6 +244,8 @@ class ModelStream:
         events = Queue(maxsize=64)
         stopped = Event()
         streams = []
+        # Kept as it arrives: a cancelled turn leaves events unread, and they may be billed.
+        response = {}
 
         def deliver(value):
             while not stopped.is_set():
@@ -258,9 +260,11 @@ class ModelStream:
                 with self.client.responses.create(**arguments, stream=True) as stream:
                     streams.append(stream)
                     for event in stream:
+                        event = event.model_dump(mode="json", exclude_unset=True)
+                        response.update(event.get("response") or {})
                         if stopped.is_set():
                             break
-                        deliver(event.model_dump(mode="json", exclude_unset=True))
+                        deliver(event)
                 deliver(UnknownResponseError("Provider stream ended without a complete response"))
             except Exception as exc:
                 deliver(exc)
@@ -268,7 +272,6 @@ class ModelStream:
         Thread(target=receive, daemon=True).start()
         last_control = 0
         first_event = None
-        response = {}
         try:
             while True:
                 now = time.monotonic()
@@ -286,7 +289,6 @@ class ModelStream:
                     raise event
                 first_event = first_event if first_event is not None else time.monotonic() - started
                 kind = event["type"]
-                response = event.get("response") or response
                 if kind == "error":
                     error = event.get("error", event)
                     status = event.get("status", 400)
@@ -344,10 +346,10 @@ class ModelStream:
                     }
         finally:
             stopped.set()
+            if response.get("id"):
+                self.charge(task, arguments["model"], dict(response))
             for stream in streams:
                 stream.close()
-            if response.get("id"):
-                self.charge(task, arguments["model"], response)
 
     def charge(self, task, model, response):
         """Charge a request the provider accepted, also one that was cut or failed."""
