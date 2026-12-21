@@ -14,7 +14,8 @@ from overbae.core.model_registry import (
     resolve_model,
     resolve_openrouter_slug,
 )
-from overbae.models import WorkshopTask
+from overbae.models import BillingService, WorkshopTask
+from overbae.services import billing_ledger, model_meter
 from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.conversation import emit
 
@@ -267,6 +268,7 @@ class ModelStream:
         Thread(target=receive, daemon=True).start()
         last_control = 0
         first_event = None
+        response = {}
         try:
             while True:
                 now = time.monotonic()
@@ -284,6 +286,7 @@ class ModelStream:
                     raise event
                 first_event = first_event if first_event is not None else time.monotonic() - started
                 kind = event["type"]
+                response = event.get("response") or response
                 if kind == "error":
                     error = event.get("error", event)
                     status = event.get("status", 400)
@@ -343,3 +346,23 @@ class ModelStream:
             stopped.set()
             for stream in streams:
                 stream.close()
+            if response.get("id"):
+                self.charge(task, arguments["model"], response)
+
+    def charge(self, task, model, response):
+        """Charge a request the provider accepted, also one that was cut or failed."""
+        usage = response.get("usage") or {}
+        model_meter.settle(
+            response["id"],
+            usage.get("cost"),
+            model=response.get("model") or model,
+            prompt_tokens=usage.get("input_tokens"),
+            completion_tokens=usage.get("output_tokens"),
+            found=billing_ledger.cause(
+                task.project_id,
+                BillingService.DATA_WORKSHOP,
+                "workshop_task",
+                task.pk,
+                actor=task.created_by_id,
+            ),
+        )

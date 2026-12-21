@@ -291,7 +291,7 @@ impl PgControlPlaneStore {
         usd: f64,
         kind: &str,
         cause_id: &str,
-        resource: &str,
+        model: &str,
         provider_ref: &str,
         prompt_tokens: Option<i64>,
         completion_tokens: Option<i64>,
@@ -309,6 +309,8 @@ impl PgControlPlaneStore {
             return Ok(());
         };
         let key = format!("scoring:{kind}:{cause_id}:{provider_ref}");
+        // The name the backend's meter uses: the daily check finds a provider's charges by it.
+        let resource = format!("openrouter {model}");
         let quantity = prompt_tokens.unwrap_or(0) + completion_tokens.unwrap_or(0);
         sqlx::query(
             "INSERT INTO overbae_billingtelemetry (
