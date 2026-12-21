@@ -75,7 +75,7 @@ class TrainingPreparationViewSet(mixins.RetrieveModelMixin, viewsets.GenericView
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from exc
         except (ValueError, RuntimeError, OSError) as exc:
-            logger.warning("Could not retry training preparation %s", pk, exc_info=True)
+            logger.exception("Could not retry training preparation %s", pk)
             raise ValidationError("Could not retry preprocessing. Try again.") from exc
         return Response(TrainingPreparationSerializer(preparation).data, status=202)
 
@@ -122,7 +122,7 @@ class TrainingPreparationViewSet(mixins.RetrieveModelMixin, viewsets.GenericView
         except (InputValidationError, DatasetError) as exc:
             raise ValidationError(exc.detail) from exc
         except (ValueError, RuntimeError, OSError) as exc:
-            logger.warning("Could not prepare training dataset %s", dataset.pk, exc_info=True)
+            logger.exception("Could not prepare training dataset %s", dataset.pk)
             raise ValidationError(
                 "Could not prepare this dataset for training. Try again."
             ) from exc

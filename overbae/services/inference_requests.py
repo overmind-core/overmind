@@ -352,6 +352,7 @@ def advance(request_id):
                         "error_code": "",
                     }
             elif state == "failed":
+                logger.error("Inference request %s failed at the provider: %s", request.pk, result)
                 changes = {"state": "failed", "error_code": "provider_failed", "completed_at": now}
     except Exception:
         logger.warning(

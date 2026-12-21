@@ -41,7 +41,7 @@ def test_parser_configuration_has_no_in_process_fallback(settings, tmp_path):
     settings.SANDBOX_URL = ""
     path = tmp_path / "note.txt"
     path.write_text("Retained source")
-    with pytest.raises(documents.DocumentError, match="not configured"):
+    with pytest.raises(documents.ParserMisconfiguredError, match="not configured"):
         documents.extract(path, filename=path.name)
 
 

@@ -22,7 +22,7 @@ from procrastinate import RetryStrategy
 
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
-from overbae.jobs import JobAborted, enqueue, pending, task
+from overbae.jobs import JobAborted, enqueue, failure_level, pending, recovered, task
 from overbae.models import FinetuningJob, FinetuningJobEvent
 from overbae.services import (
     finetuning_eval,
@@ -511,9 +511,14 @@ def _nothing_submitted(job) -> bool:
     try:
         training_submission.recover(job)
     except Exception:  # noqa: BLE001 - the next look asks again
-        logger.warning(
-            "Provider submission reconciliation unavailable for %s", job.pk, exc_info=True
+        logger.log(
+            failure_level(f"submission:{job.pk}", 60),
+            "Provider submission reconciliation unavailable for %s",
+            job.pk,
+            exc_info=True,
         )
+    else:
+        recovered(f"submission:{job.pk}")
     return False
 
 

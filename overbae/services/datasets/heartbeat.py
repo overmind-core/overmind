@@ -58,6 +58,7 @@ def take(job, *, running: bool) -> str:
         if job.attempts >= MAX_ATTEMPTS - 1:
             # The last holder may still be running; it must find no row it owns.
             job.attempt, job.lease_until = None, None
+            logger.error("%s %s failed: %s", type(job).__name__, job.pk, STOPPED)
             return "exhausted"
         job.attempts += 1
     else:

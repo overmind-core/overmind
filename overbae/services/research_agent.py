@@ -782,11 +782,7 @@ def run_tool(agent, action):
             agent, action, research_tools.argument_failure(exc), fence=fence, state="failed"
         )
     except Exception:
-        logger.warning(
-            "Research action outcome requires reconciliation",
-            extra={"action": str(action.pk)},
-            exc_info=True,
-        )
+        logger.exception("Research action %s ended with an unknown outcome", action.pk)
         settle_tool(
             agent,
             action,

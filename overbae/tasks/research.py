@@ -4,7 +4,7 @@ from django.db.models import Q
 from procrastinate import RetryStrategy
 from temporalio.service import RPCError
 
-from overbae.jobs import enqueue, task
+from overbae.jobs import enqueue, failure_level, recovered, task
 from overbae.models import ResearchAgent, ResearchAssignment, ResearchExperiment
 
 logger = logging.getLogger(__name__)
@@ -66,9 +66,14 @@ def follow_run(assignment_id):
             research_agent.reconcile(run)
         except Exception:
             # The run's agents and flow go on; the next look settles it again.
-            logger.warning(
-                "Research reconciliation failed for assignment %s", assignment_id, exc_info=True
+            logger.log(
+                failure_level(f"research:{assignment_id}", 60),
+                "Research reconciliation failed for assignment %s",
+                assignment_id,
+                exc_info=True,
             )
+        else:
+            recovered(f"research:{assignment_id}")
     for action in research_qualification.pending_actions([assignment_id]).select_related(
         "agent__assignment"
     ):

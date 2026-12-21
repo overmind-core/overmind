@@ -66,7 +66,8 @@ class Options:
     recheck: int | None = None
     once: bool = False
     alone: bool = False
-    about: str | None = None
+    # The project's path, and the argument that holds the record's key.
+    about: tuple[str, str] | None = None
 
 
 OPTIONS: dict[str, Options] = {}
@@ -109,7 +110,9 @@ def task(
         strategy = retry or (FIRST_LOOK if recheck else False)
         registered = app.task(queue=queue, retry=strategy)(function)
         single = once or recheck is not None
-        OPTIONS[registered.name] = Options(deadline, recheck, single, alone or single, about)
+        # By name: Postgres does not keep the order of the stored arguments.
+        subject = about and (about, next(iter(inspect.signature(function).parameters)))
+        OPTIONS[registered.name] = Options(deadline, recheck, single, alone or single, subject)
         if cron:
             # A tick that finds the last one waiting or running is dropped or waits its turn.
             app.periodic(
@@ -199,43 +202,63 @@ def cancel(job, /, **match) -> None:
         app.job_manager.cancel_job_by_id(identifier, abort=True)
 
 
-def still_failing(name: str, every: int) -> bool:
-    """Whether ``name``, which runs again after ``every`` seconds, keeps failing."""
-    key = f"failed-looks:{hashlib.sha256(name.encode()).hexdigest()}"
-    count = cache.get(key, 0) + 1
-    cache.set(key, count, timeout=3 * every)
-    return count >= FAILED_LOOKS
+def _failed_looks(name: str) -> str:
+    return f"failed-looks:{hashlib.sha256(name.encode()).hexdigest()}"
+
+
+def failure_level(name: str, every: int) -> int:
+    """The log level for a failure of ``name``, which runs again after ``every`` seconds: an
+    ERROR once it has failed ``FAILED_LOOKS`` times with no ``recovered`` between."""
+    key = _failed_looks(name)
+    try:
+        count = cache.get(key, 0) + 1
+        cache.set(key, count, timeout=3 * every)
+    except Exception:  # noqa: BLE001 - the caller is handling another failure
+        return logging.ERROR
+    return logging.ERROR if count >= FAILED_LOOKS else logging.WARNING
+
+
+def recovered(name: str) -> None:
+    """``name`` worked: its next failure is the first one again."""
+    try:
+        cache.delete(_failed_looks(name))
+    except Exception:  # noqa: BLE001 - the work itself is done
+        logger.warning("Could not clear the failures of %s", name, exc_info=True)
 
 
 def _subject(name: str, arguments: dict[str, Any]) -> tuple[str, Any] | None:
     about = OPTIONS[name].about if name in OPTIONS else None
-    return (about, next(iter(arguments.values()))) if about and arguments else None
+    if about is None:
+        return None
+    path, argument = about
+    return path, arguments.get(argument)
 
 
 def execute(job, row, run: Callable[[], Any]) -> Any:
     """Run the job of ``row``, with its telemetry and its next look already committed."""
     options, arguments = OPTIONS[job.name], row.task_kwargs
-    postponed = None
+    # Raised again after the transaction, which would report it by itself, without the project.
+    failure = None
     subject = _subject(job.name, arguments)
     with telemetry.job(job.name, queue=job.queue, arguments=arguments, subject=subject):
         try:
-            return _follow(job, arguments, run) if options.recheck else run()
+            if not options.recheck:
+                return run()
+            following = _follow(job, arguments, run)
+            recovered(_key(job, arguments))
+            return following
         except JobAborted:
             raise
         except Exception as error:
-            # Raised again below, outside the transaction: a retry is not a failure yet.
-            if not job.get_retry_exception(error, row):
-                final = not options.recheck or still_failing(_key(job, arguments), options.recheck)
-                logger.log(
-                    logging.ERROR if final else logging.WARNING,
-                    "Job %s failed",
-                    job.name,
-                    exc_info=True,
-                )
-                raise
-            logger.warning("Job %s will retry: %s", job.name, type(error).__name__)
-            postponed = error
-    raise postponed
+            failure = error
+            if job.get_retry_exception(error, row):
+                logger.warning("Job %s will retry: %s", job.name, type(error).__name__)
+            else:
+                level = logging.ERROR
+                if options.recheck:
+                    level = failure_level(_key(job, arguments), options.recheck)
+                logger.log(level, "Job %s failed", job.name, exc_info=True)
+    raise failure
 
 
 def _follow(job, arguments, run):
@@ -269,13 +292,14 @@ def run_lost_again() -> int:
         )
         next_look = followed.exists()
         if options is None or row.attempts >= MAX_LOST or next_look:
-            if not next_look:
-                subject = _subject(row.task_name, row.args)
-                logger.error(
-                    "Job %s (%s) lost its worker and does not run again",
-                    row.task_name,
-                    row.pk,
-                    extra={"project_id": subject and telemetry.project_of(subject)},
+            level, outcome = logging.ERROR, "does not run again"
+            if next_look:
+                every = options.recheck if options else None
+                level = failure_level(row.queueing_lock, every) if every else logging.WARNING
+                outcome = "is looked at again"
+            with telemetry.working_for(_subject(row.task_name, row.args)):
+                logger.log(
+                    level, "Job %s (%s) lost its worker and %s", row.task_name, row.pk, outcome
                 )
             async_to_sync(app.job_manager.finish_job_by_id_async)(
                 row.pk, status=Status.FAILED, delete_job=False

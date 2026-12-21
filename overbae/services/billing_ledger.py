@@ -202,7 +202,7 @@ def charge(
         if BillingTelemetry.objects.filter(idempotency_key=key).exists():
             logger.info("billing ledger idempotent skip key=%s", key)
         else:
-            logger.warning("Provider cost was not recorded and is absorbed: %s", key, exc_info=True)
+            logger.exception("Provider cost was not recorded and is absorbed: %s", key)
         return None
 
 

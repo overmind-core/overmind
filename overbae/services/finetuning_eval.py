@@ -9,6 +9,7 @@ frozen matrix. Grouped jobs share identical incumbent baseline runs.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +18,7 @@ from django.utils import timezone
 
 from overbae.core.model_registry import PROVIDERS
 from overbae.innermind import comparison, runs
-from overbae.jobs import enqueue
+from overbae.jobs import enqueue, failure_level, recovered
 from overbae.models import EvalRun, FinetuningJob
 from overbae.services.datasets.alignment import system_prompt
 from overbae.services.model_catalog import resolve_training_openrouter_slug
@@ -360,6 +361,18 @@ def reset_before_evals_for_retry(job) -> None:
     job.progress = progress
 
 
+@contextmanager
+def _tolerated(job, message: str):
+    """One part of a tick. The others run when it fails, and the next tick tries it again."""
+    name = f"{message}:{job.id}"
+    try:
+        yield
+    except Exception:  # noqa: BLE001
+        logger.log(failure_level(name, 60), message, job.id, exc_info=True)
+    else:
+        recovered(name)
+
+
 def tick_job_evals(job) -> list[dict[str, Any]]:
     """Idempotent: launch any missing evals + sync scores. Safe every poll."""
     if not job_wants_evals(job):
@@ -370,26 +383,22 @@ def tick_job_evals(job) -> list[dict[str, Any]]:
     if job.status in (FinetuningJob.Status.FAILED, FinetuningJob.Status.CANCELLED):
         return serialize_job_evals(job)
     after_training = job.status in (FinetuningJob.Status.DEPLOYING, FinetuningJob.Status.SUCCEEDED)
-    try:
+    with _tolerated(job, "Baseline eval launch failed for FT job %s"):
         ensure_baseline_eval(job)
         for model_id in (job.benchmark_models or [])[1:]:
             ensure_comparator_eval(job, model_id=model_id)
         if job.eval_model_before:
             ensure_target_eval(job, kind=FinetuningJobEval.Kind.MODEL_BEFORE)
-    except Exception:  # noqa: BLE001
-        logger.warning("Baseline eval launch failed for FT job %s", job.id, exc_info=True)
     if after_training:
-        try:
+        with _tolerated(job, "After-training eval launch failed for FT job %s"):
             if job.eval_incumbent_after:
                 ensure_target_eval(job, kind=FinetuningJobEval.Kind.INCUMBENT_AFTER)
             ensure_final_eval(job)
-        except Exception:  # noqa: BLE001
-            logger.warning("After-training eval launch failed for FT job %s", job.id, exc_info=True)
 
-    try:
+    result = None
+    with _tolerated(job, "Eval score sync failed for FT job %s"):
         result = sync_eval_scores(job)
-    except Exception:  # noqa: BLE001
-        logger.warning("Eval score sync failed for FT job %s", job.id, exc_info=True)
+    if result is None:
         result = serialize_job_evals(job)
     return result
 

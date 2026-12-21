@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from overbae.api.credit_gate import PaymentRequired
 from overbae.core.errors import InputValidationError
-from overbae.jobs import enqueue, until
+from overbae.jobs import enqueue, failure_level, recovered, until
 from overbae.models import (
     BillingTelemetry,
     Capability,
@@ -811,7 +811,14 @@ def materialize_due(limit=PAGE, *, experiments=None):
             ResearchExperimentTrigger.objects.filter(pk=identifier, version=version).update(
                 next_at=timezone.now() + RECHECK, note="source_retry"
             )
-            logger.warning("Trigger source %s will retry", identifier, exc_info=True)
+            logger.log(
+                failure_level(f"trigger:{identifier}", RECHECK.seconds),
+                "Trigger source %s will retry",
+                identifier,
+                exc_info=True,
+            )
+        else:
+            recovered(f"trigger:{identifier}")
         if count >= limit:
             break
     return count
@@ -1199,7 +1206,14 @@ def reconcile(limit=PAGE, *, experiments=None):
                 )
             except Exception:
                 defer(ResearchTriggerFire.objects.get(pk=identifier), "admission_retry")
-                logger.warning("Trigger admission %s will retry", identifier, exc_info=True)
+                logger.log(
+                    failure_level(f"admission:{identifier}", RECHECK.seconds),
+                    "Trigger admission %s will retry",
+                    identifier,
+                    exc_info=True,
+                )
+            else:
+                recovered(f"admission:{identifier}")
             considered += 1
     return considered
 

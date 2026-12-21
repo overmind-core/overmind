@@ -172,6 +172,8 @@ def test_an_alert_names_the_project_and_the_person():
         f"project Support Copilot ({project.pk}), user Grace Hopper ({other.pk})"
     )
     assert telemetry.affected(project.pk) == owned
+    long = telemetry.affected(project.pk, 123, project_name="\u754c" * 90, user_name="\u754c" * 90)
+    assert len(long.encode()) <= 255 and long.endswith("(123)")
     with telemetry.job("land", queue="q", arguments={}, subject=("Dataset.project", dataset.pk)):
         assert telemetry.affected() == owned
     assert telemetry.affected() == "no project or user"

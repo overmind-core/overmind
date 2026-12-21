@@ -781,18 +781,20 @@ def execute(task_id, inputs):
             logger.warning("could not clean up completed dataset import %s", run.pk, exc_info=True)
         return {"status": "ok", "rows": rows}
     except Exception as exc:  # noqa: BLE001 — a failed attempt retains its exact source
-        # A coded error is a rule the source broke, and the person who uploaded it reads why.
+        code = getattr(exc, "code", None)
+        retrying = code == "parser_unavailable" and run.attempts < MAX_ATTEMPTS
+        # Any other coded error is a rule the source broke, and its uploader reads why.
+        ours = code in {None, "parser_unavailable", "parser_misconfigured"}
         logger.log(
-            logging.WARNING if hasattr(exc, "code") else logging.ERROR,
+            logging.ERROR if ours and not retrying else logging.WARNING,
             "dataset import %s failed",
             run.pk,
             exc_info=True,
         )
-        if getattr(exc, "code", "") == "parser_unavailable" and run.attempts < MAX_ATTEMPTS:
+        if retrying:
             # The import stays claimed until its lease lapses; admission then retries it.
-            retrying = True
             return {"status": "retry", "error": str(exc)}
-        fail(claimed, str(exc), code=getattr(exc, "code", "import_failed"))
+        fail(claimed, str(exc), code=code or "import_failed")
         return {"status": "failed", "error": str(exc)}
     except BaseException:
         fail(claimed, WORKER_STOPPED, code="worker_timeout")

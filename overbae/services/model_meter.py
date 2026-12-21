@@ -122,7 +122,7 @@ def _charge(found: Cause, generation: str, priced: Decimal | None, model: str, u
     try:
         enqueue(price_generation, found.as_dict(), generation, model, cost, usage)
     except Exception:
-        logger.warning("OpenRouter generation charge is lost: %s", generation, exc_info=True)
+        logger.exception("OpenRouter generation charge is lost: %s", generation)
 
 
 def charge_generation(

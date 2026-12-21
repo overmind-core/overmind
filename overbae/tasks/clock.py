@@ -19,13 +19,13 @@ def _each(*steps, every=None):
         try:
             step()
         except Exception:
-            once = every and not jobs.still_failing(f"clock:{step.__name__}", every)
-            logger.log(
-                logging.WARNING if once else logging.ERROR,
-                "Scheduled step %s failed",
-                step.__name__,
-                exc_info=True,
-            )
+            level = logging.ERROR
+            if every:
+                level = jobs.failure_level(f"clock:{step.__name__}", every)
+            logger.log(level, "Scheduled step %s failed", step.__name__, exc_info=True)
+        else:
+            if every:
+                jobs.recovered(f"clock:{step.__name__}")
 
 
 @jobs.task("control", cron="* * * * *")

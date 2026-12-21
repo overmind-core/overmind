@@ -999,6 +999,7 @@ def advance_deployment(deployment_id) -> None:
             )
             return
         if deployed.deployment_deadline and timezone.now() >= deployed.deployment_deadline:
+            logger.error("Deployment %s passed its deadline", deployed.pk)
             _finish(deployed, error="Deployment deadline exceeded. Checkpoint preserved.")
             return
         if deployed.deployment_call_id:

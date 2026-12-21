@@ -18,12 +18,12 @@ from uuid import UUID
 
 import newrelic.agent
 from django.apps import apps
-from django.db import connection
+from django.db import connection, transaction
 
 RELEASE = os.environ.get("OVERMIND_RELEASE", "")
 
-# New Relic keeps 255 bytes of an attribute, and ``affected`` holds two names.
-NAME_LENGTH = 60
+# New Relic keeps 255 bytes of an attribute, and ``affected`` holds two names and two IDs.
+NAME_BYTES = 60
 
 logger = logging.getLogger(__name__)
 
@@ -80,11 +80,18 @@ def job(
     application = newrelic.agent.application()
     with scope(), newrelic.agent.BackgroundTask(application, name=name, group="Job"):
         annotate(release=RELEASE, task=name, queue=queue, **ids)
-        token = _subject.set(subject)
-        try:
+        with working_for(subject):
             yield
-        finally:
-            _subject.reset(token)
+
+
+@contextmanager
+def working_for(subject: tuple[str, Any] | None) -> Iterator[None]:
+    """Errors logged inside name the project that ``subject`` leads to."""
+    token = _subject.set(subject)
+    try:
+        yield
+    finally:
+        _subject.reset(token)
 
 
 def current() -> dict[str, Any]:
@@ -103,6 +110,10 @@ def project_of(subject: tuple[str, Any]) -> Any:
     return records.values_list(path, flat=True).first()
 
 
+def _short(name: str) -> str:
+    return name.encode()[:NAME_BYTES].decode(errors="ignore") or "unnamed"
+
+
 def affected(
     project_id: Any = None, user_id: Any = None, *, project_name: str = "", user_name: str = ""
 ) -> str:
@@ -115,16 +126,19 @@ def affected(
         # Only a request or a job closes the connection of its thread afterwards.
         opened = connection.connection is None
         try:
-            if project_id is None and (subject := _subject.get()):
-                project_id = project_of(subject)
-            if project_id and not (project_name and user_id):
-                projects = apps.get_model("overbae", "Project")._base_manager
-                found = projects.filter(pk=project_id).values("name", "owner_id").first() or {}
-                project_name = project_name or found.get("name", "")
-                user_id = user_id or found.get("owner_id")
-            if user_id and not user_name:
-                user = apps.get_model("overbae", "User")._base_manager.filter(pk=user_id).first()
-                user_name = user.get_full_name() if user else ""
+            # A savepoint: a query that fails must not abort the caller's transaction.
+            with transaction.atomic():
+                if project_id is None and (subject := _subject.get()):
+                    project_id = project_of(subject)
+                if project_id and not (project_name and user_id):
+                    projects = apps.get_model("overbae", "Project")._base_manager
+                    found = projects.filter(pk=project_id).values("name", "owner_id").first() or {}
+                    project_name = project_name or found.get("name", "")
+                    user_id = user_id or found.get("owner_id")
+                if user_id and not user_name:
+                    users = apps.get_model("overbae", "User")._base_manager
+                    user = users.filter(pk=user_id).first()
+                    user_name = user.get_full_name() if user else ""
         finally:
             if opened:
                 connection.close()
@@ -132,8 +146,8 @@ def affected(
         logger.warning("Could not name the project and user of a failure", exc_info=True)
     if not project_id and not user_id:
         return "no project or user"
-    project = f"project {project_name[:NAME_LENGTH] or 'unnamed'} ({project_id})"
-    user = f"user {user_name[:NAME_LENGTH] or 'unnamed'} ({user_id})"
+    project = f"project {_short(project_name)} ({project_id})"
+    user = f"user {_short(user_name)} ({user_id})"
     return ", ".join([project] * bool(project_id) + [user] * bool(user_id))
 
 

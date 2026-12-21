@@ -106,6 +106,12 @@ def _client(
     )
 
 
+def _refusal_level(response: httpx.Response) -> int:
+    """Our own token refused is the platform's fault, like a 5xx; the rest is the caller's."""
+    ours = response.status_code >= 500 or response.status_code in (401, 403)
+    return logging.ERROR if ours else logging.WARNING
+
+
 def _rpc(
     client: httpx.Client,
     path: str,
@@ -125,7 +131,7 @@ def _rpc(
         return None
     if response.status_code >= 400:
         logger.log(
-            logging.ERROR if response.status_code >= 500 else logging.WARNING,
+            _refusal_level(response),
             "Collector request %s returned %s for project %s: %s",
             path,
             response.status_code,
@@ -826,13 +832,15 @@ def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
             reason = f"Trace collector returned HTTP {response.status_code}."
             # 404 is the collector of the release before this one, while a deploy replaces it.
             if response.status_code < 500 and response.status_code != 404:
-                logger.warning(
+                logger.log(
+                    _refusal_level(response),
                     "Collector refused to score for project %s: HTTP %s",
                     project_id,
                     response.status_code,
                 )
                 raise CollectorError(reason)
         if time.monotonic() >= deadline:
+            logger.error("Collector did not score for project %s in time: %s", project_id, reason)
             raise CollectorError(reason)
         time.sleep(_SCORE_RETRY_SECONDS)
 

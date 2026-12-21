@@ -19,6 +19,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from modal_shared import container_meter
+from overbae import jobs
 from overbae.models import (
     BillingService,
     DecisionPerformanceRun,
@@ -240,8 +241,14 @@ def collect() -> int:
         try:
             done = charge_report(report, card)
         except Exception:
-            logger.warning("Container report was not charged: %s", key, exc_info=True)
+            logger.log(
+                jobs.failure_level(f"container:{key}", 60),
+                "Container report was not charged: %s",
+                key,
+                exc_info=True,
+            )
             continue
+        jobs.recovered(f"container:{key}")
         charged += done
         if done and report.get("stopped"):
             MeteredContainer.objects.filter(pk=report["container"]).update(finished=True)
