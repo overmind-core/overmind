@@ -199,7 +199,9 @@ class LogContext(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         for name, value in current().items():
-            setattr(record, name, value)
+            # What the log call names itself is more exact than what its request or job names.
+            if not hasattr(record, name):
+                setattr(record, name, value)
         linking = newrelic.agent.get_linking_metadata()
         for key in ("trace.id", "span.id"):
             if linking.get(key):

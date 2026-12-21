@@ -5,6 +5,7 @@ The agent runs in a child process: initializing it instruments every module it i
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -159,6 +160,14 @@ def test_health_checks_send_no_transaction(sent):
     names = {intrinsics["name"] for intrinsics, _ in sent.transaction_events()}
     assert "OtherTransaction/Function/reap_stuck_runs" in names
     assert not any(name.endswith("health_check") for name in names)
+
+
+def test_the_project_a_log_call_names_wins_over_the_one_in_its_request():
+    record = logging.makeLogRecord({"project_id": "named"})
+    with telemetry.scope():
+        telemetry.annotate(project_id="from-the-query", route="/x")
+        telemetry.LogContext().filter(record)
+    assert (record.project_id, record.route) == ("named", "/x")
 
 
 @pytest.mark.django_db
