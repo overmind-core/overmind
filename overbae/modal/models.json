@@ -3004,7 +3004,8 @@
             "context_length": 131072,
             "validated_context_length": true,
             "context_gpus": [
-              {"max_context_length": 131072, "gpu_type": "H100", "gpu_count": 1}
+              {"max_context_length": 65536, "gpu_type": "H100", "gpu_count": 1},
+              {"max_context_length": 131072, "gpu_type": "H200", "gpu_count": 1}
             ]
           }
         },
