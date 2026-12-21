@@ -425,7 +425,7 @@ class TestPacking:
                 "avg_input_chars": 600,
                 "avg_output_chars": 300,
             },
-            model_id="unsloth/Muse-Glimmer-30B",
+            model_id="meta-models/Muse-Glimmer-1.5-30B",
         )
         assert plan.packing is False
         assert any("packing disabled" in n for n in plan.notes)

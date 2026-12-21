@@ -44,6 +44,7 @@ _DRAFTS: dict[str, tuple[str, int]] = {
     "Qwen/Qwen3.8-27B": ("z-lab/Qwen3.8-27B-DFlash2", 7),
     "unsloth/Qwen3.8-27B": ("z-lab/Qwen3.8-27B-DFlash2", 7),
     "unsloth/Muse-Glimmer-30B": ("z-lab/Muse-Glimmer-30B-DFlash2", 7),
+    "meta-models/Muse-Glimmer-1.5-30B": ("meta-models/Muse-Glimmer-1.5-30B-assistant", 7),
 }
 
 

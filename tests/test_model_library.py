@@ -9,6 +9,7 @@ pytestmark = pytest.mark.covers("model-runtime")
 
 def test_unsloth_hosted_models_resolve_to_their_vendor():
     assert _provider_from_id("unsloth/Muse-Glimmer-30B") == "Meta"
+    assert _provider_from_id("meta-models/Muse-Glimmer-1.5-30B") == "Meta"
     assert _provider_from_id("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B") == "NVIDIA"
     assert _provider_from_id("unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B") == "NVIDIA"
     assert _provider_from_id("openai/gpt-oss-20b") == "Open AI"
