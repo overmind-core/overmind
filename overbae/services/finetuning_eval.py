@@ -287,7 +287,7 @@ def start_before_evals(job) -> None:
         try:
             _verify_shared_base(job)
         except Exception:  # noqa: BLE001 — evaluation setup must not block GPU training
-            logger.warning("Base model check failed for FT job %s", job.id, exc_info=True)
+            logger.exception("Base model check failed for FT job %s", job.id)
     follow(job)
     tick_job_evals(job)
 
@@ -948,13 +948,11 @@ def _launch_eval(
             job=job,
             eval_run=run,
             kind=kind,
-            status=FinetuningJobEval.Status.PENDING,
+            status=FinetuningJobEval.Status.RUNNING,
             checkpoint_id=checkpoint_id,
             checkpoint_step=checkpoint_step,
             model_id=model_id,
         )
-
-    runs.launch(run)
-    row.status = FinetuningJobEval.Status.RUNNING
-    row.save(update_fields=["status"])
+        # In this transaction: a row without its job would never be launched again.
+        runs.launch(run)
     return row

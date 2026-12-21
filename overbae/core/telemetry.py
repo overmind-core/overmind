@@ -33,6 +33,7 @@ _attributes: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Context
 _subject: contextvars.ContextVar[tuple[str, Any] | None] = contextvars.ContextVar(
     "telemetry_subject", default=None
 )
+_request: contextvars.ContextVar[Any] = contextvars.ContextVar("telemetry_request", default=None)
 
 
 class PlatformError(Exception):
@@ -171,7 +172,7 @@ class NewRelicErrors(logging.Handler):
             failed = record.exc_info and record.exc_info[0] is not None
             if failed:
                 text = f"{text}: {record.exc_info[1]}"
-            known = {**current(), **vars(record)}
+            known = {**current(), **_requester(), **vars(record)}
             who = {
                 name: known[name]
                 for name in ("project_id", "user_id", "project_name", "user_name")
@@ -241,6 +242,17 @@ def request_attributes(request) -> dict[str, Any]:
     }
 
 
+def _requester() -> dict[str, Any]:
+    """Who made the request that is being served. The view authenticates it, so its
+    attributes name the user only once the view has returned; an error may come before."""
+    if (request := _request.get()) is None:
+        return {}
+    try:
+        return _clean(request_attributes(request))
+    except Exception:  # noqa: BLE001 - reading the user may query the database that failed
+        return {}
+
+
 class RequestTelemetry:
     """Names the route, user and project on each Django request's New Relic transaction."""
 
@@ -249,7 +261,11 @@ class RequestTelemetry:
 
     def __call__(self, request):
         with scope():
-            response = self.get_response(request)
+            token = _request.set(request)
+            try:
+                response = self.get_response(request)
+            finally:
+                _request.reset(token)
             # DRF authenticates inside the view and mirrors user and auth onto this request.
             attributes = request_attributes(request)
             annotate(**attributes)

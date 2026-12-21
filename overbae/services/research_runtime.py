@@ -445,7 +445,15 @@ def dispatch(identity, *, action_id, tool, arguments):
             ) as error:
                 result, state = research_tools.argument_failure(error), "failed"
             except Exception:
-                logger.exception("SDK action %s ended with an unknown outcome", action.pk)
+                logger.exception(
+                    "SDK action %s ended with an unknown outcome",
+                    action.pk,
+                    # The runner's own token makes this request, for the person who started it.
+                    extra={
+                        "project_id": agent.assignment.project_id,
+                        "user_id": agent.assignment.created_by_id,
+                    },
+                )
                 result = {
                     "error": "Action outcome is unknown; reconcile its retained receipt before retrying"
                 }

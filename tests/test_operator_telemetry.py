@@ -137,6 +137,7 @@ def test_an_error_logged_inside_a_view_names_its_route_and_project(sent):
     assert custom["route"] == "/api/projects/(?P<project_id>[^/.]+)/datasets/"
     assert custom["project_id"] == "proj-9"
     assert custom["release"] == "sha-test123"
+    assert custom["affected"] == "project unnamed (proj-9), user unnamed (42)"
 
 
 def test_the_request_names_its_user_once_the_view_has_run(sent):
