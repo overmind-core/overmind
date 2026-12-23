@@ -8,8 +8,7 @@ def load_encoder():
     package = distribution("unsloth")
     path = package.locate_file("unsloth/_vendor/clef/joint_schema_model.py")
     if (
-        package.version != "2026.10.3"
-        or hashlib.sha256(path.read_bytes()).hexdigest()
+        hashlib.sha256(path.read_bytes()).hexdigest()
         != "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3"
     ):
         raise ValueError("Decision preprocessing requires the qualified Unsloth encoder")

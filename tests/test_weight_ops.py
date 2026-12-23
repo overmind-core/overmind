@@ -20,6 +20,7 @@ from overbae.modal.weight_ops import (  # noqa: E402
     fix_model_type,
     merge_lora_weights,
     prepare_fp8_weights,
+    quantize_checkpoint,
 )
 
 pytestmark = pytest.mark.covers("model-runtime")
@@ -329,6 +330,59 @@ def test_fix_model_type_drops_nano_layers_block_type(tmp_path: Path):
     )
     fix_model_type(d)
     cfg = json.loads((d / "config.json").read_text())
+    assert "layers_block_type" not in cfg
+    assert cfg["hybrid_override_pattern"] == "M-M-M*-"
+
+
+def test_quantize_checkpoint_nests_flat_qwen_before_base_restore(tmp_path: Path):
+    base = tmp_path / "base"
+    source = tmp_path / "source"
+    out = tmp_path / "out"
+    base.mkdir()
+    source.mkdir()
+    (base / "preprocessor_config.json").write_text("{}")
+    (base / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "text_config": {"hidden_size": 8},
+                "vision_config": {"depth": 1},
+            }
+        )
+    )
+    (source / "tokenizer.json").write_text("{}")
+    (source / "config.json").write_text(
+        json.dumps({"model_type": "qwen3_5_text", "hidden_size": 16})
+    )
+
+    quantize_checkpoint(source, out, base_model_dir=base, quantize=False)
+
+    cfg = json.loads((out / "config.json").read_text())
+    assert cfg["model_type"] == "qwen3_5"
+    assert "text_config" not in cfg["text_config"]
+    assert cfg["text_config"]["hidden_size"] == 16
+    assert cfg["vision_config"] == {"depth": 1}
+    assert (out / "preprocessor_config.json").is_file()
+
+
+def test_quantize_checkpoint_keeps_nano_layers_block_type_dropped(tmp_path: Path):
+    base = tmp_path / "base"
+    source = tmp_path / "source"
+    out = tmp_path / "out"
+    base.mkdir()
+    source.mkdir()
+    nano = {
+        "model_type": "nemotron_h",
+        "hybrid_override_pattern": "M-M-M*-",
+        "layers_block_type": ["mamba", "mamba", "mamba", "attention"],
+    }
+    (base / "config.json").write_text(json.dumps(nano))
+    (source / "tokenizer.json").write_text("{}")
+    (source / "config.json").write_text(json.dumps(nano))
+
+    quantize_checkpoint(source, out, base_model_dir=base, quantize=False)
+
+    cfg = json.loads((out / "config.json").read_text())
     assert "layers_block_type" not in cfg
     assert cfg["hybrid_override_pattern"] == "M-M-M*-"
 

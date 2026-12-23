@@ -388,6 +388,9 @@ def validate_operation(project, node, connected, *, objective=None):
             has_development="development" in connected,
             provider=settings.FINETUNING_BACKEND,
             monitoring=run.get("monitoring"),
+            model_id=selection["model"]
+            if isinstance(selection, dict) and isinstance(selection.get("model"), str)
+            else "",
         )
     if operation.get("tool") == "platform" and source_known and source["kind"] == "data":
         experiment_execution.arguments(node, {"data": source["config"]})
