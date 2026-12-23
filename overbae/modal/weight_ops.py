@@ -283,9 +283,10 @@ def quantize_checkpoint(
         tokenizer = AutoTokenizer.from_pretrained(str(source_dir), trust_remote_code=True)
         tokenizer.save_pretrained(str(output_dir))
     restore_multimodal_sidecars(Path(source_dir), Path(output_dir))
+    fix_model_type(output_dir, base_model_dir=base_model_dir)
+    # After nest: a flat qwen3_5_text config must not absorb the base text_config first.
     if base_model_dir is not None:
         restore_multimodal_sidecars(Path(base_model_dir), Path(output_dir))
-    fix_model_type(output_dir, base_model_dir=base_model_dir)
 
 
 def _is_lora_key(key: str) -> bool:

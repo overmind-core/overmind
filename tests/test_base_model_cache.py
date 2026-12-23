@@ -190,7 +190,14 @@ def test_fp8_restores_processor_files_from_the_base_when_merge_dropped_them(tmp_
     (base / "processor_config.json").write_text("{}")
     (base / "video_preprocessor_config.json").write_text("{}")
     (base / "config.json").write_text(
-        json.dumps({"vision_config": {"depth": 1}, "image_token_id": 1})
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "text_config": {"hidden_size": 8},
+                "vision_config": {"depth": 1},
+                "image_token_id": 1,
+            }
+        )
     )
     (merged / "config.json").write_text(json.dumps({"model_type": "qwen3_5_text"}))
     (out / "config.json").write_text(
@@ -209,6 +216,7 @@ def test_fp8_restores_processor_files_from_the_base_when_merge_dropped_them(tmp_
     assert (out / "processor_config.json").is_file()
     cfg = json.loads((out / "config.json").read_text())
     assert cfg["vision_config"] == {"depth": 1}
+    assert "text_config" not in cfg["text_config"]
     assert cfg["text_config"]["quantization_config"]["quant_method"] == "compressed-tensors"
 
 
