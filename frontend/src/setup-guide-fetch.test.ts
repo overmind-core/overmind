@@ -18,14 +18,15 @@ afterEach(() => vi.unstubAllGlobals());
 it("reports a production read of the setup guide without the reader's IP address", async () => {
   const send = vi.fn(async (_url: string, _init: RequestInit) => new Response());
   vi.stubGlobal("fetch", send);
-  const { response } = read("https://console.overmindlab.ai/setup.md?ref=docs");
+  const { response } = read("https://console.overmindlab.ai/setup.md?ref=3f9a1c2e");
   expect(await response).toBe(guide);
   const body = String(send.mock.calls[0]?.[1].body);
   expect(JSON.parse(body)).toMatchObject({
     event: "setup_guide_fetched",
     properties: {
-      $current_url: "https://console.overmindlab.ai/setup.md?ref=docs",
+      $current_url: "https://console.overmindlab.ai/setup.md?ref=3f9a1c2e",
       $raw_user_agent: "curl/8.7.1",
+      setup_ref: "3f9a1c2e",
     },
   });
   expect(body).not.toContain("203.0.113.7");

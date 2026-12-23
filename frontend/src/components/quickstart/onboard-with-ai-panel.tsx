@@ -1,7 +1,9 @@
-import { trackEvent } from "@/analytics";
+import { useState } from "react";
+
+import { newSetupRef, trackEvent } from "@/analytics";
 import { PromptAgentActions } from "@/components/quickstart/prompt-agent-actions";
 import { config } from "@/config";
-import { onboardingPrompt } from "@/lib/mcp-setup";
+import { onboardingPrompt, setupGuideUrl } from "@/lib/mcp-setup";
 import { cn } from "@/lib/utils";
 
 export function OnboardWithAiPanel({
@@ -19,13 +21,15 @@ export function OnboardWithAiPanel({
   projectId?: string;
   waitingHint?: string;
 }) {
+  const [setupRef] = useState(newSetupRef);
   const prompt = onboardingPrompt(
     window.location.origin,
     config.apiUrl,
-    projectId ? { datasetId, projectId } : undefined
+    projectId ? { datasetId, projectId } : undefined,
+    setupRef
   );
 
-  const guide = `${window.location.origin}/setup.md`;
+  const guide = setupGuideUrl(window.location.origin, setupRef);
   return (
     <div className={cn(compact ? "space-y-2" : "space-y-3", className)}>
       {!compact && (
@@ -48,7 +52,8 @@ export function OnboardWithAiPanel({
             {prompt.slice(0, -guide.length).replace(/\s+/g, " ")}
             <a
               className="underline underline-offset-2"
-              href={guide}
+              // Without the ref: a person opening the guide here is not their agent reading it.
+              href={setupGuideUrl(window.location.origin)}
               rel="noreferrer"
               target="_blank"
             >
@@ -61,7 +66,11 @@ export function OnboardWithAiPanel({
       </p>
       <PromptAgentActions
         onCopied={() => {
-          trackEvent("setup_prompt_copied", { dataset_id: datasetId, project_id: projectId });
+          trackEvent("setup_prompt_copied", {
+            dataset_id: datasetId,
+            project_id: projectId,
+            setup_ref: setupRef,
+          });
           onPromptCopied?.();
         }}
         onCopyFailed={() =>
@@ -72,6 +81,7 @@ export function OnboardWithAiPanel({
             agent,
             dataset_id: datasetId,
             project_id: projectId,
+            setup_ref: setupRef,
           })
         }
         prompt={prompt}

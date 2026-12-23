@@ -12,7 +12,8 @@ type Context = {
 };
 
 export const onRequestGet = ({ next, request, waitUntil }: Context): Promise<Response> => {
-  if (new URL(request.url).hostname === PRODUCTION_HOST) {
+  const url = new URL(request.url);
+  if (url.hostname === PRODUCTION_HOST) {
     waitUntil(
       fetch(CAPTURE_URL, {
         body: JSON.stringify({
@@ -29,6 +30,8 @@ export const onRequestGet = ({ next, request, waitUntil }: Context): Promise<Res
             city: request.cf?.city,
             country: request.cf?.country,
             region: request.cf?.region,
+            // The Console puts a ref in each prompt it hands out and in that prompt's copy event.
+            setup_ref: url.searchParams.get("ref") ?? undefined,
           },
         }),
         headers: { "Content-Type": "application/json" },

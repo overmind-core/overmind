@@ -31,6 +31,9 @@ describe("mcp setup snippets", () => {
     ).toBe(
       `Set me up on Overmind with my uploaded data\n(project_id: ${PROJECT_ID},\ndataset_id: d-1)\n\nhttps://console.overmindlab.ai/setup.md`
     );
+    expect(onboardingPrompt("https://console.overmindlab.ai", PROD, undefined, "3f9a1c2e")).toBe(
+      "Set me up on Overmind https://console.overmindlab.ai/setup.md?ref=3f9a1c2e"
+    );
   });
 
   it.each([
