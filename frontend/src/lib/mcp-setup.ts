@@ -78,12 +78,18 @@ export function mcpInitCommand(
   ].join(" &&\n");
 }
 
+export function setupGuideUrl(origin: string, ref?: string): string {
+  const guide = `${origin.replace(/\/$/, "")}/setup.md`;
+  return ref ? `${guide}?ref=${ref}` : guide;
+}
+
 export function onboardingPrompt(
   origin: string,
   apiUrl: string,
-  data?: { projectId: string; datasetId?: string }
+  data?: { projectId: string; datasetId?: string },
+  ref?: string
 ): string {
-  const guide = `${origin.replace(/\/$/, "")}/setup.md`;
+  const guide = setupGuideUrl(origin, ref);
   const url = apiUrl.replace(/\/$/, "");
   const subject = data?.datasetId
     ? `Set me up on Overmind with my uploaded data\n(project_id: ${data.projectId},\ndataset_id: ${data.datasetId})`

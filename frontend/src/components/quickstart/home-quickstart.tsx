@@ -1,9 +1,9 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
-import { trackEvent } from "@/analytics";
+import { newSetupRef, trackEvent } from "@/analytics";
 import apiClient from "@/client";
 import type { ComposerDraft } from "@/components/assistant/assistant-composer";
 import { PromptAgentActions } from "@/components/quickstart/prompt-agent-actions";
@@ -46,6 +46,7 @@ export function HomeQuickstart({
   }, [phase, scanned, setPhase]);
   const completeSetup = useCallback(() => setPhase("complete"), [setPhase]);
   const stage = phase ?? (scanned ? "scanned" : "installation");
+  const [setupRef] = useState(newSetupRef);
 
   const reduce = useReducedMotion();
 
@@ -56,7 +57,7 @@ export function HomeQuickstart({
   const next = steps?.find((step) => !step.completedAt);
   const lastCompleted = steps?.filter((step) => step.completedAt).at(-1);
   const unavailable = milestones.isError;
-  const prompt = onboardingPrompt(window.location.origin, config.apiUrl, { projectId });
+  const prompt = onboardingPrompt(window.location.origin, config.apiUrl, { projectId }, setupRef);
   const status = unavailable
     ? "Installation status unavailable"
     : !steps
@@ -98,12 +99,21 @@ export function HomeQuickstart({
                 </a>
                 <PromptAgentActions
                   defaultAgent="codex"
-                  onCopied={() => trackEvent("setup_prompt_copied", { project_id: projectId })}
+                  onCopied={() =>
+                    trackEvent("setup_prompt_copied", {
+                      project_id: projectId,
+                      setup_ref: setupRef,
+                    })
+                  }
                   onCopyFailed={() =>
                     trackEvent("setup_prompt_copy_failed", { project_id: projectId })
                   }
                   onOpenClicked={(agent) =>
-                    trackEvent("setup_prompt_open_clicked", { agent, project_id: projectId })
+                    trackEvent("setup_prompt_open_clicked", {
+                      agent,
+                      project_id: projectId,
+                      setup_ref: setupRef,
+                    })
                   }
                   prompt={prompt}
                   quiet
