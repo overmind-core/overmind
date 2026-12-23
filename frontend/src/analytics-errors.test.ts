@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 // covers: console-logic
-import { expect, it, vi } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 
 const captureException = vi.fn();
 
 vi.mock("posthog-js", () => ({
   default: { captureException, init: vi.fn() },
 }));
+
+// Test files on one worker share the environment.
+afterAll(() => vi.unstubAllEnvs());
 
 it("drops browser noise from window error capture and keeps app errors", async () => {
   vi.stubEnv("VITE_SELF_HOSTED", "false");

@@ -10,7 +10,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("@clerk/clerk-react", () => ({
   SignIn: (props: Record<string, string>) => (
@@ -55,6 +55,8 @@ afterEach(() => {
   Reflect.deleteProperty(window.navigator, "maxTouchPoints");
   window.history.replaceState(null, "", "/");
 });
+// Test files on one worker share the environment.
+afterAll(() => vi.unstubAllEnvs());
 
 describe.each(["signin", "signup"])("%s OAuth handoff", (mode) => {
   it.each([

@@ -14,8 +14,11 @@ Run from the repository root. Every step is safe to repeat.
 1. Run `python -m overmind init --ide <claude|codex|cursor|opencode>` for the agent you run in.
    Add `--api-url URL` if the message names an API. It edits this agent's config; if your
    sandbox blocks that, ask the user to approve running it outside the sandbox.
-1. Call `list_projects`. If it fails, have the user sign in, through the client's own prompt when
-   it offers one or else by following the `Next:` line `init` printed, then call it again.
+1. Call `list_projects`. If it fails or the tool is missing, have the user sign in, through the
+   client's own prompt when it offers one or else by following the `Next:` line `init` printed,
+   then call it again. Codex loads the server only in a trusted project, so in Codex have the user
+   trust this project first. Until `list_projects` succeeds, Overmind is not set up or connected:
+   say so, and end your message with the sign-in step the user has to do.
    If the prompt supplies `project_id`, verify that exact project is in the connected catalogue
    and use it for setup. Preserve it as `project-id` in `overmind.toml` before repository sync;
    do not create a different project. If the repository already names another project, ask the

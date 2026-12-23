@@ -8,8 +8,9 @@ import { HomeQuickstart } from "./home-quickstart";
 import { OnboardWithAiPanel } from "./onboard-with-ai-panel";
 
 const capture = vi.hoisted(() => {
-  // Analytics reads the mode once, on import, and is off in "test".
+  // Analytics reads both once, on import, and is off in "test" and when self-hosted.
   vi.stubEnv("MODE", "production");
+  vi.stubEnv("VITE_SELF_HOSTED", "false");
   return vi.fn();
 });
 vi.mock("posthog-js", () => ({ default: { capture, init: vi.fn() } }));
