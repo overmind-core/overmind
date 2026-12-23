@@ -8,7 +8,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.hoisted(() => vi.stubEnv("VITE_SELF_HOSTED", "true"));
 
@@ -56,6 +56,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+// Test files on one worker share the environment.
+afterAll(() => vi.unstubAllEnvs());
 
 async function mount() {
   function Watcher() {
