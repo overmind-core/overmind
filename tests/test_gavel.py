@@ -136,6 +136,25 @@ def test_omitted_gavel_monitoring_stays_off() -> None:
     assert omitted["mode"] == "off"
     assert requested["mode"] == "off"
     assert requested["selection"] == "last"
+    baseline_off = resolve_monitoring(
+        {"objective": "decision_cross_entropy", "pre_training_baseline": False},
+        has_development=True,
+        provider="modal",
+        model_id="grafanalabs/gavel-1-nano",
+    )
+    assert baseline_off["mode"] == "off"
+    assert baseline_off["initial"] is False
+    again = resolve_monitoring(
+        {
+            "objective": "decision_cross_entropy",
+            "pre_training_baseline": False,
+            "monitoring": baseline_off,
+        },
+        has_development=True,
+        provider="modal",
+        model_id="grafanalabs/gavel-1-nano",
+    )
+    assert again["initial"] is False
     with pytest.raises(ValueError, match="final checkpoint"):
         resolve_monitoring(
             {

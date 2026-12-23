@@ -179,6 +179,39 @@ def test_fp8_restores_multimodal_processor_files(tmp_path: Path):
     assert cfg["text_config"]["quantization_config"]["quant_method"] == "compressed-tensors"
 
 
+def test_fp8_restores_processor_files_from_the_base_when_merge_dropped_them(tmp_path: Path):
+    base = tmp_path / "base"
+    merged = tmp_path / "merged"
+    out = tmp_path / "out"
+    base.mkdir()
+    merged.mkdir()
+    out.mkdir()
+    (base / "preprocessor_config.json").write_text("{}")
+    (base / "processor_config.json").write_text("{}")
+    (base / "video_preprocessor_config.json").write_text("{}")
+    (base / "config.json").write_text(
+        json.dumps({"vision_config": {"depth": 1}, "image_token_id": 1})
+    )
+    (merged / "config.json").write_text(json.dumps({"model_type": "qwen3_5_text"}))
+    (out / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "text_config": {"quantization_config": {"quant_method": "compressed-tensors"}},
+            }
+        )
+    )
+
+    restore_multimodal_sidecars(merged, out)
+    restore_multimodal_sidecars(base, out)
+
+    assert (out / "preprocessor_config.json").is_file()
+    assert (out / "processor_config.json").is_file()
+    cfg = json.loads((out / "config.json").read_text())
+    assert cfg["vision_config"] == {"depth": 1}
+    assert cfg["text_config"]["quantization_config"]["quant_method"] == "compressed-tensors"
+
+
 def test_base_dir_is_flattened_repo_id():
     assert _base_model_dir("Qwen/Qwen2.5-72B-Instruct").name == "Qwen--Qwen2.5-72B-Instruct"
 

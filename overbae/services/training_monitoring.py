@@ -113,7 +113,10 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None, mode
     elif last_only and value is not None and not isinstance(value, dict):
         raise ValueError("monitoring must be an object")
     if last_only:
-        value = {"mode": "off"}
+        forced = {"mode": "off"}
+        if isinstance(value, dict) and "initial" in value:
+            forced["initial"] = value["initial"]
+        value = forced
     policy = resolve_policy(value, has_development=has_development, provider=provider)
     generation = policy["generation"]
     if generation and native:

@@ -666,7 +666,7 @@ def poll_operation(call_id: str) -> tuple[str, object]:
                 reason = "Base-weight manifest missing or invalid."
             elif "out of memory" in detail:
                 reason = "GPU ran out of memory."
-            elif timed_out or isinstance(exc, TimeoutError):
+            elif timed_out:
                 reason = "Remote operation timed out."
             else:
                 reason = "Remote operation failed."

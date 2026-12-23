@@ -173,6 +173,13 @@ def test_omitted_baselabs_monitoring_stays_off() -> None:
         model_id="baselabs/joey-1",
     )
     assert requested["mode"] == "off"
+    baseline_off = resolve(
+        {"objective": "decision_cross_entropy", "pre_training_baseline": False},
+        has_development=True,
+        provider="modal",
+        model_id="baselabs/joey-1",
+    )
+    assert baseline_off["initial"] is False
     with pytest.raises(ValueError, match="last checkpoint"):
         resolve(
             {

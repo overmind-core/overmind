@@ -283,6 +283,8 @@ def quantize_checkpoint(
         tokenizer = AutoTokenizer.from_pretrained(str(source_dir), trust_remote_code=True)
         tokenizer.save_pretrained(str(output_dir))
     restore_multimodal_sidecars(Path(source_dir), Path(output_dir))
+    if base_model_dir is not None:
+        restore_multimodal_sidecars(Path(base_model_dir), Path(output_dir))
     fix_model_type(output_dir, base_model_dir=base_model_dir)
 
 
