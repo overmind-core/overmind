@@ -658,11 +658,15 @@ def poll_operation(call_id: str) -> tuple[str, object]:
                 return "pending", None
             logger.warning("Deployment remote operation %s failed", call_id, exc_info=True)
             detail = str(exc).lower()
+            timed_out = any(
+                node.function_call_id == call_id and node.status == InputStatus.TIMEOUT
+                for node in graph
+            )
             if "manifest" in detail:
                 reason = "Base-weight manifest missing or invalid."
             elif "out of memory" in detail:
                 reason = "GPU ran out of memory."
-            elif "timeout" in detail or "timed out" in detail:
+            elif timed_out or isinstance(exc, TimeoutError):
                 reason = "Remote operation timed out."
             else:
                 reason = "Remote operation failed."

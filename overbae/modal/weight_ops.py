@@ -23,6 +23,8 @@ from peft import LoraConfig
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from modal_shared.serving.artifacts import restore_multimodal_sidecars
+
 META_FILENAME = ".meta.json"
 
 # Concurrent base shards during LoRA merge — each in-flight shard holds a full
@@ -280,6 +282,7 @@ def quantize_checkpoint(
     if quantize or not _has_tokenizer_files(output_dir):
         tokenizer = AutoTokenizer.from_pretrained(str(source_dir), trust_remote_code=True)
         tokenizer.save_pretrained(str(output_dir))
+    restore_multimodal_sidecars(Path(source_dir), Path(output_dir))
     fix_model_type(output_dir, base_model_dir=base_model_dir)
 
 

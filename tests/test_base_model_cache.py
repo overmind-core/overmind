@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from modal_shared.serving.artifacts import restore_multimodal_sidecars
 from overbae.modal import register_model
 from overbae.modal.register_model import (
     _base_model_dir,
@@ -12,6 +13,7 @@ from overbae.modal.register_model import (
     cached_base_ready,
     mark_cohere_text_channel_special,
     seal_ready_base,
+    snapshot_missing_processor,
 )
 
 pytestmark = pytest.mark.covers("model-runtime")
@@ -117,6 +119,64 @@ def test_rejects_a_truncated_shard(tmp_path: Path):
 
 def test_rejects_missing_dir(tmp_path: Path):
     assert not _snapshot_is_complete(tmp_path / "nope")
+
+
+def test_fp8_snapshot_without_processor_files_is_not_reusable(tmp_path: Path):
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"processor_class": "Qwen3VLProcessor"})
+    )
+    assert snapshot_missing_processor(tmp_path)
+    (tmp_path / "preprocessor_config.json").write_text("{}")
+    assert not snapshot_missing_processor(tmp_path)
+
+
+def test_fp8_restores_multimodal_processor_files(tmp_path: Path):
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    src.mkdir()
+    out.mkdir()
+    (src / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "architectures": ["Qwen3_5ForConditionalGeneration"],
+                "vision_config": {"depth": 1},
+                "image_token_id": 1,
+                "video_token_id": 2,
+                "vision_start_token_id": 3,
+                "vision_end_token_id": 4,
+                "text_config": {"hidden_size": 4},
+            }
+        )
+    )
+    (src / "preprocessor_config.json").write_text("{}")
+    (src / "processor_config.json").write_text("{}")
+    (src / "video_preprocessor_config.json").write_text("{}")
+    (out / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "architectures": ["Qwen3_5ForConditionalGeneration"],
+                "text_config": {
+                    "hidden_size": 4,
+                    "quantization_config": {"quant_method": "compressed-tensors"},
+                },
+            }
+        )
+    )
+
+    restore_multimodal_sidecars(src, out)
+
+    assert (out / "preprocessor_config.json").is_file()
+    assert (out / "processor_config.json").is_file()
+    assert (out / "video_preprocessor_config.json").is_file()
+    cfg = json.loads((out / "config.json").read_text())
+    assert cfg["vision_config"] == {"depth": 1}
+    assert cfg["image_token_id"] == 1
+    assert cfg["video_token_id"] == 2
+    assert cfg["vision_start_token_id"] == 3
+    assert cfg["vision_end_token_id"] == 4
+    assert cfg["text_config"]["quantization_config"]["quant_method"] == "compressed-tensors"
 
 
 def test_base_dir_is_flattened_repo_id():

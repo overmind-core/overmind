@@ -172,7 +172,17 @@ def test_omitted_baselabs_monitoring_stays_off() -> None:
         provider="modal",
         model_id="baselabs/joey-1",
     )
-    assert requested["mode"] == "steps"
+    assert requested["mode"] == "off"
+    with pytest.raises(ValueError, match="last checkpoint"):
+        resolve(
+            {
+                "objective": "decision_cross_entropy",
+                "checkpoint_policy": {"fractions": [1], "selection": "development_loss"},
+            },
+            has_development=True,
+            provider="modal",
+            model_id="baselabs/joey-1",
+        )
 
 
 def test_baselabs_rejects_development_loss_selection() -> None:

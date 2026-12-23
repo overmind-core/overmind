@@ -446,6 +446,16 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
+def snapshot_missing_processor(weights_dir: Path) -> bool:
+    tok = _read_json(weights_dir / "tokenizer_config.json") or {}
+    if not tok.get("processor_class"):
+        return False
+    return not (
+        (weights_dir / "preprocessor_config.json").is_file()
+        or (weights_dir / "processor_config.json").is_file()
+    )
+
+
 @app.cls(
     image=api_image,
     secrets=[inference_secret],
@@ -494,7 +504,12 @@ class RegisterAPIServer:
         weights_dir = _weights_dir(cache_key)
         meta_file = weights_dir / ".meta.json"
         cached = _read_json(meta_file)
-        if cached and cached.get("ready") and cached.get("quantization") == expected_quant:
+        if (
+            cached
+            and cached.get("ready")
+            and cached.get("quantization") == expected_quant
+            and not snapshot_missing_processor(weights_dir)
+        ):
             print(f"[RegisterAPI] {cache_key} already ready ({expected_quant}) — skipping")
             return cached
 
@@ -625,7 +640,12 @@ class RegisterAPIServer:
         weights_dir = _weights_dir(model_id)
         meta_file = weights_dir / ".meta.json"
         cached = _read_json(meta_file)
-        if cached and cached.get("ready") and cached.get("quantization") == expected_quant:
+        if (
+            cached
+            and cached.get("ready")
+            and cached.get("quantization") == expected_quant
+            and not snapshot_missing_processor(weights_dir)
+        ):
             print(f"[RegisterAPI] base {model_id} already ready ({expected_quant}) — skipping")
             return cached
 
@@ -1366,7 +1386,12 @@ def _prepare_fp8_body(
     weights_dir = _weights_dir(job_id)
     meta_file = weights_dir / ".meta.json"
     cached = _read_json(meta_file)
-    if cached and cached.get("ready") and cached.get("quantization") == expected_quant:
+    if (
+        cached
+        and cached.get("ready")
+        and cached.get("quantization") == expected_quant
+        and not snapshot_missing_processor(weights_dir)
+    ):
         print(f"[FP8] {job_id} already done ({expected_quant}) — returning cached")
         return cached
 

@@ -120,13 +120,32 @@ def test_gavel_serves_on_its_own_endpoint() -> None:
 
 
 def test_omitted_gavel_monitoring_stays_off() -> None:
-    policy = resolve_monitoring(
+    omitted = resolve_monitoring(
         {"objective": "decision_cross_entropy"},
         has_development=True,
         provider="modal",
         model_id="grafanalabs/gavel-1-flash",
     )
-    assert policy["mode"] == "off"
+    requested = resolve_monitoring(
+        {"objective": "decision_cross_entropy"},
+        monitoring={"mode": "adaptive", "selection": "development_loss"},
+        has_development=True,
+        provider="modal",
+        model_id="grafanalabs/gavel-1-nano",
+    )
+    assert omitted["mode"] == "off"
+    assert requested["mode"] == "off"
+    assert requested["selection"] == "last"
+    with pytest.raises(ValueError, match="final checkpoint"):
+        resolve_monitoring(
+            {
+                "objective": "decision_cross_entropy",
+                "checkpoint_policy": {"fractions": [1], "selection": "development_loss"},
+            },
+            has_development=True,
+            provider="modal",
+            model_id="grafanalabs/gavel-1-nano",
+        )
 
 
 def test_gavel_server_accepts_the_dedicated_api_key() -> None:
