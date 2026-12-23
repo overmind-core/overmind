@@ -581,6 +581,32 @@ def test_failed_parent_waits_for_child_gpu_work_before_retry(fake_modal):
     assert deployment.poll_operation("fc-parent") == ("failed", "Remote operation timed out.")
 
 
+def test_boot_failure_with_timeout_in_the_traceback_is_not_a_timeout(fake_modal):
+    fake_modal.adopt(
+        "fc-boot",
+        state="failed",
+        error=RuntimeError(
+            "Can't load image processor for '/weights/base--unsloth--qwen3-5-0-8b'. "
+            "server_args={'grpc_response_timeout_secs': 300}"
+        ),
+    )
+    assert deployment.poll_operation("fc-boot") == ("failed", "Remote operation failed.")
+
+
+def test_local_poll_timeout_does_not_relabel_a_failed_boot(fake_modal):
+    raced = fake_modal.adopt(
+        "fc-race",
+        state="failed",
+        error=RuntimeError("Can't load image processor"),
+    )
+
+    def poll_timeout(timeout=None):
+        raise TimeoutError()
+
+    raced._get = poll_timeout
+    assert deployment.poll_operation("fc-race") == ("failed", "Remote operation failed.")
+
+
 def test_decision_verification_names_the_base_when_the_endpoint_is_not_clef(monkeypatch):
     monkeypatch.setattr("modal.Function.from_name", lambda *_args, **_kwargs: None)
 

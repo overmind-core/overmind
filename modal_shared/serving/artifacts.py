@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 
@@ -97,6 +98,33 @@ def read_artifact(directory: Path, contract: dict) -> dict:
         raise ValueError("Inference artifact manifest checksum mismatch")
     validate_files(directory, manifest["files"])
     return manifest
+
+
+_PROCESSOR_SIDECARS = (
+    "preprocessor_config.json",
+    "processor_config.json",
+    "video_preprocessor_config.json",
+)
+
+
+def restore_multimodal_sidecars(source_dir: Path, output_dir: Path) -> None:
+    """FP8 oneshot writes weights and a rewritten config, and drops the vision processor files
+    SGLang still loads when tokenizer_config names ``processor_class``."""
+    for name in _PROCESSOR_SIDECARS:
+        src = source_dir / name
+        dest = output_dir / name
+        if src.is_file() and not dest.is_file():
+            shutil.copy2(src, dest)
+    src_cfg_path = source_dir / "config.json"
+    dest_cfg_path = output_dir / "config.json"
+    if not src_cfg_path.is_file() or not dest_cfg_path.is_file():
+        return
+    src_cfg = json.loads(src_cfg_path.read_text())
+    dest_cfg = json.loads(dest_cfg_path.read_text())
+    missing = {key: value for key, value in src_cfg.items() if key not in dest_cfg}
+    if missing:
+        dest_cfg.update(missing)
+        dest_cfg_path.write_text(json.dumps(dest_cfg, indent=2) + "\n")
 
 
 def artifact_directory(root: Path, contract: dict) -> Path | None:

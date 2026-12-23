@@ -39,6 +39,9 @@ if (enabled && typeof window !== "undefined") {
   });
 }
 
+/** Matches a coding agent's read of setup.md to the prompt it came from. No events, no ref. */
+export const newSetupRef = () => (enabled ? crypto.randomUUID().slice(0, 8) : undefined);
+
 export const trackEvent = (event: string, properties?: Record<string, any>) => {
   void client?.then((posthog) => posthog?.capture(event, properties));
 };

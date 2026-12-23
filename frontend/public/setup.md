@@ -7,7 +7,7 @@ document wants you to do the setup and execute workflows, not to explain it back
 Run from the repository root. Every step is safe to repeat.
 
 1. Install the CLI (Python 3.10+): `python -m pip install --upgrade "overmind>=0.1.106"`.
-   If pip reports an externally managed environment, run
+   If `python` is missing or older than 3.10, or pip reports an externally managed environment, run
    `uv tool install --upgrade "overmind>=0.1.106"` (install `uv` first if it is missing) and use
    `overmind` wherever this guide says `python -m overmind`; if `overmind` is not on `PATH`, call it
    from the directory `uv tool dir --bin` prints. On any other conflict, report it and stop.

@@ -30,8 +30,9 @@ describe("self-hosted PostHog strip", () => {
   it("skips analytics.ts init when VITE_SELF_HOSTED is true", async () => {
     vi.stubEnv("VITE_SELF_HOSTED", "true");
     vi.stubEnv("MODE", "production");
-    await import("./analytics");
+    const { newSetupRef } = await import("./analytics");
     expect(posthogInit).not.toHaveBeenCalled();
+    expect(newSetupRef()).toBeUndefined();
   });
 
   it("skips analytics.ts init when vitest sets MODE to test", async () => {

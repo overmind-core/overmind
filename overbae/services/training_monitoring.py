@@ -14,6 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from modal_shared.decisions import DECISION_OBJECTIVES
+from modal_shared.modelfam import resolve as family_of
 from modal_shared.training_monitoring import capabilities as provider_capabilities
 from modal_shared.training_monitoring import fingerprint, resolve_policy
 from overbae.jobs import enqueue
@@ -80,15 +81,12 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None, mode
     supplied = monitoring if monitoring is not None else hyperparameters.get("monitoring")
     value = dict(supplied) if isinstance(supplied, dict) else supplied
     native = hyperparameters.get("objective") in DECISION_OBJECTIVES
+    family = family_of(model_id).key
+    # These runtimes publish the last checkpoint and do not run monitoring.
+    last_only = family in {"baselabs", "gavel"}
     if native:
         if value is None:
-            from modal_shared.modelfam import resolve as family_of
-
-            # These runtimes cannot run the adaptive default, so an omitted policy stays off.
-            if family_of(model_id).key in {"baselabs", "gavel"}:
-                value = {"mode": "off"}
-            else:
-                value = {} if has_development else {"mode": "off"}
+            value = {} if has_development else {"mode": "off"}
         if not isinstance(value, dict):
             raise ValueError("monitoring must be an object")
         baseline = hyperparameters.get("pre_training_baseline")
@@ -100,9 +98,25 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None, mode
             value["initial"] = baseline
         checkpoint = hyperparameters.get("checkpoint_policy")
         if checkpoint:
+            if last_only and checkpoint.get("selection", "last") != "last":
+                raise ValueError(
+                    "Gavel keeps the final checkpoint"
+                    if family == "gavel"
+                    else (
+                        "Base Labs training publishes the last checkpoint and does not run "
+                        "baseline, periodic, or development-loss checks"
+                    )
+                )
             if "selection" in value and value["selection"] != checkpoint["selection"]:
                 raise ValueError("Monitoring and native checkpoint selection conflict")
             value["selection"] = checkpoint["selection"]
+    elif last_only and value is not None and not isinstance(value, dict):
+        raise ValueError("monitoring must be an object")
+    if last_only:
+        forced = {"mode": "off"}
+        if isinstance(value, dict) and "initial" in value:
+            forced["initial"] = value["initial"]
+        value = forced
     policy = resolve_policy(value, has_development=has_development, provider=provider)
     generation = policy["generation"]
     if generation and native:
