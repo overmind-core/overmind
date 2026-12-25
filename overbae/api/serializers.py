@@ -2295,8 +2295,8 @@ class CreditTopUpConfirmationSerializer(serializers.Serializer):
 
 
 class BillingTelemetrySerializer(serializers.ModelSerializer):
-    """One credits ledger row for the authenticated user: a provider cost at its price, with
-    what caused it and who started it."""
+    """One credits ledger row for the authenticated user, with what caused it and who
+    started it."""
 
     project_id = serializers.UUIDField(allow_null=True, read_only=True)
     project_name = serializers.CharField(source="project.name", allow_null=True, read_only=True)
