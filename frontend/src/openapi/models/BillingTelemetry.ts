@@ -14,8 +14,8 @@
 
 import { mapValues } from '../runtime';
 /**
- * One credits ledger row for the authenticated user: a provider cost at its price, with
- * what caused it and who started it.
+ * One credits ledger row for the authenticated user, with what caused it and who
+ * started it.
  * @export
  * @interface BillingTelemetry
  */
