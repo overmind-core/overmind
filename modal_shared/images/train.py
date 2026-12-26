@@ -24,12 +24,10 @@ from modal_shared.stacks import (
     TRAIN_QEV_GDN,
     TRAIN_QWEN4,
     TRAIN_QWEN4_GDN,
-    TRAIN_U2026_7,
     TRAIN_U2026_8_18,
     TRAIN_U2026_8_GPOS,
     TRAIN_U2026_8_TF510,
     TRAIN_U2026_8_TF515,
-    TRAIN_U2026_9_2,
     TRAIN_U2026_10_7,
     TRAIN_U2026_11_9,
 )
@@ -128,24 +126,6 @@ def _assert_versions(
     )
 
 
-def _unsloth_torch27() -> modal.Image:
-    return _mamba_kernels(
-        _base_cuda.pip_install(
-            "torch==2.7.0",
-            index_url="https://download.pytorch.org/whl/cu128",
-        ).pip_install(
-            "unsloth[cu128-torch270]==2026.7.5",
-            "unsloth_zoo==2026.7.6",
-            "transformers>=5.2.0",
-            "datasets>=3.0.0",
-            "huggingface_hub>=0.27.0",
-            "sentencepiece",
-            "protobuf",
-        ),
-        "torch==2.7.0",
-    )
-
-
 def _unsloth_torch210() -> modal.Image:
     # Frozen 2026.8 / torch 2.10 layer. Do not edit — copy into a new stack instead.
     return _mamba_kernels(
@@ -163,15 +143,6 @@ def _unsloth_torch210() -> modal.Image:
         "torch==2.10.0",
     )
 
-
-_u2026_7 = _finish(
-    _clone_trl(_unsloth_torch27()),
-    {
-        **_SFT_ENV,
-        "TRL_SRC": "/opt/trl_src",
-        "UNSLOTH_IMAGE": TRAIN_U2026_7,
-    },
-)
 
 _u2026_8_tf510 = _finish(
     _clone_trl(_unsloth_torch210().pip_install("transformers>=5.10.2")).run_commands(
@@ -227,24 +198,6 @@ _u2026_8_18 = _finish(
         "UNSLOTH_IMAGE": TRAIN_U2026_8_18,
     },
 )
-
-
-def _unsloth_torch210_92() -> modal.Image:
-    # Qwen3.8: Unsloth 2026.8.18's get_model_name rejects unsloth/Qwen3.8-27B.
-    return _mamba_kernels(
-        _base_cuda.pip_install(
-            "torch==2.10.0",
-            index_url="https://download.pytorch.org/whl/cu128",
-        ).pip_install(
-            "unsloth[cu128-torch2100]==2026.9.2",
-            "unsloth_zoo==2026.9.1",
-            "datasets>=3.0.0",
-            "huggingface_hub>=0.27.0",
-            "sentencepiece",
-            "protobuf",
-        ),
-        "torch==2.10.0",
-    )
 
 
 def _unsloth_torch210_107() -> modal.Image:
@@ -382,18 +335,6 @@ _u2026_10_7 = _finish(
     },
 )
 
-
-_u2026_9_2 = _finish(
-    _clone_trl(_unsloth_torch210_92().pip_install("transformers>=5.10.2")).run_commands(
-        _assert_versions("u2026_9_2-ok", torch_prefix="2.10", tf_min=(5, 10)),
-        "python -c \"import mamba_ssm; print('mamba-ok')\"",
-    ),
-    {
-        **_SFT_ENV,
-        "TRL_SRC": "/opt/trl_src",
-        "UNSLOTH_IMAGE": TRAIN_U2026_9_2,
-    },
-)
 
 # Keep Unsloth's transformers pin (≤5.5): upgrading to 5.10+ remaps MoE experts
 # to fused gate_up_proj and drops the bnb-4bit per-expert weights (random init →
@@ -586,12 +527,10 @@ TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_GDN: _gdn,
     TRAIN_QWEN4_GDN: _qwen4_gdn,
     TRAIN_CLEF2_GDN: _qwen4_gdn,
-    TRAIN_U2026_7: _u2026_7,
     TRAIN_U2026_8_TF510: _u2026_8_tf510,
     TRAIN_U2026_8_TF515: _u2026_8_tf515,
     TRAIN_U2026_8_GPOS: _u2026_8_gptoss,
     TRAIN_U2026_8_18: _u2026_8_18,
-    TRAIN_U2026_9_2: _u2026_9_2,
     TRAIN_U2026_10_7: _u2026_10_7,
     TRAIN_U2026_11_9: _u2026_11_9,
     TRAIN_INKLING: _inkling,

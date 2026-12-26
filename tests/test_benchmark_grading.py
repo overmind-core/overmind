@@ -7,7 +7,6 @@ from overbae.services.benchmarks.grading import (
     SkillScore,
     confidence,
     grade,
-    percentile_of,
     skill_index,
 )
 from overbae.services.benchmarks.schema import BenchmarkScore, Provenance
@@ -47,31 +46,6 @@ def _score(
 
 def _skill(score: float, *benchmarks: str) -> SkillScore:
     return SkillScore(score=score, benchmarks=frozenset(benchmarks))
-
-
-@pytest.mark.parametrize(
-    ("cohort", "score", "expected"),
-    [
-        ([10.0, 20.0, 30.0, 40.0], 10.0, 12.5),
-        ([10.0, 20.0, 30.0, 40.0], 40.0, 87.5),
-        ([10.0, 20.0, 30.0, 40.0], 25.0, 50.0),
-        ([10.0, 20.0, 30.0, 40.0], 5.0, 0.0),
-        ([10.0, 20.0, 30.0, 40.0], 99.0, 100.0),
-        ([10.0, 20.0, 20.0, 20.0, 50.0], 20.0, 50.0),
-        ([5.0, 5.0, 9.0], 5.0, 100.0 / 3),
-        ([5.0, 5.0, 9.0], 9.0, 250.0 / 3),
-        ([42.0], 42.0, 50.0),
-        ([], 42.0, 0.0),
-    ],
-)
-def test_percentile_is_the_midrank_of_the_cohort(cohort, score, expected):
-    assert percentile_of(cohort, score) == pytest.approx(expected)
-
-
-def test_percentile_rises_with_score():
-    cohort = [1.0, 2.0, 3.0, 4.0, 5.0]
-    percentiles = [percentile_of(cohort, s) for s in (0.5, 1.0, 3.0, 5.0, 9.0)]
-    assert percentiles == sorted(percentiles)
 
 
 def test_single_benchmark_indexes_at_its_own_percentile():

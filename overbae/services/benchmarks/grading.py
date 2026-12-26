@@ -8,9 +8,8 @@ survives the comparison.
 from __future__ import annotations
 
 import math
-from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
@@ -38,16 +37,6 @@ class Contribution:
     percentile: float
     weight: float
     contribution: float
-
-
-def percentile_of(sorted_cohort_scores: Sequence[float], score: float) -> float:
-    """Midrank percentile of ``score`` within an ascending cohort: below + half of equal."""
-    cohort_size = len(sorted_cohort_scores)
-    if cohort_size == 0:
-        return 0.0
-    below = bisect_left(sorted_cohort_scores, score)
-    equal = bisect_right(sorted_cohort_scores, score) - below
-    return 100.0 * (below + 0.5 * equal) / cohort_size
 
 
 def skill_index(scores: list[BenchmarkScore]) -> dict[str, SkillScore]:

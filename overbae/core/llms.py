@@ -115,14 +115,6 @@ def openrouter_client() -> AsyncOpenAI:
     return _provider_client("openrouter")
 
 
-@lru_cache(maxsize=1)
-def _openai_client() -> OpenAI:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY is required")
-    return OpenAI(api_key=api_key, timeout=_REQUEST_TIMEOUT)
-
-
 def _openai_compatible_client(
     base_url: str,
     api_key: str,
@@ -391,34 +383,7 @@ def _do_openai_completion(
                 _settle(response, str(completion_kwargs.get("model", "")))
 
 
-class EmbeddingUnavailableError(RuntimeError):
-    """Raised when embeddings cannot run: they need a direct OpenAI key
-    (OpenRouter does not proxy the embeddings API)."""
-
-
 _EMBEDDING_MODEL = "text-embedding-3-small"
-
-
-# Well under the 2048-input / payload ceilings; keeps each request small and retryable.
-def _require_openai_key() -> None:
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise EmbeddingUnavailableError(
-            "Embeddings require OPENAI_API_KEY (text-embedding-3-small); "
-            "OpenRouter does not proxy the embeddings API."
-        )
-
-
-def _vector(item: Any) -> list[float]:
-    embedding = item["embedding"] if isinstance(item, dict) else item.embedding
-    if embedding is None:
-        raise ValueError("No embedding received")
-    return embedding
-
-
-def get_embedding(input_text: str) -> list[float]:
-    _require_openai_key()
-    response = _openai_client().embeddings.create(model=_EMBEDDING_MODEL, input=[input_text])
-    return _vector(response.data[0])
 
 
 def _extra(obj: Any) -> dict[str, Any]:

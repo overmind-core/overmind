@@ -6,7 +6,7 @@ families, and Unsloth pins trl<=0.24 (no `assistant_only_loss`), so labels are
 built here instead. Feeding Dataset[{input_ids, attention_mask, labels}] makes
 SFTTrainer skip _prepare_dataset / formatting_func entirely.
 
-Two paths, tried in order (run.sh refers to them by these names):
+Two paths, tried in order:
   Path A — TRL get_training_chat_template + return_assistant_tokens_mask
   Path B — native render + multi-role header masker (+ tool-result force-masks)
 Path A needs TRL_SRC pointing at a trl>=1.4 checkout that ships

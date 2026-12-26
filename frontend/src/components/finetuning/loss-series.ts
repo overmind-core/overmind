@@ -1,7 +1,6 @@
 // Providers return the same curves under different field names — `epochs` or
 // `steps`, `valid_loss` or `eval_loss` — hence the pairs below.
 
-import type { MetricPoint } from "@/components/finetuning/loss-chart";
 import type { FinetuningJudgeEvalRow, LossCurveData } from "@/hooks/use-finetuning";
 
 export function emptyLossData(): LossCurveData {
@@ -45,17 +44,4 @@ export function buildJudgeScorePoints(rows: FinetuningJudgeEvalRow[]) {
       value: r.aggregate_score as number,
     }))
     .sort((a, b) => a.step - b.step);
-}
-
-export function liveSeriesPoints<T>(
-  rows: T[] | null | undefined,
-  x: (r: T) => number | null | undefined,
-  y: (r: T) => number | null | undefined,
-  scale = 1
-): MetricPoint[] {
-  return (rows ?? []).flatMap((r) => {
-    const xv = x(r);
-    const yv = y(r);
-    return xv != null && yv != null ? [{ step: +xv.toFixed(2), value: yv * scale }] : [];
-  });
 }

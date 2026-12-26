@@ -5,7 +5,6 @@ import {
   evalPreloadRefetchInterval,
   getEvalPreload,
   isActiveEvalPreloadStatus,
-  resolveEvalPreloadStatus,
 } from "./eval-preload";
 
 describe("getEvalPreload", () => {
@@ -51,25 +50,6 @@ describe("getEvalPreload", () => {
     expect(preload?.status).toBe("failed");
     expect(preload?.error).toBe("tier1 timeout");
     expect(preload?.finishedAt).toBe("2026-07-28T12:01:00Z");
-  });
-});
-
-describe("resolveEvalPreloadStatus", () => {
-  it("prefers explicit blob status", () => {
-    expect(
-      resolveEvalPreloadStatus(
-        { improvementMetadata: { eval_preload: { status: "pending" } } },
-        { defaultSetMemberCount: 5 }
-      )
-    ).toBe("pending");
-  });
-
-  it("infers ready when default set already has members", () => {
-    expect(resolveEvalPreloadStatus({}, { defaultSetMemberCount: 2 })).toBe("ready");
-  });
-
-  it("returns null when unknown and no members", () => {
-    expect(resolveEvalPreloadStatus({})).toBeNull();
   });
 });
 

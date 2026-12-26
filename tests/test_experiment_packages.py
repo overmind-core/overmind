@@ -4,10 +4,9 @@ import zipfile
 from copy import deepcopy
 
 import pytest
-from factories import make_project, make_user
+from factories import make_project
 from job_queue import queued, run_jobs
 from mcp_fixtures import call_tool, mcp_context
-from rest_framework.test import APIClient
 from test_experiment_engine import flow
 from test_research_experiments import invoke
 from test_research_experiments import start as start_agent
@@ -412,35 +411,6 @@ def test_preview_admits_published_partition_sources_without_publication():
     run = DatasetPipelineRun.objects.get(pk=preview["id"])
     assert run.source_id == original.pk and run.source_fingerprint == original.fingerprint
     assert run.mode == "preview" and run.output_id is None
-
-
-def test_source_endpoints_preserve_whitespace_and_project_scope():
-
-    experiment, user, _ = package_flow()
-    client = APIClient()
-    client.force_authenticate(user)
-    path = f"/api/research-experiments/{experiment.pk}/"
-    response = client.get(path + "source/", {"revision": 3, "node": "normalize"})
-    assert response.status_code == 200, response.data
-    files = {
-        **response.data["files"],
-        "helper.py": "\n# retained leading and trailing whitespace\n\n",
-    }
-    saved = client.post(
-        path + "save-source/",
-        {
-            "expected_version": 3,
-            "node": "normalize",
-            "files": files,
-            "manifest": response.data["manifest"],
-            "request_key": "api",
-        },
-        format="json",
-    )
-    assert saved.status_code == 200, saved.data
-    assert saved.data["files"] == files
-    client.force_authenticate(make_user())
-    assert client.get(path + "source/", {"revision": 4, "node": "normalize"}).status_code == 404
 
 
 def test_mcp_source_pagination_edit_and_tenancy_share_revision_contract():

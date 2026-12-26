@@ -2,11 +2,9 @@ import pytest
 from pydantic import BaseModel
 
 from overbae.core.llms import (
-    EmbeddingUnavailableError,
     ModelSpec,
     call_llm,
     call_llm_tools,
-    get_embedding,
 )
 from overbae.core.model_registry import CATALOG, MODELS_BY_NAME, reasoning_of
 
@@ -114,11 +112,6 @@ def test_openai_compatible_specs_call_their_own_endpoint(fake_llm, monkeypatch, 
     request = fake_llm.requests[-1]
     assert request.url == url
     assert request.model == "ft-model"
-
-
-def test_get_embedding_fails_fast_without_openai_key(only_openrouter):
-    with pytest.raises(EmbeddingUnavailableError):
-        get_embedding("hello")
 
 
 @pytest.mark.parametrize(("status", "message"), [(429, "rate limited"), (500, "server exploded")])

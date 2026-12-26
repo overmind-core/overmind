@@ -9,7 +9,6 @@ from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
-    DataPartitionPlan,
     Dataset,
     NativeEvaluationPlan,
     Project,
@@ -29,7 +28,7 @@ from overbae.services.datasets import (
     use,
     workbench,
 )
-from overbae.services.datasets.partition_plans import build
+from overbae.services.datasets.partition_plans import build, request_plan
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
 
@@ -88,10 +87,8 @@ def test_data_first_partition_api_preserves_duplicates_lineage_and_explicit_hold
 
     settings.STRIPE_SECRET_KEY = ""
     project, client, dataset = workspace()
-    url = reverse("data-partition-list")
     body = {
-        "project": str(project.pk),
-        "source_cell": str(dataset.active_cell.pk),
+        "source_cell": dataset.active_cell,
         "request_key": "partition-fixture",
         "name": "Frozen roles",
         "recipe": {
@@ -102,13 +99,10 @@ def test_data_first_partition_api_preserves_duplicates_lineage_and_explicit_hold
             "holdouts": [{"field": "family", "values": ["held"], "role": "final"}],
         },
     }
-    first = client.post(url, body, format="json")
-    assert first.status_code == 202, first.content
-    second = client.post(url, body, format="json")
-    assert second.json()["id"] == first.json()["id"]
-    changed = client.post(url, {**body, "recipe": {**body["recipe"], "seed": 12}}, format="json")
-    assert changed.status_code == 400
-    plan = DataPartitionPlan.objects.get(pk=first.json()["id"])
+    plan = request_plan(project, **body)
+    assert request_plan(project, **body).pk == plan.pk
+    with pytest.raises(InputValidationError):
+        request_plan(project, **{**body, "recipe": {**body["recipe"], "seed": 12}})
     build(plan.pk)
     plan.refresh_from_db()
     assert plan.state == "completed", plan.error
@@ -133,7 +127,8 @@ def test_data_first_partition_api_preserves_duplicates_lineage_and_explicit_hold
     dataset.refresh_from_db()
     assert dataset.capability_id is None and dataset.active_cell.frozen
     foreign = Project.objects.create(name="Other", slug="other-data-first")
-    assert client.post(url, {**body, "project": str(foreign.pk)}, format="json").status_code == 404
+    with pytest.raises(InputValidationError):
+        request_plan(foreign, **body)
 
     final = plan.members.select_related("cell__dataset").get(role="final").cell
     lifecycle.set_intent(final.dataset, "eval")
@@ -189,13 +184,8 @@ def test_standalone_comparison_runs_three_participants_without_training_or_calib
         assert response.status_code == 201, response.content
         repeated = client.post(reverse("native-evaluation-list"), body, format="json")
         assert repeated.json()["id"] == response.json()["id"]
-    launched = client.post(
-        reverse("native-evaluation-launch-evaluation", args=[response.json()["id"]]),
-        {},
-        format="json",
-    )
-    assert launched.status_code == 202
     plan = NativeEvaluationPlan.objects.get(pk=response.json()["id"])
+    plan = native_evaluation.launch(plan, user=plan.project.owner)
     assert plan.job_id is None and plan.calibration_cell_id is None
     submitted = []
 

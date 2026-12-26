@@ -17,7 +17,6 @@ from overbae.models import (
     Dataset,
     EvalSet,
     FinetuningJob,
-    FinetuningJobEvent,
     Project,
     ProjectMembership,
     User,
@@ -208,18 +207,6 @@ def test_retry_rejects_non_failed_job():
 
     assert r.status_code == 400
     assert not queued(follow_training)
-
-
-@pytest.mark.covers("http-api")
-def test_events_endpoint_returns_events_for_job():
-    u, p, _, ds = _setup_project_with_dataset()
-    job = FinetuningJob.objects.create(project=p, dataset=ds, base_model="m")
-    FinetuningJobEvent.objects.create(job=job, event_type="log", message="one")
-    FinetuningJobEvent.objects.create(job=job, event_type="error", message="two")
-
-    r = auth_client(u).get(reverse("finetuningjob-events", kwargs={"id": job.id}))
-    assert r.status_code == 200
-    assert {row["message"] for row in r.data} == {"one", "two"}
 
 
 @pytest.mark.covers("state-machines")

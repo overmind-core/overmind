@@ -4,7 +4,6 @@ from django.db import transaction
 
 from overbae.jobs import enqueue
 from overbae.models import (
-    EvalRun,
     ResearchAction,
     ResearchAssignment,
 )
@@ -44,16 +43,6 @@ def evaluation(plan):
     identifier = plan.config.get("research", {}).get("assignment")
     if identifier:
         request(identifier)
-
-
-def benchmark_eval_run(run_id):
-    owner = (
-        EvalRun.objects.filter(pk=run_id, status__in=EvalRun.TERMINAL)
-        .values_list("params__benchmark_assignment", flat=True)
-        .first()
-    )
-    if owner:
-        request(owner)
 
 
 def notify(assignment):

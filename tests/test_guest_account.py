@@ -55,7 +55,6 @@ def test_guest_start_creates_user_and_project():
     body = res.json()
     assert body["access"] and body["refresh"] and body["project_id"]
     assert body["user"]["is_guest"] is True
-    assert body["user"]["has_completed_onboarding"] is True
     user = User.objects.get(pk=body["user"]["id"])
     assert user.is_guest
     assert user.project_memberships.filter(project_id=body["project_id"]).exists()

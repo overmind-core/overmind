@@ -596,12 +596,6 @@ INFERENCE_API_KEY: str = os.environ.get("INFERENCE_API_KEY", "")
 
 SANDBOX_URL = os.environ.get("SANDBOX_URL", "").rstrip("/")
 SANDBOX_TOKEN = os.environ.get("SANDBOX_TOKEN", "")
-# Where the assistant runs Python: modal, or native (the sandbox service, one server) for
-# installs that run offline.
-WORKSPACE_PROVIDER = os.environ.get("WORKSPACE_PROVIDER", "modal")
-# A Modal region name such as "eu": workspaces start there and fall back to any region
-# when it has no room. Empty lets Modal place them.
-MODAL_WORKSPACE_REGION = os.environ.get("MODAL_WORKSPACE_REGION", "")
 # Overmind traces its own research agents into this project when set.
 RESEARCH_TELEMETRY_API_KEY = os.environ.get("RESEARCH_TELEMETRY_API_KEY", "")
 RESEARCH_TELEMETRY_API_URL = os.environ.get("RESEARCH_TELEMETRY_API_URL", "")
@@ -629,8 +623,6 @@ RESEARCH_CALLBACK_URL = os.environ.get("RESEARCH_CALLBACK_URL", "").rstrip("/")
 RESEARCH_WORKSPACE_SETTLE_SECONDS = 45
 if RESEARCH_EXECUTOR not in {"modal", "docker"}:
     raise ImproperlyConfigured("RESEARCH_EXECUTOR must be modal or docker.")
-# Prompt tokens of one assistant reply above which the older conversation is summarized.
-ASSISTANT_COMPACT_TOKENS = int(os.environ.get("ASSISTANT_COMPACT_TOKENS", "120000"))
 
 _REQUIRED_KEYS = {
     "SANDBOX_URL": "the isolated Workshop sandbox",
@@ -638,6 +630,7 @@ _REQUIRED_KEYS = {
     "OPENROUTER_API_KEY": "judges, evals, trace scoring and the Data Workshop",
     "MODAL_TOKEN_ID": "Modal training and serving workers",
     "MODAL_TOKEN_SECRET": "Modal training and serving workers",
+    "MODAL_ENVIRONMENT": "Modal training and serving workers",
     "INFERENCE_API_URL": "the Modal serving endpoint",
     "INFERENCE_API_KEY": "the Modal serving endpoint",
     "AWS_ACCESS_KEY_ID": "the fine-tuning checkpoint archive",
@@ -645,10 +638,6 @@ _REQUIRED_KEYS = {
     "AWS_BUCKET_NAME": "the fine-tuning checkpoint archive",
     "HF_TOKEN": "gated Hugging Face base models",
 }
-if WORKSPACE_PROVIDER == "modal":
-    _REQUIRED_KEYS["MODAL_ENVIRONMENT"] = "the assistant's Modal workspaces"
-elif WORKSPACE_PROVIDER != "native":
-    raise ImproperlyConfigured("WORKSPACE_PROVIDER must be modal or native.")
 _missing_keys = [
     f"{name} ({purpose})"
     for name, purpose in _REQUIRED_KEYS.items()

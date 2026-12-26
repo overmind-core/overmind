@@ -138,7 +138,7 @@ def test_publisher_uses_refreshing_task_role_instead_of_archive_keys(settings, m
     settings.QUEUE_METRICS_CLUSTER = "test-cluster"
     settings.AWS_REGION = "eu-west-1"
     try:
-        assert publish() == {"metrics": 20}
+        assert publish() == {"metrics": 15}
         assert len(requests) == 1
         for _, headers in requests:
             assert "Credential=task-role-" in headers["Authorization"]
@@ -202,27 +202,3 @@ def test_landing_metrics_distinguish_user_data_failures_and_current_retry_age():
     measured = read_workloads()["landing"]
     assert measured["blocked"] == 0
     assert measured["oldest"] == now
-
-
-@pytest.mark.django_db
-def test_assistant_demand_counts_replies_waiting_and_running():
-    from overbae.models import AssistantInput, AssistantThread, Experiment, Project, User
-
-    project = Project.objects.create(name="Assistant queues", slug="assistant-queues")
-    user = User.objects.create_user(email="assistant-queues@example.test")
-    asked, replying, quiet = (
-        AssistantThread.objects.create(
-            project=project,
-            experiment=Experiment.objects.create(project=project, name=name, created_by=user),
-            state=state,
-        )
-        for name, state in (("asked", "idle"), ("replying", "running"), ("quiet", "idle"))
-    )
-    for thread in (asked, replying):
-        AssistantInput.objects.create(
-            thread=thread, created_by=user, request_key="k", text="hi", position=0
-        )
-
-    demand = read_workloads()["assistant"]
-    assert (demand["waiting"], demand["running"]) == (1, 1)
-    assert demand["oldest"] is not None

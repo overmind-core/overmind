@@ -72,7 +72,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY --from=deps /opt/git /opt/git
 COPY --from=deps /code/.venv /code/.venv
-COPY --from=uv /uv /usr/local/bin/uv
 
 COPY pyproject.toml uv.lock README.md ./
 COPY overbae ./overbae/
@@ -87,17 +86,11 @@ COPY manage.py ./
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY docker/worker_entrypoint.sh /usr/local/bin/worker-entrypoint.sh
 
-RUN uv pip install --python /code/.venv --no-deps . \
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
+    uv pip install --python /code/.venv --no-deps . \
     && chmod +x /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/worker-entrypoint.sh \
-    && rm /usr/local/bin/uv \
     && git --version
-
-# truss/truss_train is a pre-release that uv can't lock; install separately.
-# Reinstall watchfiles afterward to avoid truss downgrading it (uvicorn reload needs >=0.21).
-RUN python -m ensurepip --upgrade \
-    && python -m pip install truss --quiet \
-    && python -m pip install "watchfiles>=0.21" --quiet
 
 RUN TIKTOKEN_CACHE_DIR=/opt/sandbox/tiktoken python -c \
         "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base', 'o200k_base')]" \

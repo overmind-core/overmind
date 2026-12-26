@@ -52,14 +52,6 @@ def _deployed_model(project: Project, job: FinetuningJob | None = None) -> Deplo
     )
 
 
-def test_inference_client_check_health_returns_false_on_error(scripted):
-    from overbae.services.inference_client import InferenceClient
-
-    scripted("https://example.modal.run").reply(503, text="unreachable")
-    client = InferenceClient(base_url="https://example.modal.run", api_key="k")
-    assert client.check_health() is False
-
-
 def test_deployed_models_list_filters_to_the_no_capability_bucket():
     u = make_user()
     p = make_project(member=u)
@@ -123,19 +115,6 @@ def test_deployed_models_delete_marks_deleted(scripted):
     m.refresh_from_db()
     assert m.status == DeployedModel.Status.DELETED
     assert [call.method for call in gateway.calls] == ["DELETE"]
-
-
-def test_deploying_a_live_model_keeps_it_serving_without_new_gpu_work(fake_modal):
-    u = make_user()
-    p = make_project(member=u)
-    job = _job(p, status="succeeded")
-    m = _deployed_model(p, job)
-
-    r = auth_client(u).post(reverse("deployedmodel-deploy", args=[str(m.id)]))
-
-    assert r.status_code == status.HTTP_200_OK
-    assert r.data["status"] == "ready"
-    assert fake_modal.log == []
 
 
 @pytest.mark.covers("recovery")

@@ -47,11 +47,6 @@ export function structJson(value: Struct | JsonObject | undefined): JsonObject {
   return raw as JsonObject;
 }
 
-export function percent(part: bigint, whole: bigint): number {
-  if (whole <= 0n) return 0;
-  return Number((part * 10_000n) / whole) / 100;
-}
-
 export function formatMetricValue(point: MetricPoint): string {
   const unit = point.unit && point.unit !== "1" ? ` ${point.unit}` : "";
   if (point.intValue !== undefined) return `${point.intValue.toLocaleString()}${unit}`;

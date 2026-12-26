@@ -22,48 +22,31 @@ import { localStore } from "./lib/storage";
 import {
   ActivityApi,
   AgentApi,
-  AssistantThreadsApi,
   AuthApi,
   BillingApi,
   CapabilitiesApi,
   Configuration,
   ConnectorCredentialsApi,
-  ContextGraphsApi,
-  ContextSnapshotsApi,
-  DataPartitionsApi,
-  DatasetPipelineBindingsApi,
   DatasetPipelinePackagesApi,
-  DatasetPipelinesApi,
   DatasetsApi,
-  DatasetTransfersApi,
-  DecisionJobsApi,
-  DecisionModelsApi,
-  DecisionPerformanceApi,
   DeployedModelsApi,
   EvalMatrixApi,
   EvalRunRowsApi,
   EvalRunsApi,
-  EvalScoresApi,
   EvalSetsApi,
-  ExperimentAssetsApi,
   FeedbackApi,
   FinetuningJobsApi,
-  InferenceRequestsApi,
   McpConnectionsApi,
   McpOauthApi,
   ModelsApi,
   NativeEvaluationsApi,
-  ProjectSetupApi,
   ProjectsApi,
-  ResearchAssignmentsApi,
   ResearchExperimentsApi,
   ResponseError,
   SlackIntegrationsApi,
   TracesApi,
   TrainingCampaignsApi,
   TrainingExperimentsApi,
-  TrainingPlansApi,
-  TrainingPreparationsApi,
   UploadsApi,
   WorkshopTasksApi,
 } from "./openapi";
@@ -427,36 +410,21 @@ export class API {
   slackIntegrations: SlackIntegrationsApi;
   mcpOauth: McpOauthApi;
   agent: AgentApi;
-  projectSetup: ProjectSetupApi;
   capabilities: CapabilitiesApi;
   auth: AuthApi;
   billing: BillingApi;
   connectorCredentials: ConnectorCredentialsApi;
   datasets: DatasetsApi;
   workshopTasks: WorkshopTasksApi;
-  datasetPipelines: DatasetPipelinesApi;
   datasetPipelinePackages: DatasetPipelinePackagesApi;
-  datasetPipelineBindings: DatasetPipelineBindingsApi;
-  datasetTransfers: DatasetTransfersApi;
   deployedModels: DeployedModelsApi;
-  inferenceRequests: InferenceRequestsApi;
   feedback: FeedbackApi;
   finetuningJobs: FinetuningJobsApi;
   uploads: UploadsApi;
-  trainingPreparations: TrainingPreparationsApi;
-  researchAssignments: ResearchAssignmentsApi;
   researchExperiments: ResearchExperimentsApi;
-  experimentAssets: ExperimentAssetsApi;
-  contextGraphs: ContextGraphsApi;
-  contextSnapshots: ContextSnapshotsApi;
-  dataPartitions: DataPartitionsApi;
   nativeEvaluations: NativeEvaluationsApi;
   trainingCampaigns: TrainingCampaignsApi;
   trainingExperiments: TrainingExperimentsApi;
-  trainingPlans: TrainingPlansApi;
-  decisionJobs: DecisionJobsApi;
-  decisionModels: DecisionModelsApi;
-  decisionPerformance: DecisionPerformanceApi;
   /** OTLP trace ingestion (`POST /api/v1/traces`). */
   projects: ProjectsApi;
   /** Traces grouped by `conversation.id`. */
@@ -468,47 +436,29 @@ export class API {
   evalSets: EvalSetsApi;
   evalRuns: EvalRunsApi;
   evalRunRows: EvalRunRowsApi;
-  evalScores: EvalScoresApi;
   activity: ActivityApi;
-  assistantThreads: AssistantThreadsApi;
 
   constructor(private cfg: Configuration) {
     this.activity = new ActivityApi(this.cfg);
-    this.assistantThreads = new AssistantThreadsApi(this.cfg);
     this.mcpConnections = new McpConnectionsApi(this.cfg);
     this.slackIntegrations = new SlackIntegrationsApi(this.cfg);
     this.mcpOauth = new McpOauthApi(this.cfg);
     this.agent = new AgentApi(this.cfg);
-    this.projectSetup = new ProjectSetupApi(this.cfg);
     this.capabilities = new CapabilitiesApi(this.cfg);
     this.auth = new AuthApi(this.cfg);
     this.billing = new BillingApi(this.cfg);
     this.connectorCredentials = new ConnectorCredentialsApi(this.cfg);
     this.datasets = new DatasetsApi(this.cfg);
     this.workshopTasks = new WorkshopTasksApi(this.cfg);
-    this.datasetPipelines = new DatasetPipelinesApi(this.cfg);
     this.datasetPipelinePackages = new DatasetPipelinePackagesApi(this.cfg);
-    this.datasetPipelineBindings = new DatasetPipelineBindingsApi(this.cfg);
-    this.datasetTransfers = new DatasetTransfersApi(this.cfg);
     this.deployedModels = new DeployedModelsApi(this.cfg);
-    this.inferenceRequests = new InferenceRequestsApi(this.cfg);
     this.feedback = new FeedbackApi(this.cfg);
     this.finetuningJobs = new FinetuningJobsApi(this.cfg);
     this.uploads = new UploadsApi(this.cfg);
-    this.trainingPreparations = new TrainingPreparationsApi(this.cfg);
-    this.researchAssignments = new ResearchAssignmentsApi(this.cfg);
     this.researchExperiments = new ResearchExperimentsApi(this.cfg);
-    this.experimentAssets = new ExperimentAssetsApi(this.cfg);
-    this.contextGraphs = new ContextGraphsApi(this.cfg);
-    this.contextSnapshots = new ContextSnapshotsApi(this.cfg);
-    this.dataPartitions = new DataPartitionsApi(this.cfg);
     this.nativeEvaluations = new NativeEvaluationsApi(this.cfg);
     this.trainingCampaigns = new TrainingCampaignsApi(this.cfg);
     this.trainingExperiments = new TrainingExperimentsApi(this.cfg);
-    this.trainingPlans = new TrainingPlansApi(this.cfg);
-    this.decisionJobs = new DecisionJobsApi(this.cfg);
-    this.decisionModels = new DecisionModelsApi(this.cfg);
-    this.decisionPerformance = new DecisionPerformanceApi(this.cfg);
     this.projects = new ProjectsApi(this.cfg);
     this.traces = new TracesApi(this.cfg);
     this.models = new ModelsApi(this.cfg);
@@ -516,7 +466,6 @@ export class API {
     this.evalSets = new EvalSetsApi(this.cfg);
     this.evalRuns = new EvalRunsApi(this.cfg);
     this.evalRunRows = new EvalRunRowsApi(this.cfg);
-    this.evalScores = new EvalScoresApi(this.cfg);
   }
 }
 

@@ -2029,16 +2029,6 @@ def test_a_request_reports_what_it_measured_and_leaves_the_unreported_unknown():
     research.complete(second, {"text": "Waiting"}, usage=usage, cost=None)
     measured = research_metrics.request(run)
     assert measured["model_calls"] == 2 and measured["model_calls_before_run"] == 1
-    # Published for alarms once the request reached Run, and only for that window.
-    now = timezone.now()
-    points = research_metrics.metric_data(
-        research_metrics.reached_run(now - timedelta(minutes=1), now), cluster="test"
-    )
-    assert {point["MetricName"]: point["Value"] for point in points} == {
-        "SecondsToRun": measured["seconds_to_run"],
-        "ModelCallsBeforeRun": 1,
-    }
-    assert research_metrics.reached_run(now, now + timedelta(minutes=1)) == []
     assert measured["prompt_tokens"] == 2400 and measured["completion_tokens"] == 600
     assert measured["estimated_model_cost_usd"] == 0.008 and measured["model_seconds"] == 5.0
     assert measured["seconds_to_run"] is not None

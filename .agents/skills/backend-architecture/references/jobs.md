@@ -15,12 +15,12 @@ A job whose worker is killed or stops before it ends runs again from its start (
 
 ## Queues
 
-| Queue                                  | Runs as                       | Holds                                                       |
-| -------------------------------------- | ----------------------------- | ----------------------------------------------------------- |
-| `control`                              | 8 threads                     | admission, dispatch, agent wakes, the minute tick           |
-| `interactive`                          | 24 threads                    | work a person waits on: assistant turns, Workshop pipelines |
-| `background`                           | 32 threads                    | provider calls and followers                                |
-| `compute-interactive`, `compute-batch` | one process per job at a time | CPU or memory heavy work in the worker: landings, exports   |
+| Queue                                  | Runs as                       | Holds                                                          |
+| -------------------------------------- | ----------------------------- | -------------------------------------------------------------- |
+| `control`                              | 8 threads                     | admission, dispatch, agent wakes, the minute tick              |
+| `interactive`                          | 24 threads                    | work a person waits on: Workshop pipelines, inference requests |
+| `background`                           | 32 threads                    | provider calls and followers                                   |
+| `compute-interactive`, `compute-batch` | one process per job at a time | CPU or memory heavy work in the worker: landings, exports      |
 
 One service, `python -m overbae.worker`, runs them all. `WORKER_COMPUTE` lists the compute processes (`interactive,interactive,batch`; `+` joins queues in one process). A deadline raises `DeadlineExceededError` inside the job; a compute process that passes it by `GRACE_SECONDS`, or passes `WORKER_COMPUTE_MEMORY_MB`, is killed. A thread is interrupted only between bytecodes, so a blocking call needs its own timeout, and async work goes through `core/async_loop.run`. Code that catches `Exception` around a long wait re-raises `INTERRUPTIONS` (`core/errors.py`).
 

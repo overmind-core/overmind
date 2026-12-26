@@ -49,7 +49,7 @@ collector:
 collector-test:
 	cargo test --workspace
 
-# API, Console, workers, sandbox, Grafana, and the collector.
+# API, Console, workers, sandbox, and the collector.
 up:
 	docker compose up -d --build
 

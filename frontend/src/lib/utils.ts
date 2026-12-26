@@ -34,37 +34,6 @@ export const paginationFromPageLimit = ({
   };
 };
 
-export type PaginationItem = number | "ellipsis";
-
-/** 1-based. Keeps the first and last page plus a `siblings`-wide window around
- *  the current one, collapsing each gap to a single "ellipsis". */
-export const paginationItems = (
-  current: number,
-  totalPages: number,
-  siblings = 1
-): PaginationItem[] => {
-  const range = (start: number, end: number): number[] =>
-    Array.from({ length: Math.max(0, end - start + 1) }, (_, i) => start + i);
-
-  // first + last + current + 2 siblings + 2 ellipsis slots
-  const maxVisible = siblings * 2 + 5;
-  if (totalPages <= maxVisible) return range(1, totalPages);
-
-  const left = Math.max(current - siblings, 1);
-  const right = Math.min(current + siblings, totalPages);
-  const showLeftDots = left > 3;
-  const showRightDots = right < totalPages - 2;
-  const edgeCount = 3 + 2 * siblings;
-
-  if (!showLeftDots && showRightDots) {
-    return [...range(1, edgeCount), "ellipsis", totalPages];
-  }
-  if (showLeftDots && !showRightDots) {
-    return [1, "ellipsis", ...range(totalPages - edgeCount + 1, totalPages)];
-  }
-  return [1, "ellipsis", ...range(left, right), "ellipsis", totalPages];
-};
-
 export function usdToOvermindCredits(usd: number): number {
   return Math.round(usd / 0.01);
 }

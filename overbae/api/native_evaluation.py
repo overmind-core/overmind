@@ -10,7 +10,6 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.response import Response
 
-from overbae.api.credit_gate import require_credits
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, FinetuningJob, NativeEvaluationPlan, Project
@@ -20,12 +19,7 @@ from overbae.services.native_evaluation import (
     create_plan,
     delete,
     directory,
-    launch,
-    pause,
-    prepare,
     request_cancel,
-    resume,
-    reuse_predictions,
 )
 from overbae.services.native_evaluation_monitor import inspect
 
@@ -36,11 +30,6 @@ class EvaluationReportNegotiation(DefaultContentNegotiation):
     def select_renderer(self, request, renderers, format_suffix=None):
         # The report's format selects a file, not DRF's response renderer.
         return super().select_renderer(request, renderers, format_suffix="json")
-
-
-class NativeEvaluationRequestSerializer(serializers.Serializer):
-    calibration_cell = serializers.UUIDField()
-    final_cell = serializers.UUIDField()
 
 
 class NativeEvaluationSuiteSerializer(serializers.Serializer):
@@ -118,21 +107,6 @@ class DecisionComparisonRequestSerializer(serializers.Serializer):
     seed = serializers.IntegerField(min_value=0, max_value=4294967295, default=73491)
     inference = serializers.JSONField(required=False)
     purpose = serializers.ChoiceField(choices=["development", "final"], default="final")
-
-
-class EvaluationResumeSerializer(serializers.Serializer):
-    stage = serializers.CharField(required=False)
-    call_id = serializers.CharField(required=False, max_length=255)
-
-
-class EvaluationReuseSerializer(serializers.Serializer):
-    source_evaluation = serializers.UUIDField()
-    participant = serializers.CharField(max_length=64)
-    source_participant = serializers.CharField(max_length=64)
-
-
-class EvaluationReportSerializer(serializers.Serializer):
-    format = serializers.ChoiceField(choices=["json", "md"], default="json")
 
 
 class DecisionModelOptionSerializer(serializers.Serializer):
@@ -252,6 +226,10 @@ class NativeMonitorSerializer(serializers.Serializer):
     labels = NativeLabelMetricsSerializer(many=True)
 
 
+class EvaluationReportSerializer(serializers.Serializer):
+    format = serializers.ChoiceField(choices=["json", "md"], default="json")
+
+
 class NativeEvaluationViewSet(
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
@@ -349,68 +327,9 @@ class NativeEvaluationViewSet(
         return Response(NativeEvaluationSerializer(plan).data, status=201)
 
     @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
-    @action(detail=True, methods=["post"], url_path="launch")
-    def launch_evaluation(self, request, pk=None):
-        plan = self.get_object()
-        require_credits(plan.project_id)
-        plan = launch(plan, user=request.user)
-        return Response(NativeEvaluationSerializer(plan).data, status=202)
-
-    @extend_schema(request=None, responses=NativeEvaluationSerializer)
-    @action(detail=True, methods=["post"])
-    def pause(self, request, pk=None):
-        return Response(NativeEvaluationSerializer(pause(self.get_object())).data)
-
-    @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         plan = request_cancel(self.get_object(), user=request.user)
-        return Response(NativeEvaluationSerializer(plan).data, status=202)
-
-    @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
-    @action(detail=True, methods=["post"])
-    def prepare(self, request, pk=None):
-        plan = self.get_object()
-        require_credits(plan.project_id)
-        return Response(NativeEvaluationSerializer(prepare(plan)).data, status=202)
-
-    @extend_schema(request=EvaluationReuseSerializer, responses=NativeEvaluationSerializer)
-    @action(detail=True, methods=["post"], url_path="reuse")
-    def reuse(self, request, pk=None):
-        body = EvaluationReuseSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        values = dict(body.validated_data)
-        plan = self.get_object()
-        source = get_object_or_404(
-            NativeEvaluationPlan, pk=values.pop("source_evaluation"), project_id=plan.project_id
-        )
-        try:
-            plan = reuse_predictions(plan, source=source, **values)
-        except InputValidationError as exc:
-            raise ValidationError(exc.detail) from None
-        except ValueError:
-            logger.warning("Workflow validation failed", exc_info=True)
-            raise ValidationError(
-                "The workflow configuration could not be validated; inspect the selected inputs and recipe"
-            ) from None
-        return Response(NativeEvaluationSerializer(plan).data)
-
-    @extend_schema(request=EvaluationResumeSerializer, responses={202: NativeEvaluationSerializer})
-    @action(detail=True, methods=["post"], url_path="resume")
-    def resume_evaluation(self, request, pk=None):
-        body = EvaluationResumeSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        plan = self.get_object()
-        require_credits(plan.project_id)
-        try:
-            plan = resume(plan, user=request.user, **body.validated_data)
-        except InputValidationError as exc:
-            raise ValidationError(exc.detail) from None
-        except ValueError:
-            logger.warning("Workflow validation failed", exc_info=True)
-            raise ValidationError(
-                "The workflow configuration could not be validated; inspect the selected inputs and recipe"
-            ) from None
         return Response(NativeEvaluationSerializer(plan).data, status=202)
 
     @extend_schema(

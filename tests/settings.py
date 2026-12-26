@@ -27,7 +27,6 @@ from overbae.settings import *  # noqa: E402, F403
 
 # The suite runs workspaces on the native sandbox server it starts; the Modal provider runs
 # against tests/fakes here and against Modal itself in the Workspaces workflow.
-WORKSPACE_PROVIDER = "native"
 
 DATABASES = {
     "default": {
@@ -53,10 +52,6 @@ LANGFUSE_SECRET_KEY = ""
 POSTHOG_PROJECT_TOKEN = ""
 POSTHOG_PERSONAL_API_KEY = ""
 POSTHOG_PROJECT_ID = ""
-SLACK_BOT_TOKEN = ""
-SLACK_SIGNING_SECRET = ""
-OVERWATCH_AGENT_ENABLED = False
-OVERWATCH_SLACK_ALLOWED_USER_IDS = ""
 
 # Remaining-credit billing on unless a test clears the key.
 STRIPE_SECRET_KEY = "sk_test_billing"

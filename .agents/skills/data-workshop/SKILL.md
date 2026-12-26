@@ -101,9 +101,13 @@ External results arrive inline (at most 2,000 rows or 4 MiB) or as a project-sco
 - `use.check` verifies technical fit; `use.use` and `use.freeze` pin exact cells inside the consumer transaction.
 - The native agent inspects the named capability and verifies published output before it calls preparation complete. Format readiness does not establish task suitability.
 
+## Live updates
+
+The dataset page holds one stream, `GET /api/datasets/{id}/events/`. It carries signals only: `connected` with the dataset's `updated_at`, the `land_*` progress of its source, and `dataset_changed`.
+
 ## Console canvas
 
-The landing page is the project dataset table; a row opens its cells on a flow canvas. Data comes in on Home, where files with no message land in a new experiment without an agent turn. Cells stay full-size at scale 1; zoom and Fit view change only the camera. Steps run downward and sibling branches share a horizontal layer. The layered layout owns every position and reruns when a cell's height changes, so cells are not draggable. The folder button opens project-scoped dataset navigation. A bar at the bottom of the canvas shows "Made by", "Used in" and "Work on this dataset" (`notebook/dataset-links.tsx`). A terminal version's Checks section shows warning and error chips, then the findings, the passed and the not-checked checks (`notebook/cell-checks.tsx`); the active version's footer holds Intent and the Capability switch, ranked by `capability_rank`. There is no funding control, cell search or cell-selector strip.
+The landing page is the project dataset table; a row opens its cells on a flow canvas. Data comes in on Home, where files with no message land in a new experiment without an agent turn. Cells stay full-size at scale 1; zoom and Fit view change only the camera. Steps run downward and sibling branches share a horizontal layer. The layered layout owns every position and reruns when a cell's height changes, so cells are not draggable. The folder button opens project-scoped dataset navigation. The active version's footer holds Intent and the Capability switch, ranked by `capability_rank`. There is no funding control, cell search or cell-selector strip.
 
 The inventory columns are Name, Role, Capability, Datapoints, Source and Updated
 (`components/datasets/datasets-table.tsx`); every value is one chip shape or an em dash.

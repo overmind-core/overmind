@@ -3,11 +3,9 @@ import type { ReactNode } from "react";
 import { DeltaChip } from "@/components/ui/delta-chip";
 import { Icon } from "@/components/ui/icons";
 import { BlockProgress } from "@/components/ui/stage-blocks";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useActivityActor } from "@/hooks/use-activity";
 import { scoreChipClass } from "@/lib/colors";
 import { ResolvedStatusBadge, resolveStatus } from "@/lib/job-status";
-import { PROSE } from "@/lib/typography";
 import { cn, scorePct } from "@/lib/utils";
 
 export { DeltaChip };
@@ -34,25 +32,6 @@ export const METRIC_HELP = {
   learningRate: "Learning-rate schedule over training steps.",
   loss: "Cross-entropy training loss per optimiser step.",
 } as const;
-
-export function HelpTip({ label, text }: { label: string; text: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          aria-label={`What does ${label} show?`}
-          className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm border border-border text-xs leading-none text-muted-foreground transition-colors hover:bg-wash-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          type="button"
-        >
-          ?
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className={cn(PROSE, "max-w-72")} side="top">
-        {text}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
 
 /** Same score tiers as the evaluations run UI. */
 export function EvalScoreChip({ value }: { value: number | null | undefined }) {

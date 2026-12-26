@@ -24,14 +24,12 @@ import type {
   GuestSession,
   LocalSessionRequest,
   PaginatedAPITokenMetadataList,
-  PatchedUserOnboardingRequest,
   PatchedUserPreferencesRequest,
   PublicTokenRefresh,
   PublicTokenRefreshRequest,
   TokenObtainPair,
   TokenObtainPairRequest,
   UserMe,
-  UserOnboarding,
 } from '../models/index';
 import {
     APITokenCreateRequestRequestFromJSON,
@@ -52,8 +50,6 @@ import {
     LocalSessionRequestToJSON,
     PaginatedAPITokenMetadataListFromJSON,
     PaginatedAPITokenMetadataListToJSON,
-    PatchedUserOnboardingRequestFromJSON,
-    PatchedUserOnboardingRequestToJSON,
     PatchedUserPreferencesRequestFromJSON,
     PatchedUserPreferencesRequestToJSON,
     PublicTokenRefreshFromJSON,
@@ -66,8 +62,6 @@ import {
     TokenObtainPairRequestToJSON,
     UserMeFromJSON,
     UserMeToJSON,
-    UserOnboardingFromJSON,
-    UserOnboardingToJSON,
 } from '../models/index';
 
 export interface AuthApiKeysCreateRequest {
@@ -95,10 +89,6 @@ export interface AuthLocalCreateRequest {
 
 export interface AuthMePartialUpdateRequest {
     patchedUserPreferencesRequest?: PatchedUserPreferencesRequest;
-}
-
-export interface AuthOnboardingPartialUpdateRequest {
-    patchedUserOnboardingRequest?: PatchedUserOnboardingRequest;
 }
 
 export interface AuthTokenCreateRequest {
@@ -599,111 +589,6 @@ export class AuthApi extends runtime.BaseAPI {
      */
     async authMeRetrieve(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<UserMe> {
         const response = await this.authMeRetrieveRaw(initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Retrieve or update the authenticated user\'s onboarding record.
-     * User onboarding
-     */
-    async authOnboardingPartialUpdateRaw(requestParameters: AuthOnboardingPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<UserOnboarding>> {
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/auth/onboarding/`;
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'PATCH',
-            headers: headerParameters,
-            query: queryParameters,
-            body: PatchedUserOnboardingRequestToJSON(requestParameters['patchedUserOnboardingRequest']),
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => UserOnboardingFromJSON(jsonValue));
-    }
-
-    /**
-     * Retrieve or update the authenticated user\'s onboarding record.
-     * User onboarding
-     */
-    async authOnboardingPartialUpdate(requestParameters: AuthOnboardingPartialUpdateRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<UserOnboarding> {
-        const response = await this.authOnboardingPartialUpdateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Retrieve or update the authenticated user\'s onboarding record.
-     * User onboarding
-     */
-    async authOnboardingRetrieveRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<UserOnboarding>> {
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/auth/onboarding/`;
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => UserOnboardingFromJSON(jsonValue));
-    }
-
-    /**
-     * Retrieve or update the authenticated user\'s onboarding record.
-     * User onboarding
-     */
-    async authOnboardingRetrieve(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<UserOnboarding> {
-        const response = await this.authOnboardingRetrieveRaw(initOverrides);
         return await response.value();
     }
 

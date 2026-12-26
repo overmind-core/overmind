@@ -4,15 +4,17 @@ import uuid
 
 import pytest
 from conftest import TRAIN_ROWS, frozen_dataset
-from factories import auth_client
+from mcp_fixtures import call_tool
 
 from overbae.models import (
+    APIToken,
     Capability,
     FinetuningJob,
     Project,
     ProjectMembership,
     User,
 )
+from overbae.services.mcp.context import MCPContext
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -48,17 +50,15 @@ def _make_job(project, dataset, *, status=None, output_model_name="ft-model", ca
     )
 
 
-def _get(client, job, *, pin=None):
-    url = f"/api/finetuning-jobs/{job.id}/model-swap-prompt/"
-    if pin is not None:
-        return client.get(url, {"pin": pin})
-    return client.get(url)
-
-
 def test_model_swap_prompt_rejects_non_succeeded():
     project, user, dataset, capability = _setup()
     job = _make_job(project, dataset, status=FinetuningJob.Status.FAILED, capability=capability)
+    token = APIToken(scope={"scope": "project", "permission": ["read"]})
 
-    resp = _get(auth_client(user), job)
-    assert resp.status_code == 400
-    assert "successfully" in resp.json()["detail"].lower()
+    refused = call_tool(
+        "get_model_swap_prompt",
+        {"finetune": str(job.id)},
+        MCPContext(user=user, project=project, token=token),
+    )
+    assert refused.isError
+    assert "successfully" in str(refused.structuredContent).lower()

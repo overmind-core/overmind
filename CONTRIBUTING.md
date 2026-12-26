@@ -12,7 +12,7 @@ docker compose up         # API, Console, Postgres, Redis, worker
 make install-hooks        # pre-commit
 ```
 
-The Console runs at `http://localhost:3000` and the API at `http://localhost:8000`. The compose stack hot-reloads; you do not need separate dev servers.
+The Console runs at `http://localhost:5173` and the API at `http://localhost:8000`. The compose stack hot-reloads; you do not need separate dev servers.
 
 ## Before you push
 

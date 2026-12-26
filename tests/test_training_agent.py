@@ -358,17 +358,16 @@ def test_the_trainer_takes_each_change_once(tmp_path):
 
 
 @pytest.mark.django_db
-def test_console_and_mcp_share_the_saved_supervision_setting(job):
+def test_the_console_shows_the_supervision_setting_saved_over_mcp(job):
     context = mcp_context(["read", "write"])
     job.project = context.project
     job.save(update_fields=["project"])
     client = APIClient()
     client.force_authenticate(context.user)
     url = reverse("finetuningjob-training-agent", kwargs={"id": job.pk})
-    response = client.patch(url, {"enabled": False}, format="json")
-    assert response.status_code == 200, response.data
-    assert response.data["supervision_enabled"] is False
-    result = call_tool("set_training_supervision", {"job": str(job.pk), "enabled": True}, context)
-    assert not result.isError, result.structuredContent
-    assert result.structuredContent["agent"]["supervision_enabled"] is True
-    assert client.get(url).data["supervision_enabled"] is True
+    for enabled in (False, True):
+        result = call_tool(
+            "set_training_supervision", {"job": str(job.pk), "enabled": enabled}, context
+        )
+        assert not result.isError, result.structuredContent
+        assert client.get(url).data["supervision_enabled"] is enabled

@@ -27,7 +27,6 @@ from overbae.services import research, research_tools, research_workshop
 from overbae.services.datasets import (
     land,
     partition_plans,
-    preparation,
     store,
 )
 from overbae.services.workshop_agent import agent, conversation, lifecycle, model_stream, sandbox
@@ -208,14 +207,6 @@ def test_benchmark_publication_preserves_the_training_dataset(local_sandbox, ref
     assert (
         DatasetPipelineRun.objects.get(output_id=publication["prepared"]["cell"]).source_id
         == selected.pk
-    )
-    graph = preparation.with_task_cells(preparation.describe(dataset), dataset)
-    assert {str(source.pk), publication["prepared"]["cell"]} <= {
-        str(node["cell"].pk) for node in graph["nodes"]
-    }
-    assert any(
-        edge["source"] == str(selected.pk) and edge["target"] == publication["prepared"]["cell"]
-        for edge in graph["edges"]
     )
 
 

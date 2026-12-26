@@ -11,9 +11,8 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from overbae.api.serializers import UserOnboardingSerializer
 from overbae.auth import clerk_enabled
-from overbae.models import SignOnMethod, User, UserOnboarding
+from overbae.models import SignOnMethod, User
 from overbae.services.feedback import set_agent_feedback
 
 
@@ -50,7 +49,6 @@ class LocalSessionSerializer(serializers.Serializer):
 
 
 class UserMeSerializer(serializers.ModelSerializer):
-    has_completed_onboarding = serializers.SerializerMethodField()
     billing_enabled = serializers.SerializerMethodField()
     credits_usd = serializers.SerializerMethodField()
 
@@ -61,7 +59,6 @@ class UserMeSerializer(serializers.ModelSerializer):
             "clerk_user_id",
             "email",
             "email_verified",
-            "has_completed_onboarding",
             "is_guest",
             "billing_enabled",
             "credits_usd",
@@ -73,19 +70,6 @@ class UserMeSerializer(serializers.ModelSerializer):
             # Opaque Clerk id — same distinct_id the Console uses in PostHog.
             "clerk_user_id": {"read_only": True},
         }
-
-    def get_has_completed_onboarding(self, user: User) -> bool:
-        onboarding = getattr(user, "onboarding", None)
-        if onboarding and onboarding.status == "completed":
-            return True
-        # The wizard sets "in_progress" on mount and creates a project in step
-        # one, so the membership shortcut below would flag it complete mid-wizard.
-        if onboarding and onboarding.status == "in_progress":
-            return False
-        # Membership (invited, provisioned) IS the completed state —
-        # otherwise an account that can already see workspaces is sent through
-        # the wizard.
-        return user.project_memberships.exists()
 
     def get_billing_enabled(self, user: User) -> bool:
         from overbae.services.billing_provider import get_billing
@@ -209,22 +193,3 @@ class UserMeView(APIView):
         serializer.is_valid(raise_exception=True)
         set_agent_feedback(request.user, serializer.validated_data["agent_feedback"])
         return Response(UserMeSerializer(request.user).data)
-
-
-@extend_schema(
-    summary="User onboarding",
-    description="Retrieve or update the authenticated user's onboarding record.",
-    request=UserOnboardingSerializer,
-    responses={200: UserOnboardingSerializer},
-)
-class OnboardingView(APIView):
-    def get(self, request) -> Response:
-        onboarding, _ = UserOnboarding.objects.get_or_create(user=request.user)
-        return Response(UserOnboardingSerializer(onboarding).data)
-
-    def patch(self, request) -> Response:
-        onboarding, _ = UserOnboarding.objects.get_or_create(user=request.user)
-        serializer = UserOnboardingSerializer(onboarding, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return Response(serializer.data)

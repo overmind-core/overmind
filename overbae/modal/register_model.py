@@ -24,7 +24,6 @@ next deploy retries:
   {user_id}/{finetuning_job_id}/metrics.json
 
 Modal secrets, under secret name "overmind-inference":
-  INFERENCE_API_KEY     — bearer token for RegisterAPIServer HTTP endpoints
   NEBIUS_API_KEY        — Nebius download; MUST be the key that submitted the job
   HF_TOKEN              — optional, needed for gated base models during merge
   AWS_ACCESS_KEY_ID     — S3 checkpoint archive (CloudBucketMount)
@@ -374,7 +373,6 @@ quantize_image = attach_modelfam(quantize_image)
 
 api_image = attach_modelfam(
     modal.Image.debian_slim(python_version="3.11").pip_install(
-        "fastapi>=0.100.0",
         "openai>=1.0.0",
     )
 )
@@ -681,51 +679,6 @@ class RegisterAPIServer:
             quantize=quantize,
         )
 
-    @modal.asgi_app()
-    def api(self):
-        from fastapi import Depends, FastAPI, HTTPException
-        from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-        from pydantic import BaseModel
-
-        web = FastAPI(title="Overmind Register API")
-        bearer = HTTPBearer()
-
-        def _auth(creds: HTTPAuthorizationCredentials = Depends(bearer)):
-            if creds.credentials != os.environ.get("INFERENCE_API_KEY", ""):
-                raise HTTPException(status_code=401, detail="Unauthorized")
-
-        class RegisterRequest(BaseModel):
-            remote_job_id: str
-            model_id: str
-            provider: str = "modal"
-            user_id: str = ""
-            job_id: str = ""
-            quantize: bool = True
-
-        @web.get("/health")
-        def health():
-            return {"status": "ok"}
-
-        @web.post("/register", dependencies=[Depends(_auth)])
-        def register(req: RegisterRequest):
-            return self.register.local(
-                remote_job_id=req.remote_job_id,
-                model_id=req.model_id,
-                provider=req.provider,
-                user_id=req.user_id,
-                job_id=req.job_id,
-                quantize=req.quantize,
-            )
-
-        @web.get("/jobs/{remote_job_id}", dependencies=[Depends(_auth)])
-        def get_job(remote_job_id: str):
-            meta = _read_json(_weights_dir(remote_job_id) / ".meta.json")
-            if not meta:
-                raise HTTPException(status_code=404, detail="Job not found")
-            return meta
-
-        return web
-
 
 def _archive_to_s3(
     user_id: str, job_id: str, local_zip: Path, log_text: str, metrics: dict
@@ -800,29 +753,6 @@ def sync_modal_checkpoint_to_s3(
     zip_path.unlink(missing_ok=True)
     print(f"[Modal→S3] Archived {run_id} final checkpoint → job {job_id}")
     return {"job_id": job_id, "skipped": False}
-
-
-@app.function(
-    image=download_image,
-    timeout=300,
-    scaledown_window=2,
-    volumes={WEIGHTS_MOUNT: weights_vol},
-)
-def list_base_models() -> list[str]:
-    """Repo ids whose ``.base_models/`` snapshot is complete.
-
-    The volume listing is the source of truth for a complete snapshot: a
-    half-finished download is not counted as done.
-    """
-    weights_vol.reload()
-    root = Path(WEIGHTS_MOUNT) / BASE_MODELS_DIRNAME
-    if not root.is_dir():
-        return []
-    return sorted(
-        entry.name.replace("--", "/", 1)
-        for entry in root.iterdir()
-        if entry.is_dir() and _snapshot_is_complete(entry)
-    )
 
 
 def _ensure_draft(base_model: str) -> None:

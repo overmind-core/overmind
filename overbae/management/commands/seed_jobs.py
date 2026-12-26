@@ -13,7 +13,6 @@ from overbae.services import (
 )
 from overbae.services.datasets import admission
 from overbae.tasks import (
-    assistant,
     connector_sync,
     data_exploration,
     data_partitions,
@@ -37,10 +36,6 @@ LEASED = ["queued", "running", "preparing"]
 
 def unfinished():
     """Each job that follows or runs one item, with the items that still need it."""
-    yield (
-        assistant.run_turn,
-        models.AssistantThread.objects.filter(Q(state="running") | Q(inputs__state="queued")),
-    )
     yield data_exploration.explore, models.DataExploration.objects.filter(state__in=LEASED)
     yield data_partitions.build_plan, models.DataPartitionPlan.objects.filter(state__in=LEASED)
     yield (

@@ -48,12 +48,6 @@ export interface UserMe {
      * @type {boolean}
      * @memberof UserMe
      */
-    readonly hasCompletedOnboarding: boolean;
-    /**
-     *
-     * @type {boolean}
-     * @memberof UserMe
-     */
     readonly isGuest: boolean;
     /**
      *
@@ -82,7 +76,6 @@ export function instanceOfUserMe(value: object): value is UserMe {
     if (!('id' in value) || value['id'] === undefined) return false;
     if (!('clerkUserId' in value) || value['clerkUserId'] === undefined) return false;
     if (!('email' in value) || value['email'] === undefined) return false;
-    if (!('hasCompletedOnboarding' in value) || value['hasCompletedOnboarding'] === undefined) return false;
     if (!('isGuest' in value) || value['isGuest'] === undefined) return false;
     if (!('billingEnabled' in value) || value['billingEnabled'] === undefined) return false;
     if (!('creditsUsd' in value) || value['creditsUsd'] === undefined) return false;
@@ -104,7 +97,6 @@ export function UserMeFromJSONTyped(json: any, ignoreDiscriminator: boolean): Us
         'clerkUserId': json['clerk_user_id'],
         'email': json['email'],
         'emailVerified': json['email_verified'] == null ? undefined : json['email_verified'],
-        'hasCompletedOnboarding': json['has_completed_onboarding'],
         'isGuest': json['is_guest'],
         'billingEnabled': json['billing_enabled'],
         'creditsUsd': json['credits_usd'],
@@ -116,7 +108,7 @@ export function UserMeToJSON(json: any): UserMe {
     return UserMeToJSONTyped(json, false);
 }
 
-export function UserMeToJSONTyped(value?: Omit<UserMe, 'id'|'clerk_user_id'|'has_completed_onboarding'|'is_guest'|'billing_enabled'|'credits_usd'|'agent_feedback'> | null, ignoreDiscriminator: boolean = false): any {
+export function UserMeToJSONTyped(value?: Omit<UserMe, 'id'|'clerk_user_id'|'is_guest'|'billing_enabled'|'credits_usd'|'agent_feedback'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

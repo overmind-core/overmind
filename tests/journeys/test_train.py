@@ -205,9 +205,7 @@ def test_train(
     assert metrics["request_count"] >= 2
 
     rest = rest_for(cli.project_key(sample_agent))
-    pinned = rest.request(
-        "GET", f"/api/finetuning-jobs/{job}/model-swap-prompt/", params={"pin": "true"}
-    )
+    pinned = workshop.call("get_model_swap_prompt", {"finetune": job, "pin": True})
     assert model_id in pinned["prompt"]
     project = workshop.project()["id"]
     group = rest.request("GET", f"/api/finetuning-jobs/{job}/")["group_id"]

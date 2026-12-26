@@ -2203,28 +2203,6 @@ class InferenceAPIServer:
 
 
 @app.function(
-    image=api_server_image,
-    volumes={WEIGHTS_MOUNT: weights_vol},
-    timeout=5 * MINUTES,
-)
-def cleanup_job_weights(*, job_id: str) -> list[str]:
-    """Delete one job's final + staging dirs so register re-runs download+FP8."""
-    import shutil
-
-    removed = []
-    for path in (
-        Path(WEIGHTS_MOUNT) / job_id,
-        Path(WEIGHTS_MOUNT) / ".staging" / job_id,
-    ):
-        if path.exists():
-            shutil.rmtree(path)
-            removed.append(str(path))
-    if removed:
-        weights_vol.commit()
-    return removed
-
-
-@app.function(
     image=api_server_image, timeout=45 * MINUTES, retries=0, volumes={WEIGHTS_MOUNT: weights_vol}
 )
 def inference_request(request_id: str, payload: dict) -> dict:

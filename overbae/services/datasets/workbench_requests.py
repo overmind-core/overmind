@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -13,26 +12,6 @@ class RequestModel(BaseModel):
 
 class DatasetInput(RequestModel):
     dataset: str = Field(min_length=1, max_length=255)
-
-
-class StartPreparationInput(DatasetInput):
-    request_key: str = Field(min_length=1, max_length=128)
-
-
-class UpdatePreparationInput(DatasetInput):
-    preparation_id: UUID
-    state: Literal["preparing", "paused", "completed", "cancelled"]
-    outputs: list[UUID] = Field(default_factory=list, max_length=100)
-
-
-class PreparationWorkflow(RequestModel):
-    id: str
-    dataset_id: str
-    state: Literal["preparing", "paused", "completed", "cancelled"]
-    actor_kind: str
-    actor_name: str
-    outputs: list[str]
-    updated_at: datetime
 
 
 class InspectInput(RequestModel):
