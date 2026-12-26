@@ -6,9 +6,12 @@ from typing import Any
 
 from django.db import transaction
 from django.utils import timezone
+from procrastinate import RetryStrategy
 
-from overbae.jobs import DeadlineExceededError, task
+from overbae.core.errors import DatasetError
+from overbae.jobs import DeadlineExceededError, enqueue, task
 from overbae.models import Dataset, DatasetImport, DatasetLandingWork, DatasetPipelineRun, User
+from overbae.services.billing_ledger import can_spend
 from overbae.services.datasets import (
     admission,
     attachments,
@@ -17,6 +20,7 @@ from overbae.services.datasets import (
     imports,
     operations,
 )
+from overbae.services.workshop_agent import conversation
 
 logger = logging.getLogger(__name__)
 
@@ -127,8 +131,7 @@ def dispatch_landings():
 
 @task("compute-interactive", deadline=55 * 60, about="DatasetLandingWork.project")
 def land(task_id, owner):
-    """Read a landing's source and publish its rows. Landing records evidence and returns to
-    idle without scheduling an agent."""
+    """Read a landing's source and publish its rows."""
     if not admission.claim(task_id, owner):
         admission.wake()
         return
@@ -143,6 +146,27 @@ def land(task_id, owner):
         admission.finish(task_id, owner, outcome)
 
 
+@task(
+    "control",
+    alone=True,
+    retry=RetryStrategy(max_attempts=5, wait=10),
+    about="Dataset.project",
+)
+def prepare_landed(dataset_id, user_id):
+    """Start the Workshop agent on a landed dataset whose creator asked for it."""
+    dataset = Dataset.objects.select_related("project").filter(pk=dataset_id).first()
+    user = User.objects.filter(pk=user_id).first()
+    if dataset is None or user is None:
+        return
+    if not can_spend(dataset.project_id):
+        logger.info("dataset %s was not prepared: its project has no credits", dataset_id)
+        return
+    try:
+        conversation.prepare_landed(dataset, user)
+    except DatasetError as exc:
+        logger.warning("dataset %s was not prepared: %s", dataset_id, exc.detail)
+
+
 def execute_landing(
     task_id,
     *,
@@ -153,11 +177,12 @@ def execute_landing(
     infer_capability=True,
     attachment_request="",
     research_action=None,
+    prepare=False,
 ) -> dict[str, Any]:
     """``source`` is ``{"uploads": [...]}``, ``{"upload_id", "filename"}``, ``{"rows": [...]}``,
     ``{"traces": {trace_ids | filters}}`` or ``{"llm_calls": {...}}``. With ``split``
     (``eval_dataset_id``, ``eval_percent``, ``position``) the source is read once and cut
-    in two."""
+    in two. With ``prepare`` the Workshop agent starts on what landed."""
     task_id = str(task_id)
 
     if (
@@ -174,6 +199,8 @@ def execute_landing(
             inputs["split"] = split
         if research_action is not None:
             inputs["research_action"] = research_action
+        if prepare:
+            inputs["prepare"] = True
         return imports.execute(task_id, inputs)
     from overbae.services.datasets import land as landing
 
@@ -342,6 +369,8 @@ def execute_landing(
                         state=Dataset.State.IDLE,
                         infer_capability=False,
                     )
+                    if prepare:
+                        enqueue(prepare_landed, dataset.pk, user_id)
                 targets = [dataset]
         else:
             landing.commit(

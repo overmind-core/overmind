@@ -214,6 +214,8 @@ export function NewDatasetDialog({
             ? null
             : capabilityId,
       name: name.trim() || suggestedName || "Untitled dataset",
+      // A stated intent or brief is the request the Workshop agent starts with.
+      prepare: !!ready && (intent !== "pending" || !!brief.trim()),
       projectId,
       source: ready ? readiness.source : undefined,
     };
