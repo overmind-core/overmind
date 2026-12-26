@@ -436,10 +436,14 @@ impl TraceService for TraceServer {
     ) -> ServiceResult<GetCapabilityHealthResponse> {
         let req = request.to_owned_message();
         let days = i64::from(req.days.max(1));
-        let since_ns = (chrono_now_ms() - days * 86_400_000) * 1_000_000;
+        let now_ms = chrono_now_ms();
+        let ago_ns = move |days: i64| (now_ms - days * 86_400_000) * 1_000_000;
         let capability_id = req.capability_id.clone();
         let store = self.store.clone();
-        let health = blocking(move || store.capability_health(&capability_id, since_ns)).await?;
+        let health = blocking(move || {
+            store.capability_health(&capability_id, ago_ns(2 * days), ago_ns(days))
+        })
+        .await?;
         let error_rate = if health.traces > 0 {
             Some(health.errors as f64 / health.traces as f64)
         } else {
@@ -465,6 +469,8 @@ impl TraceService for TraceServer {
                     pass_rate: m.pass_rate,
                     avg_score: m.avg_score,
                     scored: m.scored,
+                    previous_pass_rate: m.previous_pass_rate,
+                    previous_avg_score: m.previous_avg_score,
                     ..Default::default()
                 })
                 .collect(),

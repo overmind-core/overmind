@@ -750,6 +750,39 @@ mod tests {
     }
 
     #[test]
+    fn a_span_scored_again_counts_once_in_each_period() {
+        let (pool, data_dir) = pool("health", 4);
+        let ctx = pool.get_or_open(&controlplane::new_project_id()).unwrap();
+        let conn = ctx.trace_store.try_clone_connection().unwrap();
+        let scored = |span: &str, at_ms: i64, score: Option<f64>| {
+            let number = score.map_or("NULL".into(), |score| score.to_string());
+            let check = score.map_or(String::new(), |score| {
+                format!("INSERT INTO check_scores VALUES ('{span}', {at_ms}, 'format', {score});")
+            });
+            conn.execute_batch(&format!(
+                "INSERT INTO eval_scores VALUES ('span', '{span}', 't', {number}, '{{}}', {at_ms}); {check}"
+            ))
+            .unwrap();
+        };
+        scored("a", 50, Some(1.0));
+        scored("a", 110, Some(1.0));
+        scored("a", 120, Some(0.0));
+        scored("a", 210, Some(0.0));
+        scored("a", 220, Some(1.0));
+        // Its last scoring gave no number, so its earlier one no longer counts.
+        scored("b", 230, Some(0.0));
+        scored("b", 240, None);
+
+        let health = ctx.trace_store.capability_health("", 100 * 1_000_000, 200 * 1_000_000).unwrap();
+        assert_eq!((health.scored, health.pass_rate), (1, Some(1.0)));
+        let [check] = health.metrics.as_slice() else { panic!("one check: {:?}", health.metrics) };
+        assert_eq!((check.name.as_str(), check.scored), ("format", 1));
+        assert_eq!((check.pass_rate, check.previous_pass_rate), (Some(1.0), Some(0.0)));
+        drop((conn, ctx));
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
     fn a_database_that_failed_opens_again_with_what_it_committed() {
         let (pool, data_dir) = pool("failed", 4);
         let project = controlplane::new_project_id();

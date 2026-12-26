@@ -55,3 +55,7 @@ pub fn cleanup_stale_temp_dir(db_path: &Path) -> bool {
         false
     }
 }
+/// Whether DuckDB stopped at its memory limit.
+pub fn is_out_of_memory(error: &impl std::fmt::Display) -> bool {
+    format!("{error:#}").contains("Out of Memory Error")
+}

@@ -416,6 +416,9 @@ message HealthMetric {
   optional double pass_rate = 2;
   optional double avg_score = 3;
   int64 scored = 4;
+  // The period of the same length just before.
+  optional double previous_pass_rate = 5;
+  optional double previous_avg_score = 6;
 }
 
 message GetCapabilityHealthResponse {

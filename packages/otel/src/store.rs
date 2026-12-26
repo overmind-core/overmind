@@ -396,6 +396,8 @@ pub struct HealthMetricRow {
     pub pass_rate: Option<f64>,
     pub avg_score: Option<f64>,
     pub scored: i64,
+    pub previous_pass_rate: Option<f64>,
+    pub previous_avg_score: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -445,18 +447,15 @@ pub struct ConnectorSpanGroup {
 }
 
 fn read_health_counts(row: &Row<'_>) -> duckdb::Result<CapabilityHealth> {
-    let avg_ns: Option<f64> = row.get(2)?;
+    let ms = |ns: Option<f64>| ns.map(|v| v / 1_000_000.0);
     Ok(CapabilityHealth {
         traces: row.get(0)?,
         errors: row.get(1)?,
-        avg_duration_ms: avg_ns.map(|v| v / 1_000_000.0),
+        avg_duration_ms: ms(row.get(2)?),
         spans: row.get(3)?,
+        p95_duration_ms: ms(row.get(4)?),
         ..CapabilityHealth::default()
     })
-}
-
-fn read_score_metric(row: &Row<'_>) -> duckdb::Result<(Option<f64>, String)> {
-    Ok((row.get(0)?, row.get(1)?))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -878,104 +877,82 @@ impl Store {
         Ok(rows)
     }
 
+    /// What the traces and scores since `since_ns` show, and each check's result between
+    /// `previous_ns` and then.
     pub fn capability_health(
         &self,
         capability_id: &str,
+        previous_ns: i64,
         since_ns: i64,
     ) -> Result<CapabilityHealth> {
         let conn = self.reader()?;
-        let cap_clause = if capability_id.is_empty() {
-            "TRUE"
-        } else {
-            "capability_id = ?"
-        };
-        let sql = format!(
+        let mut health = conn.query_row(
             "SELECT
                 COUNT(DISTINCT trace_id),
                 COUNT(DISTINCT trace_id) FILTER (WHERE status_code = 2),
                 AVG(duration_ns) FILTER (WHERE parent_span_id IS NULL),
                 COUNT(*),
-                COUNT(*) FILTER (WHERE status_code = 2)
+                quantile_cont(duration_ns, 0.95) FILTER (WHERE parent_span_id IS NULL)
              FROM spans
-             WHERE start_time_ns >= ? AND {cap_clause}"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let row = if capability_id.is_empty() {
-            stmt.query_row(params![since_ns], read_health_counts)?
-        } else {
-            stmt.query_row(params![since_ns, capability_id], read_health_counts)?
-        };
-        let mut health = row;
-        if health.traces > 0 {
-            let p95_sql = format!(
-                "SELECT quantile_cont(duration_ns, 0.95)
-                 FROM spans
-                 WHERE parent_span_id IS NULL AND start_time_ns >= ? AND {cap_clause}"
-            );
-            let mut p95 = conn.prepare(&p95_sql)?;
-            let ns: Option<f64> = if capability_id.is_empty() {
-                p95.query_row(params![since_ns], |r| r.get(0))?
-            } else {
-                p95.query_row(params![since_ns, capability_id], |r| r.get(0))?
-            };
-            health.p95_duration_ms = ns.map(|v| v / 1_000_000.0);
+             WHERE start_time_ns >= ? AND (? = '' OR capability_id = ?)",
+            params![since_ns, capability_id, capability_id],
+            read_health_counts,
+        )?;
+        if !self.table_exists("check_scores")? {
+            return Ok(health);
         }
-        if self.table_exists("eval_scores")? {
-            let score_sql = format!(
-                "SELECT score, metrics::VARCHAR
-                 FROM eval_scores
-                 WHERE source_type = 'span' AND created_at_ms >= ?
-                   AND (? = '' OR source_id IN (
-                       SELECT span_id FROM spans
-                       WHERE capability_id = ?
-                   ))
-                 QUALIFY row_number() OVER (
-                     PARTITION BY source_type, source_id ORDER BY created_at_ms DESC
-                 ) = 1"
-            );
-            let since_ms = since_ns / 1_000_000;
-            let mut scores = conn.prepare(&score_sql)?;
-            let mapped = scores.query_map(
-                params![since_ms, capability_id, capability_id],
-                read_score_metric,
-            )?;
-            let mut values = Vec::new();
-            let mut by_name: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-            for item in mapped {
-                let (score, metrics) = item?;
-                if let Some(score) = score {
-                    values.push(score);
-                }
-                if let Ok(parsed) = serde_json::from_str::<Value>(&metrics) {
-                    if let Some(obj) = parsed.as_object() {
-                        for (name, metric) in obj {
-                            if let Some(s) = metric.get("score").and_then(|v| v.as_f64()) {
-                                by_name.entry(name.clone()).or_default().push(s);
-                            }
-                        }
-                    }
-                }
-            }
-            health.scored = values.len() as i64;
-            if !values.is_empty() {
-                let sum: f64 = values.iter().sum();
-                health.avg_score = Some(sum / values.len() as f64);
-                let passed = values.iter().filter(|s| **s >= 0.5).count();
-                health.pass_rate = Some(passed as f64 / values.len() as f64);
-            }
-            health.metrics = by_name
-                .into_iter()
-                .map(|(name, scores)| {
-                    let avg = scores.iter().sum::<f64>() / scores.len() as f64;
-                    let passed = scores.iter().filter(|s| **s >= 0.5).count();
+        // A span scored again counts once in a period, with its last score there. The first row,
+        // without a name, is the score of the spans themselves.
+        let mut stmt = conn.prepare(
+            "WITH picked AS (
+                SELECT source_id, created_at_ms, score, created_at_ms >= ?1 AS is_current
+                FROM eval_scores
+                WHERE source_type = 'span' AND created_at_ms >= ?2
+                  AND (?3 = '' OR source_id IN (SELECT span_id FROM spans WHERE capability_id = ?3))
+             ), latest AS MATERIALIZED (
+                SELECT source_id, is_current, max(created_at_ms) AS at_ms,
+                    arg_max_null(score, created_at_ms) AS score
+                FROM picked GROUP BY source_id, is_current
+             ), numbers AS (
+                SELECT NULL AS name, score, is_current FROM latest
+                UNION ALL
+                SELECT c.name, c.score, is_current
+                FROM latest l JOIN check_scores c ON c.span_id = l.source_id AND c.created_at_ms = l.at_ms
+             )
+             SELECT name,
+                COUNT(score) FILTER (WHERE is_current) AS scored,
+                AVG(score) FILTER (WHERE is_current),
+                AVG((score >= 0.5)::INTEGER) FILTER (WHERE is_current),
+                AVG(score) FILTER (WHERE NOT is_current),
+                AVG((score >= 0.5)::INTEGER) FILTER (WHERE NOT is_current)
+             FROM numbers GROUP BY name HAVING scored > 0 ORDER BY name NULLS FIRST",
+        )?;
+        let rows = stmt.query_map(
+            params![since_ns / 1_000_000, previous_ns / 1_000_000, capability_id],
+            |row| {
+                let name: Option<String> = row.get(0)?;
+                Ok((
+                    name.is_none(),
                     HealthMetricRow {
-                        name,
-                        pass_rate: Some(passed as f64 / scores.len() as f64),
-                        avg_score: Some(avg),
-                        scored: scores.len() as i64,
-                    }
-                })
-                .collect();
+                        name: name.unwrap_or_default(),
+                        scored: row.get(1)?,
+                        avg_score: row.get(2)?,
+                        pass_rate: row.get(3)?,
+                        previous_avg_score: row.get(4)?,
+                        previous_pass_rate: row.get(5)?,
+                    },
+                ))
+            },
+        )?;
+        for row in rows {
+            let (is_total, metric) = row?;
+            if is_total {
+                health.scored = metric.scored;
+                health.avg_score = metric.avg_score;
+                health.pass_rate = metric.pass_rate;
+            } else {
+                health.metrics.push(metric);
+            }
         }
         Ok(health)
     }
