@@ -1992,11 +1992,23 @@ dedicated_app = modal.App("overmind-dedicated")
 register_dedicated_classes(dedicated_app, globals())
 
 
+async def remove_weights(weights_path: str, mount: str = WEIGHTS_MOUNT) -> None:
+    dest = Path(weights_path)
+    if not dest.is_relative_to(mount):
+        return
+    # The proxy's mount can predate the weights, and a stale view skips the delete.
+    await weights_vol.reload.aio()
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+        await weights_vol.commit.aio()
+
+
 @app.cls(
     image=api_server_image,
     secrets=[inference_secret],
     volumes={WEIGHTS_MOUNT: weights_vol},
-    scaledown_window=5,
+    min_containers=1 if MODAL_ENVIRONMENT == "overmind-prod" else 0,
+    scaledown_window=SCALEDOWN_WINDOW_SECONDS,
     # Proxy waits on worker.infer.remote through cold-start; 70B/72B first
     # load can exceed Modal's default 300s and return gateway 500s otherwise.
     timeout=WORKER_TIMEOUT_SECONDS,
@@ -2048,21 +2060,8 @@ class InferenceAPIServer:
             serve_image=serve_image_key(tokenizer_name, model_id),
         )
 
-    @modal.method()
-    def delete_model(self, *, model_id: str, weights_path: str = "") -> None:  # noqa: ARG002
-        import shutil
-
-        if not weights_path:
-            return
-        dest = Path(weights_path)
-        if dest.exists() and dest.is_relative_to(Path(WEIGHTS_MOUNT)):
-            shutil.rmtree(dest, ignore_errors=True)
-            weights_vol.commit()
-
     @modal.asgi_app()
     def api(self):
-        import shutil
-
         from fastapi import Depends, FastAPI, HTTPException, Request
         from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
         from pydantic import BaseModel
@@ -2109,10 +2108,7 @@ class InferenceAPIServer:
                     status_code=400,
                     detail=f"Missing {WEIGHTS_PATH_HEADER} — Postgres holds the path",
                 )
-            dest = Path(weights_path)
-            if dest.exists() and dest.is_relative_to(Path(WEIGHTS_MOUNT)):
-                shutil.rmtree(dest, ignore_errors=True)
-                weights_vol.commit()
+            await remove_weights(weights_path)
             return {"deleted": model_id}
 
         # Proxies over Modal RPC, not HTTP — see ``_BaseVLLMWorker.infer``.

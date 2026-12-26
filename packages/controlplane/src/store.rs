@@ -185,10 +185,14 @@ impl PgControlPlaneStore {
                 "The API key has no accessible project.".into(),
             ));
         }
-        let _ = sqlx::query("UPDATE overbae_apitoken SET last_used_at = NOW() WHERE id = $1")
-            .bind(key_id)
-            .execute(&self.pool)
-            .await;
+        let _ = sqlx::query(
+            "UPDATE overbae_apitoken SET last_used_at = NOW()
+             WHERE id = $1
+               AND (last_used_at IS NULL OR last_used_at <= NOW() - INTERVAL '1 minute')",
+        )
+        .bind(key_id)
+        .execute(&self.pool)
+        .await;
         if networks.is_empty() {
             self.keys
                 .lock()

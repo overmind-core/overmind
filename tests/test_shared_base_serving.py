@@ -459,3 +459,20 @@ def test_engine_health_wait_reports_liveness_without_claiming_load_progress(monk
         assert call.args == ("waiting_for_engine",)
         assert call.kwargs["process_alive"] is True
         assert "completed" not in call.kwargs
+
+
+@pytest.mark.asyncio
+async def test_deleting_weights_the_mount_has_not_seen_removes_them(tmp_path, monkeypatch):
+    adapter = tmp_path / ".adapters" / "ft-1"
+    commits = []
+
+    async def reload():
+        adapter.mkdir(parents=True)
+
+    async def commit():
+        commits.append(adapter.exists())
+
+    monkeypatch.setattr(serving.modal.Volume, "reload", Mock(aio=reload))
+    monkeypatch.setattr(serving.modal.Volume, "commit", Mock(aio=commit))
+    await serving.remove_weights(str(adapter), mount=str(tmp_path))
+    assert commits == [False]
