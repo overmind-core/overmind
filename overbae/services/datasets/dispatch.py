@@ -80,8 +80,10 @@ def create_dataset(
     intent: str | None = None,
     capability=None,
     infer_capability: bool = True,
+    prepare: bool = False,
 ) -> Dataset:
-    """Land one trace selection, row collection, upload or ordered upload collection."""
+    """Land one trace selection, row collection, upload or ordered upload collection.
+    With ``prepare`` the Workshop agent starts on it when the source lands."""
     source = source or {}
     source = _trace_preference(source, getattr(capability, "pk", None))
     if not source and not brief.strip():
@@ -103,6 +105,7 @@ def create_dataset(
             "source": source,
             "user_id": _user_id(user),
             "infer_capability": infer_capability,
+            **({"prepare": True} if prepare else {}),
         },
     )
     return dataset
@@ -134,10 +137,9 @@ def attach_source(dataset, user, source: dict) -> Dataset:
         dataset.refresh_from_db(fields=["ocr_languages"])
         if dataset.ocr_languages:
             source = {**source, "ocr_languages": dataset.ocr_languages}
-        if (
-            not dataset.cells.exists()
-            and not DatasetImport.objects.filter(dataset=dataset).exists()
-        ):
+        landed = dataset.cells.exists()
+        first = DatasetImport.objects.filter(dataset=dataset).first()
+        if not landed and first is None:
             imports.enqueue(
                 dataset,
                 {
@@ -157,6 +159,8 @@ def attach_source(dataset, user, source: dict) -> Dataset:
                 "user_id": _user_id(user),
                 "infer_capability": False,
                 "attachment_request": request_id,
+                # A source that replaces one that failed to land keeps its creator's request.
+                **({"prepare": True} if not landed and first.inputs.get("prepare") else {}),
             },
             uuid.uuid4(),
         )
@@ -179,8 +183,10 @@ def create_split(
     capability=None,
     infer_capability: bool = True,
     brief: str = "",
+    prepare: bool = False,
 ) -> tuple[Dataset, Dataset]:
-    """One source, read once, landed as a train dataset and an eval dataset."""
+    """One source, read once, landed as a train dataset and an eval dataset. With ``prepare``
+    the Workshop agent starts on each half when the source lands."""
     _check_source(source)
     source = _trace_preference(source, getattr(capability, "pk", None))
     if not 1 <= int(eval_percent) <= 99:
@@ -230,6 +236,7 @@ def create_split(
             "source": source,
             "user_id": _user_id(user),
             "infer_capability": infer_capability,
+            **({"prepare": True} if prepare else {}),
             "split": {
                 "eval_dataset_id": str(evaluation.id),
                 "eval_percent": int(eval_percent),

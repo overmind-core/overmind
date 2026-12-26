@@ -161,6 +161,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                     intent=data.get("intent"),
                     capability=capability,
                     infer_capability="capability" not in data,
+                    prepare=data["prepare"] and request.user.is_authenticated,
                 )
         except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
@@ -192,6 +193,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                     deduplicate=data["deduplicate"],
                     capability=capability,
                     infer_capability="capability" not in data,
+                    prepare=data["prepare"] and request.user.is_authenticated,
                 )
         except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
