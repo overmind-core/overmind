@@ -1,4 +1,5 @@
-import { MESSAGE_CHARS } from "./types";
+/** The longest message the API accepts. */
+export const MESSAGE_CHARS = 20000;
 
 /** The input takes no more than the API accepts: say so where the text stops. */
 export function MessageLimit() {

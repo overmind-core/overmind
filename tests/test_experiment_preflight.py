@@ -1,13 +1,12 @@
 from copy import deepcopy
 
 import pytest
-from factories import make_project, make_user
 from test_experiment_preparation import experiment_on, passengers
 from test_research_experiments import invoke, save, setup_experiment, start
 from test_transform_spec import SPEC
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Dataset, FinetuningJob, NativeEvaluationPlan
+from overbae.models import FinetuningJob, NativeEvaluationPlan
 from overbae.services import (
     experiment_execution,
     experiment_preflight,
@@ -190,45 +189,6 @@ def test_future_checkpoint_binds_once_with_the_baseline_preserved(named):
                 ],
             },
         )
-
-
-def decision_data():
-    """A project with decision-format train and development versions."""
-    user = make_user()
-    project = make_project(member=user)
-    cells = {}
-    for role in ("train", "development"):
-        dataset = Dataset.objects.create(project=project, name=f"Decisions {role}", intent="train")
-        land.land_rows(
-            dataset,
-            [
-                {
-                    "input": {
-                        "decision": {
-                            "state": f"case {index}",
-                            "question": "Approve?",
-                            "kind": "choice",
-                            "options": ["yes", "no"],
-                        }
-                    },
-                    "expected_output": {"probabilities": [index % 2, 1 - index % 2]},
-                    "messages": [
-                        {"role": "user", "content": f"case {index}"},
-                        {"role": "assistant", "content": "yes" if index % 2 else "no"},
-                    ],
-                }
-                for index in range(12)
-            ],
-        )
-        dataset.refresh_from_db()
-        cells[role] = dataset.active_cell
-    return project, user, cells
-
-
-def generation_monitoring(node):
-    node["operation"]["arguments"]["arguments"]["run"]["monitoring"] = {
-        "generation": {"kind": "classification", "labels": ["yes", "no"]}
-    }
 
 
 @pytest.mark.parametrize(

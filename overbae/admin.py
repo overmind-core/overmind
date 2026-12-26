@@ -16,7 +16,6 @@ from overbae.models import (
     Project,
     ProjectMembership,
     User,
-    UserOnboarding,
 )
 
 
@@ -160,11 +159,6 @@ class CapabilityAdmin(admin.ModelAdmin):
         ),
         ("Scan payload", {"fields": ("improvement_metadata",)}),
     )
-
-
-@admin.register(UserOnboarding)
-class UserOnboardingAdmin(admin.ModelAdmin):
-    list_display = ["user", "step", "status", "created_at"]
 
 
 @admin.register(Feedback)

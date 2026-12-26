@@ -63,7 +63,7 @@ def test_an_answer_cut_at_its_token_limit_is_still_charged(fake_llm, project):
 
 def test_an_unpriced_stream_is_charged_once_the_provider_prices_it(fake_llm, owner, project):
     fake_llm.stream_rounds([([], "Hello.")], cost=None)
-    found = billing_ledger.cause(project.pk, "assistant", "assistant_thread", str(uuid.uuid4()))
+    found = billing_ledger.cause(project.pk, "workshop", "workshop_task", str(uuid.uuid4()))
     with model_meter.billed(found):
         stream_llm_tools([{"role": "user", "content": "hi"}], [])
     assert usage_rows() == []
@@ -77,13 +77,13 @@ def test_an_unpriced_stream_is_charged_once_the_provider_prices_it(fake_llm, own
     assert (row.amount, row.user_id, row.cause_kind) == (
         Decimal("-0.02"),
         owner.pk,
-        "assistant_thread",
+        "workshop_task",
     )
 
 
 def test_a_deleted_projects_generation_keeps_its_project_and_owner(fake_llm, owner, project):
     cause = billing_ledger.cause(
-        project.pk, "assistant", "assistant_thread", str(uuid.uuid4())
+        project.pk, "workshop", "workshop_task", str(uuid.uuid4())
     ).as_dict()
     project_id = project.pk
     project.delete()

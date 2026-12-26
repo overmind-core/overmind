@@ -438,7 +438,6 @@ def sandbox_server():
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "SANDBOX_TOKEN": token,
         "SANDBOX_ALLOW_SHARED_UID": "1",
-        "SANDBOX_WORKSPACES": str(deep / "workspaces"),
         # Its own memory ledger: parallel test servers must not share /tmp/sandbox.
         "TMPDIR": str(deep),
     }

@@ -25,7 +25,6 @@ APP = "overmind-research"
 ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = ROOT / "docker" / "research" / "Dockerfile"
 LOCK = ROOT / "docker" / "research" / "requirements.lock"
-SOURCE = ROOT / "agent_runtime"
 CPU = 2.0
 MEMORY = 2048
 # One burst of turns; the workflow's activity ends sooner and the next epoch starts anew.

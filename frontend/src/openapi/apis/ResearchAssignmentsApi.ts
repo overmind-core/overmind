@@ -18,7 +18,6 @@ import type {
   PaginatedResearchList,
   Research,
   ResearchInputRequest,
-  ResearchQualificationRequest,
   ResearchResumeRequest,
 } from '../models/index';
 import {
@@ -28,16 +27,9 @@ import {
     ResearchToJSON,
     ResearchInputRequestFromJSON,
     ResearchInputRequestToJSON,
-    ResearchQualificationRequestFromJSON,
-    ResearchQualificationRequestToJSON,
     ResearchResumeRequestFromJSON,
     ResearchResumeRequestToJSON,
 } from '../models/index';
-
-export interface ResearchAssignmentsArtifactsRetrieveRequest {
-    artifact: string;
-    id: string;
-}
 
 export interface ResearchAssignmentsCreateRequest {
     researchInputRequest: ResearchInputRequest;
@@ -51,11 +43,6 @@ export interface ResearchAssignmentsListRequest {
     project?: string;
     search?: string;
     state?: string;
-}
-
-export interface ResearchAssignmentsQualifyCreateRequest {
-    id: string;
-    researchQualificationRequest: ResearchQualificationRequest;
 }
 
 export interface ResearchAssignmentsResumeCreateRequest {
@@ -75,69 +62,6 @@ export interface ResearchAssignmentsStopCreateRequest {
  *
  */
 export class ResearchAssignmentsApi extends runtime.BaseAPI {
-
-    /**
-     */
-    async researchAssignmentsArtifactsRetrieveRaw(requestParameters: ResearchAssignmentsArtifactsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Blob>> {
-        if (requestParameters['artifact'] == null) {
-            throw new runtime.RequiredError(
-                'artifact',
-                'Required parameter "artifact" was null or undefined when calling researchAssignmentsArtifactsRetrieve().'
-            );
-        }
-
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling researchAssignmentsArtifactsRetrieve().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/research-assignments/{id}/artifacts/{artifact}/`;
-        urlPath = urlPath.replace(`{${"artifact"}}`, encodeURIComponent(String(requestParameters['artifact'])));
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.BlobApiResponse(response);
-    }
-
-    /**
-     */
-    async researchAssignmentsArtifactsRetrieve(requestParameters: ResearchAssignmentsArtifactsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Blob> {
-        const response = await this.researchAssignmentsArtifactsRetrieveRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
 
     /**
      */
@@ -268,71 +192,6 @@ export class ResearchAssignmentsApi extends runtime.BaseAPI {
      */
     async researchAssignmentsList(requestParameters: ResearchAssignmentsListRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedResearchList> {
         const response = await this.researchAssignmentsListRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     */
-    async researchAssignmentsQualifyCreateRaw(requestParameters: ResearchAssignmentsQualifyCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Research>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling researchAssignmentsQualifyCreate().'
-            );
-        }
-
-        if (requestParameters['researchQualificationRequest'] == null) {
-            throw new runtime.RequiredError(
-                'researchQualificationRequest',
-                'Required parameter "researchQualificationRequest" was null or undefined when calling researchAssignmentsQualifyCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/research-assignments/{id}/qualify/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: ResearchQualificationRequestToJSON(requestParameters['researchQualificationRequest']),
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => ResearchFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async researchAssignmentsQualifyCreate(requestParameters: ResearchAssignmentsQualifyCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Research> {
-        const response = await this.researchAssignmentsQualifyCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

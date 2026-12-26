@@ -544,42 +544,13 @@ def test_candidate_calls_ignore_historical_money_caps_and_keep_missing_cost_unkn
     assert all(row.usage["cost_usd"] is None for row in continued.rows.all())
 
 
-def test_asset_api_and_context_graph_preserve_project_scope_and_lineage(fake_llm):
-    from rest_framework.test import APIClient
-
+def test_context_graph_preserves_a_predictions_lineage(fake_llm):
     from overbae.models import ContextEdge, ContextNode
     from overbae.services import context_graph
 
     fake_llm.on(lambda _: True, "answer")
     work, cell, candidate = inputs()
     other, _ = assignment()
-    client = APIClient()
-    client.force_authenticate(user=work.created_by)
-    reply = client.get(f"/api/experiment-assets/{candidate.pk}/")
-    assert reply.status_code == 200
-    assert reply.data["fingerprint"] == candidate.fingerprint
-    assert (
-        client.patch(
-            f"/api/experiment-assets/{candidate.pk}/", {"name": "changed"}, format="json"
-        ).status_code
-        == 405
-    )
-    client.force_authenticate(user=other.created_by)
-    assert client.get(f"/api/experiment-assets/{candidate.pk}/").status_code == 404
-    assert (
-        client.post(
-            "/api/experiment-assets/",
-            {
-                "project": str(work.project_id),
-                "kind": "candidate",
-                "name": "Foreign",
-                "specification": {"kind": "catalogue", "model": "gpt-5-mini"},
-                "request_key": "foreign",
-            },
-            format="json",
-        ).status_code
-        == 404
-    )
     predicted = predictions.create(work, candidate.pk, cell.pk, "predict")
     drain(predicted)
     context_graph.refresh(

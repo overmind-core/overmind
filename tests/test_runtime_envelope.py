@@ -243,37 +243,3 @@ def test_reconstruct_spans_attaches_runtime_and_prompt_records():
     assert runtime["expectations"][0]["id"] == "currency"
     assert runtime["prompt_records"][0]["rendered"] == "answer in USD"
     assert "conversation_end" not in runtime
-
-
-def test_compact_conversation_clips_and_keeps_tools():
-    turns = envelope.compact_conversation(
-        [
-            SimpleNamespace(pk="1", role="user", content="I want to fine-tune", parts=[]),
-            SimpleNamespace(
-                pk="2",
-                role="assistant",
-                content="ok",
-                parts=[
-                    {"type": "activity", "phase": "tool_done", "tool": "create_finetune_job"},
-                    {"type": "activity", "phase": "tool_start", "tool": "ignored"},
-                ],
-            ),
-            SimpleNamespace(pk="3", role="user", content="now the curves", parts=[]),
-        ],
-        exclude_ids=["3"],
-    )
-    assert turns == [
-        {"role": "user", "text": "I want to fine-tune"},
-        {"role": "assistant", "text": "ok", "tools": ["create_finetune_job"]},
-    ]
-
-
-def test_parse_conversation_context_from_envelope_facts():
-    facts = envelope.conversation_context_facts(
-        conversation_id="sess-1",
-        prior_turns=[{"role": "user", "text": "fine-tune"}],
-    )
-    turns, running, cid = envelope.parse_conversation_context(facts)
-    assert cid == "sess-1"
-    assert running == ""
-    assert turns == [{"role": "user", "text": "fine-tune"}]

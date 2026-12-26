@@ -1,7 +1,6 @@
 """Background jobs. The worker imports this package to know every job by name."""
 
 from . import (
-    assistant,
     billing,
     clock,
     connector_sync,
@@ -25,7 +24,6 @@ from . import (
 )
 
 __all__ = [
-    "assistant",
     "billing",
     "clock",
     "connector_sync",

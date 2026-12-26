@@ -18,22 +18,6 @@ export const TONE_CHIP: Record<StatusTone, string> = {
   warning: "border-warning/40 bg-warning/10 text-warning",
 };
 
-const TONE_TEXT: Record<StatusTone, string> = {
-  error: "text-destructive",
-  info: "text-info",
-  neutral: "text-muted-foreground",
-  success: "text-success",
-  warning: "text-warning",
-};
-
-export const TONE_FILL: Record<StatusTone, string> = {
-  error: "bg-destructive",
-  info: "bg-info",
-  neutral: "bg-muted-foreground/40",
-  success: "bg-success",
-  warning: "bg-warning",
-};
-
 export const TONE_BADGE_VARIANT: Record<
   StatusTone,
   "success" | "warning" | "info" | "error" | "neutral"
@@ -57,12 +41,6 @@ export function scoreTone(pct: number): StatusTone {
 
 export const scoreChipClass = (pct: number | null | undefined): string =>
   pct == null ? TONE_CHIP.neutral : TONE_CHIP[scoreTone(pct)];
-
-export const scoreTextClass = (pct: number | null | undefined): string =>
-  pct == null ? TONE_TEXT.neutral : TONE_TEXT[scoreTone(pct)];
-
-export const scoreFillClass = (pct: number | null | undefined): string =>
-  pct == null ? TONE_FILL.neutral : TONE_FILL[scoreTone(pct)];
 
 // Tuples rather than a flat object: the formatter sorts object keys
 // alphabetically, which would scatter these groups.
@@ -125,10 +103,6 @@ export const CATEGORICAL_SLOT_COUNT = 12;
 
 export const seriesColor = (index: number): string =>
   `var(--cat-${(Math.abs(index) % CATEGORICAL_SLOT_COUNT) + 1})`;
-
-export const SERIES_COLORS: string[] = Array.from({ length: CATEGORICAL_SLOT_COUNT }, (_, i) =>
-  seriesColor(i)
-);
 
 /**
  * A fixed brand ink, not a theme token: the pixel heading icons are inverted

@@ -18,10 +18,8 @@ from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from overbae.models import (
-    AssistantThread,
     BillingService,
     BillingTelemetry,
-    ExperimentStep,
     FinetuningJob,
     Project,
     User,
@@ -74,21 +72,11 @@ def credit_report(
     }
 
 
-# Causes an experiment's steps record as receipts, by receipt kind
-# (services/experiments/stages.py).
-_STEP_KINDS = {
-    "finetune_job": "finetune_job",
-    "eval_run": "eval_run",
-    "native_evaluation": "native_evaluation",
-    "deployed_model": "deployment",
-}
-
-
 @dataclass(frozen=True)
 class Cause:
     """What a charge is for: the project whose owner pays, the work that caused the cost,
-    and who started it. ``resolve`` reads the payer and the experiment the work belongs to; a
-    call priced later carries the payer read when it was answered."""
+    and who started it. ``resolve`` reads the payer; a call priced later carries the payer
+    read when it was answered."""
 
     project_id: str
     service: str
@@ -110,30 +98,7 @@ class Cause:
         payer = (
             Project.objects.filter(pk=self.project_id).values_list("owner_id", flat=True).first()
         )
-        experiment = run = None
-        if self.kind == "assistant_thread":
-            experiment = (
-                AssistantThread.objects.filter(pk=self.id)
-                .values_list("experiment_id", flat=True)
-                .first()
-            )
-        elif self.kind in _STEP_KINDS:
-            step = (
-                ExperimentStep.objects.filter(
-                    receipts__contains=[{"kind": _STEP_KINDS[self.kind], "id": self.id}]
-                )
-                .values_list("run_id", "run__experiment_id")
-                .first()
-            )
-            if step:
-                run, experiment = step
-        return replace(
-            self,
-            payer_id=payer,
-            experiment_id=str(experiment) if experiment else None,
-            run_id=str(run) if run else None,
-            resolved=True,
-        )
+        return replace(self, payer_id=payer, resolved=True)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self.resolve())

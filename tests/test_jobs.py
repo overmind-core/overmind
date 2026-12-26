@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from django.conf import settings
 from django.db import OperationalError, connections, transaction
-from factories import make_project, make_user
+from factories import make_connector, make_project, make_user
 from fakes import jobs_probe
 from procrastinate.contrib.django.models import ProcrastinateJob
 from procrastinate.job_context import AbortReason
@@ -32,7 +32,7 @@ from overbae.jobs import (
     run_lost_again,
 )
 from overbae.models import Activity
-from overbae.tasks.assistant import forget_workspace_data
+from overbae.tasks.connector_sync import import_connector_run
 from overbae.worker import Interrupts, wait_process
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -269,20 +269,21 @@ def test_a_job_that_loses_every_worker_is_reported_though_it_is_looked_at_again(
 
 def test_a_job_names_its_project_whatever_order_postgres_returns_its_arguments():
     project = make_project("Support Copilot", member=make_user())
-    enqueue(forget_workspace_data, project.pk, [], [])
-    row = ProcrastinateJob.objects.get(task_name=forget_workspace_data.name).procrastinate_job
-    assert next(iter(row.task_kwargs)) != "project_id"
+    credential = make_connector("langfuse", project=project)
+    enqueue(import_connector_run, credential.pk, "run")
+    row = ProcrastinateJob.objects.get(task_name=import_connector_run.name).procrastinate_job
+    assert next(iter(row.task_kwargs)) != "credential_id"
     assert f"Support Copilot ({project.pk})" in execute(
-        forget_workspace_data, row, telemetry.affected
+        import_connector_run, row, telemetry.affected
     )
 
 
 def test_a_lost_job_is_closed_even_when_its_project_cannot_be_read():
-    enqueue(forget_workspace_data, "not-a-project", [], [])
+    enqueue(import_connector_run, "not-a-connector", "run")
     with connections["default"].cursor() as cursor:
         cursor.execute("UPDATE procrastinate_jobs SET status = 'doing', attempts = 3")
     run_lost_again()
-    lost = ProcrastinateJob.objects.get(task_name=forget_workspace_data.name)
+    lost = ProcrastinateJob.objects.get(task_name=import_connector_run.name)
     assert lost.status == "failed"
 
 

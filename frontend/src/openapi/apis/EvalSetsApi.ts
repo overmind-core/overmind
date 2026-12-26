@@ -37,10 +37,6 @@ import {
     PythonSourceRequestToJSON,
 } from '../models/index';
 
-export interface EvalSetsActivateCreateRequest {
-    id: string;
-}
-
 export interface EvalSetsCreateRequest {
     evalSetRequest: EvalSetRequest;
 }
@@ -75,65 +71,6 @@ export interface EvalSetsValidatePythonCreateRequest {
  *
  */
 export class EvalSetsApi extends runtime.BaseAPI {
-
-    /**
-     * A named selection of matrix rows. The capability\'s active set drives live scoring, eval runs and training evaluations.
-     * Activate this set on its capability
-     */
-    async evalSetsActivateCreateRaw(requestParameters: EvalSetsActivateCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<EvalSet>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling evalSetsActivateCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/eval-sets/{id}/activate/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => EvalSetFromJSON(jsonValue));
-    }
-
-    /**
-     * A named selection of matrix rows. The capability\'s active set drives live scoring, eval runs and training evaluations.
-     * Activate this set on its capability
-     */
-    async evalSetsActivateCreate(requestParameters: EvalSetsActivateCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<EvalSet> {
-        const response = await this.evalSetsActivateCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
 
     /**
      * A named selection of matrix rows. The capability\'s active set drives live scoring, eval runs and training evaluations.

@@ -180,20 +180,6 @@ class EvalSetViewSet(viewsets.ModelViewSet):
             capability.save(update_fields=["active_eval_set"])
         instance.delete()
 
-    @extend_schema(
-        summary="Activate this set on its capability",
-        request=None,
-        responses={200: EvalSetSerializer},
-    )
-    @action(detail=True, methods=["post"])
-    def activate(self, request, id=None):
-        eval_set = self.get_object()
-        if eval_set.capability_id is None:
-            raise ValidationError({"capability": "Assign a capability before activating this set."})
-        eval_set.capability.active_eval_set = eval_set
-        eval_set.capability.save(update_fields=["active_eval_set"])
-        return Response(EvalSetSerializer(eval_set, context=self.get_serializer_context()).data)
-
 
 @extend_schema_view(
     list=extend_schema(summary="List evaluation runs"),
@@ -303,37 +289,6 @@ class EvalRunViewSet(
         return Response(EvaluationContextReportSerializer(serializer.report()).data)
 
     @extend_schema(
-        summary="List the datasets evaluation runs used",
-        parameters=[OpenApiParameter(name="project", required=False, type=str)],
-        responses={
-            200: {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string", "format": "uuid"},
-                        "name": {"type": "string"},
-                    },
-                    "required": ["id", "name"],
-                },
-            }
-        },
-    )
-    @action(detail=False, methods=["get"])
-    def datasets(self, request):
-        # Read off the runs so the options and the ``?dataset=`` filter always agree.
-        pairs = (
-            self.filter_queryset(
-                EvalRun.objects.filter(project_id__in=project_ids_for(request.user, request.auth))
-            )
-            .exclude(dataset=None)
-            .values_list("dataset_id", "dataset__name")
-            .distinct()
-            .order_by("dataset__name")
-        )
-        return Response([{"id": str(dataset_id), "name": name} for dataset_id, name in pairs])
-
-    @extend_schema(
         summary="Re-launch a finished run", request=None, responses={200: EvalRunSerializer}
     )
     @action(detail=True, methods=["post"])
@@ -346,13 +301,6 @@ class EvalRunViewSet(
             raise ValidationError({"detail": str(exc)}) from exc
         if not launched:
             raise ValidationError({"status": "Only a finished run can be re-launched."})
-        return Response(EvalRunSerializer(self.get_queryset().get(pk=run.pk)).data)
-
-    @extend_schema(summary="Cancel a run", request=None, responses={200: EvalRunSerializer})
-    @action(detail=True, methods=["post"])
-    def cancel(self, request, id=None):
-        run = self.get_object()
-        runs.cancel(run)
         return Response(EvalRunSerializer(self.get_queryset().get(pk=run.pk)).data)
 
     @extend_schema(

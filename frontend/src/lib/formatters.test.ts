@@ -1,7 +1,7 @@
 // covers: measured-facts
 import { describe, expect, it } from "vitest";
 
-import { formatCost, formatDuration, formatNumber, truncateText } from "./formatters";
+import { formatCost, formatDuration, formatNumber } from "./formatters";
 
 describe("formatters", () => {
   describe("formatDuration", () => {
@@ -50,18 +50,6 @@ describe("formatters", () => {
   describe("formatNumber", () => {
     it("formats with locale", () => {
       expect(formatNumber(1000)).toBe("1,000");
-    });
-  });
-
-  describe("truncateText", () => {
-    it("returns full text when under max", () => {
-      expect(truncateText("hello", 10)).toBe("hello");
-    });
-    it("truncates long text", () => {
-      expect(truncateText("hello world", 5)).toBe("hello...");
-    });
-    it("returns empty for empty input", () => {
-      expect(truncateText("")).toBe("");
     });
   });
 });

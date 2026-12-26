@@ -30,17 +30,3 @@ def check_names(criteria: list[dict]) -> None:
     names = [criterion["name"] for criterion in criteria]
     if len(set(names)) != len(names):
         raise InputValidationError("Criterion names must be unique.")
-
-
-def clean_criteria(criteria: list[dict]) -> list[dict]:
-    """Every rule at once, naming the criterion that breaks one."""
-    if not criteria:
-        raise InputValidationError("Add at least one criterion.")
-    check_names(criteria)
-    cleaned = []
-    for criterion in criteria:
-        try:
-            cleaned.append(clean_criterion(criterion))
-        except InputValidationError as exc:
-            raise InputValidationError(f"{criterion['name']}: {exc.detail}") from None
-    return cleaned

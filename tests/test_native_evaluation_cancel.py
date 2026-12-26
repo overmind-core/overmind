@@ -95,13 +95,9 @@ def test_cancel_stops_provider_calls_and_ends_without_hanging(running):
         client.post(reverse("native-evaluation-cancel", args=[plan.pk])).data["state"]
         == "cancelled"
     )
-    assert (
-        client.post(reverse("native-evaluation-pause", args=[plan.pk])).data["state"] == "cancelled"
-    )
-    assert (
-        client.post(reverse("native-evaluation-resume-evaluation", args=[plan.pk]), {}).status_code
-        == 400
-    )
+    assert native_evaluation.pause(plan).state == "cancelled"
+    with pytest.raises(ValueError):
+        native_evaluation.resume(plan, user=user)
     assert client.delete(reverse("native-evaluation-detail", args=[plan.pk])).status_code == 204
 
 

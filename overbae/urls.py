@@ -11,13 +11,11 @@ from rest_framework.permissions import AllowAny
 from rest_framework.routers import DefaultRouter
 
 from overbae.api.activity import ActivityViewSet
-from overbae.api.assistant import AssistantThreadViewSet
 from overbae.api.auth_keys import APITokenCurrentView, APITokenDestroyView, APITokenListCreateView
-from overbae.api.auth_registration import LocalSessionView, OnboardingView, UserMeView
+from overbae.api.auth_registration import LocalSessionView, UserMeView
 from overbae.api.auth_token_views import PublicTokenObtainPairView, PublicTokenRefreshView
 from overbae.api.billing import (
     BillingAccountView,
-    BillingBudgetView,
     BillingLedgerView,
     BillingUsageView,
     CreditTopUpConfirmView,
@@ -26,13 +24,8 @@ from overbae.api.billing import (
 )
 from overbae.api.capabilities import AgentGraphView, CapabilityViewSet
 from overbae.api.completions import chat_completions, model_detail, models_list
-from overbae.api.context_graph import ContextGraphViewSet, ContextSnapshotViewSet
-from overbae.api.data_exploration import DataExplorationViewSet
-from overbae.api.data_partitions import DataPartitionViewSet
 from overbae.api.dataset_transfers import DatasetTransferViewSet
 from overbae.api.datasets import DatasetViewSet
-from overbae.api.decision import DecisionJobViewSet, DecisionModelListView
-from overbae.api.decision_performance import DecisionPerformanceViewSet
 from overbae.api.dedicated import (
     DedicatedDeploymentListView,
     DedicatedDeploymentView,
@@ -47,7 +40,6 @@ from overbae.api.eval_views import (
     EvalSetViewSet,
     ModelCatalogView,
 )
-from overbae.api.experiment_assets import ExperimentAssetViewSet
 from overbae.api.guest import GuestClaimView, GuestStartView
 from overbae.api.health import health_check
 from overbae.api.inference_requests import (
@@ -59,7 +51,6 @@ from overbae.api.mcp_connections import McpCallbackView, McpConnectionViewSet
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
 from overbae.api.overwatch_agent import OverwatchQueryView
-from overbae.api.project_setup import ProjectSetupView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
 from overbae.api.research import ResearchViewSet
 from overbae.api.research_experiments import ResearchExperimentViewSet
@@ -76,8 +67,6 @@ from overbae.api.slack import SlackCallbackView, SlackIntegrationViewSet
 from overbae.api.sync import SyncView
 from overbae.api.training_agent import TrainingCampaignViewSet
 from overbae.api.training_experiments import TrainingExperimentViewSet
-from overbae.api.training_plans import TrainingPlanViewSet
-from overbae.api.training_preparation import TrainingPreparationViewSet
 from overbae.api.uploads import UploadViewSet
 from overbae.api.views import (
     ConnectorCredentialViewSet,
@@ -99,13 +88,9 @@ from overbae.api.workshop_agent import WorkshopTaskViewSet
 router = DefaultRouter()
 router.register(r"slack-integrations", SlackIntegrationViewSet, basename="slack-integration")
 router.register(r"mcp-connections", McpConnectionViewSet, basename="mcp-connection")
-router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
 router.register("research-assignments", ResearchViewSet, basename="research-assignment")
 router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
-router.register("experiment-assets", ExperimentAssetViewSet, basename="experiment-asset")
 router.register("workshop-tasks", WorkshopTaskViewSet, basename="workshop-task")
-router.register("context-graphs", ContextGraphViewSet, basename="context-graph")
-router.register("context-snapshots", ContextSnapshotViewSet, basename="context-snapshot")
 router.register("dataset-transfers", DatasetTransferViewSet, basename="dataset-transfer")
 router.register(
     "dataset-pipeline-packages", DatasetPipelinePackageViewSet, basename="dataset-pipeline-package"
@@ -115,16 +100,9 @@ router.register(
     "dataset-pipeline-bindings", DatasetPipelineBindingViewSet, basename="dataset-pipeline-binding"
 )
 # Must precede ``projects`` so ``…/memberships`` is not captured as a project id.
-router.register("data-explorations", DataExplorationViewSet, basename="data-exploration")
 router.register(r"training-experiments", TrainingExperimentViewSet, basename="training-experiment")
 router.register(r"training-campaigns", TrainingCampaignViewSet, basename="training-campaign")
-router.register(r"decision-jobs", DecisionJobViewSet, basename="decision-job")
-router.register("training-plans", TrainingPlanViewSet, basename="training-plan")
-router.register(
-    r"decision-performance", DecisionPerformanceViewSet, basename="decision-performance"
-)
 router.register(r"native-evaluations", NativeEvaluationViewSet, basename="native-evaluation")
-router.register(r"data-partitions", DataPartitionViewSet, basename="data-partition")
 router.register(
     r"projects/(?P<project_id>[0-9a-f-]{36})/memberships",
     ProjectMembershipViewSet,
@@ -139,9 +117,6 @@ router.register(r"projects", ProjectViewSet, basename="project")
 router.register(r"activity", ActivityViewSet, basename="activity")
 router.register(r"capabilities", CapabilityViewSet, basename="capability")
 router.register(r"datasets", DatasetViewSet, basename="dataset")
-router.register(
-    r"training-preparations", TrainingPreparationViewSet, basename="training-preparation"
-)
 router.register(r"uploads", UploadViewSet, basename="upload")
 router.register(r"traces", TraceViewSet, basename="trace")
 router.register(r"feedback", FeedbackViewSet, basename="feedback")
@@ -216,7 +191,6 @@ urlpatterns += [
         OverwatchQueryView.as_view(),
         name="overwatch-agent-query",
     ),
-    path("api/decision-models/", DecisionModelListView.as_view(), name="decision-model-list"),
     path(
         "api/deployed-models/<uuid:deployment_id>/inference/",
         DeploymentInferenceView.as_view(),
@@ -258,7 +232,6 @@ urlpatterns += [
     path("api/v1/models/<path:model_id>", model_detail, name="v1-model-detail"),
     path("api/", include(router.urls)),
     path("api/agent/", AgentGraphView.as_view(), name="agent-graph"),
-    path("api/project-setup/", ProjectSetupView.as_view(), name="project-setup"),
     path("api/v1/sync", SyncView.as_view(), name="toml-sync"),
     path("api/models/catalog/", ModelCatalogView.as_view(), name="model-catalog"),
     # Unauthenticated: powers the marketing site's /library pages.
@@ -279,11 +252,9 @@ urlpatterns += [
     path("api/auth/guest/", GuestStartView.as_view(), name="guest-start"),
     path("api/auth/guest/claim/", GuestClaimView.as_view(), name="guest-claim"),
     path("api/auth/me/", UserMeView.as_view(), name="user-me"),
-    path("api/auth/onboarding/", OnboardingView.as_view(), name="user-onboarding"),
     path("api/auth/token/", PublicTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/auth/token/refresh/", PublicTokenRefreshView.as_view(), name="token_refresh"),
     path("api/billing/usage/", BillingUsageView.as_view(), name="billing-usage"),
-    path("api/billing/budget/", BillingBudgetView.as_view(), name="billing-budget"),
     path("api/billing/account/", BillingAccountView.as_view(), name="billing-account"),
     path("api/billing/ledger/", BillingLedgerView.as_view(), name="billing-ledger"),
     path("api/billing/topup/", CreditTopUpView.as_view(), name="billing-topup"),

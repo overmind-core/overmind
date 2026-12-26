@@ -42,12 +42,6 @@ export function formatBytes(bytes: number): string {
   return `${Number(value.toFixed(1))} ${BYTE_UNITS[unit]}`;
 }
 
-export function truncateText(text: string | null | undefined, maxLength = 100): string {
-  if (!text) return "";
-  if (text.length <= maxLength) return text;
-  return `${text.slice(0, maxLength)}...`;
-}
-
 export function formatCost(value: number | string | null | undefined): string {
   if (value == null) return "—";
   const n = typeof value === "string" ? parseFloat(value) : value;

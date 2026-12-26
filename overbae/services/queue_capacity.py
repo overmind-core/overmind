@@ -8,8 +8,6 @@ from django.db.models import Count, Exists, Min, OuterRef, Q
 from django.utils import timezone
 
 from overbae.models import (
-    AssistantInput,
-    AssistantThread,
     DatasetImport,
     DatasetLandingWork,
     DatasetPipelineRun,
@@ -68,24 +66,10 @@ def read_workloads():
         blocked=Count("pk", filter=Q(state="running", lease_until__isnull=True)),
         oldest=Min("created_at", filter=Q(state="queued")),
     )
-    asked = AssistantInput.objects.filter(state=AssistantInput.State.QUEUED)
-    assistant = (
-        AssistantThread.objects.annotate(asked=Exists(asked.filter(thread=OuterRef("pk"))))
-        .filter(Q(state=AssistantThread.State.RUNNING) | Q(asked=True))
-        .aggregate(
-            waiting=Count("pk", filter=Q(state=AssistantThread.State.IDLE)),
-            running=Count("pk", filter=Q(state=AssistantThread.State.RUNNING)),
-        )
-    )
-    assistant["oldest"] = asked.filter(thread__state=AssistantThread.State.IDLE).aggregate(
-        oldest=Min("created_at")
-    )["oldest"]
-    assistant["blocked"] = 0
     return {
         "landing": imports,
         "batch": evaluation,
         "interactive": workshop,
-        "assistant": assistant,
     }
 
 

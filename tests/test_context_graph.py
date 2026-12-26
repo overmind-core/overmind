@@ -8,7 +8,6 @@ from django.db import connections, transaction
 from django.utils import timezone
 from factories import make_project, make_user
 from mcp_fixtures import call_tool
-from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
@@ -352,7 +351,7 @@ def test_final_statistics_are_hidden_and_exposure_changes_invalidate_old_context
 
 
 @pytest.mark.covers("mcp-surface")
-def test_context_mcp_and_rest_share_records_and_enforce_project_access():
+def test_context_tools_capture_a_graph_and_refuse_a_read_only_key():
     project, _, _, cell, _, _ = lineage()
     user = User.objects.create_user(email="context-reader@example.test")
     ProjectMembership.objects.create(project=project, user=user)
@@ -369,16 +368,6 @@ def test_context_mcp_and_rest_share_records_and_enforce_project_access():
         context,
     )
     assert not captured.isError, captured
-    client = APIClient()
-    snapshot_url = f"/api/context-snapshots/{captured.structuredContent['id']}/"
-    assert client.get(f"/api/context-graphs/{project.pk}/").status_code in (401, 403)
-    assert client.get(snapshot_url).status_code in (401, 403)
-    client.force_authenticate(user=user)
-    snapshot = client.get(snapshot_url)
-    assert snapshot.status_code == 200, snapshot.data
-    assert snapshot.data["fingerprint"] == captured.structuredContent["fingerprint"]
-    foreign = Project.objects.create(name="Foreign", slug="foreign-context")
-    assert client.get(f"/api/context-graphs/{foreign.pk}/").status_code == 404
     readonly = MCPContext(
         user=user,
         project=project,

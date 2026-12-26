@@ -1,4 +1,3 @@
-import os
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import Event
@@ -18,7 +17,6 @@ from test_experiment_engine import (
     staged_scope,
 )
 from test_experiment_packages import package_flow
-from test_native_evaluation_recovery import answer
 from test_research_experiments import invoke, selected_campaign, setup_experiment, start
 from test_research_triggers import terminal
 
@@ -49,7 +47,6 @@ from overbae.services import (
     experiment_scopes,
     experiment_settings,
     experiment_source,
-    native_evaluation,
     research,
     research_agent,
     research_benchmarks,
@@ -63,7 +60,6 @@ from overbae.services.decision_providers import qualify_participants
 from overbae.services.research_contract import (
     Artifact,
     Benchmark,
-    ExperimentDecision,
     Explore,
 )
 from overbae.tasks.datasets import execute_pipeline
@@ -559,22 +555,6 @@ def final_comparison_request(run, user, dataset):
     )
 
 
-def shared_final_comparison(monkeypatch):
-    monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    campaign, request = final_comparison_request(run, user, dataset)
-    action = research.claim(
-        run.agents.get(parent__isnull=True),
-        "final-comparison",
-        "benchmark",
-        request.model_dump(mode="json"),
-    )
-    result = research_benchmarks.invoke(action, request)
-    research.complete(action, result, cost=0)
-    return run, campaign, NativeEvaluationPlan.objects.get(pk=result["id"])
-
-
 @pytest.mark.parametrize(
     "variant", ["matching", "changed_artifact", "missing_receipt", "incomplete", "instructions"]
 )
@@ -883,20 +863,6 @@ def compound_call(run, key, tool, arguments):
     return action, result
 
 
-def compound_decision(run, parent, revision, reference, *, outcome, hypothesis):
-    return ExperimentDecision(
-        parent_run=parent.pk,
-        expected_revision=revision,
-        evidence=[reference],
-        hypothesis=hypothesis,
-        alternatives=["Retain the verified incumbent"],
-        planned_change="Inspect critical-category failures before choosing a targeted change",
-        expected_effect="Improve the critical category while preserving common-category quality",
-        comparison_criterion="Aggregate accuracy improves",
-        outcome=outcome,
-    )
-
-
 def compound_numbers(value):
     if isinstance(value, dict):
         return [number for child in value.values() for number in compound_numbers(child)]
@@ -1200,63 +1166,6 @@ def test_new_final_reporter_keeps_explicit_provenance_after_resume_and_cannot_re
     report = retain_report(reporter, "still-final")
     assert report.metadata["phase"] == "final"
     assert report.metadata["access"] == "final_results"
-
-
-def failed_development_measurement(owner, cell, scripted, monkeypatch, settings):
-    settings.CACHES = {
-        "default": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": os.environ.get("TEST_PROVIDER_REDIS_URL", "redis://localhost:6379/15"),
-        }
-    }
-    monkeypatch.setenv("OPENROUTER_API_KEY", "recovery-test-key")
-    monkeypatch.setenv("JEV_REQUESTS_PER_MINUTE", "10000000")
-    monkeypatch.setenv("JEV_TOKENS_PER_SECOND", "10000000")
-    plan = native_evaluation.create_plan(
-        owner.project,
-        name="Development evidence recovery",
-        request_key="recover-development-evidence",
-        final_cell=cell,
-        purpose="development",
-        participants=[
-            {
-                "key": "external",
-                "name": "External",
-                "kind": "external",
-                "model": "typesafe/jev-1.13",
-                "served_model": "typesafe/jev-1.13-20260917",
-            }
-        ],
-        baseline="external",
-        bootstrap_samples=2,
-        inference={"concurrency": 1},
-        triggered_by=owner.created_by,
-    )
-    # Seed only ownership provenance, before the public launch; no result is fabricated.
-    plan.config["research"] = {
-        "assignment": str(owner.pk),
-        "deadline": owner.deadline.isoformat(),
-    }
-    plan.save(update_fields=["config"])
-    provider = scripted("https://openrouter.ai/api/v1/systemone").reply(json_body=answer())
-    native_evaluation.launch(plan, user=owner.created_by)
-    native_evaluation.advance(plan.pk, stage="verify_inputs")
-    native_evaluation.advance(plan.pk, stage="final_external")
-    plan.refresh_from_db()
-    assert plan.calls["final_external"]["state"] == "completed", plan.calls
-    prediction_calls = len(provider.calls)
-    # Lose the retained manifest before scoring, then restore exactly those bytes.
-    manifest = native_evaluation.directory(plan, "final") / "manifest.json"
-    retained = manifest.read_bytes()
-    manifest.unlink()
-    try:
-        native_evaluation.advance(plan.pk, stage="score")
-    finally:
-        manifest.write_bytes(retained)
-    plan.refresh_from_db()
-    assert plan.state == "failed", (plan.state, plan.calls, plan.error)
-    assert plan.calls["score"]["state"] == "failed"
-    return plan, provider, prediction_calls
 
 
 def preparation_preview_scope():

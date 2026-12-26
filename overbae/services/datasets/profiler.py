@@ -216,28 +216,6 @@ def bind_eval_reference(inp: Any, expected: Any) -> tuple[Any, Any]:
     return cleaned, gold if gold is not None else expected
 
 
-def dataset_has_closed_form_reference(dataset, *, sample_size: int = _SAMPLE_SIZE) -> bool:
-    """True when most eval golds are short canonical answers, not teacher reports."""
-
-    if dataset is None:
-        return False
-    points = sample_rows(dataset, sample_size)
-    if not points:
-        return False
-    hits = 0
-    seen = 0
-    for point in points:
-        gold = point.expected_output
-        if not is_closed_form_answer(gold):
-            gold = closed_form_gold(point.extra or {})
-        if gold in (None, "") and point.expected_output in (None, ""):
-            continue
-        seen += 1
-        if is_closed_form_answer(gold):
-            hits += 1
-    return seen > 0 and hits / seen >= 0.6
-
-
 def enqueue_refresh(dataset_id) -> None:
     # Lazy: overbae.tasks imports this module through the recommendation services.
     from overbae.tasks.dataset_context import refresh_dataset_context  # noqa: PLC0415

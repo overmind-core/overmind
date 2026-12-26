@@ -101,13 +101,6 @@ class InferenceClient:
             raise InferenceClientError(f"GET {url} returned {resp.status_code}: {resp.text[:400]}")
         return resp.json()
 
-    def is_model_ready(self, model_id: str) -> bool:
-        from overbae.models import DeployedModel
-
-        return DeployedModel.objects.filter(
-            model_id=model_id, status=DeployedModel.Status.READY
-        ).exists()
-
     def chat_completions(
         self,
         *,
@@ -212,15 +205,6 @@ class InferenceClient:
                     yield decoded + "\n\n"
         finally:
             resp.close()
-
-    def check_health(self) -> bool:
-        if not self._base_url:
-            return False
-        try:
-            self._get("/health")
-            return True
-        except Exception:
-            return False
 
     def delete_model(self, model_id: str, weights_path: str = "") -> None:
         """Delete this deployment's weights on the Volume, then mark the row deleted.

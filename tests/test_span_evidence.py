@@ -6,8 +6,6 @@ import pytest
 from overbae.services.transcripts.normalizer import reconstruct_spans
 from overbae.services.transcripts.span_evidence import (
     build_span_tree,
-    produced_identity_fields,
-    render_span_tree,
     unwrap_payload,
 )
 
@@ -110,9 +108,6 @@ def test_span_tree_recovers_mcp_tool_name_and_peeled_rows():
     assert child["tool"] == "sample_rows"
     assert child["inputs"] == {"n": 20}
     assert child["outputs"] == {"rows": [1, 2], "n": 2}
-    rendered = render_span_tree(tree)
-    assert "sample_rows" in rendered
-    assert "n" in rendered
 
 
 def test_reconstruct_spans_attaches_span_tree():
@@ -128,30 +123,6 @@ def test_reconstruct_spans_attaches_span_tree():
     traj = reconstruct_spans([llm])
     assert traj["span_tree"]
     assert traj["span_tree"][0]["id"] == "llm"
-
-
-def test_produced_identity_fields_from_nested_outputs():
-    tree = [
-        {
-            "name": "write",
-            "inputs": {"purpose": "north-kind"},
-            "outputs": {
-                "status": "ok",
-                "value": {"name": "alpha-set", "intent": "south-kind", "n": 3},
-            },
-            "children": [],
-        }
-    ]
-    found = produced_identity_fields(tree)
-    assert {"purpose": "north-kind"} in found
-    assert any(
-        item.get("intent") == "south-kind" and item.get("name") == "alpha-set" for item in found
-    )
-
-
-def test_produced_identity_ignores_type_only_wrappers():
-    tree = [{"outputs": {"type": "text", "text": "hi"}, "children": []}]
-    assert produced_identity_fields(tree) == []
 
 
 def test_span_tree_sorts_siblings_by_start_time_not_input_order():
@@ -184,8 +155,6 @@ def test_span_tree_sorts_siblings_by_start_time_not_input_order():
     tree = build_span_tree([entry, diff, weather])
     child_names = [c["name"] for c in tree[0]["children"]]
     assert child_names == ["get_weather", "calculate_temperature_difference"]
-    rendered = render_span_tree(tree)
-    assert rendered.index("get_weather") < rendered.index("calculate_temperature_difference")
 
 
 def test_a_server_tools_results_are_not_scored_as_the_assistants_answer():

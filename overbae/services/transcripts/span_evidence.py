@@ -3,10 +3,8 @@ MCP/Cursor wrappers do not hide payloads."""
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from overbae.services.spans import is_tool_operation
 from overbae.services.transcripts import chatml
 
 # Trace rendering is bounded separately from the judge's advisory context estimate.
@@ -134,97 +132,5 @@ def build_span_tree(spans: list) -> list[dict[str, Any]]:
     return roots
 
 
-def render_span_tree(tree: list[dict[str, Any]] | None, *, cap: int = _TREE_CHAR_CAP) -> str:
-    if not tree:
-        return ""
-    lines: list[str] = []
-
-    def walk(node: dict[str, Any], depth: int) -> None:
-        pad = "  " * depth
-        tool = node.get("tool")
-        label = f"{node.get('name')}"
-        if tool and tool not in (label, label.rsplit(".", 1)[-1]):
-            label = f"{label} → {tool}"
-        bits = [label, str(node.get("type") or "span")]
-        if node.get("duration_ms"):
-            bits.append(f"{node['duration_ms']}ms")
-        if node.get("status") not in (None, "", 0, "success"):
-            bits.append(str(node["status"]))
-        lines.append(f"{pad}- {' · '.join(bits)}")
-        inputs = node.get("inputs")
-        outputs = node.get("outputs")
-        if inputs not in (None, "", {}, []):
-            lines.append(f"{pad}  in: {_clip_node(inputs)}")
-        if outputs not in (None, "", {}, []):
-            lines.append(f"{pad}  out: {_clip_node(outputs)}")
-        elif outputs in ("", {}, []) and is_tool_operation(node.get("type")):
-            lines.append(f"{pad}  out: (empty)")
-        for child in node.get("children") or []:
-            walk(child, depth + 1)
-
-    for root in tree:
-        walk(root, 0)
-    text = "\n".join(lines)
-    if len(text) > cap:
-        return text[: cap - 16] + "\n…[span tree truncated]"
-    return text
-
-
 _IDENTITY_KEYS = ("intent", "kind", "purpose")
 _IDENTITY_NAME_KEYS = ("name", "id", "slug", "title")
-
-
-def produced_identity_fields(tree: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """Surfaced apart from the tree so kind/intent survives tree caps; no value
-    vocabulary, the judge compares them to the ask."""
-    found: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
-    def consider(obj: dict[str, Any]) -> None:
-        ident = {k: obj[k] for k in _IDENTITY_KEYS if obj.get(k) not in (None, "")}
-        if not ident:
-            return
-        for extra in _IDENTITY_NAME_KEYS:
-            if obj.get(extra) not in (None, ""):
-                ident[extra] = obj[extra]
-                break
-        key = json.dumps(ident, sort_keys=True, default=str)
-        if key in seen:
-            return
-        seen.add(key)
-        found.append(ident)
-
-    def walk_value(value: Any, depth: int = 0) -> None:
-        if depth > 6 or len(found) >= 8:
-            return
-        if isinstance(value, dict):
-            consider(value)
-            for item in value.values():
-                walk_value(item, depth + 1)
-        elif isinstance(value, list):
-            for item in value[:12]:
-                walk_value(item, depth + 1)
-
-    def walk_node(node: dict[str, Any]) -> None:
-        walk_value(node.get("outputs"))
-        walk_value(node.get("inputs"))
-        for child in node.get("children") or []:
-            walk_node(child)
-
-    for root in tree or []:
-        if isinstance(root, dict):
-            walk_node(root)
-    return found
-
-
-def _clip_node(value: Any) -> str:
-    if isinstance(value, dict) and isinstance(value.get("rows"), list):
-        rows = value["rows"]
-        keys = list(rows[0]) if rows and isinstance(rows[0], dict) else []
-        extra = {k: v for k, v in value.items() if k != "rows"}
-        summary = {"n": len(rows), "keys": keys, **extra}
-        value = summary
-    text = value if isinstance(value, str) else json.dumps(value, default=str)
-    if len(text) > _NODE_OUT_CAP:
-        return text[: _NODE_OUT_CAP - 3] + "..."
-    return text

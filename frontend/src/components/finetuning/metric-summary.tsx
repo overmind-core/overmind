@@ -6,32 +6,6 @@ import { Icon } from "@/components/ui/icons";
 
 export type MetricKind = "loss" | "accuracy" | "learningRate" | "gradient";
 
-export function MetricDirectionLegend({
-  better,
-  training = false,
-}: {
-  better?: "lower" | "higher";
-  training?: boolean;
-}) {
-  const labels = better
-    ? [
-        ["var(--success)", training ? "Better training fit" : "Better"],
-        ["var(--destructive)", training ? "Worse training fit" : "Worse"],
-        ["var(--muted-foreground)", "Unchanged or not comparable"],
-      ]
-    : [["var(--muted-foreground)", "Diagnostic · no better/worse direction"]];
-  return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 px-3 pb-3 text-xs text-muted-foreground">
-      {labels.map(([color, label]) => (
-        <span className="inline-flex items-center gap-1.5" key={label}>
-          <span aria-hidden className="h-0.5 w-3" style={{ backgroundColor: color }} />
-          {label}
-        </span>
-      ))}
-    </div>
-  );
-}
-
 export function MetricSummaryValues({
   values,
   bordered = true,

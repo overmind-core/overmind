@@ -35,7 +35,6 @@ from overbae.services import (
     experiment_operator,
     experiment_plans,
     experiment_source,
-    integration_triggers,
     research,
     research_experiments,
     research_triggers,
@@ -93,36 +92,6 @@ class ExperimentRevisionInputSerializer(serializers.Serializer):
 class ExperimentCodeQuerySerializer(serializers.Serializer):
     revision = serializers.IntegerField(min_value=1)
     node = serializers.CharField(max_length=600)
-
-
-class ExperimentRetainedSourceQuerySerializer(ExperimentCodeQuerySerializer):
-    run = serializers.UUIDField(required=False)
-
-
-class ExperimentCodeInputSerializer(serializers.Serializer):
-    expected_version = serializers.IntegerField(min_value=1)
-    node = serializers.CharField(max_length=600)
-    files = serializers.DictField(
-        child=serializers.CharField(trim_whitespace=False, allow_blank=True)
-    )
-    manifest = serializers.JSONField()
-    request_key = serializers.CharField(max_length=100)
-
-
-class ExperimentCodeSerializer(serializers.Serializer):
-    experiment = serializers.UUIDField()
-    revision = serializers.IntegerField()
-    node = serializers.CharField()
-    owner = serializers.CharField()
-    kind = serializers.ChoiceField(choices=["preparation", "training", "unsupported"])
-    editable = serializers.BooleanField()
-    reason = serializers.CharField(allow_blank=True)
-    files = serializers.DictField(child=serializers.CharField(allow_blank=True))
-    manifest = serializers.JSONField()
-    fingerprint = serializers.CharField()
-    pipeline = serializers.UUIDField(allow_null=True)
-    package = serializers.UUIDField(allow_null=True)
-    steps = serializers.ListField(child=serializers.DictField())
 
 
 class ExperimentPreviewInputSerializer(ExperimentCodeQuerySerializer):
@@ -190,10 +159,6 @@ class ExperimentRunInputSerializer(ExperimentPlanInputSerializer):
 
 class ExperimentStopInputSerializer(serializers.Serializer):
     run = serializers.UUIDField()
-
-
-class ExperimentRetryInputSerializer(ExperimentStopInputSerializer):
-    request_key = serializers.CharField(max_length=48)
 
 
 class ExperimentSourceQuerySerializer(serializers.Serializer):
@@ -267,19 +232,6 @@ class IntegrationEventSerializer(serializers.Serializer):
     id = serializers.CharField()
     label = serializers.CharField()
     fields = serializers.DictField()
-
-
-class IntegrationPartnerSerializer(serializers.Serializer):
-    id = serializers.CharField()
-    label = serializers.CharField()
-    connected = serializers.BooleanField()
-    events = IntegrationEventSerializer(many=True)
-
-
-class IntegrationPreviewSerializer(serializers.Serializer):
-    total = serializers.IntegerField()
-    matched = serializers.IntegerField()
-    models = serializers.ListField(child=serializers.DictField())
 
 
 class TriggerConfigurationSerializer(serializers.Serializer):
@@ -560,30 +512,6 @@ class ResearchExperimentViewSet(
         return Response(status=204)
 
     @extend_schema(
-        parameters=[ExperimentRetainedSourceQuerySerializer], responses=ExperimentCodeSerializer
-    )
-    @action(detail=True, methods=["get"])
-    def source(self, request, pk=None):
-        query = ExperimentRetainedSourceQuerySerializer(data=request.query_params)
-        query.is_valid(raise_exception=True)
-        try:
-            source = experiment_source.inspect(self.get_object(), **query.validated_data)
-        except (InputValidationError, DatasetError) as exc:
-            raise ValidationError(exc.detail) from exc
-        return Response(ExperimentCodeSerializer(source).data)
-
-    @extend_schema(request=ExperimentCodeInputSerializer, responses=ExperimentCodeSerializer)
-    @action(detail=True, methods=["post"], url_path="save-source")
-    def save_source(self, request, pk=None):
-        body = ExperimentCodeInputSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        try:
-            source = experiment_source.save(self.get_object(), request.user, **body.validated_data)
-        except (InputValidationError, DatasetError) as exc:
-            raise ValidationError(exc.detail) from exc
-        return Response(ExperimentCodeSerializer(source).data)
-
-    @extend_schema(
         methods=["get"],
         parameters=[ExperimentPreviewQuerySerializer],
         responses=ExperimentPreviewSerializer(many=True),
@@ -735,31 +663,6 @@ class ResearchExperimentViewSet(
 
         return self.changed(send)
 
-    @extend_schema(responses=IntegrationPartnerSerializer(many=True))
-    @action(detail=True, methods=["get"], url_path="integration-events", pagination_class=None)
-    def integration_events(self, request, pk=None):
-        self.get_object()
-        return Response(
-            IntegrationPartnerSerializer(integration_triggers.catalogue(), many=True).data
-        )
-
-    @extend_schema(request=IntegrationRuleSerializer, responses=IntegrationPreviewSerializer)
-    @action(detail=True, methods=["post"], url_path="integration-preview")
-    def integration_preview(self, request, pk=None):
-        self.get_object()
-        body = IntegrationRuleSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        try:
-            rule = integration_triggers.IntegrationRule.model_validate(body.validated_data)
-            result = integration_triggers.preview(rule)
-        except ContractError as exc:
-            raise ValidationError({"detail": "Choose valid integration event conditions"}) from exc
-        except RuntimeError as exc:
-            raise ValidationError(
-                {"detail": "OpenRouter catalogue unavailable. Try again."}
-            ) from exc
-        return Response(IntegrationPreviewSerializer(result).data)
-
     @extend_schema(methods=["get"], responses=ExperimentTriggerSerializer(many=True))
     @extend_schema(
         methods=["post"],
@@ -905,27 +808,6 @@ class ResearchExperimentViewSet(
         )
         research.stop(run)
         return Response(ExperimentDetailSerializer(self.get_queryset().get(pk=experiment.pk)).data)
-
-    @extend_schema(request=ExperimentRetryInputSerializer, responses=ExperimentDetailSerializer)
-    @action(detail=True, methods=["post"])
-    def retry(self, request, pk=None):
-        body = ExperimentRetryInputSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        experiment = self.get_object()
-        run = get_object_or_404(
-            ResearchAssignment,
-            pk=body.validated_data["run"],
-            experiment_revision__experiment=experiment,
-            execution__isnull=False,
-        )
-
-        def launch():
-            with transaction.atomic():
-                experiment_engine.retry(run, request_key=body.validated_data["request_key"])
-                enqueue(advance_flow, run.pk)
-            return self.get_queryset().get(pk=experiment.pk)
-
-        return self.changed(launch)
 
     @extend_schema(
         parameters=[ExperimentSourceQuerySerializer],

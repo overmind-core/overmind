@@ -97,14 +97,6 @@ code {
     letter-spacing: 0.05em;
   }
 
-  /* 22px sizes NeueBit's caps (0.5em) to the 11px caps of the top bar's 14px
-     Geist Pixel controls. */
-  .crumb-label {
-    font-family: var(--font-sidebar);
-    font-size: 22px;
-    line-height: 1;
-  }
-
   /* Tracking Geist Pixel by anything but a whole multiple of --tracking-cell
      lands glyphs off-grid; applies anywhere else that tracks this face. */
   .chip-label {
@@ -189,16 +181,6 @@ code {
     mask-size:
       var(--elbow-stroke, 2px) calc(100% - 12px),
       12px 12px;
-  }
-
-  .sidebar-elbow-thin::before {
-    --elbow-stroke: 1px;
-    -webkit-mask-image:
-      linear-gradient(#000 0 0),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Cpath d='M.5 0V8.5H2.5V10.5H4.5V11.5H12' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E");
-    mask-image:
-      linear-gradient(#000 0 0),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Cpath d='M.5 0V8.5H2.5V10.5H4.5V11.5H12' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E");
   }
 
   [data-active="true"] .sidebar-label {

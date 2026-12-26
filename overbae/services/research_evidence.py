@@ -773,13 +773,6 @@ def context_artifact_metadata(value):
     return projected
 
 
-def context_snapshot(snapshot, *, assignment=None):
-    if assignment is not None and snapshot.project_id != assignment.project_id:
-        raise InputValidationError("The context snapshot is unavailable in this project")
-    result = deepcopy(snapshot.manifest)
-    return visible(assignment, result) if assignment is not None else result
-
-
 def action_sources(assignment, action, *, seen=None):
     if (
         action.tool == "explore_context"

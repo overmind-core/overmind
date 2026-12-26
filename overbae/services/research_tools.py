@@ -21,7 +21,6 @@ from overbae.models import (
     DataPartitionPlan,
     Dataset,
     DatasetPipelineRun,
-    ExperimentNodeExecution,
     FinetuningJob,
     InferenceRequest,
     NativeEvaluationPlan,
@@ -68,7 +67,6 @@ from overbae.services.datasets import (
 from overbae.services.research_contract import TOOLS, WORKSPACE_RUNS, TrainingRequest
 from overbae.services.research_errors import ToolStateError
 
-PLATFORM_READS = set(research_services.READS)
 PLATFORM_WRITES = set(research_services.WRITES)
 
 
@@ -143,19 +141,6 @@ def experiment_partitions(assignment):
     scope = ResearchAssignment.objects.filter(pk__in=research_evidence.investigation(assignment))
     _, partitions = research_effects.owned_data(scope)
     return partitions.prefetch_related("members__cell")
-
-
-def flow_cells(assignment):
-    """Readable datasets the completed stages of this flow run wrote or reused. The engine
-    binds them to the stages downstream; no agent chose them."""
-    return {
-        UUID(binding["cell"])
-        for outputs in ExperimentNodeExecution.objects.filter(
-            execution_id=assignment.pk, state="completed"
-        ).values_list("outputs", flat=True)
-        for binding in outputs.values()
-        if isinstance(binding, dict) and binding.get("kind") == "data" and binding.get("cell")
-    }
 
 
 def work_evidence(assignment):
@@ -404,16 +389,6 @@ def visible_context(assignment, request):
     if request.operation == "read" and request.reference.startswith("cell:"):
         source_cell(assignment, request.reference.split(":", 1)[1])
     return context_query.execute(assignment.project, request, assignment=assignment)
-
-
-def approved_source_hashes(assignment):
-    roots = assignment.specification.get("context_roots", [])
-    cells = [root.split(":", 1)[1] for root in roots if root.startswith("cell:")]
-    return set(
-        Cell.objects.filter(dataset__project=assignment.project, pk__in=cells)
-        .exclude(fingerprint="")
-        .values_list("fingerprint", flat=True)
-    )
 
 
 def input_partitions(
@@ -750,12 +725,6 @@ def campaign_packet(campaign, *, assignment=None):
         ],
     }
     return research_evidence.visible(assignment, packet) if assignment else packet
-
-
-def lock_selection(assignment, *, candidates=(), sealed=(), protocol=None):
-    return research_science.freeze(
-        assignment, candidates=candidates, sealed=sealed, protocol=protocol
-    )
 
 
 def pending_work(assignment, agent=None):

@@ -802,29 +802,6 @@ def sync_modal_checkpoint_to_s3(
     return {"job_id": job_id, "skipped": False}
 
 
-@app.function(
-    image=download_image,
-    timeout=300,
-    scaledown_window=2,
-    volumes={WEIGHTS_MOUNT: weights_vol},
-)
-def list_base_models() -> list[str]:
-    """Repo ids whose ``.base_models/`` snapshot is complete.
-
-    The volume listing is the source of truth for a complete snapshot: a
-    half-finished download is not counted as done.
-    """
-    weights_vol.reload()
-    root = Path(WEIGHTS_MOUNT) / BASE_MODELS_DIRNAME
-    if not root.is_dir():
-        return []
-    return sorted(
-        entry.name.replace("--", "/", 1)
-        for entry in root.iterdir()
-        if entry.is_dir() and _snapshot_is_complete(entry)
-    )
-
-
 def _ensure_draft(base_model: str) -> None:
     from huggingface_hub import snapshot_download  # noqa: PLC0415
 

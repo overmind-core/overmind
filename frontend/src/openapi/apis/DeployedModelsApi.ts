@@ -99,10 +99,6 @@ export interface DeployedModelsDedicatedStopCreateRequest {
     deploymentId: string;
 }
 
-export interface DeployedModelsDeployCreateRequest {
-    id: string;
-}
-
 export interface DeployedModelsDestroyRequest {
     id: string;
 }
@@ -138,10 +134,6 @@ export interface DeployedModelsRetrieveRequest {
 }
 
 export interface DeployedModelsRetryCreateRequest {
-    id: string;
-}
-
-export interface DeployedModelsUndeployCreateRequest {
     id: string;
 }
 
@@ -637,65 +629,6 @@ export class DeployedModelsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Trigger (re-)registration of a fine-tuned model via the vLLM pipeline.
-     * Register or re-register a fine-tuned model (trigger quantize + register)
-     */
-    async deployedModelsDeployCreateRaw(requestParameters: DeployedModelsDeployCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeployedModel>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling deployedModelsDeployCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/deployed-models/{id}/deploy/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeployedModelFromJSON(jsonValue));
-    }
-
-    /**
-     * Trigger (re-)registration of a fine-tuned model via the vLLM pipeline.
-     * Register or re-register a fine-tuned model (trigger quantize + register)
-     */
-    async deployedModelsDeployCreate(requestParameters: DeployedModelsDeployCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeployedModel> {
-        const response = await this.deployedModelsDeployCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
      * Delete (undeploy) a deployed model
      */
     async deployedModelsDestroyRaw(requestParameters: DeployedModelsDestroyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
@@ -1132,65 +1065,6 @@ export class DeployedModelsApi extends runtime.BaseAPI {
      */
     async deployedModelsRetryCreate(requestParameters: DeployedModelsRetryCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeployedModel> {
         const response = await this.deployedModelsRetryCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Clear the inference URL so no new requests are routed here.  The GPU pool scales to zero on its own once idle. Weights are preserved — use deploy/retry to bring it back.
-     * Undeploy a model (clears inference URL and marks DELETED; weights preserved)
-     */
-    async deployedModelsUndeployCreateRaw(requestParameters: DeployedModelsUndeployCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeployedModel>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling deployedModelsUndeployCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/deployed-models/{id}/undeploy/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeployedModelFromJSON(jsonValue));
-    }
-
-    /**
-     * Clear the inference URL so no new requests are routed here.  The GPU pool scales to zero on its own once idle. Weights are preserved — use deploy/retry to bring it back.
-     * Undeploy a model (clears inference URL and marks DELETED; weights preserved)
-     */
-    async deployedModelsUndeployCreate(requestParameters: DeployedModelsUndeployCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeployedModel> {
-        const response = await this.deployedModelsUndeployCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

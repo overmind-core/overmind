@@ -32,7 +32,6 @@ from overbae.services.datasets.progress import ProgressThrottle
 
 logger = logging.getLogger(__name__)
 
-LANDING_RECEIPT_VERSION = 1
 EXECUTION_SECONDS = 60 * 60
 LEASE_GRACE_SECONDS = 5 * 60
 LEASE_SECONDS = 5 * 60

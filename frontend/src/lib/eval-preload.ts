@@ -65,17 +65,6 @@ export function getEvalPreload(capability: { improvementMetadata?: unknown }): E
   return parseEvalPreloadBlob((meta as Record<string, unknown>).eval_preload);
 }
 
-/** Fallback for capabilities created before eval_preload was written. */
-export function resolveEvalPreloadStatus(
-  capability: { improvementMetadata?: unknown },
-  options?: { defaultSetMemberCount?: number }
-): EvalPreloadStatus | null {
-  const preload = getEvalPreload(capability);
-  if (preload) return preload.status;
-  if ((options?.defaultSetMemberCount ?? 0) > 0) return "ready";
-  return null;
-}
-
 const EVAL_PRELOAD_POLL_MS = 3_000;
 
 export function evalPreloadRefetchInterval(

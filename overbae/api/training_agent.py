@@ -80,10 +80,6 @@ class TrainingAgentSerializer(serializers.Serializer):
     controls = TrainingControlSerializer(many=True)
 
 
-class TrainingSupervisionRequestSerializer(serializers.Serializer):
-    enabled = serializers.BooleanField()
-
-
 class TrainingTrialSerializer(serializers.Serializer):
     index = serializers.IntegerField()
     job = serializers.UUIDField()

@@ -9,7 +9,7 @@ Single Django app `overbae`, project-scoped tenancy.
 
 ## Layout
 
-- `api/` — DRF views and serializers, one module per surface (`eval_views.py`, `datasets.py`, `otlp.py`, `billing.py`, `mcp.py`, …). `views.py` and `serializers.py` are legacy monoliths; a new surface gets its own module. The global exception handler (`api/exception_handler.py`) flattens list errors to `{detail}`, adds `code`, maps `IntegrityError` to 409 `conflict`, and returns `{detail, code: internal_error, error_id}` for unhandled errors.
+- `api/` — DRF views and serializers, one module per surface (`eval_views.py`, `datasets.py`, `billing.py`, `mcp.py`, …). `views.py` and `serializers.py` are legacy monoliths; a new surface gets its own module. The global exception handler (`api/exception_handler.py`) flattens list errors to `{detail}`, adds `code`, maps `IntegrityError` to 409 `conflict`, and returns `{detail, code: internal_error, error_id}` for unhandled errors.
 - `models/` — split by domain (`iam.py`, `capabilities.py`, `innermind.py`, `finetuning.py`, `datasets.py`, `dataset_pipeline.py`, `operations.py`, `billing.py`, …).
 - `innermind/` — deterministic checks and their runner, evaluation runs, the Default eval set, instrumentation checks and health; the scoring itself is in the collector.
 - `services/` — business logic. Largest subtrees: `datasets/` (Data Workshop; data-workshop skill), `mcp/` (mcp skill), `connectors/`, `sft_assets/` (training code baked into the Modal image), `codebase/`.
@@ -43,5 +43,4 @@ Read the one that matches the task:
 | [references/training.md](references/training.md)                       | Preparation, launch, monitoring, transfer, native decision training                 |
 | [references/serving.md](references/serving.md)                         | Deployments, shared-base LoRA, activation, inference requests, operational receipts |
 | [references/data-first.md](references/data-first.md)                   | Training plans, partitions, native evaluation, experiments, performance runs        |
-| [references/assistant.md](references/assistant.md)                     | The Console assistant's turn and tools, project workspaces, the dataset stream      |
 | [references/experiments.md](references/experiments.md)                 | Research experiments, flows, research and Workshop agents, triggers, admission      |

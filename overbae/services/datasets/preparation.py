@@ -8,7 +8,6 @@ from overbae.models import (
     DataPartitionMember,
     DataPartitionPlan,
     DatasetPipelineRun,
-    WorkshopTask,
 )
 
 
@@ -194,64 +193,6 @@ def describe(dataset, *, cell=None, include_siblings=True):
         "nodes": list(nodes.values()),
         "edges": list(edges.values()),
     }
-
-
-def with_task_cells(process, dataset):
-    nodes = {str(node["cell"].pk): node for node in process["nodes"]}
-    edges = {(edge["source"], edge["target"]): edge for edge in process["edges"]}
-    outputs = {
-        identifier
-        for published in WorkshopTask.objects.filter(dataset=dataset).values_list(
-            "result__outputs", flat=True
-        )
-        for identifier in published or []
-    }
-    for cell in Cell.objects.filter(
-        pk__in=outputs, state="ok", dataset__project_id=dataset.project_id
-    ).select_related("dataset"):
-        branch = describe(dataset, cell=cell)
-        nodes.update((str(node["cell"].pk), node) for node in branch["nodes"])
-        edges.update(((edge["source"], edge["target"]), edge) for edge in branch["edges"])
-    visited = set()
-    while frontier := set(nodes) - visited:
-        visited.update(frontier)
-        for run in DatasetPipelineRun.objects.filter(
-            source_id__in=frontier,
-            dataset__project_id=dataset.project_id,
-            mode="publish",
-            state="completed",
-            output__state="ok",
-        ).select_related("output__dataset"):
-            if str(run.output_id) in nodes:
-                continue
-            branch = describe(dataset, cell=run.output)
-            nodes.update((str(node["cell"].pk), node) for node in branch["nodes"])
-            edges.update(((edge["source"], edge["target"]), edge) for edge in branch["edges"])
-            if len(nodes) > 200:
-                raise DatasetError("This preparation exceeds 200 cells.", code="preparation_limit")
-    if len(nodes) > 200:
-        raise DatasetError("This preparation exceeds 200 cells.", code="preparation_limit")
-    process = {**process, "nodes": list(nodes.values()), "edges": list(edges.values())}
-    task = WorkshopTask.objects.filter(dataset=dataset).order_by("-created_at", "-pk").first()
-    if task is None or not task.context_sources:
-        return process
-    pins = {item["cell"]: item["fingerprint"] for item in task.context_sources}
-    shown = {str(node["cell"].pk) for node in process["nodes"]}
-    sources = [
-        {
-            "cell": cell,
-            "dataset": str(cell.dataset_id),
-            "dataset_name": cell.dataset.name,
-            "intent": cell.dataset.intent,
-            "train_format": cell.dataset.train_format,
-            "role": "",
-        }
-        for cell in Cell.objects.filter(
-            pk__in=pins, state="ok", dataset__project_id=dataset.project_id
-        ).select_related("dataset")
-        if str(cell.pk) not in shown and cell.fingerprint == pins[str(cell.pk)]
-    ]
-    return {**process, "nodes": [*process["nodes"], *sources]}
 
 
 def record(process):

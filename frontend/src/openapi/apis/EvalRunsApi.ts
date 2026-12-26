@@ -20,7 +20,6 @@ import type {
   EvalRunCreateRequest,
   EvalRunDetail,
   EvalRunGroup,
-  EvalRunsDatasetsRetrieve200ResponseInner,
   EvaluationActivityDataset,
   EvaluationContextReport,
   EvaluationContextRequestRequest,
@@ -38,8 +37,6 @@ import {
     EvalRunDetailToJSON,
     EvalRunGroupFromJSON,
     EvalRunGroupToJSON,
-    EvalRunsDatasetsRetrieve200ResponseInnerFromJSON,
-    EvalRunsDatasetsRetrieve200ResponseInnerToJSON,
     EvaluationActivityDatasetFromJSON,
     EvaluationActivityDatasetToJSON,
     EvaluationContextReportFromJSON,
@@ -72,10 +69,6 @@ export interface EvalRunsActivityListRequest {
     status?: EvalRunsActivityListStatusEnum;
 }
 
-export interface EvalRunsCancelCreateRequest {
-    id: string;
-}
-
 export interface EvalRunsComparisonRetrieveRequest {
     id: string;
 }
@@ -86,10 +79,6 @@ export interface EvalRunsContextCheckCreateRequest {
 
 export interface EvalRunsCreateRequest {
     evalRunCreateRequest: EvalRunCreateRequest;
-}
-
-export interface EvalRunsDatasetsRetrieveRequest {
-    project?: string;
 }
 
 export interface EvalRunsDestroyRequest {
@@ -294,63 +283,6 @@ export class EvalRunsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Cancel a run
-     */
-    async evalRunsCancelCreateRaw(requestParameters: EvalRunsCancelCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<EvalRun>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling evalRunsCancelCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/eval-runs/{id}/cancel/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => EvalRunFromJSON(jsonValue));
-    }
-
-    /**
-     * Cancel a run
-     */
-    async evalRunsCancelCreate(requestParameters: EvalRunsCancelCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<EvalRun> {
-        const response = await this.evalRunsCancelCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
      * 404 until a completed baseline exists in the run\'s group.
      * Compare this run with its group\'s baseline
      */
@@ -526,59 +458,6 @@ export class EvalRunsApi extends runtime.BaseAPI {
      */
     async evalRunsCreate(requestParameters: EvalRunsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<EvalRunGroup> {
         const response = await this.evalRunsCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * List the datasets evaluation runs used
-     */
-    async evalRunsDatasetsRetrieveRaw(requestParameters: EvalRunsDatasetsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<EvalRunsDatasetsRetrieve200ResponseInner>>> {
-        const queryParameters: any = {};
-
-        if (requestParameters['project'] != null) {
-            queryParameters['project'] = requestParameters['project'];
-        }
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/eval-runs/datasets/`;
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(EvalRunsDatasetsRetrieve200ResponseInnerFromJSON));
-    }
-
-    /**
-     * List the datasets evaluation runs used
-     */
-    async evalRunsDatasetsRetrieve(requestParameters: EvalRunsDatasetsRetrieveRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<EvalRunsDatasetsRetrieve200ResponseInner>> {
-        const response = await this.evalRunsDatasetsRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

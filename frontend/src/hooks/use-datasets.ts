@@ -64,8 +64,6 @@ export interface RowsParams {
 
 export type DatasetEvent =
   | { type: "connected"; again: boolean; updated_at: string | null }
-  | { type: "assistant" }
-  | { type: "assistant.draft"; added: string; at: number; steps: string[] }
   | { type: "replay.done" }
   | { type: "land_started" | "land_progress" | "land_done" | "land_failed"; [k: string]: unknown }
   | { type: "run_started" | "run_done" | "run_failed"; cell_id?: string; error?: string }

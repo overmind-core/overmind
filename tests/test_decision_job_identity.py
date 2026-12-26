@@ -54,10 +54,14 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
     user = make_user()
     project = make_project(member=user)
     dataset = decision_dataset(project)
-    client = auth_client(user)
-    catalog = client.get("/api/decision-models/")
-    assert catalog.status_code == 200
-    entries = {entry["id"]: entry for entry in catalog.data}
+    context = MCPContext(
+        user=user,
+        project=project,
+        token=APIToken(scope={"scope": "project", "permission": ["read", "write"]}),
+    )
+    catalog = call_tool("list_decision_training_models", {}, context)
+    assert not catalog.isError, catalog.structuredContent
+    entries = {entry["id"]: entry for entry in catalog.structuredContent["models"]}
     assert {entry["family"] for entry in entries.values()} == {
         "clef",
         "clef2",
@@ -72,69 +76,44 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
     assert not entries["vllm-sr/d3-edge"]["training_available"]
     assert "LiquidAI/d1-omni-600M" not in entries
     payload = {
-        "project": str(project.id),
-        "model": "Cloudflare/clef-flash",
         "dataset": str(dataset.id),
+        "base_model": "Cloudflare/clef-flash",
         "request_key": "decision-run-1",
         "validation_enabled": False,
         "name": "Coin decision trial",
         "use_case": "Binary choice from a short state",
     }
-    refused = client.post(
-        "/api/decision-jobs/",
-        {**payload, "model": "jaredpalmer/kev-27b", "request_key": "kev-27b-refusal"},
-        format="json",
-    )
-    assert refused.status_code == 400
-    assert "Unknown decision model" in str(refused.data)
-    first = client.post("/api/decision-jobs/", payload, format="json")
-    second = client.post("/api/decision-jobs/", payload, format="json")
-
-    assert first.status_code == second.status_code == 202, (first.data, second.data)
-    assert first.data["id"] == second.data["id"]
-    assert first.data["training_run"]["id"] == second.data["training_run"]["id"]
-    assert DecisionJob.objects.count() == 1
-    assert FinetuningJob.objects.count() == 1
-    run = DecisionJob.objects.get(pk=first.data["id"]).finetuning_job
+    for model in ("jaredpalmer/kev-27b", "vllm-sr/d3-edge"):
+        refused = call_tool(
+            "start_decision_job", {**payload, "base_model": model, "request_key": model}, context
+        )
+        assert refused.isError, model
+    first = call_tool("start_decision_job", payload, context)
+    second = call_tool("start_decision_job", payload, context)
+    assert not first.isError, first.structuredContent
+    identity = first.structuredContent["decision_job"]
+    assert identity["kind"] == "decision_job"
+    assert second.structuredContent["decision_job"]["id"] == identity["id"]
+    assert DecisionJob.objects.count() == FinetuningJob.objects.count() == 1
+    run = DecisionJob.objects.get(pk=identity["id"]).finetuning_job
     assert run.cell_id == dataset.active_cell.id
     assert run.base_model == "Cloudflare/clef-flash"
     assert run.name == "Coin decision trial"
     assert run.use_case == "Binary choice from a short state"
     assert run.requested_configuration["contract"]["inference_contract"] == "decision"
-    assert first.data["status"] == run.status
-    listed = client.get("/api/decision-jobs/")
-    assert listed.status_code == 200
-    assert listed.data["results"][0]["id"] == first.data["id"]
-    assert listed.data["results"][0]["training_run"]["decision_job_id"] == first.data["id"]
-    context = MCPContext(
-        user=user,
-        project=project,
-        token=APIToken(scope={"scope": "project", "permission": ["read", "write"]}),
-    )
-    mcp_catalog = call_tool("list_decision_training_models", {}, context)
-    assert not mcp_catalog.isError, mcp_catalog.structuredContent
-    assert {entry["family"] for entry in mcp_catalog.structuredContent["models"]} == {
-        "clef",
-        "clef2",
-        "d3",
-        "d1",
-        "kev",
-        "baselabs",
-        "gavel",
-    }
-    receipt = call_tool("get_job", {"kind": "decision_job", "id": first.data["id"]}, context)
+    receipt = call_tool("get_job", {"kind": "decision_job", "id": identity["id"]}, context)
     assert not receipt.isError, receipt.structuredContent
     assert receipt.structuredContent["details"]["finetuning_job"] == str(run.id)
-    progress = call_tool("inspect_training_progress", {"job": first.data["id"]}, context)
+    progress = call_tool("inspect_training_progress", {"job": identity["id"]}, context)
     assert not progress.isError, progress.structuredContent
 
     async def read_decision_resource(bound_context):
         with bind_context(bound_context):
-            contents = list(await read_resource(f"overmind://jobs/decision_job/{first.data['id']}"))
+            contents = list(await read_resource(f"overmind://jobs/decision_job/{identity['id']}"))
         return json.loads(contents[0].content)
 
     resource = async_to_sync(read_decision_resource)(context)
-    assert resource["id"] == first.data["id"]
+    assert resource["id"] == identity["id"]
     assert resource["finetuning_job"] == str(run.id)
 
     estimate = call_tool(
@@ -149,62 +128,17 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
     assert not estimate.isError, estimate.structuredContent
     assert estimate.structuredContent["training_contract"]["inference_contract"] == "decision"
 
-    launched = call_tool(
-        "start_decision_job",
-        {
-            "dataset": str(dataset.id),
-            "base_model": "Cloudflare/clef-flash",
-            "request_key": "decision-run-mcp",
-            "validation_enabled": False,
-        },
-        context,
-    )
-    assert not launched.isError, launched.structuredContent
-    assert launched.structuredContent["decision_job"]["kind"] == "decision_job"
-    replay = call_tool(
-        "start_decision_job",
-        {
-            "dataset": str(dataset.id),
-            "base_model": "Cloudflare/clef-flash",
-            "request_key": "decision-run-mcp",
-            "validation_enabled": False,
-        },
-        context,
-    )
-    assert not replay.isError, replay.structuredContent
-    assert (
-        replay.structuredContent["decision_job"]["id"]
-        == launched.structuredContent["decision_job"]["id"]
-    )
-    assert DecisionJob.objects.count() == FinetuningJob.objects.count() == 2
-
     outsider = make_user()
     other_project = make_project(member=outsider)
-    assert auth_client(outsider).get(f"/api/decision-jobs/{first.data['id']}/").status_code == 404
     other_context = MCPContext(
         user=outsider,
         project=other_project,
         token=APIToken(scope={"scope": "project", "permission": ["read"]}),
     )
-    hidden = call_tool("get_job", {"kind": "decision_job", "id": first.data["id"]}, other_context)
+    hidden = call_tool("get_job", {"kind": "decision_job", "id": identity["id"]}, other_context)
     assert hidden.isError
     with pytest.raises(McpError):
         async_to_sync(read_decision_resource)(other_context)
-
-    unsupported = client.post(
-        "/api/decision-jobs/",
-        {**payload, "model": "vllm-sr/d3-edge", "request_key": "decision-d3"},
-        format="json",
-    )
-    assert unsupported.status_code == 400
-    assert DecisionJob.objects.count() == 2
-
-    wrong_hyperparameters = client.post(
-        "/api/decision-jobs/",
-        {**payload, "hyperparameters": []},
-        format="json",
-    )
-    assert wrong_hyperparameters.status_code == 400
 
 
 @pytest.mark.django_db
@@ -255,9 +189,6 @@ def test_decision_preparation_creates_the_same_training_identity(settings):
     job = preparation.training_jobs.get()
     assert job.status == FinetuningJob.Status.PREPROCESSING
     assert job.decision_job.finetuning_job_id == job.id
-    preparation_response = auth_client(user).get(f"/api/training-preparations/{preparation.id}/")
-    assert preparation_response.status_code == 200
-    assert preparation_response.data["decision_job"] == str(job.decision_job.id)
     context = MCPContext(
         user=user,
         project=project,

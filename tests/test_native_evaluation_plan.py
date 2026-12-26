@@ -6,12 +6,13 @@ from unittest.mock import Mock, patch
 
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
-from django.urls import reverse
-from rest_framework.test import APIClient
+from factories import make_user
+from mcp_fixtures import call_tool
 
-from overbae.models import Dataset, FinetuningJob, Project
+from overbae.models import APIToken, Dataset, FinetuningJob, Project, ProjectMembership
 from overbae.services import native_evaluation, native_evaluation_monitor
 from overbae.services.datasets import land
+from overbae.services.mcp.context import MCPContext
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -412,31 +413,31 @@ def test_native_plan_rejects_chat_suite_before_any_use():
     assert plan.calibration_cell_id != chat.active_cell.id
 
 
-def test_native_plan_api_is_idempotent_and_project_scoped(settings):
-    from overbae.models import NativeEvaluationPlan, ProjectMembership, User
+def test_scheduling_a_plan_again_returns_it_and_refuses_another_projects_cell(settings):
+    from overbae.models import NativeEvaluationPlan
 
     settings.STRIPE_SECRET_KEY = ""
     plan = setup_plan()
-    user = User.objects.create_user(email="native-api@example.com", password="fixture")
-    ProjectMembership.objects.create(project=plan.job.project, user=user)
-    client = APIClient()
-    client.force_authenticate(user=user)
-    url = reverse("finetuningjob-native-evaluation", kwargs={"id": plan.job_id})
+    user = make_user()
+    project = plan.job.project
+    ProjectMembership.objects.create(project=project, user=user)
+    token = APIToken(scope={"scope": "project", "permission": ["read", "write"]})
+    context = MCPContext(user=user, project=project, token=token)
     body = {
+        "job": str(plan.job_id),
         "calibration_cell": str(plan.calibration_cell_id),
         "final_cell": str(plan.final_cell_id),
     }
     for _ in range(2):
-        response = client.post(url, body, format="json")
-        assert response.status_code == 202, response.content
-        assert response.json()["id"] == str(plan.pk)
+        scheduled = call_tool("schedule_native_evaluation", body, context)
+        assert not scheduled.isError, scheduled.structuredContent
     other = Project.objects.create(name="Other", slug="other-native-api")
     foreign = frozen_dataset(other, EVAL_ROWS, contract="eval")
-    response = client.post(url, {**body, "final_cell": str(foreign.active_cell.id)}, format="json")
-    assert response.status_code == 404
-    assert NativeEvaluationPlan.objects.filter(job=plan.job).count() == 1
-    ProjectMembership.objects.filter(user=user).delete()
-    assert client.post(url, body, format="json").status_code == 404
+    refused = call_tool(
+        "schedule_native_evaluation", {**body, "final_cell": str(foreign.active_cell.id)}, context
+    )
+    assert refused.isError
+    assert NativeEvaluationPlan.objects.filter(job=plan.job).get() == plan
 
 
 def test_overlapping_reconciliation_observes_provider_call_once(tmp_path, settings):

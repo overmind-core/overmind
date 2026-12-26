@@ -412,26 +412,6 @@ def get_progress(run_id: str) -> dict:
     return out
 
 
-@app.function(image=light_image, timeout=60, volumes={DATA_MOUNT: sft_vol})
-def get_monitoring_examples(run_id: str, check_key: str, offset: int = 0, limit: int = 50):
-    if offset < 0 or not 1 <= limit <= 100:
-        raise ValueError("Invalid monitoring evidence page")
-    sft_vol.reload()
-    run_dir = _run_dir(run_id)
-    manifest = json.loads((run_dir / "monitoring.json").read_text())
-    check = next(item for item in manifest["checks"] if item["key"] == check_key)
-    path = check["artifact"]["path"]
-    if Path(path).name != path:
-        raise ValueError("Invalid monitoring artifact path")
-    artifact = json.loads((run_dir / path).read_text())
-    examples = artifact["examples"]
-    return {
-        "sha256": artifact["sha256"],
-        "items": examples[offset : offset + limit],
-        "next_offset": offset + limit if offset + limit < len(examples) else None,
-    }
-
-
 @app.function(
     image=light_image,
     timeout=60,

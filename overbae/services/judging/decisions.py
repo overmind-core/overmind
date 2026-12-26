@@ -23,11 +23,6 @@ VERDICT_OPTIONS = {
     "fail": "The supplied evidence establishes that the criterion is not satisfied.",
     "insufficient": "The evidence does not establish either outcome.",
 }
-SUPPORT_OPTIONS = {
-    "supported": "The environment evidence entails the claim.",
-    "contradicted": "The environment evidence contradicts the claim.",
-    "insufficient": "The environment evidence neither supports nor contradicts the claim.",
-}
 ADAPTER_VERSION = "decision-adapters@5"
 
 
