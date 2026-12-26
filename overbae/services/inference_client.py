@@ -202,7 +202,7 @@ class InferenceClient:
             **kwargs,
         )
         try:
-            for line in resp.iter_lines(chunk_size=1):
+            for line in resp.iter_lines(chunk_size=None):
                 if line:
                     decoded = line.decode("utf-8") if isinstance(line, bytes) else line
                     if decoded.startswith("data:") and is_context_limit_error(

@@ -1,5 +1,7 @@
 import asyncio
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
 import pytest
@@ -83,17 +85,48 @@ async def test_nonstream_keepalives_preserve_json_and_late_errors(status):
     )
 
 
-def test_client_rejects_late_gateway_error_and_does_not_buffer_sse():
+def test_client_rejects_late_gateway_error():
     client = InferenceClient(base_url="https://gateway.invalid", api_key="test")
     response = Mock(ok=True)
     response.json.return_value = {"error": {"message": "failed"}}
-    with patch("overbae.services.inference_client.requests.post", return_value=response):
-        with pytest.raises(InferenceClientError, match="failed"):
-            client.chat_completions(model_id="test", messages=[])
-        response.iter_lines.return_value = [b'data: {"choices":[]}']
-        assert list(client.stream_chat_completions(model_id="test", messages=[]))
-    response.iter_lines.assert_called_once_with(chunk_size=1)
-    response.close.assert_called_once()
+    with (
+        patch("overbae.services.inference_client.requests.post", return_value=response),
+        pytest.raises(InferenceClientError, match="failed"),
+    ):
+        client.chat_completions(model_id="test", messages=[])
+
+
+def test_client_passes_each_event_on_before_the_next_one_is_sent():
+    received = threading.Event()
+
+    class Gateway(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self._send(b'data: {"choices":[]}\n\n')
+            if received.wait(5):
+                self._send(b"data: [DO")
+                self._send(b"NE]\n\n")
+            self._send(b"")
+
+        def _send(self, data):
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        client = InferenceClient(base_url=f"http://127.0.0.1:{server.server_port}", api_key="test")
+        events = client.stream_chat_completions(model_id="test", messages=[])
+        assert next(events) == 'data: {"choices":[]}\n\n'
+        received.set()
+        assert list(events) == ["data: [DONE]\n\n"]
+        server.shutdown()
 
 
 @pytest.mark.asyncio
