@@ -15,7 +15,7 @@ Single Django app `overbae`, project-scoped tenancy.
 - `services/` — business logic. Largest subtrees: `datasets/` (Data Workshop; data-workshop skill), `mcp/` (mcp skill), `connectors/`, `sft_assets/` (training code baked into the Modal image), `codebase/`.
 - `jobs.py`, `worker.py` — the job API and the process that runs it; `tasks/` — the jobs, roughly one module per feature.
 - `modal/` — Modal app entrypoints (vLLM serving, SFT, native decision evaluation and serving) and `models.json`. Code shared by those workers and the API lives in the root `modal_shared/` package.
-- `management/commands/` — `seed_demo` (seed-demo-data skill), `grant_credits`.
+- `management/commands/` — `seed_jobs` (`references/jobs.md`), `grant_credits`.
 
 ## Patterns every subsystem follows
 

@@ -69,7 +69,6 @@ able to progress is not complete. The mcp skill itself lives in
 Ask what else reads what you changed, and check each one that does:
 
 - The worker's command in `make worker`, docker-compose and `docker/worker-topology.json`; a job for a new kind of item also goes in `seed_jobs`
-- `manage.py seed_demo` — new tables and states must seed, and must stay terminal (seed-demo-data skill)
 - the generated OpenAPI client (api-endpoints skill)
 - the agent instructions (section 4)
 

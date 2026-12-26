@@ -40,7 +40,7 @@
      don't leave a box blank. Details: the pr-etiquette skill. -->
 
 - [ ] **MCP** — classify (MCP-ready / CLI-guided / frontend-only / out of scope); catalog, contracts, tools, prompts, resources, `tests/test_mcp_*.py`
-- [ ] **Blast radius** — `seed_jobs`, `seed_demo`, generated OpenAPI client
+- [ ] **Blast radius** — `seed_jobs`, generated OpenAPI client
 - [ ] **Docs** — `overmind-core/docs` PR opened and linked, if user-visible behaviour changed
 - [ ] **Agent instructions** — searched `rg -n '<changed name>' AGENTS.md CONTRIBUTING.md DESIGN.md .agents/ overmind/skills/`; each stale line updated or deleted in this PR, not appended to
 

@@ -14,8 +14,7 @@ from factories import (
 )
 
 from collector import store_spans
-from overbae.management.commands.seed_demo import SLUG, reset_demo_billing
-from overbae.models import BillingTelemetry, Capability, Cell, ConnectorSyncConfig, Dataset
+from overbae.models import Capability, Cell, ConnectorSyncConfig, Dataset
 from overbae.services import otel_collector
 from overbae.services.connectors.capabilities import relabel_connector_capabilities
 from overbae.services.connectors.schema import (
@@ -24,30 +23,6 @@ from overbae.services.connectors.schema import (
 )
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
-
-
-@pytest.mark.covers("ledger")
-def test_demo_reset_preserves_real_owner_ledger():
-    owner = make_user()
-    initial = set(BillingTelemetry.objects.values_list("pk", flat=True))
-    demo = make_project(slug=SLUG)
-    real = make_project()
-    keep = [
-        BillingTelemetry.objects.create(
-            user=owner, project=project, service=service, amount=amount
-        ).pk
-        for project, service, amount in [
-            (real, "evaluation", -2),
-            (None, "purchase", 100),
-            (None, "grant", 10),
-        ]
-    ]
-    BillingTelemetry.objects.create(user=owner, project=demo, service="evaluation", amount=-5)
-    BillingTelemetry.objects.create(
-        user=owner, service="purchase", amount=50, idempotency_key="topup:cs_live_seed_a1B2c3"
-    )
-    reset_demo_billing(owner.email)
-    assert set(BillingTelemetry.objects.values_list("pk", flat=True)) == set(keep) | initial
 
 
 @pytest.mark.usefixtures("trace_collector")
