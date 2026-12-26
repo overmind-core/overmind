@@ -437,7 +437,7 @@ impl TraceService for TraceServer {
         let req = request.to_owned_message();
         let days = i64::from(req.days.max(1));
         let now_ms = chrono_now_ms();
-        let ago_ns = move |days: i64| (now_ms - days * 86_400_000) * 1_000_000;
+        let ago_ns = move |days: i64| (now_ms - days * 86_400_000).saturating_mul(1_000_000);
         let capability_id = req.capability_id.clone();
         let store = self.store.clone();
         let health = blocking(move || {
