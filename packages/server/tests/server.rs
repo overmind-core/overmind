@@ -8,7 +8,6 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use graph::{GraphBuilder, GraphStore};
 use serde_json::{Value, json};
 use signals::{SignalRunner, SignalStore};
 use tower::ServiceExt;
@@ -23,18 +22,10 @@ fn test_app() -> Router {
         Arc::new(trace_store.clone()),
         signal_store.clone(),
     ));
-    let graph_store = GraphStore::in_memory().unwrap();
-    let graph_builder = Arc::new(GraphBuilder::new(
-        Arc::new(trace_store.clone()),
-        graph_store.clone(),
-        30,
-    ));
     server::router(
         trace_store,
         signal_store,
         runner,
-        graph_store,
-        graph_builder,
     )
 }
 
@@ -217,477 +208,6 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
 }
 
 #[tokio::test]
-async fn custom_signal_crud_test_run_insights_and_delete() {
-    let app = test_app();
-
-    let t0 = now_ns() - 5_000_000_000;
-    let export = json!({
-        "resourceSpans": [{
-            "resource": {"attributes": [
-                {"key": "service.name", "value": {"stringValue": "checkout-agent"}}
-            ]},
-            "scopeSpans": [{
-                "scope": {"name": "agent", "version": "1.0"},
-                "spans": [
-                    {
-                        "traceId": TRACE_ERR,
-                        "spanId": "aaaa111111111111",
-                        "name": "llm.chat",
-                        "kind": 1,
-                        "startTimeUnixNano": t0.to_string(),
-                        "endTimeUnixNano": (t0 + 1_200_000_000).to_string(),
-                        "status": {"code": 1},
-                        "attributes": [
-                            {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
-                            {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}},
-                            {"key": "overmind.output", "value": {"stringValue": "Sorry, I cannot process this refund."}},
-                            {"key": "checkout.region", "value": {"stringValue": "eu-west"}}
-                        ]
-                    },
-                    {
-                        "traceId": TRACE_SLOW,
-                        "spanId": "bbbb222222222222",
-                        "name": "llm.chat",
-                        "kind": 1,
-                        "startTimeUnixNano": t0.to_string(),
-                        "endTimeUnixNano": (t0 + 250_000_000).to_string(),
-                        "status": {"code": 1},
-                        "attributes": [
-                            {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
-                            {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}},
-                            {"key": "overmind.output", "value": {"stringValue": "Order confirmed."}},
-                            {"key": "checkout.region", "value": {"stringValue": "us-east"}}
-                        ]
-                    }
-                ]
-            }]
-        }]
-    });
-    let (status, _) = post_json(&app, "/api/v1/traces", export).await;
-    assert_eq!(status, StatusCode::OK);
-
-    // Invalid custom signal returns 400 InvalidArgument.
-    let (status, err_body) = post_json(
-        &app,
-        "/api.v1.SignalService/CreateCustomSignal",
-        json!({
-            "signalType": "errors",
-            "title": "Reserved slug",
-            "severity": "high",
-            "spec": {
-                "scope": "span",
-                "matchMode": "all",
-                "conditions": [{"field": "duration_ms", "op": "gt", "value": "100"}]
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(err_body["code"], "invalid_argument");
-
-    // Dry-run TestCustomSignal previews matches without persisting events.
-    let (status, test_res) = post_json(
-        &app,
-        "/api.v1.SignalService/TestCustomSignal",
-        json!({
-            "title": "EU refund refusal",
-            "severity": "high",
-            "windowDays": 30,
-            "spec": {
-                "scope": "span",
-                "filters": {
-                    "serviceName": "checkout-agent",
-                    "spanType": "llm"
-                },
-                "matchMode": "all",
-                "conditions": [
-                    {"field": "output", "op": "regex", "value": "(?i)cannot process"},
-                    {"field": "attr:checkout.region", "op": "eq", "value": "eu-west"}
-                ]
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(test_res["scannedGroups"], 2);
-    assert_eq!(test_res["matchedGroups"], 1);
-    assert_eq!(test_res["samples"][0]["traceId"], TRACE_ERR);
-
-    // CreateCustomSignal persists definition and exposes it in ListSignalCatalog.
-    let (status, created) = post_json(
-        &app,
-        "/api.v1.SignalService/CreateCustomSignal",
-        json!({
-            "signalType": "eu_refund_refusal",
-            "title": "EU refund refusal",
-            "description": "Detects EU checkout refund refusals",
-            "severity": "high",
-            "remedy": "Escalate to EU support queue",
-            "enabled": true,
-            "spec": {
-                "scope": "span",
-                "filters": {
-                    "serviceName": "checkout-agent",
-                    "spanType": "llm"
-                },
-                "matchMode": "all",
-                "conditions": [
-                    {"field": "output", "op": "regex", "value": "(?i)cannot process"},
-                    {"field": "attr:checkout.region", "op": "eq", "value": "eu-west"}
-                ]
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(created["item"]["signalType"], "eu_refund_refusal");
-    assert_eq!(created["item"]["isCustom"], true);
-    assert_eq!(created["item"]["category"], "custom");
-
-    let (status, catalog) =
-        post_json(&app, "/api.v1.SignalService/ListSignalCatalog", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    let catalog_items = catalog["items"].as_array().unwrap();
-    assert!(catalog_items.len() >= 17); // 16 built-in + 1 custom
-    assert!(
-        catalog_items
-            .iter()
-            .any(|i| i["signalType"] == "eu_refund_refusal" && i["isCustom"] == true)
-    );
-
-    // RunSignals fires the custom signal.
-    let (status, run) = post_json(&app, "/api.v1.SignalService/RunSignals", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(run["createdCount"], "1");
-
-    // GetSignalInsights and ListSignalEvents return it with custom metadata.
-    let (status, insights) = post_json(
-        &app,
-        "/api.v1.SignalService/GetSignalInsights",
-        json!({"days": 30}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let custom_insight = insights["insights"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["signalType"] == "eu_refund_refusal")
-        .unwrap();
-    assert_eq!(custom_insight["title"], "EU refund refusal");
-    assert_eq!(custom_insight["isCustom"], true);
-    assert_eq!(custom_insight["category"], "custom");
-
-    let (status, events) = post_json(
-        &app,
-        "/api.v1.SignalService/ListSignalEvents",
-        json!({"signalType": "eu_refund_refusal"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(events["totalCount"], "1");
-    assert_eq!(events["events"][0]["traceId"], TRACE_ERR);
-
-    // UpdateCustomSignal changes spec, clears stale events, and re-evaluates cleanly.
-    let (status, updated) = post_json(
-        &app,
-        "/api.v1.SignalService/UpdateCustomSignal",
-        json!({
-            "signalType": "eu_refund_refusal",
-            "title": "US refund refusal",
-            "description": "Checks US region instead",
-            "severity": "medium",
-            "remedy": "Review US policy",
-            "enabled": true,
-            "spec": {
-                "scope": "span",
-                "filters": { "serviceName": "checkout-agent" },
-                "matchMode": "all",
-                "conditions": [
-                    {"field": "attr:checkout.region", "op": "eq", "value": "us-east"},
-                    {"field": "duration_ms", "op": "gte", "value": "200"}
-                ]
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(updated["item"]["title"], "US refund refusal");
-
-    let (status, run2) = post_json(&app, "/api.v1.SignalService/RunSignals", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(run2["createdCount"], "1");
-
-    let (status, events2) = post_json(
-        &app,
-        "/api.v1.SignalService/ListSignalEvents",
-        json!({"signalType": "eu_refund_refusal"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(events2["totalCount"], "1");
-    assert_eq!(events2["events"][0]["traceId"], TRACE_SLOW);
-
-    // DeleteCustomSignal removes definition and cleans up its events.
-    let (status, deleted) = post_json(
-        &app,
-        "/api.v1.SignalService/DeleteCustomSignal",
-        json!({"signalType": "eu_refund_refusal"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(deleted["deleted"], true);
-
-    let (status, events_after) = post_json(
-        &app,
-        "/api.v1.SignalService/ListSignalEvents",
-        json!({"signalType": "eu_refund_refusal"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(events_after["totalCount"].as_str().unwrap_or("0"), "0");
-}
-
-#[tokio::test]
-async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
-    let app = test_app();
-    let t0 = now_ns() - 10_000_000_000;
-
-    let trace_loop = "11111111111111111111111111111111";
-    let trace_linear = "22222222222222222222222222222222";
-    let trace_other_svc = "33333333333333333333333333333333";
-
-    // Trace 1 (support-agent): agent.run -> llm.chat -> tool:search_kb -> llm.chat (loop!) -> output:stop
-    // Includes code context, tokens, cost, and evals.
-    // Trace 2 (support-agent): agent.run -> llm.chat -> output:stop (no loop, no evals -> avgEvalScore absent).
-    // Trace 3 (billing-agent): billing.run -> output:done
-    let export = json!({
-        "resourceSpans": [
-            {
-                "resource": {"attributes": [
-                    {"key": "service.name", "value": {"stringValue": "support-agent"}}
-                ]},
-                "scopeSpans": [{
-                    "scope": {"name": "agent", "version": "1.0"},
-                    "spans": [
-                        {
-                            "traceId": trace_loop,
-                            "spanId": "0000000000000001",
-                            "name": "agent.run",
-                            "kind": 1,
-                            "startTimeUnixNano": t0.to_string(),
-                            "endTimeUnixNano": (t0 + 900_000_000).to_string(),
-                            "status": {"code": 1},
-                            "attributes": [
-                                {"key": "overmind.span.type", "value": {"stringValue": "agent"}},
-                                {"key": "code.filepath", "value": {"stringValue": "src/support.py"}},
-                                {"key": "code.function", "value": {"stringValue": "handle_ticket"}},
-                                {"key": "overmind.capability.id", "value": {"stringValue": "cap.support.triage"}},
-                                {"key": "overmind.score.helpfulness", "value": {"doubleValue": 0.92}}
-                            ]
-                        },
-                        {
-                            "traceId": trace_loop,
-                            "spanId": "0000000000000002",
-                            "parentSpanId": "0000000000000001",
-                            "name": "llm.chat",
-                            "kind": 3,
-                            "startTimeUnixNano": (t0 + 50_000_000).to_string(),
-                            "endTimeUnixNano": (t0 + 250_000_000).to_string(),
-                            "status": {"code": 1},
-                            "attributes": [
-                                {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
-                                {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}},
-                                {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "200"}},
-                                {"key": "gen_ai.usage.output_tokens", "value": {"intValue": "50"}},
-                                {"key": "gen_ai.usage.total_tokens", "value": {"intValue": "250"}},
-                                {"key": "overmind.cost", "value": {"doubleValue": 0.002}}
-                            ]
-                        },
-                        {
-                            "traceId": trace_loop,
-                            "spanId": "0000000000000003",
-                            "parentSpanId": "0000000000000001",
-                            "name": "execute_tool",
-                            "kind": 1,
-                            "startTimeUnixNano": (t0 + 260_000_000).to_string(),
-                            "endTimeUnixNano": (t0 + 460_000_000).to_string(),
-                            "status": {"code": 1},
-                            "attributes": [
-                                {"key": "gen_ai.tool.name", "value": {"stringValue": "search_kb"}},
-                                {"key": "code.filepath", "value": {"stringValue": "src/tools/kb.py"}}
-                            ]
-                        },
-                        {
-                            "traceId": trace_loop,
-                            "spanId": "0000000000000004",
-                            "parentSpanId": "0000000000000001",
-                            "name": "llm.chat",
-                            "kind": 3,
-                            "startTimeUnixNano": (t0 + 480_000_000).to_string(),
-                            "endTimeUnixNano": (t0 + 800_000_000).to_string(),
-                            "status": {"code": 1},
-                            "attributes": [
-                                {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
-                                {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}},
-                                {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "300"}},
-                                {"key": "gen_ai.usage.output_tokens", "value": {"intValue": "100"}},
-                                {"key": "gen_ai.usage.total_tokens", "value": {"intValue": "400"}},
-                                {"key": "overmind.cost", "value": {"doubleValue": 0.003}},
-                                {"key": "overmind.output.label", "value": {"stringValue": "stop"}}
-                            ]
-                        },
-                        {
-                            "traceId": trace_linear,
-                            "spanId": "0000000000000011",
-                            "name": "agent.run",
-                            "kind": 1,
-                            "startTimeUnixNano": (t0 + 1_000_000_000).to_string(),
-                            "endTimeUnixNano": (t0 + 1_400_000_000).to_string(),
-                            "status": {"code": 1},
-                            "attributes": [
-                                {"key": "overmind.span.type", "value": {"stringValue": "agent"}}
-                            ]
-                        },
-                        {
-                            "traceId": trace_linear,
-                            "spanId": "0000000000000012",
-                            "parentSpanId": "0000000000000011",
-                            "name": "llm.chat",
-                            "kind": 3,
-                            "startTimeUnixNano": (t0 + 1_050_000_000).to_string(),
-                            "endTimeUnixNano": (t0 + 1_350_000_000).to_string(),
-                            "status": {"code": 1},
-                            "attributes": [
-                                {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
-                                {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}},
-                                {"key": "overmind.output.label", "value": {"stringValue": "stop"}}
-                            ]
-                        }
-                    ]
-                }]
-            },
-            {
-                "resource": {"attributes": [
-                    {"key": "service.name", "value": {"stringValue": "billing-agent"}}
-                ]},
-                "scopeSpans": [{
-                    "scope": {"name": "billing", "version": "1.0"},
-                    "spans": [
-                        {
-                            "traceId": trace_other_svc,
-                            "spanId": "0000000000000021",
-                            "name": "billing.run",
-                            "kind": 1,
-                            "startTimeUnixNano": (t0 + 2_000_000_000).to_string(),
-                            "endTimeUnixNano": (t0 + 2_200_000_000).to_string(),
-                            "status": {"code": 1},
-                            "attributes": [
-                                {"key": "overmind.output.label", "value": {"stringValue": "done"}}
-                            ]
-                        }
-                    ]
-                }]
-            }
-        ]
-    });
-
-    let (status, _) = post_json(&app, "/v1/traces", export).await;
-    assert_eq!(status, StatusCode::OK);
-
-    // RebuildGraph triggers builder.amend_once() and returns AmendReport.
-    let (status, rebuild) = post_json(&app, "/api.v1.GraphService/RebuildGraph", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(rebuild["scannedTraces"], "3");
-    assert_eq!(rebuild["amendedTraces"], "3");
-    assert_eq!(rebuild["totalPaths"], "3");
-    assert_eq!(rebuild["revision"], "1");
-
-    // GetGraph returns merged nodes, loop edges, all 3 distinct paths, and codebase context.
-    let (status, graph) = post_json(&app, "/api.v1.GraphService/GetGraph", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    let nodes = graph["nodes"].as_array().unwrap();
-    let edges = graph["edges"].as_array().unwrap();
-    let paths = graph["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 3);
-    assert_eq!(graph["context"]["totalTraces"], "3");
-    assert_eq!(graph["context"]["revision"], "1");
-
-    // Merged agent.run and llm.chat nodes appear across both support-agent traces.
-    let llm_node = nodes
-        .iter()
-        .find(|n| n["nodeId"] == "llm:llm.chat")
-        .unwrap();
-    assert_eq!(llm_node["traceCount"], "2");
-    assert_eq!(llm_node["spanCount"], "3");
-
-    // Loop edge from tool:search_kb back to llm:llm.chat is marked isLoop=true.
-    assert!(edges.iter().any(|e| {
-        e["fromNodeId"] == "tool:search_kb"
-            && e["toNodeId"] == "llm:llm.chat"
-            && e["isLoop"] == true
-    }));
-
-    // ListPaths filters by service_name and node_id.
-    let (status, filtered) = post_json(
-        &app,
-        "/api.v1.GraphService/ListPaths",
-        json!({"serviceName": "support-agent", "nodeId": "tool:search_kb"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let filtered_paths = filtered["paths"].as_array().unwrap();
-    assert_eq!(filtered_paths.len(), 1);
-    let loop_path_id = filtered_paths[0]["pathId"].as_str().unwrap();
-
-    // GetPathDetail for looped path returns LLM calls, tool calls, evals, code context, and trace.
-    let (status, detail) = post_json(
-        &app,
-        "/api.v1.GraphService/GetPathDetail",
-        json!({"pathId": loop_path_id, "traceLimit": 10}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["path"]["hasLoops"], true);
-    assert_eq!(detail["path"]["loopCount"], 1);
-    assert!((detail["path"]["avgEvalScore"].as_f64().unwrap() - 0.92).abs() < 1e-6);
-    assert!((detail["shareOfTraces"].as_f64().unwrap() - (1.0 / 3.0)).abs() < 1e-6);
-    assert_eq!(detail["llmCalls"].as_array().unwrap().len(), 1);
-    assert_eq!(detail["llmCalls"][0]["callCount"], "2");
-    assert_eq!(detail["llmCalls"][0]["model"], "openai/gpt-5-mini");
-    assert_eq!(detail["toolCalls"].as_array().unwrap().len(), 1);
-    assert_eq!(detail["toolCalls"][0]["toolName"], "search_kb");
-    assert_eq!(detail["evals"].as_array().unwrap().len(), 1);
-    assert_eq!(detail["evals"][0]["name"], "helpfulness");
-    assert_eq!(detail["traces"].as_array().unwrap().len(), 1);
-    assert_eq!(detail["traces"][0]["traceId"], trace_loop);
-    assert!(
-        detail["codeContext"]["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "cap.support.triage")
-    );
-
-    // Path without evals keeps avgEvalScore absent (never zero-filled).
-    let linear_path = paths
-        .iter()
-        .find(|p| !p["hasLoops"].as_bool().unwrap_or(false) && p["services"][0] == "support-agent")
-        .unwrap();
-    assert!(linear_path.get("avgEvalScore").is_none());
-
-    // GetPathDetail for unknown path returns NotFound.
-    let (status, not_found) = post_json(
-        &app,
-        "/api.v1.GraphService/GetPathDetail",
-        json!({"pathId": "nonexistent-path"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(not_found["code"], "not_found");
-}
-
-#[tokio::test]
 async fn serves_healthz_alongside_connect_rpcs() {
     let trace_store = otel::Store::in_memory().unwrap();
     let signal_store = SignalStore::in_memory().unwrap();
@@ -695,19 +215,11 @@ async fn serves_healthz_alongside_connect_rpcs() {
         Arc::new(trace_store.clone()),
         signal_store.clone(),
     ));
-    let graph_store = GraphStore::in_memory().unwrap();
-    let graph_builder = Arc::new(GraphBuilder::new(
-        Arc::new(trace_store.clone()),
-        graph_store.clone(),
-        30,
-    ));
 
     let app = server::router(
         trace_store,
         signal_store,
         runner,
-        graph_store,
-        graph_builder,
     );
 
     let health = app
@@ -971,7 +483,7 @@ async fn multi_project_isolation_single_duckdb_per_project() {
 }
 
 #[tokio::test]
-async fn concurrent_otel_signals_and_graph_writes_on_shared_single_project_duckdb() {
+async fn concurrent_otel_and_signals_writes_on_shared_single_project_duckdb() {
     let tmp_dir = std::env::temp_dir().join(format!(
         "overmind_concurrent_shared_db_{}_{}",
         std::process::id(),
@@ -990,7 +502,7 @@ async fn concurrent_otel_signals_and_graph_writes_on_shared_single_project_duckd
     let ctx = pool.get_or_open(&project_id).unwrap();
     let t0 = now_ns() - 5_000_000_000;
 
-    // Seed an initial span so signals and graph immediately have work alongside concurrent writes.
+    // Seed an initial span so signals immediately have work alongside concurrent writes.
     let initial_span = otel::SpanRecord {
         span_id: "0000000000000001".into(),
         trace_id: "10000000000000000000000000000001".into(),
@@ -1016,7 +528,6 @@ async fn concurrent_otel_signals_and_graph_writes_on_shared_single_project_duckd
 
     let otel_store = ctx.trace_store.clone();
     let signal_runner = Arc::clone(&ctx.signal_runner);
-    let graph_builder = Arc::clone(&ctx.graph_builder);
 
     let otel_task = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         for i in 2..=12u64 {
@@ -1053,26 +564,12 @@ async fn concurrent_otel_signals_and_graph_writes_on_shared_single_project_duckd
         Ok(())
     });
 
-    let graph_task = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        for _ in 0..5 {
-            graph_builder.amend_once()?;
-        }
-        Ok(())
-    });
-
-    let (r1, r2, r3) = tokio::join!(otel_task, signals_task, graph_task);
+    let (r1, r2) = tokio::join!(otel_task, signals_task);
     r1.unwrap().unwrap();
     r2.unwrap().unwrap();
-    r3.unwrap().unwrap();
 
-    // Final convergence pass ensures all 12 traces are visible across all three subsystems in ONE file.
+    // Final convergence pass ensures all 12 traces are visible across both subsystems in ONE file.
     ctx.signal_runner.run_once().unwrap();
-    let final_graph = ctx.graph_builder.amend_once().unwrap();
-    assert_eq!(final_graph.total_paths, 1);
-
-    let graph_view = ctx.graph_store.get_graph(None, 50).unwrap();
-    assert_eq!(graph_view.context.total_traces, 12);
-
     let events = ctx
         .signal_store
         .list_events(&signals::ListEventsFilter::default(), 0, 50)
@@ -1101,18 +598,10 @@ async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
         Arc::new(trace_store.clone()),
         signal_store.clone(),
     ));
-    let graph_store = GraphStore::in_memory().unwrap();
-    let graph_builder = Arc::new(GraphBuilder::new(
-        Arc::new(trace_store.clone()),
-        graph_store.clone(),
-        30,
-    ));
     let single_app = server::router(
         trace_store.clone(),
         signal_store,
         runner,
-        graph_store,
-        graph_builder,
     );
 
     let (status, body) = send_json(&single_app, "GET", "/healthz", &[], None).await;
@@ -1438,37 +927,6 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ev_a["totalCount"].as_str().unwrap_or("0"), "0");
 
-    let (status, graph_a) = rpc(
-        &app,
-        "/api.v1.GraphService/RebuildGraph",
-        &[("authorization", &alice_bearer)],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{graph_a}");
-    let (status, _graph_b) = rpc(
-        &app,
-        "/api.v1.GraphService/RebuildGraph",
-        &[("authorization", &bob_bearer)],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, graph_a) = rpc(
-        &app,
-        "/api.v1.GraphService/GetGraph",
-        &[("x-overmind-api-key", &key_a)],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(graph_a["context"]["services"], json!(["alpha-svc"]));
-    let (status, graph_b) = rpc(
-        &app,
-        "/api.v1.GraphService/GetGraph",
-        &[("authorization", &bob_bearer)],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(graph_b["context"]["services"], json!(["beta-svc"]));
-    let _ = graph_b;
 
     pool.shutdown_all().await;
     controlplane::fixtures::delete_user(&store, alice.user_id).await;

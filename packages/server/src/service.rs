@@ -8,19 +8,15 @@ use connectrpc::{
 use otel::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use signals::{
-    ConditionOp, CustomCondition, CustomSignalDef, CustomSignalError, CustomSignalFilters,
-    CustomSignalSampleMatch, CustomSignalScope, CustomSignalSpec, DailyCount, ListEventsFilter,
-    MatchMode, RecommendedAction, SignalCatalogItem, SignalDetails, SignalEvent, SignalEvidence,
-    SignalInsight, SignalRunner, SignalSeverity, SignalStore, SignalSubscription,
-    runner::{now_ms, now_ns, resolve_config},
+    DailyCount, ListEventsFilter, RecommendedAction, SignalCatalogItem, SignalDetails, SignalEvent,
+    SignalEvidence, SignalInsight, SignalRunner, SignalSeverity, SignalStore, SignalSubscription,
+    catalog, is_builtin,
+    runner::{now_ms, resolve_config},
 };
 use tokio::sync::Semaphore;
 
 use crate::pb::{
-    CreateCustomSignalRequest, CreateCustomSignalResponse, CustomCondition as PbCustomCondition,
-    CustomSignalFilters as PbCustomSignalFilters,
-    CustomSignalSampleMatch as PbCustomSignalSampleMatch, CustomSignalSpec as PbCustomSignalSpec,
-    DailyCount as PbDailyCount, DeleteCustomSignalRequest, DeleteCustomSignalResponse,
+    DailyCount as PbDailyCount,
     GetSignalInsightsRequest, GetSignalInsightsResponse, ListSignalCatalogRequest,
     ListSignalCatalogResponse, ListSignalEventsRequest, ListSignalEventsResponse,
     MarkSignalsSeenRequest, MarkSignalsSeenResponse, RecommendedAction as PbRecommendedAction,
@@ -28,8 +24,7 @@ use crate::pb::{
     SetSignalSubscriptionResponse, SignalCatalogItem as PbSignalCatalogItem,
     SignalDetails as PbSignalDetails, SignalEvent as PbSignalEvent,
     SignalEvidence as PbSignalEvidence, SignalInsight as PbSignalInsight, SignalService,
-    SignalSubscription as PbSignalSubscription, TestCustomSignalRequest, TestCustomSignalResponse,
-    UpdateCustomSignalRequest, UpdateCustomSignalResponse,
+    SignalSubscription as PbSignalSubscription,
 };
 
 const DEFAULT_PAGE_SIZE: i64 = 50;
@@ -127,18 +122,13 @@ impl SignalService for SignalServer {
         let req = request.to_owned_message();
         let service_name = req.service_name.trim().to_string();
         let store = self.store.clone();
-        let (catalog_items, subs) = blocking(move || {
-            let items = store.all_catalog_items()?;
-            let subs = store.list_subscriptions(None)?;
-            Ok((items, subs))
-        })
-        .await?;
+        let subs = blocking(move || store.list_subscriptions(None)).await?;
         let sub_map: HashMap<(String, String), SignalSubscription> = subs
             .iter()
             .map(|s| ((s.service_name.clone(), s.signal_type.clone()), s.clone()))
             .collect();
 
-        let items = catalog_items
+        let items = catalog()
             .into_iter()
             .map(|item| {
                 let (enabled, effective_config) = resolve_config(&item, &service_name, &sub_map);
@@ -161,10 +151,7 @@ impl SignalService for SignalServer {
     ) -> ServiceResult<SetSignalSubscriptionResponse> {
         let req = request.to_owned_message();
         let signal_type = req.signal_type.trim().to_string();
-        let store_check = self.store.clone();
-        let check_type = signal_type.clone();
-        let exists = blocking(move || store_check.has_signal_type(&check_type)).await?;
-        if signal_type.is_empty() || !exists {
+        if !is_builtin(&signal_type) {
             return Err(ConnectError::new(
                 ErrorCode::InvalidArgument,
                 format!("unknown signal_type: {signal_type}"),
@@ -231,216 +218,6 @@ impl SignalService for SignalServer {
             ..Default::default()
         })
     }
-
-    async fn create_custom_signal(
-        &self,
-        _ctx: RequestContext,
-        request: ServiceRequest<'_, CreateCustomSignalRequest>,
-    ) -> ServiceResult<CreateCustomSignalResponse> {
-        let req = request.to_owned_message();
-        let severity = parse_severity(&req.severity, SignalSeverity::Medium)?;
-        let spec = parse_pb_spec(req.spec.into_option())?;
-        let now = now_ns();
-        let def = CustomSignalDef {
-            signal_type: req.signal_type.trim().to_string(),
-            title: req.title.trim().to_string(),
-            description: req.description.trim().to_string(),
-            severity,
-            remedy: req.remedy.trim().to_string(),
-            enabled: req.enabled.unwrap_or(true),
-            spec,
-            created_at_ns: now,
-            updated_at_ns: now,
-        };
-        let store = self.store.clone();
-        let saved = blocking(move || store.create_custom_signal(&def)).await?;
-        let item = saved.to_catalog_item();
-        let enabled = saved.enabled;
-        Response::ok(CreateCustomSignalResponse {
-            item: Some(catalog_to_pb(
-                item,
-                enabled,
-                JsonValue::Object(JsonMap::new()),
-            ))
-            .into(),
-            ..Default::default()
-        })
-    }
-
-    async fn update_custom_signal(
-        &self,
-        _ctx: RequestContext,
-        request: ServiceRequest<'_, UpdateCustomSignalRequest>,
-    ) -> ServiceResult<UpdateCustomSignalResponse> {
-        let req = request.to_owned_message();
-        let signal_type = req.signal_type.trim().to_string();
-        let severity = parse_severity(&req.severity, SignalSeverity::Medium)?;
-        let spec = parse_pb_spec(req.spec.into_option())?;
-        let store = self.store.clone();
-        let enabled_override = req.enabled;
-        let title = req.title.trim().to_string();
-        let description = req.description.trim().to_string();
-        let remedy = req.remedy.trim().to_string();
-
-        let (saved, _) = blocking(move || {
-            let existing = store.get_custom_signal(&signal_type)?.ok_or_else(|| {
-                CustomSignalError::NotFound(format!("custom signal `{signal_type}` not found"))
-            })?;
-            let def = CustomSignalDef {
-                signal_type,
-                title,
-                description,
-                severity,
-                remedy,
-                enabled: enabled_override.unwrap_or(existing.enabled),
-                spec,
-                created_at_ns: existing.created_at_ns,
-                updated_at_ns: now_ns(),
-            };
-            store.update_custom_signal(&def)
-        })
-        .await?;
-
-        let item = saved.to_catalog_item();
-        let enabled = saved.enabled;
-        Response::ok(UpdateCustomSignalResponse {
-            item: Some(catalog_to_pb(
-                item,
-                enabled,
-                JsonValue::Object(JsonMap::new()),
-            ))
-            .into(),
-            ..Default::default()
-        })
-    }
-
-    async fn delete_custom_signal(
-        &self,
-        _ctx: RequestContext,
-        request: ServiceRequest<'_, DeleteCustomSignalRequest>,
-    ) -> ServiceResult<DeleteCustomSignalResponse> {
-        let req = request.to_owned_message();
-        let signal_type = req.signal_type.trim().to_string();
-        if signal_type.is_empty() {
-            return Err(ConnectError::new(
-                ErrorCode::InvalidArgument,
-                "signal_type must not be empty",
-            ));
-        }
-        let store = self.store.clone();
-        let deleted = blocking(move || store.delete_custom_signal(&signal_type)).await?;
-        Response::ok(DeleteCustomSignalResponse {
-            deleted,
-            ..Default::default()
-        })
-    }
-
-    async fn test_custom_signal(
-        &self,
-        _ctx: RequestContext,
-        request: ServiceRequest<'_, TestCustomSignalRequest>,
-    ) -> ServiceResult<TestCustomSignalResponse> {
-        let req = request.to_owned_message();
-        let severity = parse_severity(&req.severity, SignalSeverity::Medium)?;
-        let spec = parse_pb_spec(req.spec.into_option())?;
-        let window_days = u32::try_from(req.window_days).unwrap_or(0);
-        let title = if req.title.trim().is_empty() {
-            "Custom signal preview".to_string()
-        } else {
-            req.title.trim().to_string()
-        };
-        let def = CustomSignalDef {
-            signal_type: "_preview".into(),
-            title,
-            description: String::new(),
-            severity,
-            remedy: String::new(),
-            enabled: true,
-            spec,
-            created_at_ns: 0,
-            updated_at_ns: 0,
-        };
-        let runner = Arc::clone(&self.runner);
-        let res = blocking(move || runner.test_custom_signal(&def, window_days)).await?;
-        Response::ok(TestCustomSignalResponse {
-            matched_groups: res.matched_groups as i32,
-            scanned_groups: res.scanned_groups as i32,
-            samples: res.samples.into_iter().map(sample_to_pb).collect(),
-            ..Default::default()
-        })
-    }
-}
-
-fn parse_severity(value: &str, default: SignalSeverity) -> Result<SignalSeverity, ConnectError> {
-    if value.trim().is_empty() {
-        return Ok(default);
-    }
-    SignalSeverity::parse(value).ok_or_else(|| {
-        ConnectError::new(
-            ErrorCode::InvalidArgument,
-            format!("invalid severity `{value}` (expected low, medium, or high)"),
-        )
-    })
-}
-
-fn parse_pb_spec(spec: Option<PbCustomSignalSpec>) -> Result<CustomSignalSpec, ConnectError> {
-    let Some(pb) = spec else {
-        return Err(ConnectError::new(
-            ErrorCode::InvalidArgument,
-            "spec is required",
-        ));
-    };
-    let scope = CustomSignalScope::parse(&pb.scope).ok_or_else(|| {
-        ConnectError::new(
-            ErrorCode::InvalidArgument,
-            format!("invalid scope `{}` (expected span or trace)", pb.scope),
-        )
-    })?;
-    let match_mode = if pb.match_mode.trim().is_empty() {
-        MatchMode::All
-    } else {
-        MatchMode::parse(&pb.match_mode).ok_or_else(|| {
-            ConnectError::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "invalid match_mode `{}` (expected all or any)",
-                    pb.match_mode
-                ),
-            )
-        })?
-    };
-    let filters = pb
-        .filters
-        .into_option()
-        .map(|f| CustomSignalFilters {
-            service_name: f.service_name.trim().to_string(),
-            span_type: f.span_type.trim().to_string(),
-            span_name_contains: f.span_name_contains.trim().to_string(),
-            model_contains: f.model_contains.trim().to_string(),
-        })
-        .unwrap_or_default();
-
-    let mut conditions = Vec::with_capacity(pb.conditions.len());
-    for cond in pb.conditions {
-        let op = ConditionOp::parse(&cond.op).ok_or_else(|| {
-            ConnectError::new(
-                ErrorCode::InvalidArgument,
-                format!("invalid operator `{}`", cond.op),
-            )
-        })?;
-        conditions.push(CustomCondition {
-            field: cond.field.trim().to_string(),
-            op,
-            value: cond.value,
-        });
-    }
-
-    Ok(CustomSignalSpec {
-        scope,
-        filters,
-        match_mode,
-        conditions,
-    })
 }
 
 fn non_empty(value: String) -> Option<String> {
@@ -485,14 +262,6 @@ async fn blocking<T: Send + 'static>(
     match tokio::task::spawn_blocking(work).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => {
-            if let Some(custom_err) = error.downcast_ref::<CustomSignalError>() {
-                let code = match custom_err {
-                    CustomSignalError::Validation(_) => ErrorCode::InvalidArgument,
-                    CustomSignalError::AlreadyExists(_) => ErrorCode::AlreadyExists,
-                    CustomSignalError::NotFound(_) => ErrorCode::NotFound,
-                };
-                return Err(ConnectError::new(code, custom_err.to_string()));
-            }
             tracing::error!(?error, "signals rpc failed");
             Err(ConnectError::new(ErrorCode::Internal, "internal error"))
         }
@@ -602,45 +371,6 @@ fn insight_to_pb(i: SignalInsight) -> PbSignalInsight {
         top_causes: i.top_causes,
         daily_counts: i.daily_counts.into_iter().map(daily_to_pb).collect(),
         category: i.category,
-        is_custom: i.is_custom,
-        ..Default::default()
-    }
-}
-
-fn spec_to_pb(spec: CustomSignalSpec) -> PbCustomSignalSpec {
-    PbCustomSignalSpec {
-        scope: spec.scope.as_str().to_string(),
-        filters: Some(PbCustomSignalFilters {
-            service_name: spec.filters.service_name,
-            span_type: spec.filters.span_type,
-            span_name_contains: spec.filters.span_name_contains,
-            model_contains: spec.filters.model_contains,
-            ..Default::default()
-        })
-        .into(),
-        match_mode: spec.match_mode.as_str().to_string(),
-        conditions: spec
-            .conditions
-            .into_iter()
-            .map(|c| PbCustomCondition {
-                field: c.field,
-                op: c.op.as_str().to_string(),
-                value: c.value,
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
-
-fn sample_to_pb(sample: CustomSignalSampleMatch) -> PbCustomSignalSampleMatch {
-    PbCustomSignalSampleMatch {
-        trace_id: sample.trace_id,
-        service_name: sample.service_name,
-        summary: sample.summary,
-        why: sample.why,
-        evidence_count: sample.evidence_count as i32,
-        occurred_at_ns: sample.occurred_at_ns,
         ..Default::default()
     }
 }
@@ -661,8 +391,6 @@ fn catalog_to_pb(
         remedy: item.remedy,
         enabled,
         effective_config: Some(to_struct(effective_config)).into(),
-        is_custom: item.is_custom,
-        spec: item.spec.map(spec_to_pb).into(),
         ..Default::default()
     }
 }

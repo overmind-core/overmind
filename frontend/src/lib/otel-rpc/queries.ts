@@ -1,26 +1,11 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
-import { graphClient, signalClient, traceClient } from "@/lib/otel-rpc/connect";
+import { signalClient, traceClient } from "@/lib/otel-rpc/connect";
 import type { ListSignalEventsResponse } from "@/lib/otel-rpc/gen/v1/signals_pb";
-import type { ListMetricsResponse } from "@/lib/otel-rpc/gen/v1/trace_pb";
 import { getActiveProjectId } from "@/lib/otel-rpc/project";
-
-type Range = "15m" | "1h" | "24h" | "7d" | "all";
 
 function scopedKey(...parts: unknown[]) {
   return [getActiveProjectId() ?? "", ...parts];
-}
-
-const RANGE_MS: Record<Exclude<Range, "all">, number> = {
-  "1h": 60 * 60 * 1000,
-  "7d": 7 * 24 * 60 * 60 * 1000,
-  "15m": 15 * 60 * 1000,
-  "24h": 24 * 60 * 60 * 1000,
-};
-
-function sinceNs(range: Range): bigint | undefined {
-  if (range === "all") return undefined;
-  return BigInt(Date.now() - RANGE_MS[range]) * 1_000_000n;
 }
 
 export function servicesQuery() {
@@ -80,61 +65,6 @@ export function telemetryMetricsQuery(filters: TelemetryMetricsFilters) {
   });
 }
 
-export type MetricsAggregation = "avg" | "p50" | "p95" | "p99" | "sum" | "min" | "max" | "count";
-
-export type ExploreMetricsFilters = {
-  metricName?: string;
-  service?: string;
-  range: MetricsRange;
-  aggregation: MetricsAggregation;
-  groupBy?: string;
-};
-
-export function queryMetricsQuery(filters: ExploreMetricsFilters) {
-  return queryOptions({
-    queryFn: () =>
-      traceClient.queryMetrics({
-        aggregation: filters.aggregation,
-        groupBy: filters.groupBy ?? "",
-        metricName: filters.metricName ?? "",
-        serviceNames: filters.service ? [filters.service] : [],
-        startTimeNs: metricsSinceNs(filters.range),
-      }),
-    queryKey: scopedKey("query-metrics", filters),
-    structuralSharing: false,
-  });
-}
-
-export type MetricsFilters = {
-  q?: string;
-  service?: string;
-  type?: string;
-  traceId?: string;
-  spanId?: string;
-  range?: Range;
-};
-
-export function metricsQuery(filters: MetricsFilters) {
-  const range = filters.range ?? "24h";
-  return infiniteQueryOptions<ListMetricsResponse>({
-    getNextPageParam: (page) => page.nextPageToken || undefined,
-    initialPageParam: "",
-    queryFn: ({ pageParam }) =>
-      traceClient.listMetrics({
-        metricType: filters.type ?? "",
-        nameContains: filters.q ?? "",
-        pageSize: 50,
-        pageToken: pageParam as string,
-        serviceNames: filters.service ? [filters.service] : [],
-        spanId: filters.spanId ?? "",
-        startTimeNsGte: sinceNs(range),
-        traceId: filters.traceId ?? "",
-      }),
-    queryKey: scopedKey("metrics", filters),
-    structuralSharing: false,
-  });
-}
-
 export type SignalEventsFilters = {
   serviceName?: string;
   signalType?: string;
@@ -188,55 +118,6 @@ export function signalInsightsQuery(days: number, serviceName?: string) {
         serviceName: serviceName ?? "",
       }),
     queryKey: scopedKey("signals", "insights", days, serviceName ?? ""),
-    structuralSharing: false,
-  });
-}
-
-export function signalCatalogQuery(serviceName?: string) {
-  return queryOptions({
-    queryFn: () =>
-      signalClient.listSignalCatalog({
-        serviceName: serviceName ?? "",
-      }),
-    queryKey: scopedKey("signals", "catalog", serviceName ?? ""),
-    structuralSharing: false,
-  });
-}
-
-export function graphQuery(serviceName?: string, limitPaths = 200) {
-  return queryOptions({
-    queryFn: () =>
-      graphClient.getGraph({
-        limitPaths,
-        serviceName: serviceName ?? "",
-      }),
-    queryKey: scopedKey("graph", "overview", serviceName ?? "", limitPaths),
-    structuralSharing: false,
-  });
-}
-
-export function listPathsQuery(serviceName?: string, nodeId?: string, limit = 200) {
-  return queryOptions({
-    queryFn: () =>
-      graphClient.listPaths({
-        limit,
-        nodeId: nodeId ?? "",
-        serviceName: serviceName ?? "",
-      }),
-    queryKey: scopedKey("graph", "paths", serviceName ?? "", nodeId ?? "", limit),
-    structuralSharing: false,
-  });
-}
-
-export function pathDetailQuery(pathId: string, traceLimit = 100) {
-  return queryOptions({
-    enabled: pathId.length > 0,
-    queryFn: () =>
-      graphClient.getPathDetail({
-        pathId,
-        traceLimit,
-      }),
-    queryKey: scopedKey("graph", "path-detail", pathId, traceLimit),
     structuralSharing: false,
   });
 }

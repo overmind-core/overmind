@@ -7,7 +7,7 @@ use trace_types::{
         ERROR_TYPE, GEN_AI_INPUT_MESSAGES, GEN_AI_OPERATION_NAME, GEN_AI_OUTPUT_MESSAGES,
         GEN_AI_REQUEST_MODEL, GEN_AI_RESPONSE_FINISH_REASONS, GEN_AI_RESPONSE_MODEL,
         GEN_AI_TOOL_CALL_ARGUMENTS, GEN_AI_TOOL_CALL_RESULT, GEN_AI_TOOL_NAME,
-        GEN_AI_USAGE_INPUT_TOKENS, GEN_AI_USAGE_OUTPUT_TOKENS, OVERMIND_EXPECTATIONS,
+        GEN_AI_USAGE_INPUT_TOKENS, OVERMIND_EXPECTATIONS,
         OVERMIND_FEEDBACK_PREFIX, OVERMIND_INPUT, OVERMIND_OUTPUT, OVERMIND_SCORE_PREFIX,
         OVERMIND_SPAN_TYPE,
     },
@@ -333,18 +333,6 @@ pub(crate) fn span_input_tokens(span: &SpanRecord) -> Option<i64> {
         })
 }
 
-pub(crate) fn span_output_tokens(span: &SpanRecord) -> Option<i64> {
-    attr(span, GEN_AI_USAGE_OUTPUT_TOKENS)
-        .and_then(value_as_i64)
-        .or_else(|| {
-            span.usage
-                .slice
-                .as_ref()
-                .and_then(|s| s.get(GEN_AI_USAGE_OUTPUT_TOKENS))
-                .and_then(value_as_i64)
-        })
-}
-
 pub(crate) fn span_model(span: &SpanRecord) -> Option<&str> {
     span.usage
         .model
@@ -616,8 +604,6 @@ fn builtin(
             default_enabled: true,
             default_params,
             remedy: remedy.into(),
-            is_custom: false,
-            spec: None,
         },
         start,
     }

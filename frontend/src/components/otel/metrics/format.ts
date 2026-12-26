@@ -1,16 +1,5 @@
 import type { MetricsRange } from "@/lib/otel-rpc/queries";
 
-export const CHART_COLORS = [
-  "var(--cat-1)",
-  "var(--cat-2)",
-  "var(--cat-3)",
-  "var(--cat-4)",
-  "var(--cat-5)",
-  "var(--cat-6)",
-  "var(--info)",
-  "var(--warning)",
-] as const;
-
 export const METRICS_RANGES: { value: MetricsRange; label: string }[] = [
   { label: "1h", value: "1h" },
   { label: "6h", value: "6h" },
@@ -59,19 +48,6 @@ export function formatUsd(cost: number | undefined): string {
   if (abs < 0.01) return `$${cost.toFixed(4)}`;
   if (abs < 1) return `$${cost.toFixed(3)}`;
   return `$${cost.toFixed(2)}`;
-}
-
-export function formatMetricNumber(value: number | undefined, unit?: string): string {
-  if (value === undefined || !Number.isFinite(value)) return "—";
-  const suffix = unit && unit !== "1" ? ` ${unit}` : "";
-  if (unit === "ms") return formatDurationMs(value);
-  if (unit === "s") return formatDurationMs(value * 1000);
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000) return `${formatCompact(value)}${suffix}`;
-  if (abs >= 1_000) return `${Number(value.toFixed(1)).toLocaleString()}${suffix}`;
-  if (Number.isInteger(value)) return `${value.toLocaleString()}${suffix}`;
-  if (abs < 0.01 && abs > 0) return `${value.toFixed(4)}${suffix}`;
-  return `${trim(value)}${suffix}`;
 }
 
 export function formatBucketStep(seconds: bigint | number): string {

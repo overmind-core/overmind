@@ -18,13 +18,13 @@ Span cost has one owner: `services/span_pricing.stamp_span_cost` runs on every s
 
 The collector keeps any project within its memory (`packages/server/src/memory.rs`). Half of the process's memory goes to the project databases in equal shares, which also sets how many stay open. A worker never loads a project's spans together: `SpanSource::for_each_span` hands them over one at a time, and signal rules are `Detector`s that keep counts, IDs and ten excerpts.
 
-Every write gives its spans a `change_seq`. The signal runner and the graph builder each save how far they read, so opening a project starts no scan. A changed signal setting judges the whole window again in the background, after new spans. Bump `change_seq` in any new code that updates stored spans.
+Every write gives its spans a `change_seq`. The signal runner saves how far it read, so opening a project starts no scan. A changed signal setting judges the whole window again in the background, after new spans. Bump `change_seq` in any new code that updates stored spans.
 
 A query over many spans reads the columns `capability_id`, `conversation_id` and `labels`, never `attributes`. DuckDB unpacks 2,048 rows of a column together, so no row may hold a long text: `texts.rs` stores it in 16 KB parts in the `texts` table. The row of a long object keeps at most 8 KB of short values and names the rest under `$rest`; a key that a query reads must be in `QUERIED` (`trace-types/src/source.rs`). A score's intent, which is the agent's whole input, goes there too. Write spans, events, logs and intents through `TextWriter`, and pass what you read through `restore_spans`, `restore_events`, `restore_logs` or `restore_plain` in the same transaction.
 
 `check_scores` holds the number each check gave a span. A read over many scores uses it, never `eval_scores.metrics`, which carries every reason. Write both together.
 
-A database from before the current layout (`layout` table) gets new tables when it opens, and `move_old_rows` moves its rows over in the background, newest first, with the projects taking turns. Until then its older traces and scores are missing, and its signals, graph, scores and day counts wait. Reading an old block needs memory for its 2,048 rows, which the move borrows.
+A database from before the current layout (`layout` table) gets new tables when it opens, and `move_old_rows` moves its rows over in the background, newest first, with the projects taking turns. Until then its older traces and scores are missing, and its signals, scores and day counts wait. Reading an old block needs memory for its 2,048 rows, which the move borrows.
 
 DuckDB stops a database for good when a checkpoint fails after a commit. `close_failed` closes such a database, and the next use opens it again with what it had committed.
 
@@ -50,7 +50,7 @@ A shipped check runs natively in Rust while its script is unchanged apart from t
 
 ## Signals
 
-The collector `SignalService` owns the catalog, subscriptions and events. A background worker runs the detectors. MCP `list_signals`, `list_signal_events` and `set_signal_subscription` call that service. The Console Signals page is `/telemetry/signals`.
+The collector `SignalService` owns the catalog, subscriptions and events. A background worker runs the detectors. MCP `list_signals`, `list_signal_events` and `set_signal_subscription` call that service. The Console shows them on Reporting (`/telemetry/reporting`).
 
 `health.py` reads collector capability health and failures for MCP `inspect_capability_health` and `query_failures`. `query_traces` reads `TraceService.ListTraces`.
 

@@ -11,9 +11,6 @@ use sha2::{Digest, Sha256};
 use trace_types::{Change, SpanKey, SpanSource, group_key};
 
 use crate::{
-    custom::{
-        CompiledCustomSignal, CustomSignalDef, CustomSignalSampleMatch, CustomSignalTestResult,
-    },
     model::{SignalCatalogItem, SignalEvent, SignalSubscription},
     rules::{Detector, GroupFacts, RuleHit, SignalRule, builtin_rules},
     store::{Progress, SignalStore, utc_date_from_ms},
@@ -21,9 +18,6 @@ use crate::{
 
 pub const DEFAULT_WINDOW_DAYS: i64 = 30;
 const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
-const MAX_TEST_SAMPLES: usize = 10;
-/// A preview answers while its author waits, so it reads the latest groups, up to this many spans.
-const TEST_SPANS: usize = 20_000;
 /// Groups judged together. Each holds a few excerpts for each signal it shows.
 const GROUPS_PER_PASS: usize = 128;
 /// Finding the groups that changed reads a few columns of every recent span.
@@ -41,7 +35,6 @@ pub struct SignalRunner {
 /// The signals that are on, as one run knows them.
 struct Config {
     subscriptions: Subscriptions,
-    custom: Vec<Arc<CompiledCustomSignal>>,
     /// Changes when a signal, a threshold or a switch does.
     digest: String,
 }
@@ -150,13 +143,6 @@ impl SignalRunner {
             .into_iter()
             .map(|s| ((s.service_name.clone(), s.signal_type.clone()), s))
             .collect();
-        let mut custom = Vec::new();
-        for def in self.store.list_custom_signals()? {
-            match CompiledCustomSignal::compile(def) {
-                Ok(signal) => custom.push(Arc::new(signal)),
-                Err(err) => tracing::warn!(?err, "skipping invalid stored custom signal"),
-            }
-        }
         let mut switches: Vec<_> = subscriptions
             .values()
             .map(|s| (&s.service_name, &s.signal_type, s.enabled, &s.config))
@@ -167,18 +153,9 @@ impl SignalRunner {
             .iter()
             .map(|rule| (&rule.item.signal_type, &rule.item.default_params))
             .collect();
-        let own: Vec<_> = custom
-            .iter()
-            .map(|signal| {
-                // A spec that is changed and changed back has lost its events on the way.
-                let def = &signal.def;
-                (&def.signal_type, def.enabled, &def.spec, def.created_at_ns, def.updated_at_ns)
-            })
-            .collect();
-        let digest = sha256_hex(&json!([switches, builtin, own]).to_string());
+        let digest = sha256_hex(&json!([switches, builtin]).to_string());
         Ok(Config {
             subscriptions,
-            custom,
             digest,
         })
     }
@@ -212,12 +189,6 @@ impl SignalRunner {
             let (enabled, params) = resolve_config(&rule.item, service, &config.subscriptions);
             if enabled {
                 detectors.push((rule.item.clone(), (rule.start)(&params)));
-            }
-        }
-        for signal in &config.custom {
-            let item = signal.def.to_catalog_item();
-            if resolve_config(&item, service, &config.subscriptions).0 {
-                detectors.push((item, signal.start()));
             }
         }
         detectors
@@ -280,62 +251,6 @@ impl SignalRunner {
             seen_at_ms: None,
         })
     }
-
-    /// Tries a custom signal on the latest groups and keeps nothing.
-    pub fn test_custom_signal(
-        &self,
-        def: &CustomSignalDef,
-        window_days: u32,
-    ) -> Result<CustomSignalTestResult> {
-        let signal = Arc::new(CompiledCustomSignal::compile(def.clone())?);
-        let days = if window_days == 0 {
-            DEFAULT_WINDOW_DAYS
-        } else {
-            i64::from(window_days).clamp(1, 365)
-        };
-        let since_ms = now_ms().saturating_sub(days * MS_PER_DAY);
-        let groups = self.source.latest_groups(since_ms, TEST_SPANS)?;
-
-        let mut scanned_groups = 0;
-        let mut matches = Vec::new();
-        for keys in groups.chunks(GROUPS_PER_PASS) {
-            let watched = self.watch(keys, since_ms, &|_| {
-                vec![(signal.def.to_catalog_item(), signal.start())]
-            })?;
-            scanned_groups += watched.len();
-            for ((service_name, _), group) in watched {
-                let occurred_at_ms = group.facts.occurred_at_ms();
-                for (_, detector) in group.detectors {
-                    let Some(hit) = detector.finish(&group.facts) else {
-                        continue;
-                    };
-                    matches.push(CustomSignalSampleMatch {
-                        trace_id: first_trace(&hit, &group.facts),
-                        service_name: service_name.clone(),
-                        summary: hit.message,
-                        why: hit.details.why,
-                        evidence_count: hit.details.span_ids.len(),
-                        occurred_at_ns: occurred_at_ms * 1_000_000,
-                    });
-                }
-            }
-        }
-
-        matches.sort_by(|a, b| {
-            (b.occurred_at_ns, &a.service_name, &a.trace_id).cmp(&(
-                a.occurred_at_ns,
-                &b.service_name,
-                &b.trace_id,
-            ))
-        });
-        let matched_groups = matches.len();
-        matches.truncate(MAX_TEST_SAMPLES);
-        Ok(CustomSignalTestResult {
-            matched_groups,
-            scanned_groups,
-            samples: matches,
-        })
-    }
 }
 
 fn first_trace(hit: &RuleHit, group: &GroupFacts) -> String {
@@ -392,10 +307,6 @@ pub fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-pub fn now_ns() -> i64 {
-    now_ms() * 1_000_000
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -403,10 +314,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        custom::{
-            ConditionOp, CustomCondition, CustomSignalError, CustomSignalFilters,
-            CustomSignalScope, CustomSignalSpec, MatchMode, validate_custom_signal,
-        },
         model::SignalSeverity,
         store::ListEventsFilter,
     };
@@ -786,298 +693,6 @@ mod tests {
         assert_eq!(updated, 2);
         let summary_after = store.insights(14, None).unwrap();
         assert_eq!(summary_after.total_unseen, 0);
-    }
-
-    fn sample_custom_def(slug: &str, spec: CustomSignalSpec) -> CustomSignalDef {
-        let t = now_ns();
-        CustomSignalDef {
-            signal_type: slug.into(),
-            title: "Custom Rule".into(),
-            description: "Checks custom rule".into(),
-            severity: SignalSeverity::Medium,
-            remedy: "Check span".into(),
-            enabled: true,
-            spec,
-            created_at_ns: t,
-            updated_at_ns: t,
-        }
-    }
-
-    #[test]
-    fn validates_custom_signal_rules_strictly() {
-        let valid_spec = CustomSignalSpec {
-            scope: CustomSignalScope::Span,
-            filters: CustomSignalFilters::default(),
-            match_mode: MatchMode::All,
-            conditions: vec![CustomCondition {
-                field: "duration_ms".into(),
-                op: ConditionOp::Gte,
-                value: "1000".into(),
-            }],
-        };
-
-        // Bad slug (uppercase / spaces)
-        let bad_slug = sample_custom_def("Bad Slug!", valid_spec.clone());
-        assert!(matches!(
-            validate_custom_signal(&bad_slug),
-            Err(CustomSignalError::Validation(_))
-        ));
-
-        // Reserved built-in slug
-        let reserved = sample_custom_def("tool_errors", valid_spec.clone());
-        assert!(matches!(
-            validate_custom_signal(&reserved),
-            Err(CustomSignalError::Validation(_))
-        ));
-
-        // Empty conditions
-        let no_conds = sample_custom_def(
-            "my_rule",
-            CustomSignalSpec {
-                scope: CustomSignalScope::Span,
-                filters: CustomSignalFilters::default(),
-                match_mode: MatchMode::All,
-                conditions: vec![],
-            },
-        );
-        assert!(validate_custom_signal(&no_conds).is_err());
-
-        // Scope mismatch (trace field in span scope)
-        let scope_mismatch = sample_custom_def(
-            "my_rule",
-            CustomSignalSpec {
-                scope: CustomSignalScope::Span,
-                filters: CustomSignalFilters::default(),
-                match_mode: MatchMode::All,
-                conditions: vec![CustomCondition {
-                    field: "trace_cost_usd".into(),
-                    op: ConditionOp::Gt,
-                    value: "0.01".into(),
-                }],
-            },
-        );
-        assert!(validate_custom_signal(&scope_mismatch).is_err());
-
-        // Non-numeric value on numeric operator
-        let non_numeric = sample_custom_def(
-            "my_rule",
-            CustomSignalSpec {
-                scope: CustomSignalScope::Span,
-                filters: CustomSignalFilters::default(),
-                match_mode: MatchMode::All,
-                conditions: vec![CustomCondition {
-                    field: "duration_ms".into(),
-                    op: ConditionOp::Gt,
-                    value: "fast".into(),
-                }],
-            },
-        );
-        assert!(validate_custom_signal(&non_numeric).is_err());
-
-        // Invalid regex
-        let bad_regex = sample_custom_def(
-            "my_rule",
-            CustomSignalSpec {
-                scope: CustomSignalScope::Span,
-                filters: CustomSignalFilters::default(),
-                match_mode: MatchMode::All,
-                conditions: vec![CustomCondition {
-                    field: "output".into(),
-                    op: ConditionOp::Regex,
-                    value: "[unclosed".into(),
-                }],
-            },
-        );
-        assert!(validate_custom_signal(&bad_regex).is_err());
-
-        // Numeric op on text field
-        let text_gt = sample_custom_def(
-            "my_rule",
-            CustomSignalSpec {
-                scope: CustomSignalScope::Span,
-                filters: CustomSignalFilters::default(),
-                match_mode: MatchMode::All,
-                conditions: vec![CustomCondition {
-                    field: "model".into(),
-                    op: ConditionOp::Gt,
-                    value: "5".into(),
-                }],
-            },
-        );
-        assert!(validate_custom_signal(&text_gt).is_err());
-    }
-
-    #[test]
-    fn custom_signals_evaluate_span_trace_attr_regex_and_crud() {
-        let now = now_ms();
-        let spans = vec![
-            mk_span(SpanSpec {
-                trace_id: "trace-a",
-                span_id: "sa1",
-                name: "llm.chat",
-                service: "billing-bot",
-                start_ms: now - 3_000,
-                dur_ms: 1_800,
-                status_code: 1,
-                status_message: "",
-                attrs: json!({
-                    "gen_ai.operation.name": "chat",
-                    "gen_ai.request.model": "openai/gpt-5-mini",
-                    "gen_ai.usage.input_tokens": 800,
-                    "gen_ai.usage.output_tokens": 200,
-                    "overmind.cost": 0.03,
-                    "overmind.input": "refund please",
-                    "overmind.output": "I cannot assist with refunds right now.",
-                    "custom.tier": "enterprise",
-                    "custom.retry_count": 4
-                }),
-                events: json!([]),
-            }),
-            mk_span(SpanSpec {
-                trace_id: "trace-b",
-                span_id: "sb1",
-                name: "llm.chat",
-                service: "docs-bot",
-                start_ms: now - 2_000,
-                dur_ms: 300,
-                status_code: 1,
-                status_message: "",
-                attrs: json!({
-                    "gen_ai.operation.name": "chat",
-                    "gen_ai.request.model": "anthropic/claude-sonnet",
-                    "overmind.input": "hello",
-                    "overmind.output": "hi there",
-                }),
-                events: json!([]),
-            }),
-        ];
-
-        let store = SignalStore::in_memory().unwrap();
-        let runner = SignalRunner::new(source(spans), store.clone());
-
-        // 1. Span scope with filters + regex + attr:* (AND)
-        let span_rule = sample_custom_def(
-            "enterprise_refusal",
-            CustomSignalSpec {
-                scope: CustomSignalScope::Span,
-                filters: CustomSignalFilters {
-                    service_name: "billing-bot".into(),
-                    span_type: "llm".into(),
-                    span_name_contains: "chat".into(),
-                    model_contains: "gpt-5".into(),
-                },
-                match_mode: MatchMode::All,
-                conditions: vec![
-                    CustomCondition {
-                        field: "output".into(),
-                        op: ConditionOp::Regex,
-                        value: "(?i)cannot assist".into(),
-                    },
-                    CustomCondition {
-                        field: "attr:custom.tier".into(),
-                        op: ConditionOp::Eq,
-                        value: "enterprise".into(),
-                    },
-                    CustomCondition {
-                        field: "attr:custom.retry_count".into(),
-                        op: ConditionOp::Gte,
-                        value: "3".into(),
-                    },
-                ],
-            },
-        );
-
-        // Dry-run test BEFORE saving: must match 1 of 2 traces and persist 0 events.
-        let preview = runner.test_custom_signal(&span_rule, 30).unwrap();
-        assert_eq!(preview.scanned_groups, 2);
-        assert_eq!(preview.matched_groups, 1);
-        assert_eq!(preview.samples.len(), 1);
-        assert_eq!(preview.samples[0].trace_id, "trace-a");
-        assert_eq!(
-            store
-                .list_events(&ListEventsFilter::default(), 0, 10)
-                .unwrap()
-                .total_count,
-            0
-        );
-
-        // Create and run
-        store.create_custom_signal(&span_rule).unwrap();
-
-        // 2. Trace scope with OR match_mode
-        let trace_rule = sample_custom_def(
-            "trace_cost_or_slow",
-            CustomSignalSpec {
-                scope: CustomSignalScope::Trace,
-                filters: CustomSignalFilters::default(),
-                match_mode: MatchMode::Any,
-                conditions: vec![
-                    CustomCondition {
-                        field: "trace_cost_usd".into(),
-                        op: ConditionOp::Gte,
-                        value: "0.02".into(),
-                    },
-                    CustomCondition {
-                        field: "llm_call_count".into(),
-                        op: ConditionOp::Gte,
-                        value: "5".into(),
-                    },
-                ],
-            },
-        );
-        store.create_custom_signal(&trace_rule).unwrap();
-
-        let created = runner.run_once().unwrap();
-        assert_eq!(created, 2); // enterprise_refusal + trace_cost_or_slow on trace-a
-
-        // Insights include custom signals with custom metadata.
-        let summary = store.insights(14, None).unwrap();
-        let custom_insight = summary
-            .insights
-            .iter()
-            .find(|i| i.signal_type == "enterprise_refusal")
-            .unwrap();
-        assert!(custom_insight.is_custom);
-        assert_eq!(custom_insight.category, "custom");
-
-        // Updating spec clears stale events so re-run reflects the new logic.
-        let mut stricter = span_rule.clone();
-        stricter.spec.conditions[2].value = "99".into(); // retry_count >= 99 won't match
-        let (_, spec_changed) = store.update_custom_signal(&stricter).unwrap();
-        assert!(spec_changed);
-        let events_after_update = store
-            .list_events(
-                &ListEventsFilter {
-                    signal_type: Some("enterprise_refusal".into()),
-                    ..Default::default()
-                },
-                0,
-                10,
-            )
-            .unwrap();
-        assert_eq!(events_after_update.total_count, 0);
-        // Changed back before a run, it has its event again.
-        let mut back = span_rule.clone();
-        back.updated_at_ns += 1;
-        store.update_custom_signal(&back).unwrap();
-        assert_eq!(runner.run_once().unwrap(), 1);
-        store.update_custom_signal(&stricter).unwrap();
-        assert_eq!(runner.run_once().unwrap(), 0);
-
-        // Deleting custom signal cleans up custom_signals, subscriptions, and signal_events.
-        assert!(store.delete_custom_signal("trace_cost_or_slow").unwrap());
-        let events_after_delete = store
-            .list_events(
-                &ListEventsFilter {
-                    signal_type: Some("trace_cost_or_slow".into()),
-                    ..Default::default()
-                },
-                0,
-                10,
-            )
-            .unwrap();
-        assert_eq!(events_after_delete.total_count, 0);
-        assert!(store.get_custom_signal("trace_cost_or_slow").unwrap().is_none());
     }
 
     fn step(id: usize, trace: usize, attrs: Value) -> SpanRecord {

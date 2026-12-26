@@ -1,9 +1,9 @@
-//! Background and CLI runner wiring `packages/evals` into `packages/server`,
+//! Background runner wiring `packages/evals` into `packages/server`,
 //! `packages/otel`, and `packages/controlplane`.
 
-use std::{ops::ControlFlow, path::PathBuf, sync::Arc, time::Duration};
+use std::{ops::ControlFlow, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use controlplane::{PgControlPlaneStore, normalize_uuid};
 use evals::{
     DEFAULT_MAX_SPANS_PER_TICK, DEFAULT_SCAN_SPAN_LIMIT, DEFAULT_WINDOW_DAYS, DecisionBackend,
@@ -13,22 +13,9 @@ use evals::{
 use otel::{IngestQueue, Store};
 use trace_types::{ScoreCandidate, SpanEventRecord, SpanRecord, SpanRef};
 
-use crate::project_pool::{ProjectContext, ProjectPoolConfig, ProjectStorePool};
+use crate::project_pool::ProjectContext;
 
 const DEFAULT_EVAL_INTERVAL_SECS: u64 = 30;
-
-pub const CLI_USAGE: &str = "\
-Usage: server run-evals [OPTIONS]
-
-Run live span and trajectory evaluations in Rust against project DuckDB stores.
-
-Options:
-  --project <UUID>     Evaluate a single project (default: all active projects with a DuckDB file)
-  --trace <TRACE_ID>   Evaluate only one trace (requires --project)
-  --limit <N>          Maximum spans to evaluate per project (default: 64)
-  --data-dir <PATH>    Override DATA_DIR
-  -h, --help           Show this help message
-";
 
 #[derive(Debug, Clone)]
 pub struct EvalWorkerConfig {
@@ -310,168 +297,6 @@ pub async fn tick_project(
         flush_scoring_charges(controlplane, &ctx.project_id, spend).await;
     }
     report
-}
-
-#[derive(Debug)]
-pub enum CliAction {
-    Help,
-    Run(RunEvalsCliConfig),
-}
-
-#[derive(Debug)]
-pub struct RunEvalsCliConfig {
-    pub project_id: Option<String>,
-    pub trace_id: Option<String>,
-    pub limit: usize,
-    pub data_dir: Option<PathBuf>,
-}
-
-pub fn parse_cli_args(mut args: impl Iterator<Item = String>) -> Result<CliAction> {
-    let mut project_id = None;
-    let mut trace_id = None;
-    let mut limit = DEFAULT_MAX_SPANS_PER_TICK;
-    let mut data_dir = None;
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(CliAction::Help),
-            "--project" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| anyhow::anyhow!("--project requires a UUID argument"))?;
-                project_id = Some(value);
-            }
-            "--trace" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| anyhow::anyhow!("--trace requires a trace_id argument"))?;
-                trace_id = Some(value);
-            }
-            "--limit" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| anyhow::anyhow!("--limit requires a positive integer"))?;
-                limit = value.parse::<usize>().context("parsing --limit")?.max(1);
-            }
-            "--data-dir" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| anyhow::anyhow!("--data-dir requires a path"))?;
-                data_dir = Some(PathBuf::from(value));
-            }
-            other => anyhow::bail!("unknown option `{other}` (pass --help for usage)"),
-        }
-    }
-
-    if trace_id.is_some() && project_id.is_none() {
-        anyhow::bail!("--trace requires --project <UUID>");
-    }
-
-    Ok(CliAction::Run(RunEvalsCliConfig {
-        project_id,
-        trace_id,
-        limit,
-        data_dir,
-    }))
-}
-
-/// One-shot CLI entrypoint: `server run-evals`.
-pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
-    let mut pool_cfg = ProjectPoolConfig::from_env();
-    pool_cfg.ingest_buffered = false;
-    if let Some(dir) = cli.data_dir {
-        pool_cfg.data_dir = dir;
-    }
-
-    let database_url = std::env::var("DATABASE_URL")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-
-    let (controlplane, matrix_provider): (
-        Option<PgControlPlaneStore>,
-        Arc<dyn EvalMatrixProvider>,
-    ) = match database_url {
-        Some(url) => {
-            let pg = PgControlPlaneStore::connect(&url)
-                .await
-                .context("connecting to django postgres")?;
-            let provider = Arc::new(PgEvalMatrixProvider::new(pg.clone()));
-            (Some(pg), provider)
-        }
-        None => (None, Arc::new(evals::StaticMatrixProvider::default())),
-    };
-
-    let mut worker_cfg = EvalWorkerConfig::from_env().unwrap_or(EvalWorkerConfig {
-        interval: Duration::from_secs(DEFAULT_EVAL_INTERVAL_SECS),
-        window_days: DEFAULT_WINDOW_DAYS,
-        scan_span_limit: DEFAULT_SCAN_SPAN_LIMIT,
-        max_spans_per_tick: cli.limit,
-        jev: JevClientConfig::from_env(),
-    });
-    worker_cfg.max_spans_per_tick = cli.limit;
-    let (backend, spend) = live_backend(&OpenRouterJevClient::new(worker_cfg.jev.clone())?);
-
-    let project_ids: Vec<String> = if let Some(pid) = cli.project_id {
-        vec![
-            normalize_uuid(&pid)
-                .map_err(|e| anyhow::anyhow!("{e}"))?
-                .to_string(),
-        ]
-    } else if let Some(pg) = &controlplane {
-        pg.list_active_project_ids()
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .into_iter()
-            .map(|u| u.to_string())
-            .filter(|id| {
-                controlplane::project_db_path(&pool_cfg.data_dir, id)
-                    .map(|p| p.exists())
-                    .unwrap_or(false)
-            })
-            .collect()
-    } else {
-        anyhow::bail!("--project <UUID> is required when DATABASE_URL is not set");
-    };
-
-    let pool = Arc::new(ProjectStorePool::new(pool_cfg));
-
-    for pid in project_ids {
-        let ctx = pool.get_or_open_async(&pid).await?;
-        // Until its old rows move, a project lacks scores that it has.
-        while !ctx.trace_store.is_complete() {
-            let (moving, config) = (Arc::clone(&ctx), pool.config().clone());
-            tokio::task::spawn_blocking(move || moving.move_old_rows(&config, Duration::from_secs(60)))
-                .await??;
-        }
-        let runner = runner_for_project(
-            &ctx,
-            Arc::clone(&matrix_provider),
-            Arc::clone(&backend),
-            &worker_cfg,
-        );
-        if let Some(trace_id) = cli.trace_id.as_deref() {
-            let report = runner.evaluate_trace(trace_id).await?;
-            println!(
-                "project={pid} trace={trace_id} spans={} trajectory_score={:?} passed={:?}",
-                report.span_evals.len(),
-                report.trajectory.as_ref().and_then(|t| t.score),
-                report.trajectory.as_ref().and_then(|t| t.passed),
-            );
-        } else {
-            let report = runner.run_once().await?;
-            if let Some(pg) = &controlplane {
-                flush_scoring_charges(pg, &pid, &spend).await;
-            }
-            println!(
-                "project={pid} spans_evaluated={} spans_finalized={} trajectories_finalized={}",
-                report.spans_evaluated, report.spans_finalized, report.trajectories_finalized,
-            );
-        }
-    }
-
-    pool.shutdown_all().await;
-    Ok(())
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 use trace_types::{Change, OpenFile};
 
 use crate::{
-    custom::{CustomSignalDef, CustomSignalError, CustomSignalSpec, validate_custom_signal},
     model::{
         DailyCount, SignalCatalogItem, SignalDetails, SignalEvent, SignalInsight, SignalSeverity,
         SignalSubscription,
@@ -45,18 +44,6 @@ CREATE INDEX IF NOT EXISTS signal_events_occurred_idx ON signal_events (occurred
 CREATE INDEX IF NOT EXISTS signal_events_type_idx ON signal_events (signal_type);
 CREATE INDEX IF NOT EXISTS signal_events_service_idx ON signal_events (service_name);
 
-CREATE TABLE IF NOT EXISTS custom_signals (
-    signal_type VARCHAR PRIMARY KEY,
-    title VARCHAR NOT NULL,
-    description VARCHAR NOT NULL,
-    severity VARCHAR NOT NULL,
-    remedy VARCHAR NOT NULL,
-    enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    spec_json JSON NOT NULL,
-    created_at_ns BIGINT NOT NULL,
-    updated_at_ns BIGINT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS signal_progress (
     live_seq BIGINT NOT NULL,
     live_key VARCHAR NOT NULL,
@@ -68,9 +55,6 @@ CREATE TABLE IF NOT EXISTS signal_progress (
 
 const EVENT_SELECT: &str = "id, signal_type, severity, service_name, message, details::VARCHAR, \
     trace_id, conversation_id, dedupe_key, occurred_at_ms, seen_at_ms";
-
-const CUSTOM_SELECT: &str = "signal_type, title, description, severity, remedy, enabled, \
-    spec_json::VARCHAR, created_at_ns, updated_at_ns";
 
 const READ_POOL_SIZE: usize = 4;
 const INSIGHTS_EVENT_LIMIT: i64 = 10_000;
@@ -239,165 +223,6 @@ impl SignalStore {
             pool: &self.readers,
             max_size: self.read_pool_size,
         })
-    }
-
-    pub fn list_custom_signals(&self) -> Result<Vec<CustomSignalDef>> {
-        let conn = self.reader()?;
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {CUSTOM_SELECT} FROM custom_signals ORDER BY created_at_ns DESC, signal_type ASC"
-        ))?;
-        let items = stmt
-            .query_map([], read_custom_signal)?
-            .collect::<duckdb::Result<Vec<_>>>()?;
-        Ok(items)
-    }
-
-    pub fn get_custom_signal(&self, signal_type: &str) -> Result<Option<CustomSignalDef>> {
-        let conn = self.reader()?;
-        let item = conn
-            .query_row(
-                &format!("SELECT {CUSTOM_SELECT} FROM custom_signals WHERE signal_type = ?"),
-                params![signal_type],
-                read_custom_signal,
-            )
-            .optional()?;
-        Ok(item)
-    }
-
-    pub fn create_custom_signal(&self, def: &CustomSignalDef) -> Result<CustomSignalDef> {
-        validate_custom_signal(def)?;
-        let spec_json = serde_json::to_string(&def.spec)?;
-        let conn = lock(&self.writer);
-        let exists: i64 = conn.query_row(
-            "SELECT count(*) FROM custom_signals WHERE signal_type = ?",
-            params![def.signal_type],
-            |row| row.get(0),
-        )?;
-        if exists > 0 {
-            return Err(CustomSignalError::AlreadyExists(format!(
-                "custom signal `{}` already exists",
-                def.signal_type
-            ))
-            .into());
-        }
-        conn.execute(
-            "INSERT INTO custom_signals (
-                signal_type, title, description, severity, remedy, enabled, spec_json,
-                created_at_ns, updated_at_ns
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                def.signal_type,
-                def.title,
-                def.description,
-                def.severity.as_str(),
-                def.remedy,
-                def.enabled,
-                spec_json,
-                def.created_at_ns,
-                def.updated_at_ns,
-            ],
-        )?;
-        Ok(def.clone())
-    }
-
-    /// Updates an existing custom signal. Returns `(updated_def, spec_changed)`.
-    /// When `spec_changed` is true, stale `signal_events` for this signal are cleared.
-    pub fn update_custom_signal(&self, def: &CustomSignalDef) -> Result<(CustomSignalDef, bool)> {
-        validate_custom_signal(def)?;
-        let spec_json = serde_json::to_string(&def.spec)?;
-        let conn = lock(&self.writer);
-        let existing: Option<CustomSignalDef> = conn
-            .query_row(
-                &format!("SELECT {CUSTOM_SELECT} FROM custom_signals WHERE signal_type = ?"),
-                params![def.signal_type],
-                read_custom_signal,
-            )
-            .optional()?;
-        let Some(prev) = existing else {
-            return Err(CustomSignalError::NotFound(format!(
-                "custom signal `{}` not found",
-                def.signal_type
-            ))
-            .into());
-        };
-
-        let spec_changed = prev.spec != def.spec;
-        let updated = CustomSignalDef {
-            created_at_ns: prev.created_at_ns,
-            ..def.clone()
-        };
-
-        conn.execute(
-            "UPDATE custom_signals SET
-                title = ?,
-                description = ?,
-                severity = ?,
-                remedy = ?,
-                enabled = ?,
-                spec_json = ?,
-                updated_at_ns = ?
-             WHERE signal_type = ?",
-            params![
-                updated.title,
-                updated.description,
-                updated.severity.as_str(),
-                updated.remedy,
-                updated.enabled,
-                spec_json,
-                updated.updated_at_ns,
-                updated.signal_type,
-            ],
-        )?;
-
-        // Sync global subscription enabled state if a global row exists.
-        conn.execute(
-            "UPDATE signal_subscriptions SET enabled = ? WHERE service_name = '' AND signal_type = ?",
-            params![updated.enabled, updated.signal_type],
-        )?;
-
-        if spec_changed {
-            conn.execute(
-                "DELETE FROM signal_events WHERE signal_type = ?",
-                params![updated.signal_type],
-            )?;
-        }
-
-        Ok((updated, spec_changed))
-    }
-
-    pub fn delete_custom_signal(&self, signal_type: &str) -> Result<bool> {
-        let conn = lock(&self.writer);
-        let deleted = conn.execute(
-            "DELETE FROM custom_signals WHERE signal_type = ?",
-            params![signal_type],
-        )?;
-        if deleted == 0 {
-            return Ok(false);
-        }
-        conn.execute(
-            "DELETE FROM signal_subscriptions WHERE signal_type = ?",
-            params![signal_type],
-        )?;
-        conn.execute(
-            "DELETE FROM signal_events WHERE signal_type = ?",
-            params![signal_type],
-        )?;
-        Ok(true)
-    }
-
-    pub fn has_signal_type(&self, signal_type: &str) -> Result<bool> {
-        if rules::is_builtin(signal_type) {
-            return Ok(true);
-        }
-        Ok(self.get_custom_signal(signal_type)?.is_some())
-    }
-
-    pub fn all_catalog_items(&self) -> Result<Vec<SignalCatalogItem>> {
-        let mut items = rules::catalog();
-        for custom in self.list_custom_signals()? {
-            items.push(custom.to_catalog_item());
-        }
-        Ok(items)
     }
 
     /// Idempotently inserts an event by `dedupe_key`. Returns `true` if newly inserted.
@@ -587,12 +412,6 @@ impl SignalStore {
                 sub.updated_at_ms,
             ],
         )?;
-        if sub.service_name.is_empty() {
-            conn.execute(
-                "UPDATE custom_signals SET enabled = ?, updated_at_ns = ? WHERE signal_type = ?",
-                params![sub.enabled, sub.updated_at_ms * 1_000_000, sub.signal_type],
-            )?;
-        }
         Ok(sub.clone())
     }
 
@@ -636,12 +455,6 @@ impl SignalStore {
             .query_map(params_from_iter(args.iter()), read_event)?
             .collect::<duckdb::Result<Vec<_>>>()?;
 
-        let mut custom_stmt =
-            conn.prepare(&format!("SELECT {CUSTOM_SELECT} FROM custom_signals"))?;
-        let custom_defs = custom_stmt
-            .query_map([], read_custom_signal)?
-            .collect::<duckdb::Result<Vec<_>>>()?;
-
         let day_keys: Vec<String> = (0..window_days)
             .map(|offset| {
                 (start_date + Duration::days(offset))
@@ -668,14 +481,10 @@ impl SignalStore {
             grouped.entry(ev.signal_type.clone()).or_default().push(ev);
         }
 
-        let mut catalog_map: HashMap<String, SignalCatalogItem> = rules::catalog()
+        let catalog_map: HashMap<String, SignalCatalogItem> = rules::catalog()
             .into_iter()
             .map(|item| (item.signal_type.clone(), item))
             .collect();
-        for custom in custom_defs {
-            let item = custom.to_catalog_item();
-            catalog_map.insert(item.signal_type.clone(), item);
-        }
 
         let mut insights = Vec::new();
         for (signal_type, group_events) in grouped {
@@ -685,8 +494,7 @@ impl SignalStore {
                 .unwrap_or_else(|| signal_type.clone());
             let category = meta
                 .map(|m| m.category.clone())
-                .unwrap_or_else(|| "custom".into());
-            let is_custom = meta.map(|m| m.is_custom).unwrap_or(false);
+                .unwrap_or_default();
             let severity = meta
                 .map(|m| m.severity)
                 .unwrap_or_else(|| group_events[0].severity);
@@ -742,7 +550,6 @@ impl SignalStore {
                 signal_type,
                 title,
                 category,
-                is_custom,
                 severity,
                 status,
                 total_count: group_events.len() as i64,
@@ -841,24 +648,5 @@ fn read_subscription(row: &Row<'_>) -> duckdb::Result<SignalSubscription> {
         enabled: row.get(2)?,
         config,
         updated_at_ms: row.get(4)?,
-    })
-}
-
-fn read_custom_signal(row: &Row<'_>) -> duckdb::Result<CustomSignalDef> {
-    let severity_str: String = row.get(3)?;
-    let spec_text: String = row.get(6)?;
-    let spec: CustomSignalSpec = serde_json::from_str(&spec_text).map_err(|err| {
-        duckdb::Error::FromSqlConversionFailure(6, duckdb::types::Type::Text, Box::new(err))
-    })?;
-    Ok(CustomSignalDef {
-        signal_type: row.get(0)?,
-        title: row.get(1)?,
-        description: row.get(2)?,
-        severity: SignalSeverity::parse(&severity_str).unwrap_or(SignalSeverity::Medium),
-        remedy: row.get(4)?,
-        enabled: row.get(5)?,
-        spec,
-        created_at_ns: row.get(7)?,
-        updated_at_ns: row.get(8)?,
     })
 }

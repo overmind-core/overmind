@@ -17,7 +17,7 @@ use server::{
     trace_days,
 };
 
-/// How long one project may hold up the others in one round of signals or graph work.
+/// How long one project may hold up the others in one round of signals work.
 const PROJECT_SLICE: Duration = Duration::from_secs(10);
 const MOVE_INTERVAL: Duration = Duration::from_secs(5);
 /// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
@@ -30,28 +30,6 @@ const LOST_LEASE_STOP: Duration = Duration::from_secs(10);
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
-
-    let mut cli_args = std::env::args().skip(1);
-    if let Some(first) = cli_args.next() {
-        match first.as_str() {
-            "run-evals" => {
-                match eval_worker::parse_cli_args(cli_args)? {
-                    eval_worker::CliAction::Help => print!("{}", eval_worker::CLI_USAGE),
-                    eval_worker::CliAction::Run(config) => {
-                        eval_worker::run_cli(config).await?;
-                    }
-                }
-                return Ok(());
-            }
-            "-h" | "--help" => {
-                println!("Usage: server [run-evals [OPTIONS]]");
-                println!();
-                println!("Run without arguments to start the HTTP/ConnectRPC collector server.");
-                return Ok(());
-            }
-            other => anyhow::bail!("unknown subcommand `{other}` (expected `run-evals`)"),
-        }
-    }
 
     let memory_bytes = memory::process_limit().await?;
     let pool_config = ProjectPoolConfig::from_env().within(memory_bytes);
@@ -86,12 +64,6 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(15)
         .max(1);
-    let graph_interval_secs: u64 = std::env::var("GRAPH_INTERVAL_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(15)
-        .max(1);
-
     let controlplane = PgControlPlaneStore::connect(&database_url)
         .await
         .context("connecting to django postgres")?;
@@ -106,7 +78,6 @@ async fn main() -> anyhow::Result<()> {
         controlplane.clone(),
         Arc::clone(&judges),
         Duration::from_secs(signals_interval_secs),
-        Duration::from_secs(graph_interval_secs),
         worker_stopped,
     );
 
@@ -182,9 +153,7 @@ async fn main() -> anyhow::Result<()> {
         ingest_buffered = cfg.ingest_buffered,
         signals_interval_secs,
         signals_window_days = cfg.signals_window_days,
-        graph_interval_secs,
-        graph_window_days = cfg.graph_window_days,
-        "unified multi-project otel + signals + graph server listening"
+        "unified multi-project otel + signals server listening"
     );
 
     let (stopped, stop_reason) = tokio::sync::oneshot::channel();
@@ -233,15 +202,14 @@ async fn main() -> anyhow::Result<()> {
     lease.release().await
 }
 
-/// Spawns ONE unified async background scheduler that periodically ticks signals,
-/// execution graph, and Rust live span/trajectory evals across all open projects
+/// Spawns ONE unified async background scheduler that periodically ticks signals
+/// and Rust live span/trajectory evals across all open projects
 /// without ever blocking OTLP ingest.
 fn spawn_unified_worker(
     pool: Arc<ProjectStorePool>,
     controlplane: PgControlPlaneStore,
     judges: Arc<OpenRouterJevClient>,
     signals_interval: Duration,
-    graph_interval: Duration,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     let eval_state = EvalWorkerConfig::from_env().map(|cfg| {
@@ -267,8 +235,6 @@ fn spawn_unified_worker(
             tokio::time::interval_at(now + Duration::from_secs(2), signals_interval);
         signals_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        let mut graph_tick = tokio::time::interval_at(now + Duration::from_secs(5), graph_interval);
-        graph_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let eval_interval = eval_state
             .as_ref()
@@ -332,44 +298,6 @@ fn spawn_unified_worker(
                         ctx.signal_pace.ran(took, (took < PROJECT_SLICE).then_some(latest));
                     }
                 }
-                _ = graph_tick.tick() => {
-                    for pid in pool.open_project_ids() {
-                        if !stop.is_empty() {
-                            break;
-                        }
-                        let Some(ctx) = pool.peek(&pid) else { continue };
-                        if ctx.trace_store.is_invalidated()
-                            || !ctx.trace_store.is_complete()
-                            || !ctx.graph_pace.is_due()
-                        {
-                            continue;
-                        }
-                        let started = Instant::now();
-                        let latest = ctx.trace_store.last_change();
-                        let builder = Arc::clone(&ctx.graph_builder);
-                        match tokio::task::spawn_blocking(move || builder.amend_for(PROJECT_SLICE)).await {
-                            Ok(Ok(report)) => {
-                                if report.amended_traces > 0 {
-                                    tracing::info!(
-                                        project_id = %pid,
-                                        amended = report.amended_traces,
-                                        paths = report.total_paths,
-                                        revision = report.revision,
-                                        "background graph tick completed"
-                                    );
-                                }
-                            }
-                            Ok(Err(error)) => {
-                                tracing::warn!(project_id = %pid, ?error, "background graph tick failed");
-                            }
-                            Err(error) => {
-                                tracing::warn!(project_id = %pid, ?error, "background graph tick panicked");
-                            }
-                        }
-                        let took = started.elapsed();
-                        ctx.graph_pace.ran(took, (took < PROJECT_SLICE).then_some(latest));
-                    }
-                }
                 _ = eval_tick.tick(), if eval_state.is_some() => {
                     if let Some((ref matrix_provider, ref backend, ref cfg, ref spend)) = eval_state {
                         for pid in pool.open_project_ids() {
@@ -398,7 +326,7 @@ fn spawn_unified_worker(
 }
 
 /// Moves the older rows of projects, a slice of each in turn, so that a small project does not wait
-/// for a large one. The signals, graph, scores and day counts of a project wait for its rows.
+/// for a large one. The signals, scores and day counts of a project wait for its rows.
 async fn move_old_rows(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
     loop {
         let mut more = false;

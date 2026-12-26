@@ -26,8 +26,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { errorMessage } from "@/lib/otel-rpc/error";
-import type { MetricsSearch } from "@/lib/otel-rpc/page-search";
-import { modelsQuery, servicesQuery, telemetryMetricsQuery } from "@/lib/otel-rpc/queries";
+import {
+  type MetricsRange,
+  modelsQuery,
+  servicesQuery,
+  telemetryMetricsQuery,
+} from "@/lib/otel-rpc/queries";
 import {
   formatBucketFull,
   formatBucketStep,
@@ -39,6 +43,8 @@ import {
   METRICS_RANGES,
   nsToMs,
 } from "./format";
+
+export type MetricsSearch = { service?: string; model?: string; range?: MetricsRange };
 
 type BucketPoint = {
   ts: number;

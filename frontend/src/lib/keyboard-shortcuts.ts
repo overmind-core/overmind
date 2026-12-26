@@ -8,7 +8,6 @@ export const navigationKeys: Record<string, string> = {
   "/observability": "o",
   "/projects": "p",
   "/settings": "s",
-  "/telemetry/graph": "g",
   "/telemetry/reporting": "r",
   "/training": "u",
 };

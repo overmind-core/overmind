@@ -11,14 +11,12 @@ use std::{
 use anyhow::Context;
 use axum::Router;
 use evals::EvalStore;
-use graph::{GraphBuilder, GraphStore};
 use otel::{IngestConfig, IngestFlusher, IngestQueue};
 use signals::{SignalRunner, SignalStore, runner::DEFAULT_WINDOW_DAYS};
 use trace_types::OpenFile;
 
-use crate::{graph_service::GraphServer, service::SignalServer};
+use crate::service::SignalServer;
 
-pub const DEFAULT_GRAPH_WINDOW_DAYS: u32 = 30;
 const MAX_OPEN: usize = 16;
 /// The least memory with which every query of a large project finishes.
 const MIN_PROJECT_BYTES: u64 = 256 * 1024 * 1024;
@@ -36,7 +34,6 @@ pub struct ProjectPoolConfig {
     pub ingest_buffered: bool,
     pub ingest_config: IngestConfig,
     pub signals_window_days: i64,
-    pub graph_window_days: u32,
 }
 
 impl Default for ProjectPoolConfig {
@@ -49,7 +46,6 @@ impl Default for ProjectPoolConfig {
             ingest_buffered: true,
             ingest_config: IngestConfig::default(),
             signals_window_days: DEFAULT_WINDOW_DAYS,
-            graph_window_days: DEFAULT_GRAPH_WINDOW_DAYS,
         }
     }
 }
@@ -74,18 +70,12 @@ impl ProjectPoolConfig {
             .and_then(|v| v.trim().parse::<i64>().ok())
             .unwrap_or(DEFAULT_WINDOW_DAYS)
             .max(1);
-        let graph_window_days = std::env::var("GRAPH_WINDOW_DAYS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .unwrap_or(DEFAULT_GRAPH_WINDOW_DAYS)
-            .max(1);
 
         Self {
             data_dir,
             ingest_buffered,
             ingest_config: IngestConfig::from_env(),
             signals_window_days,
-            graph_window_days,
             ..Self::default()
         }
     }
@@ -109,9 +99,6 @@ pub struct ProjectContext {
     pub signal_store: SignalStore,
     pub signal_runner: Arc<SignalRunner>,
     pub signal_pace: Pace,
-    pub graph_store: GraphStore,
-    pub graph_builder: Arc<GraphBuilder>,
-    pub graph_pace: Pace,
     pub eval_store: EvalStore,
     pub ingest_queue: Option<IngestQueue>,
     pub rpc_service: Router,
@@ -184,14 +171,10 @@ impl ProjectContext {
         moved
     }
 
-    /// Whether signals or the graph still have to read spans. Nothing does that for a closed
-    /// project.
+    /// Whether signals still have to read spans. Nothing does that for a closed project.
     fn has_work(&self) -> bool {
         let latest = self.trace_store.last_change();
-        [&self.signal_pace, &self.graph_pace]
-            .iter()
-            .any(|pace| pace.done.load(Ordering::Acquire) < latest)
-            || !self.trace_store.is_complete()
+        self.signal_pace.done.load(Ordering::Acquire) < latest || !self.trace_store.is_complete()
     }
 
     fn take_flusher(&self) -> Option<IngestFlusher> {
@@ -306,7 +289,7 @@ impl ProjectStorePool {
     }
 
     /// Opens or retrieves the unified single-DuckDB context for `project_id`.
-    /// All telemetry (`spans`, `metrics`, `logs`), `signals`, and `graph` tables share
+    /// All telemetry (`spans`, `metrics`, `logs`) and `signals` tables share
     /// `<data_dir>/projects/<PROJECT_ULID>.duckdb` via cloned DuckDB connections.
     pub fn get_or_open(&self, project_id: &str) -> anyhow::Result<Arc<ProjectContext>> {
         let id = controlplane::normalize_uuid(project_id)
@@ -344,13 +327,6 @@ impl ProjectStorePool {
             .context("initializing shared signal store")?
             .holding(Arc::clone(&file));
 
-        let graph_conn = trace_store
-            .try_clone_connection()
-            .context("cloning duckdb connection for graph")?;
-        let graph_store = GraphStore::from_shared_connection(graph_conn, read_pool_size)
-            .context("initializing shared graph store")?
-            .holding(Arc::clone(&file));
-
         let eval_conn = trace_store
             .try_clone_connection()
             .context("cloning duckdb connection for evals")?;
@@ -370,12 +346,6 @@ impl ProjectStorePool {
             SignalRunner::new(Arc::new(trace_store.clone()), signal_store.clone())
                 .with_window_days(self.config.signals_window_days),
         );
-        let graph_builder = Arc::new(GraphBuilder::new(
-            Arc::new(trace_store.clone()),
-            graph_store.clone(),
-            self.config.graph_window_days,
-        ));
-
         let connect_svc = connectrpc::Router::new()
             .add_service(Arc::new(otel::service::TraceServer::new(
                 trace_store.clone(),
@@ -383,10 +353,6 @@ impl ProjectStorePool {
             .add_service(Arc::new(SignalServer::new(
                 signal_store.clone(),
                 Arc::clone(&signal_runner),
-            )))
-            .add_service(Arc::new(GraphServer::new(
-                graph_store.clone(),
-                Arc::clone(&graph_builder),
             )))
             .into_axum_service();
         let rpc_service = Router::new().fallback_service(connect_svc);
@@ -398,9 +364,6 @@ impl ProjectStorePool {
             signal_store,
             signal_runner,
             signal_pace: Pace::default(),
-            graph_store,
-            graph_builder,
-            graph_pace: Pace::default(),
             eval_store,
             ingest_queue,
             rpc_service,
