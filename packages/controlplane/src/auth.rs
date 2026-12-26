@@ -447,6 +447,7 @@ impl AuthRegistry {
 mod tests {
     use super::*;
     use crate::store::PgControlPlaneStore;
+    use chrono::{DateTime, Utc};
     use serde_json::json;
 
     #[test]
@@ -547,6 +548,30 @@ mod tests {
             .unwrap();
         assert_eq!(key.project_ids, vec![tenant.project_id]);
         assert!(key.can_write);
+
+        // A key with an address list is read from Postgres on every request.
+        sqlx::query("UPDATE overbae_apitoken SET allowed_ips = '[\"10.0.0.0/8\"]' WHERE id = $1")
+            .bind(key.key_id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let fresh = PgControlPlaneStore::connect(&url).await.unwrap();
+        let mut last_uses = Vec::new();
+        for _ in 0..2 {
+            fresh
+                .verify_api_key(&tenant.raw_key, Some("10.1.2.3"))
+                .await
+                .unwrap()
+                .unwrap();
+            let last_use: DateTime<Utc> =
+                sqlx::query_scalar("SELECT last_used_at FROM overbae_apitoken WHERE id = $1")
+                    .bind(key.key_id)
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap();
+            last_uses.push(last_use);
+        }
+        assert_eq!(last_uses[0], last_uses[1]);
 
         let registry = AuthRegistry::new(store.clone(), b"unit-secret".to_vec(), None).unwrap();
         let token = registry

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
+from django.utils import timezone
 from factories import make_project, make_span, make_user
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -175,6 +178,24 @@ def test_api_key_current_returns_scope():
     assert pinned.status_code == status.HTTP_200_OK
     assert pinned.data["scope"] == "project"
     assert pinned.data["resourceIds"] == [str(project.id)]
+
+
+def test_a_key_records_its_last_use_at_most_once_a_minute():
+    user, project = make_user(), make_project()
+    ProjectMembership.objects.create(user=user, project=project)
+    client, _ = _api_key_client(user, project=project)
+
+    def last_use_after_a_request():
+        assert client.get("/api/auth/api-keys/current/").status_code == status.HTTP_200_OK
+        return APIToken.objects.get(user=user).last_used_at
+
+    first = last_use_after_a_request()
+    assert first is not None
+    assert last_use_after_a_request() == first
+
+    stale = timezone.now() - timedelta(minutes=2)
+    APIToken.objects.filter(user=user).update(last_used_at=stale)
+    assert last_use_after_a_request() > stale
 
 
 def test_create_requires_project_or_scope():

@@ -1996,7 +1996,8 @@ register_dedicated_classes(dedicated_app, globals())
     image=api_server_image,
     secrets=[inference_secret],
     volumes={WEIGHTS_MOUNT: weights_vol},
-    scaledown_window=5,
+    min_containers=1 if MODAL_ENVIRONMENT == "overmind-prod" else 0,
+    scaledown_window=SCALEDOWN_WINDOW_SECONDS,
     # Proxy waits on worker.infer.remote through cold-start; 70B/72B first
     # load can exceed Modal's default 300s and return gateway 500s otherwise.
     timeout=WORKER_TIMEOUT_SECONDS,

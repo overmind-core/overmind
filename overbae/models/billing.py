@@ -90,6 +90,8 @@ class BillingTelemetry(models.Model):
         ordering = ["-timestamp"]
         indexes = [
             models.Index(fields=["user", "timestamp"], name="billing_tel_user_ts_idx"),
+            # Every credit check sums a user's amounts; this index holds them, so the rows stay unread.
+            models.Index(fields=["user"], include=["amount"], name="billing_tel_balance_idx"),
             models.Index(fields=["project", "timestamp"], name="billing_tel_project_ts_idx"),
             models.Index(fields=["cause_kind", "cause_id"], name="billing_tel_cause_idx"),
         ]

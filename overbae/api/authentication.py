@@ -1,4 +1,5 @@
 import ipaddress
+from datetime import timedelta
 
 from django.utils import timezone
 from rest_framework import exceptions
@@ -7,6 +8,8 @@ from rest_framework.permissions import SAFE_METHODS
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from overbae.models import APIToken
+
+LAST_USED_INTERVAL = timedelta(minutes=1)
 
 
 def ip_allowed(token: APIToken, client_ip: str | None) -> bool:
@@ -110,7 +113,9 @@ class APITokenBackend(BaseAuthentication):
         if not token.is_account_scoped and not token.allowed_project_ids():
             raise exceptions.AuthenticationFailed("The API key has no accessible project.")
 
-        APIToken.objects.filter(pk=token.pk).update(last_used_at=timezone.now())
+        now = timezone.now()
+        if token.last_used_at is None or now - token.last_used_at >= LAST_USED_INTERVAL:
+            APIToken.objects.filter(pk=token.pk).update(last_used_at=now)
 
         return (token.user, token)
 
