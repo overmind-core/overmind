@@ -3,16 +3,17 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
     path::Path,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
-use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
+use duckdb::{Appender, Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
 use serde_json::Value;
 use trace_types::{
-    OpenFile,
+    OpenFile, is_out_of_memory,
     texts::{self, TextIds, TextWriter, plain_place, restore_plain},
 };
 
@@ -70,6 +71,16 @@ CREATE TABLE IF NOT EXISTS eval_scores (
 CREATE INDEX IF NOT EXISTS eval_scores_source_idx ON eval_scores (source_type, source_id);
 CREATE INDEX IF NOT EXISTS eval_scores_trace_idx ON eval_scores (trace_id);
 ";
+
+/// The number each check gave a span, because reading `eval_scores.metrics` unpacks every reason.
+const CHECK_SCORES: &str = "CREATE TABLE check_scores (
+    span_id VARCHAR NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    name VARCHAR NOT NULL,
+    score DOUBLE NOT NULL
+);";
+/// DuckDB unpacks this many rows of a column together.
+const BLOCK_ROWS: i64 = 2_048;
 
 const SPAN_EVAL_SELECT: &str = "span_id, trace_id, version, intent, fingerprint, has_score, \
     score, metrics::VARCHAR, partial::VARCHAR, attempts, error";
@@ -147,11 +158,12 @@ impl EvalStore {
         Self::from_shared_connection(conn, READ_POOL_SIZE)
     }
 
-    pub fn from_shared_connection(writer: Connection, read_pool_size: usize) -> Result<Self> {
+    pub fn from_shared_connection(mut writer: Connection, read_pool_size: usize) -> Result<Self> {
         writer
             .execute_batch(texts::SCHEMA)
             .and_then(|()| writer.execute_batch(SCHEMA))
             .context("initializing evals schema")?;
+        fill_check_scores(&mut writer).context("reading the checks of earlier scores")?;
         // The trace store counts up from 1.
         let text_ids = Arc::new(TextIds::down(&writer)?);
         let pool_size = read_pool_size.max(1);
@@ -429,6 +441,13 @@ impl EvalStore {
                  VALUES ('span', ?, ?, ?, ?, ?)",
                 params![state.span_id, state.trace_id, state.score, metrics_json, now],
             )?;
+            let mut checks = check_appender(&tx)?;
+            for (name, metric) in &state.metrics {
+                if let Some(score) = metric.score {
+                    checks.append_row(params![state.span_id, now, name, score])?;
+                }
+            }
+            checks.flush()?;
         }
         tx.commit()?;
         Ok(stored_final)
@@ -683,6 +702,18 @@ impl EvalStore {
         }
         history.flush()?;
         drop(history);
+
+        let mut checks = check_appender(&tx)?;
+        for (past, _) in &added {
+            let metrics = past.evaluation.get("metrics").and_then(Value::as_object);
+            for (name, metric) in metrics.into_iter().flatten() {
+                if let Some(score) = metric.get("score").and_then(Value::as_f64) {
+                    checks.append_row(params![past.span_id, past.at_ms, name, score])?;
+                }
+            }
+        }
+        checks.flush()?;
+        drop(checks);
         texts.finish()?;
         tx.commit()?;
         Ok(added.len())
@@ -735,6 +766,64 @@ impl EvalStore {
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(rows)
     }
+}
+
+/// Gives a database without `check_scores` the table, with the checks of the scores it has.
+fn fill_check_scores(writer: &mut Connection) -> Result<()> {
+    let exists: bool = writer.query_row(
+        "SELECT count(*) > 0 FROM duckdb_tables() WHERE table_name = 'check_scores'",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    // A failed read ends its transaction, so the reads stay out of the one that writes.
+    let reader = writer.try_clone()?;
+    let mut read = reader.prepare(
+        "SELECT source_id, created_at_ms, m.key, try_cast(json_extract(m.value, '$.score') AS DOUBLE) AS number
+         FROM (SELECT * FROM eval_scores WHERE rowid >= ? AND rowid < ? AND source_type = 'span'), json_each(metrics) m
+         WHERE number IS NOT NULL",
+    )?;
+    let mut checks = |from: i64, until: i64| {
+        read.query_map([from, until], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<duckdb::Result<Vec<(String, i64, String, f64)>>>()
+    };
+    let rows: i64 = reader.query_row(
+        "SELECT COALESCE(max(rowid) + 1, 0) FROM eval_scores",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = writer.transaction()?;
+    tx.execute_batch(CHECK_SCORES)?;
+    let mut table = check_appender(&tx)?;
+    let mut parts: Vec<Range<i64>> = (0..rows)
+        .step_by(BLOCK_ROWS as usize)
+        .map(|from| from..rows.min(from + BLOCK_ROWS))
+        .collect();
+    while let Some(part) = parts.pop() {
+        let found = match checks(part.start, part.end) {
+            Err(error) if is_out_of_memory(&error) && part.end - part.start > 1 => {
+                let half = part.start + (part.end - part.start) / 2;
+                parts.extend([part.start..half, half..part.end]);
+                continue;
+            }
+            found => found?,
+        };
+        for (span_id, created_at_ms, name, score) in found {
+            table.append_row(params![span_id, created_at_ms, name, score])?;
+        }
+    }
+    table.flush()?;
+    drop(table);
+    tx.commit()?;
+    Ok(())
+}
+
+fn check_appender(conn: &Connection) -> duckdb::Result<Appender<'_>> {
+    conn.appender_with_columns("check_scores", &["span_id", "created_at_ms", "name", "score"])
 }
 
 fn drop_unfinished<'a>(
@@ -851,6 +940,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::model::EvalRowType;
 
     /// A database whose queries may use `megabytes`, as a project's database is.
     fn small_store(name: &str, megabytes: u64) -> (EvalStore, std::path::PathBuf) {
@@ -904,6 +994,57 @@ mod tests {
             "",
             "a check of many spans leaves their intents out"
         );
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_database_without_check_scores_gets_them_from_its_history_once() {
+        let (store, path) = small_store("checks", 64);
+        let checks = |conn: &Connection| -> Vec<(String, i64, String, f64)> {
+            conn.prepare("SELECT span_id, created_at_ms, name, score FROM check_scores ORDER BY ALL")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<duckdb::Result<_>>()
+                .unwrap()
+        };
+        // Together the reasons take more than the memory.
+        let past: Vec<PastEval> = (0..2_500)
+            .map(|n: u64| PastEval {
+                span_id: format!("{n:016x}"),
+                trace_id: "t".into(),
+                evaluation: json!({ "score": 0.5, "metrics": {
+                    "$.a/b": { "score": 0.25, "reason": input(n, 40 << 10) },
+                    "abstained": { "score": null, "reason": "no evidence" },
+                }, "trajectory": { "score": 0.1, "metrics": { "path": { "score": 0.1 } } } }),
+                at_ms: 7,
+            })
+            .collect();
+        for batch in past.chunks(100) {
+            store.import_past(batch).unwrap();
+        }
+        store.claim_span("live", "t", "").unwrap();
+        let mut live = SpanEvalState::empty("live", "t");
+        live.has_score = true;
+        live.metrics.insert("format".into(), Metric::abstained("e", "r").into_span_metric(EvalRowType::Llm));
+        live.metrics.insert(
+            "tone".into(),
+            SpanMetric { score: Some(1.0), ..live.metrics["format"].clone() },
+        );
+        store.persist_span_eval(&live).unwrap();
+
+        let written = checks(&store.reader().unwrap());
+        assert_eq!(written.len(), 2_501);
+        assert_eq!(written[0], (format!("{:016x}", 0), 7, "$.a/b".into(), 0.25));
+        assert_eq!((written[2_500].2.as_str(), written[2_500].3), ("tone", 1.0));
+
+        store.reader().unwrap().execute_batch("DROP TABLE check_scores").unwrap();
+        for _ in 0..2 {
+            let conn = store.reader().unwrap().try_clone().unwrap();
+            let again = EvalStore::from_shared_connection(conn, 1).unwrap();
+            assert_eq!(checks(&again.reader().unwrap()), written);
+        }
         drop(store);
         let _ = std::fs::remove_file(path);
     }

@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::Result;
-use trace_types::texts::TextWriter;
+use trace_types::{is_out_of_memory, texts::TextWriter};
 use duckdb::{
     Connection, OptionalExt, Row, Transaction, params, params_from_iter, types::Value as SqlValue,
 };
@@ -62,10 +62,6 @@ fn exists(conn: &Connection, table: &str) -> Result<bool> {
         )
         .optional()?;
     Ok(found.is_some())
-}
-
-fn is_out_of_memory(error: &anyhow::Error) -> bool {
-    format!("{error:#}").contains("Out of Memory Error")
 }
 
 /// Renames the tables of an older layout. Call it before the tables are created. Returns whether

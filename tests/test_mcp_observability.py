@@ -97,6 +97,32 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
     assert dataset_job["id"] == str(dataset.id)
 
 
+def test_health_compares_each_check_with_the_period_before():
+    context, capability, _ = _context()
+    day = 86_400
+
+    def scored(score, days_ago):
+        at = time.time() - days_ago * day
+        span = make_span(
+            context.project,
+            capability=capability,
+            start_ns=int(at * 1e9),
+            eval_attributes={"score": score, "metrics": {"format": {"score": score}}},
+        )
+        store_spans(context.project, span, scored_at=at)
+
+    for score, days_ago in [(1.0, 1), (1.0, 2), (0.0, 8), (1.0, 9), (0.0, 20)]:
+        scored(score, days_ago)
+
+    result = call_tool("inspect_capability_health", {"capability": "support", "days": 7}, context)
+
+    body = result.structuredContent
+    assert (body["traces"]["n"], body["scoring"]["scored"]) == (2, 2)
+    [check] = body["scoring"]["metrics"]
+    assert (check["metric"], check["n"], check["pass_rate"]) == ("format", 2, 1.0)
+    assert (check["pass_rate_delta"], check["avg_score_delta"]) == (0.5, 0.5)
+
+
 def test_query_failures_includes_failed_check_when_span_average_passes():
     context, capability, _ = _context()
     store_spans(

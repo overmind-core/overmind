@@ -47,7 +47,6 @@ from overbae.services.mcp.contracts.observability import (
     FailureRow,
     GetJobInput,
     GetJobOutput,
-    HealthMetric,
     InspectCapabilityHealthInput,
     InspectCapabilityHealthOutput,
     LiveScoring,
@@ -70,7 +69,6 @@ from overbae.services.mcp.resources import (
 from overbae.services.model_activation import activation_progress
 from overbae.services.spans import classify_span_type
 
-_HEALTH_METRIC_CAP = 50
 _NS_PER_SECOND = 1_000_000_000
 
 
@@ -89,31 +87,12 @@ def _rate(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 3) if denominator else None
 
 
-def _health_metrics(current: dict[str, dict], previous: dict[str, dict]) -> list[HealthMetric]:
-    rows = []
-    for name, row in current.items():
-        metric = HealthMetric.model_validate(row)
-        old = previous.get(name)
-        if old and row["pass_rate"] is not None and old["pass_rate"] is not None:
-            metric.pass_rate_delta = round(row["pass_rate"] - old["pass_rate"], 3)
-        if old and row["avg_score"] is not None and old["avg_score"] is not None:
-            metric.avg_score_delta = round(row["avg_score"] - old["avg_score"], 3)
-        rows.append(metric)
-    rows.sort(key=lambda m: next((v for v in (m.pass_rate, m.avg_score) if v is not None), 1.0))
-    return rows[:_HEALTH_METRIC_CAP]
-
-
 def _inspect_capability_health_sync(
     payload: InspectCapabilityHealthInput, context: MCPContext
 ) -> InspectCapabilityHealthOutput:
     capability = (
         _capability_or_error(context.project, payload.capability) if payload.capability else None
     )
-    now = timezone.now()
-    current_start = now - dt.timedelta(days=payload.days)
-    previous_start = now - dt.timedelta(days=2 * payload.days)
-    current = health.summarize(context.project, capability, current_start, now)
-    previous = health.summarize(context.project, capability, previous_start, current_start)
     stats = otel_collector.capability_health(
         context.project.id,
         str(capability.id) if capability is not None else "",
@@ -127,9 +106,7 @@ def _inspect_capability_health_sync(
         "p95_duration_ms": stats.get("p95DurationMs"),
     }
 
-    scoring = LiveScoring.model_validate(
-        {**current, "metrics": _health_metrics(current["metrics"], previous["metrics"])}
-    )
+    scoring = LiveScoring.model_validate(health.scoring(stats))
     return InspectCapabilityHealthOutput(
         days=payload.days,
         capability=capability.slug if capability is not None else None,

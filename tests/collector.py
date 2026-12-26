@@ -127,7 +127,7 @@ def collector_server(*, llm_url=None, clerk_url=None):
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
 
-def store_spans(project, *spans):
+def store_spans(project, *spans, scored_at=None):
     """Put spans, with the scores in their ``eval_attributes``, in the project's trace store."""
     if project.owner_id is None:
         project.owner = make_user()
@@ -141,7 +141,7 @@ def store_spans(project, *spans):
             "spanId": span.span_id,
             "traceId": span.trace_id,
             "evaluation": span.eval_attributes,
-            "scoredAtMs": str(int(time.time() * 1000)),
+            "scoredAtMs": str(int((scored_at or time.time()) * 1000)),
         }
         for span in spans
         if span.eval_attributes
