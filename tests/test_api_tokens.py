@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from django.db import connection
 from django.utils import timezone
 from factories import make_project, make_span, make_user
 from rest_framework import status
@@ -196,6 +197,23 @@ def test_a_key_records_its_last_use_at_most_once_a_minute():
     stale = timezone.now() - timedelta(minutes=2)
     APIToken.objects.filter(user=user).update(last_used_at=stale)
     assert last_use_after_a_request() > stale
+
+
+def test_a_concurrent_request_does_not_write_the_last_use_again():
+    user, project = make_user(), make_project()
+    ProjectMembership.objects.create(user=user, project=project)
+    client, _ = _api_key_client(user, project=project)
+    other_request = timezone.now()
+
+    def other_request_writes_after_the_read(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if sql.startswith("SELECT") and "token_hash" in sql.partition("WHERE")[2]:
+            APIToken.objects.filter(user=user).update(last_used_at=other_request)
+        return result
+
+    with connection.execute_wrapper(other_request_writes_after_the_read):
+        assert client.get("/api/auth/api-keys/current/").status_code == status.HTTP_200_OK
+    assert APIToken.objects.get(user=user).last_used_at == other_request
 
 
 def test_create_requires_project_or_scope():

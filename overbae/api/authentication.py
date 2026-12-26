@@ -115,7 +115,10 @@ class APITokenBackend(BaseAuthentication):
 
         now = timezone.now()
         if token.last_used_at is None or now - token.last_used_at >= LAST_USED_INTERVAL:
-            APIToken.objects.filter(pk=token.pk).update(last_used_at=now)
+            # Matching the value read lets one of several concurrent requests write.
+            APIToken.objects.filter(pk=token.pk, last_used_at=token.last_used_at).update(
+                last_used_at=now
+            )
 
         return (token.user, token)
 
