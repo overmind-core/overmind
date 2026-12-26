@@ -24,7 +24,6 @@ next deploy retries:
   {user_id}/{finetuning_job_id}/metrics.json
 
 Modal secrets, under secret name "overmind-inference":
-  INFERENCE_API_KEY     — bearer token for RegisterAPIServer HTTP endpoints
   NEBIUS_API_KEY        — Nebius download; MUST be the key that submitted the job
   HF_TOKEN              — optional, needed for gated base models during merge
   AWS_ACCESS_KEY_ID     — S3 checkpoint archive (CloudBucketMount)
@@ -374,7 +373,6 @@ quantize_image = attach_modelfam(quantize_image)
 
 api_image = attach_modelfam(
     modal.Image.debian_slim(python_version="3.11").pip_install(
-        "fastapi>=0.100.0",
         "openai>=1.0.0",
     )
 )
@@ -680,51 +678,6 @@ class RegisterAPIServer:
             base_model=base_model,
             quantize=quantize,
         )
-
-    @modal.asgi_app()
-    def api(self):
-        from fastapi import Depends, FastAPI, HTTPException
-        from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-        from pydantic import BaseModel
-
-        web = FastAPI(title="Overmind Register API")
-        bearer = HTTPBearer()
-
-        def _auth(creds: HTTPAuthorizationCredentials = Depends(bearer)):
-            if creds.credentials != os.environ.get("INFERENCE_API_KEY", ""):
-                raise HTTPException(status_code=401, detail="Unauthorized")
-
-        class RegisterRequest(BaseModel):
-            remote_job_id: str
-            model_id: str
-            provider: str = "modal"
-            user_id: str = ""
-            job_id: str = ""
-            quantize: bool = True
-
-        @web.get("/health")
-        def health():
-            return {"status": "ok"}
-
-        @web.post("/register", dependencies=[Depends(_auth)])
-        def register(req: RegisterRequest):
-            return self.register.local(
-                remote_job_id=req.remote_job_id,
-                model_id=req.model_id,
-                provider=req.provider,
-                user_id=req.user_id,
-                job_id=req.job_id,
-                quantize=req.quantize,
-            )
-
-        @web.get("/jobs/{remote_job_id}", dependencies=[Depends(_auth)])
-        def get_job(remote_job_id: str):
-            meta = _read_json(_weights_dir(remote_job_id) / ".meta.json")
-            if not meta:
-                raise HTTPException(status_code=404, detail="Job not found")
-            return meta
-
-        return web
 
 
 def _archive_to_s3(
