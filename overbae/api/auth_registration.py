@@ -82,7 +82,7 @@ class UserMeSerializer(serializers.ModelSerializer):
         # one, so the membership shortcut below would flag it complete mid-wizard.
         if onboarding and onboarding.status == "in_progress":
             return False
-        # Membership (invited, provisioned, seeded) IS the completed state —
+        # Membership (invited, provisioned) IS the completed state —
         # otherwise an account that can already see workspaces is sent through
         # the wizard.
         return user.project_memberships.exists()

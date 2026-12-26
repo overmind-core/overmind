@@ -80,7 +80,7 @@ Name by behavior. Plan-phase labels (P0/P1, "Phase N") stay out of code, comment
 - Stay in the asked scope: fix the stated thing plus genuine prerequisites, and list adjacent findings as "found but did not change". If the task is much bigger than framed, say so before editing.
 - Simple, self-evident fixes need typecheck and lint only; say plainly that tests did not run. When a suite run is warranted, run it once, tee to a log and grep the log.
 - Which tests to run (compose Postgres and Redis up): while editing, the feature's test file and its journey (`make test-journeys test_args="-k <name>"`); before a push, `make test`; when a change crosses ingest, sync, the worker, the gateway, MCP or the Console, `make test-journeys`; after a change to admission, landing or streaming, `make test-load`. CI runs the rest.
-- A change is finished when every surface that reflects it is updated: MCP, `seed_jobs`, `seed_demo`, the generated client, this file and the skills, and the docs repo at `../docs` (pr-etiquette skill lists them). CI cannot catch these.
+- A change is finished when every surface that reflects it is updated: MCP, `seed_jobs`, the generated client, this file and the skills, and the docs repo at `../docs` (pr-etiquette skill lists them). CI cannot catch these.
 - When a change makes this file, a skill, a hook message or another agent doc untrue, update or delete that line in the same PR; the pr-etiquette skill lists the places to search. There is one copy of every rule.
 - Commit messages: short subject plus at most one body line, no co-author trailers. Commit and push only when asked; on a sweep branch, one commit per observation.
 
@@ -117,4 +117,3 @@ One source serves all three tools:
 - Vite on WSL serves stale module transforms after bulk file changes made outside the editor; a hard reload won't fix it, so restart Vite. Tell: runtime "X is not defined" for code tsc accepts.
 - Two table implementations exist (`components/ui/data-table.tsx` and `components/datasets/notebook/rows-grid.tsx`); check a table fix in both.
 - `--border` has almost no contrast headroom; the ramp is bare, `/70`, `/60`. Run `bun run check:contrast -- --all` before you lower a border opacity.
-- `manage.py seed_demo` must keep every job and run terminal and every span scored, or their jobs drive them against real providers (seed-demo-data skill).

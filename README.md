@@ -65,7 +65,7 @@ make up               # Postgres, Redis, API on :8000, Console on :5173, collect
 
 Document uploads include local English OCR for scanned PDFs, embedded images and direct PNG/JPEG/WebP uploads. Direct images are capped at 100 MB and 64 megapixels; animated images are not supported. The Docker image includes Tesseract and its English/orientation data. For workers or backend tests outside Docker, install `tesseract-ocr`, `tesseract-ocr-eng` and `tesseract-ocr-osd` on Debian/Ubuntu, or `brew install tesseract` on macOS. No external OCR service is required.
 
-On first boot the API runs migrations; Swagger is at `/api/docs/`. Sign in at `http://localhost:5173` with any email and password. `docker compose exec api python manage.py seed_demo --owner <your email>` loads a full demo workspace.
+On first boot the API runs migrations; Swagger is at `/api/docs/`. Sign in at `http://localhost:5173` with any email and password.
 
 <details>
 <summary><b>What the API needs to boot</b></summary>

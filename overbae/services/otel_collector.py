@@ -659,7 +659,6 @@ _RPC_SIGNALS_INSIGHTS = "/api.v1.SignalService/GetSignalInsights"
 _RPC_SIGNALS_RUN = "/api.v1.SignalService/RunSignals"
 _RPC_LIST_MODELS = "/api.v1.TraceService/ListModels"
 _RPC_LIST_SERVICES = "/api.v1.TraceService/ListServices"
-_RPC_REBUILD_GRAPH = "/api.v1.GraphService/RebuildGraph"
 
 
 def _call(
@@ -890,21 +889,16 @@ def run_signals(project_id: Any) -> dict[str, Any]:
     return _call(project_id, _RPC_SIGNALS_RUN, {})
 
 
-def rebuild_graph(project_id: Any) -> dict[str, Any]:
-    return _call(project_id, _RPC_REBUILD_GRAPH, {})
-
-
 def import_history(
     project_id: Any,
     *,
-    evaluations: list[dict[str, Any]] | None = None,
-    signal_events: list[dict[str, Any]] | None = None,
+    evaluations: list[dict[str, Any]],
 ) -> None:
-    """Keep scores and signal events made elsewhere. A span scored before it arrives is final."""
+    """Keep scores made elsewhere. A span scored before it arrives is final."""
     _call(
         project_id,
         _RPC_IMPORT_HISTORY,
-        {"evaluations": evaluations or [], "signalEvents": signal_events or []},
+        {"evaluations": evaluations},
         token_type="service",
     )
 

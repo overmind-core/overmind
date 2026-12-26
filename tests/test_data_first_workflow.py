@@ -5,33 +5,19 @@ from unittest.mock import patch
 
 import pytest
 from django.urls import reverse
-from job_queue import run_jobs
 from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
-from overbae.management.commands.seed_demo import (
-    reset_research_demo,
-    seed_model_workflows,
-    seed_research_experiment,
-)
 from overbae.models import (
     DataPartitionPlan,
     Dataset,
-    DecisionPerformanceRun,
     NativeEvaluationPlan,
     Project,
     ProjectMembership,
-    ResearchAssignment,
-    ResearchExperiment,
-    ResearchTriggerEvent,
-    TrainingPlan,
     User,
 )
 from overbae.services import (
-    experiment_conversation,
     native_evaluation,
-    research,
-    research_experiments,
 )
 from overbae.services.datasets import (
     land,
@@ -413,58 +399,3 @@ def test_a_partition_with_fewer_free_groups_than_roles_is_still_refused(tmp_path
     }
     with pytest.raises(InputValidationError, match="Too few independent"):
         partition_assignment.assign(records, len(records), recipe, tmp_path)
-
-
-def test_the_demo_experiment_is_finished_wakes_no_agent_and_resets():
-    project, _, _ = workspace()
-    user = project.memberships.get().user
-    experiment = seed_research_experiment(project, user)
-    run_jobs()
-    run = ResearchAssignment.objects.get(project=project)
-    assert run.state == "completed"
-    assert set(run.agents.values_list("state", flat=True)) <= research.TERMINAL
-    assert not run.agents.filter(actions__state__in=["pending", "running"]).exists()
-    said = [
-        (message["role"], message["status"])
-        for message in experiment_conversation.conversation(experiment)
-    ]
-    assert said[0] == ("user", "delivered") and said[-1] == ("assistant", "completed")
-    assert "split" in [
-        node["id"] for node in research_experiments.describe(experiment)["document"]["nodes"]
-    ]
-    event = ResearchTriggerEvent.objects.create(
-        project=project,
-        source_kind="dataset",
-        source_id="demo-publication",
-        source_version="a" * 64,
-        fingerprint="b" * 64,
-        payload={"bindings": {}},
-        occurred_at=run.created_at,
-        matched_at=run.created_at,
-    )
-    reset_research_demo([project.slug])
-    assert not ResearchTriggerEvent.objects.filter(pk=event.pk).exists()
-    assert not ResearchExperiment.objects.filter(project=project).exists()
-    assert not ResearchAssignment.objects.filter(project=project).exists()
-
-
-def test_demo_model_workflows_remain_terminal_and_reset_without_provider_work():
-
-    project, _, _ = workspace()
-    with patch(
-        "overbae.core.decisions.request_once",
-        side_effect=AssertionError("demo must not call providers"),
-    ):
-        seed_model_workflows(project)
-    assert set(
-        DataPartitionPlan.objects.filter(project=project).values_list("state", flat=True)
-    ) == {"completed"}
-    comparison = NativeEvaluationPlan.objects.get(project=project)
-    assert comparison.state == "completed"
-    assert comparison.results["demo"] is True
-    assert comparison.results["comparisons"]["demo"]["raw"]["candidate"]["benchmarks"]
-    assert DecisionPerformanceRun.objects.get(project=project).state == "completed"
-    plan = TrainingPlan.objects.get(project=project)
-    assert plan.state == "discovery"
-    assert plan.specification["selection"] is None
-    assert plan.specification["evidence"] == []
