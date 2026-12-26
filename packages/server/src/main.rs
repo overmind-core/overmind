@@ -31,6 +31,10 @@ const LOST_LEASE_STOP: Duration = Duration::from_secs(10);
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
+    if let Some(argument) = std::env::args().nth(1) {
+        anyhow::bail!("unexpected argument `{argument}`: the server takes none");
+    }
+
     let memory_bytes = memory::process_limit().await?;
     let pool_config = ProjectPoolConfig::from_env().within(memory_bytes);
     let database_url = database_url_from_env()?;
