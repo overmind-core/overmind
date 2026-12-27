@@ -233,14 +233,17 @@ class InferenceClient:
         elif not weights_path and row is not None:
             weights_path = row.weights_path
 
-        if self._base_url and not (row is not None and row.inference_contract == "decision"):
+        # A deployment that failed or was cancelled before its files landed has no path, and the
+        # gateway refuses a delete without one.
+        if (
+            self._base_url
+            and weights_path
+            and not (row is not None and row.inference_contract == "decision")
+        ):
             try:
-                del_headers = dict(self._headers)
-                if weights_path:
-                    del_headers[WEIGHTS_PATH_HEADER] = weights_path
                 resp = requests.delete(
                     f"{self._base_url}/models/{model_id}",
-                    headers=del_headers,
+                    headers={**self._headers, WEIGHTS_PATH_HEADER: weights_path},
                     timeout=30,
                 )
                 if not resp.ok and resp.status_code != 404:
