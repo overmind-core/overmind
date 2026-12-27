@@ -267,7 +267,7 @@ def test_mixed_large_payload_soak(
                     {
                         "name": "soak",
                         "dataset": dataset["id"],
-                        "judge_model": "gpt-5.6-terra",
+                        "judge_model": "gpt-6.1-terra",
                         "targets": [
                             {
                                 "mode": "generate",

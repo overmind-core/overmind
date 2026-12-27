@@ -15,20 +15,20 @@
 
 /**
  * * `` -
- * * `gpt-5.6-luna` - gpt-5.6-luna
- * * `gpt-5.6-terra` - gpt-5.6-terra
+ * * `gpt-6-luna` - gpt-6-luna
+ * * `gpt-6.1-terra` - gpt-6.1-terra
  * * `claude-sonnet-5` - claude-sonnet-5
- * * `claude-haiku-4-5` - claude-haiku-4-5
+ * * `claude-haiku-5-5` - claude-haiku-5-5
  * * `gemini-3.1-pro-preview` - gemini-3.1-pro-preview
  * * `gemini-3.8-flash` - gemini-3.8-flash
  * * `deepseek-v3.2` - deepseek-v3.2
  * @export
  */
 export const JudgeModelEnum = {
-    gpt_5_6_luna: 'gpt-5.6-luna',
-    gpt_5_6_terra: 'gpt-5.6-terra',
+    gpt_6_luna: 'gpt-6-luna',
+    gpt_6_1_terra: 'gpt-6.1-terra',
     claude_sonnet_5: 'claude-sonnet-5',
-    claude_haiku_4_5: 'claude-haiku-4-5',
+    claude_haiku_5_5: 'claude-haiku-5-5',
     gemini_3_1_pro_preview: 'gemini-3.1-pro-preview',
     gemini_3_8_flash: 'gemini-3.8-flash',
     deepseek_v3_2: 'deepseek-v3.2'

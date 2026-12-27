@@ -38,8 +38,8 @@ def test_availability_needs_the_openrouter_key(no_keys, monkeypatch):
 
 def test_resolve_model_returns_the_head_of_the_chain(no_keys, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-    assert resolve_model(TaskType.JUDGE_SCORING) == "gpt-5.6-luna"
-    assert resolve_model(TaskType.DEFAULT) == "gpt-5.6-luna"
+    assert resolve_model(TaskType.JUDGE_SCORING) == "gpt-6-luna"
+    assert resolve_model(TaskType.DEFAULT) == "gpt-6-luna"
 
 
 def test_resolve_model_raises_without_a_key(no_keys):
