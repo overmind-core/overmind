@@ -109,6 +109,7 @@ def test_deployed_models_delete_marks_deleted(scripted):
     u = make_user()
     p = make_project(member=u)
     m = _deployed_model(p)
+    DeployedModel.objects.filter(pk=m.pk).update(weights_path="/weights/ft-saved")
 
     r = auth_client(u).delete(reverse("deployedmodel-detail", args=[str(m.id)]))
     assert r.status_code == status.HTTP_204_NO_CONTENT
