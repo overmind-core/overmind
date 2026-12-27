@@ -88,59 +88,6 @@ def undelivered(assignment):
     return assignment.user_messages.filter(sdk_event_id__isnull=True).exclude(state="removed")
 
 
-def instruction_history(assignment):
-    messages = {
-        item["request_key"]: str(item["id"])
-        for item in assignment.user_messages.values("request_key", "id")
-    }
-    events = (
-        assignment.events.filter(
-            Q(kind__in=["request_received", "resumed", "question_answered"])
-            | Q(kind="agent_message", agent__isnull=True, payload__sender="user")
-        )
-        .exclude(kind="resumed", payload__has_key="automatic")
-        .order_by("-pk")
-    )
-    questions = {
-        event["payload"]["question"]: event["payload"]["questions"]
-        for event in assignment.events.filter(kind="user_question").values("payload")
-    }
-    records, size, seen = [], 0, set()
-    for event in events[:200]:
-        payload = event.payload
-        text = payload.get("instructions") or payload.get("message") or payload.get("text")
-        if not text:
-            continue
-        message_id = payload.get("user_message") or (
-            payload.get("message") or messages.get(payload.get("request_key"))
-            if "instructions" in payload
-            else None
-        )
-        if message_id and message_id in seen:
-            continue
-        entry = {
-            "event": event.pk,
-            "at": event.created_at.isoformat(),
-            "kind": event.kind,
-            "user_message": message_id,
-            "question": payload.get("question"),
-            "questions": questions.get(payload.get("question")),
-            "text": text,
-        }
-        length = len(json.dumps(entry))
-        if size + length > 32000:
-            break
-        records.append(entry)
-        size += length
-        if message_id:
-            seen.add(message_id)
-    return {
-        "authority": "User instruction provenance; only the current request defines work to complete.",
-        "entries": list(reversed(records)),
-        "omitted_events": max(0, events.count() - len(records)),
-    }
-
-
 # Tools that address a teammate. A lead that works alone has none to address.
 TEAM_TOOLS = {"delegate", "manage_agent", "review_handoff", "message_agent", "inspect_agent"}
 # Experiment operations that save the flow.

@@ -50,11 +50,8 @@ def request_context(db, monkeypatch):
 @pytest.mark.parametrize(
     ("surface", "service"),
     [
-        ("prepare", "overbae.api.training_preparation.begin_preparation"),
-        ("retry_preparation", "overbae.api.training_preparation.retry_preparation"),
         ("retry_training", "overbae.api.views.retry_training_preparation"),
         ("recommend", "overbae.services.recommendation.get_recommendation"),
-        ("deploy", "overbae.api.views.retry_deployment"),
         ("retry_deployment", "overbae.api.views.retry_deployment"),
     ],
 )
@@ -66,18 +63,12 @@ def test_api_only_exposes_authored_validation_messages(
     detail = "Choose a supported configuration." if known else PRIVATE_DIAGNOSTIC
     operation = Mock(side_effect=failure_type(detail))
     monkeypatch.setattr(service, operation)
-    if surface in {"deploy", "retry_deployment"}:
+    if surface == "retry_deployment":
         job.status = "succeeded"
         job.save(update_fields=["status"])
     routes = {
-        "prepare": (
-            "/api/training-preparations/",
-            {"dataset": str(dataset.id), "model": job.base_model, "context_length": 4096},
-        ),
-        "retry_preparation": (f"/api/training-preparations/{prep.id}/retry/", {}),
         "retry_training": (f"/api/finetuning-jobs/{job.id}/retry/", {}),
         "recommend": ("/api/finetuning-jobs/recommend/", {"dataset_id": str(dataset.id)}),
-        "deploy": (f"/api/deployed-models/{deployment.id}/deploy/", {}),
         "retry_deployment": (f"/api/deployed-models/{deployment.id}/retry/", {}),
     }
     url, body = routes[surface]
@@ -90,7 +81,7 @@ def test_api_only_exposes_authored_validation_messages(
     else:
         assert PRIVATE_DIAGNOSTIC in caplog.text
     job.refresh_from_db()
-    assert job.status == ("succeeded" if surface in {"deploy", "retry_deployment"} else "failed")
+    assert job.status == ("succeeded" if surface == "retry_deployment" else "failed")
 
 
 def test_connector_discovery_keeps_transport_diagnostics_out_of_the_response(db, scripted, caplog):

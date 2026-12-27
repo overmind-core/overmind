@@ -177,27 +177,6 @@ def _is_tool_call_only_content(content: str) -> bool:
     return not any(c.isalpha() for c in remaining)
 
 
-def graded_text(value: Any) -> str:
-    """The string a grader compares. An assistant message is its completion,
-    matching ``_final_output``, so a stored tool call is not dumped as JSON.
-    """
-    if isinstance(value, str):
-        return value
-    if value is None:
-        return ""
-    if isinstance(value, dict) and value.get("role") == "assistant":
-        return _final_output([value])
-    if isinstance(value, dict):
-        for key in ("final_output", "output"):
-            inner = value.get(key)
-            if isinstance(inner, str):
-                return inner
-            if isinstance(inner, dict):
-                return json.dumps(inner, default=str)
-        return json.dumps(value, default=str)
-    return str(value)
-
-
 def _final_output(messages: list[dict[str, Any]]) -> str:
     """A real response beats a pure tool-call dispatch, which is only a fallback."""
     tool_call_fallback = ""
@@ -632,31 +611,6 @@ def normalize_messages(
         if isinstance(obj, dict):
             defs = chatml.parse_tool_definitions(obj.get("tools"))
     return _build(msgs, defs, meta)
-
-
-def normalize_generation(
-    input_value: Any,
-    output_messages: list[dict[str, Any]],
-    tool_definitions: list[dict[str, Any]] | None = None,
-    metadata: dict[str, Any] | None = None,
-    request: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    meta = {"source": "dataset_run", **(metadata or {})}
-    in_msgs = chatml.parse_messages(input_value)
-    if in_msgs is None:
-        raw = chatml.maybe_parse_json(input_value)
-        in_msgs = [{"role": "user", "content": _as_text(raw)}] if raw not in (None, "") else []
-    normalized_output = [chatml.normalize_message(m) for m in output_messages]
-    messages = [*in_msgs, *normalized_output]
-    normalized = _build(messages, tool_definitions or [], meta, output_start=len(in_msgs))
-    if request:
-        request_messages, truncated = _apply_size_guard(request.get("messages", []))
-        normalized["model_request"] = {
-            "messages": request_messages,
-            "tools": request.get("tools", []),
-            "truncated": truncated,
-        }
-    return normalized
 
 
 def structure_trajectory(normalized: dict[str, Any]) -> dict[str, Any]:

@@ -3,7 +3,6 @@ import uuid
 from unittest.mock import patch
 
 import pytest
-from django.urls import reverse
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
@@ -84,11 +83,6 @@ def test_many_decision_questions_remain_inspectable_through_paged_receipts():
             page = call_tool("inspect_training_progress", args, context)
             assert not page.isError, page.structuredContent
             detail = page.structuredContent["progress"]
-            rest = client.get(
-                reverse("finetuningjob-monitoring-evidence", kwargs={"id": job.pk}),
-                {k: v for k, v in args.items() if k != "job"},
-            )
-            assert rest.status_code == 200 and rest.json() == detail
             collected.update({item["key"]: item["value"] for item in detail["items"]})
             offset = detail["next_offset"]
         assert collected == families

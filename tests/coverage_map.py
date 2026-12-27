@@ -246,30 +246,6 @@ COVERAGE_MAP: dict[str, Entry] = {
         "A pipeline step runs from its retained package with its pinned runtime and no "
         "network; a failed exit never reports success.",
     ),
-    "assistant-turn": Entry(
-        S2,
-        INVARIANT,
-        "A turn runs from a message to the reply and saves every step: a turn whose worker "
-        "was lost continues its reply on another without running a call again, one lost too "
-        "often is marked interrupted and writes nothing more, a stop ends it at the next "
-        "step, a question ends it, and a dataset's deletion removes its copies from the "
-        "workspace. A publish runs its package on a sample first and publishes nothing when "
-        "the sample fails; the first message carries each version's fit and profile; a "
-        "dataset made with an intent or a brief queues one first pass, one for a split.",
-    ),
-    "assistant-api": Entry(
-        S1,
-        CONTRACT,
-        "Only a project member reaches a thread; the stream resumes after a cursor without "
-        "repeating an event; a guest cannot send.",
-    ),
-    "assistant-results": Entry(
-        S3,
-        CONTRACT,
-        "A presented result holds the rows and images the kernel computed; a file that is "
-        "missing or not a table or image refuses the document, and only a project member "
-        "reads an image.",
-    ),
     "api-compression": Entry(
         S4,
         CONTRACT,
@@ -282,13 +258,6 @@ COVERAGE_MAP: dict[str, Entry] = {
         "New Relic receives each request's and task's IDs and release, every caught failure "
         "and error log as an error grouped by its message, failures from outside a "
         "transaction, and no health-check transactions.",
-    ),
-    "workspaces": Entry(
-        S3,
-        CONTRACT,
-        "Every workspace provider keeps a conversation's variables between cells, copies a "
-        "version in once and read-only, reports a kernel that ended and starts another with "
-        "the files kept, and keeps a project from the data, processes and network of others.",
     ),
     "metrics-math": Entry(
         S3,
@@ -326,13 +295,6 @@ COVERAGE_MAP: dict[str, Entry] = {
         S3,
         LOGIC,
         "Hyperparameters, context budgets, batching, eval schedules and monitoring plans.",
-    ),
-    "home-setup": Entry(
-        S4,
-        LOGIC,
-        "Home shows one setup stage the server decides: the install prompt until the "
-        "repository is scanned, the checklist while a first step is left, then prompts. A "
-        "stopped deployment still counts as deployed, and no stage shows before its data loads.",
     ),
     "experiments": Entry(
         S2,

@@ -96,7 +96,7 @@ export interface DatasetSplitCreateRequest {
      */
     deduplicate?: boolean;
     /**
-     * Queue the assistant's first pass, which starts once the source lands.
+     * Start the Workshop agent on each half when the source lands.
      * @type {boolean}
      * @memberof DatasetSplitCreateRequest
      */

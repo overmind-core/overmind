@@ -1,5 +1,4 @@
 from django.db import transaction
-from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from pydantic import ValidationError as ContractError
@@ -12,17 +11,9 @@ from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.jobs import enqueue
 from overbae.models import Project, ResearchAssignment
-from overbae.services import research, research_experiments, research_qualification
+from overbae.services import research, research_experiments
 from overbae.services.research_contract import ResearchRequest
-from overbae.tasks.research import advance, qualify
-
-
-class ResearchQualificationSerializer(serializers.Serializer):
-    artifact = serializers.UUIDField()
-    cell = serializers.UUIDField()
-    request_key = serializers.CharField(max_length=100)
-    positive = serializers.CharField(default="1", max_length=100)
-    negative = serializers.CharField(default="0", max_length=100)
+from overbae.tasks.research import advance
 
 
 class ResearchResumeSerializer(serializers.Serializer):
@@ -120,23 +111,3 @@ class ResearchViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from exc
         return Response(ResearchSerializer(assignment).data)
-
-    @extend_schema(request=ResearchQualificationSerializer, responses=ResearchSerializer)
-    @action(detail=True, methods=["post"])
-    def qualify(self, request, pk=None):
-        body = ResearchQualificationSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        assignment = self.get_object()
-        try:
-            with transaction.atomic():
-                receipt = research_qualification.request(assignment, **body.validated_data)
-                enqueue(qualify, receipt.pk)
-        except InputValidationError as exc:
-            raise ValidationError(exc.detail) from exc
-        return Response(ResearchSerializer(assignment).data)
-
-    @extend_schema(responses={(200, "application/octet-stream"): bytes})
-    @action(detail=True, methods=["get"], url_path=r"artifacts/(?P<artifact>[^/.]+)")
-    def artifact(self, request, pk=None, artifact=None):
-        retained = get_object_or_404(self.get_object().artifacts, pk=artifact)
-        return FileResponse(retained.file.open("rb"), as_attachment=True)

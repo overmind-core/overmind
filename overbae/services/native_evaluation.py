@@ -52,7 +52,6 @@ logger = logging.getLogger(__name__)
 LOCAL_STAGES = {"verify_inputs", "fit_calibration", "score"}
 
 PURPOSES = ("development", "final")
-TEMPERATURES = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
 
 def require_available(plan):

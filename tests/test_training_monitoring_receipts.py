@@ -192,7 +192,6 @@ def test_background_collection_reads_full_artifact_once(monitoring_job, fake_mod
     check.refresh_from_db()
     assert check.evidence.name == saved_name
     assert fake_modal.spawns() == []
-    assert all(name != "get_monitoring_examples" for _, name, _, _ in fake_modal.log)
 
 
 @pytest.mark.django_db

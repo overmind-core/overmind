@@ -60,10 +60,10 @@ Self-hosting keeps traces and training data inside your own network. The hosted 
 ```bash
 git clone https://github.com/overmind-core/overmind.git && cd overmind
 cp .env.example .env    # set the required keys below
-make up               # Postgres, Redis, API on :8000, Console on :5173, collector on :4318, worker, Workshop sandbox, Grafana on :3001
+make up               # Postgres, Redis, API on :8000, Console on :5173, collector on :4318, worker, Workshop sandbox
 ```
 
-Document uploads include local English OCR for scanned PDFs, embedded images and direct PNG/JPEG/WebP uploads. Direct images are capped at 100 MB and 64 megapixels; animated images are not supported. The Docker image includes Tesseract and its English/orientation data. For workers or backend tests outside Docker, install `tesseract-ocr`, `tesseract-ocr-eng` and `tesseract-ocr-osd` on Debian/Ubuntu, or `brew install tesseract` on macOS. No external OCR service is required.
+Document uploads include local OCR (English by default) for scanned PDFs, embedded images and direct PNG/JPEG/WebP uploads. Direct images are capped at 100 MB and 64 megapixels; animated images are not supported. The Docker image includes Tesseract and its English/orientation data. For workers or backend tests outside Docker, install `tesseract-ocr`, `tesseract-ocr-eng` and `tesseract-ocr-osd` on Debian/Ubuntu, or `brew install tesseract` on macOS. No external OCR service is required.
 
 On first boot the API runs migrations; Swagger is at `/api/docs/`. Sign in at `http://localhost:5173` with any email and password.
 
@@ -91,7 +91,7 @@ Fine-tuning and serving also need the Modal workers deployed (`modal deploy over
 Self-hosted login uses email and password. Keep Clerk and Stripe secrets blank.
 Data Workshop transformations are authored by your native coding agent through MCP;
 the platform stores source files, immutable cell versions and execution receipts.
-There is no platform Workshop agent or ChatGPT account connection.
+There is no ChatGPT account connection.
 Reusable scripts, cross-source revisions and continuous bindings use the dedicated
 [Workshop runtime and package protocol](https://docs.overmindlab.ai/reference/pipelines).
 See [self-hosting](https://docs.overmindlab.ai/how-to/self-host) for configuration

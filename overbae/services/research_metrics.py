@@ -15,10 +15,6 @@ from overbae.models import (
 from overbae.services import experiment_training, research_requests
 
 NAMESPACE = "Overmind/Research"
-PUBLISHED = (
-    ("SecondsToRun", "seconds_to_run", "Seconds"),
-    ("ModelCallsBeforeRun", "model_calls_before_run", "Count"),
-)
 
 
 def automation(experiment):
@@ -115,32 +111,3 @@ def request(run):
         # Reported tokens at published prices: an estimate, not a provider invoice.
         "estimated_model_cost_usd": round(cost, 6) if cost is not None else None,
     }
-
-
-def reached_run(after, until):
-    """What each request whose lead started a run in ``(after, until]`` measured."""
-    runs = ResearchAssignment.objects.filter(
-        agents__parent__isnull=True,
-        agents__actions__tool="experiment",
-        agents__actions__state="completed",
-        agents__actions__result__run__isnull=False,
-        agents__actions__completed_at__gt=after,
-        agents__actions__completed_at__lte=until,
-    ).distinct()
-    return [measured for run in runs if (measured := request(run))]
-
-
-def metric_data(measured, *, cluster):
-    """One CloudWatch datapoint per measured figure. A figure nothing measured is left out:
-    a missing sample must not read as a fast request."""
-    return [
-        {
-            "MetricName": name,
-            "Dimensions": [{"Name": "ClusterName", "Value": cluster}],
-            "Value": item[key],
-            "Unit": unit,
-        }
-        for item in measured
-        for name, key, unit in PUBLISHED
-        if item[key] is not None
-    ]

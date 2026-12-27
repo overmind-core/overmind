@@ -9,8 +9,6 @@ iteration is bridged, one item at a time.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import queue
 import threading
 from collections.abc import AsyncIterator, Iterable, Iterator
@@ -92,51 +90,6 @@ def iter_keeping_idle_alive[T](
         # non-stream call still finishes after hangup. Close the Response if
         # that GPU time shows up on the bill.
         stopped.set()
-
-
-async def aiter_keeping_idle_alive[T](
-    source: AsyncIterator[T],
-    *,
-    ping: T,
-    interval_s: float = IDLE_PING_INTERVAL_S,
-) -> AsyncIterator[T]:
-    """Async counterpart of `iter_keeping_idle_alive`."""
-    q: asyncio.Queue[T | _End | _Fail] = asyncio.Queue()
-
-    async def _produce() -> None:
-        try:
-            async for item in source:
-                await q.put(item)
-        except asyncio.CancelledError:
-            raise
-        except BaseException as exc:
-            await q.put(_Fail(exc))
-        else:
-            await q.put(_End())
-        finally:
-            aclose = getattr(source, "aclose", None)
-            if aclose is not None:
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(aclose())
-
-    task = asyncio.create_task(_produce())
-    try:
-        yield ping
-        while True:
-            try:
-                item = await asyncio.wait_for(q.get(), timeout=interval_s)
-            except TimeoutError:
-                yield ping
-                continue
-            if isinstance(item, _End):
-                return
-            if isinstance(item, _Fail):
-                raise item.exc
-            yield item
-    finally:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.shield(task)
 
 
 class AsyncStream:

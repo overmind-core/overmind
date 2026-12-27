@@ -40,7 +40,6 @@ from overbae.models import (
     ProjectMembership,
     Prompt,
     User,
-    UserOnboarding,
 )
 from overbae.services.billing_ledger import CREDITS_PER_USD, MAX_TOPUP_USD, MIN_TOPUP_USD
 from overbae.services.codebase.flow import (
@@ -163,13 +162,6 @@ class ProjectMembershipCreateSerializer(serializers.Serializer):
                 }
             )
         return user
-
-
-class UserOnboardingSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = UserOnboarding
-        fields = "__all__"
-        read_only_fields = ["id", "user", "created_at"]
 
 
 def _validate_project_ownership(serializer_instance, value):
@@ -699,26 +691,6 @@ def _deployed_model_id(job: FinetuningJob) -> str | None:
         return str(job.deployed_model.id)
     except DeployedModel.DoesNotExist:
         return None
-
-
-class ModelSwapPromptRequestSerializer(serializers.Serializer):
-    pin = serializers.BooleanField(
-        required=False,
-        default=False,
-        help_text=(
-            "Write this one deployment's concrete model id into the code instead of the "
-            "capability's permanent alias. A run without a capability is always pinned."
-        ),
-    )
-
-
-class ModelSwapPromptSerializer(serializers.Serializer):
-    prompt = serializers.CharField()
-    pin = serializers.BooleanField()
-    capability_id = serializers.UUIDField(allow_null=True)
-    capability_name = serializers.CharField(allow_blank=True)
-    old_model = serializers.CharField()
-    new_model = serializers.CharField()
 
 
 def _describe_cell(job: FinetuningJob) -> dict | None:

@@ -1163,20 +1163,6 @@ def require_delivery(assignment, artifacts, delivery):
     return run
 
 
-def output_delivery(assignment):
-    # Dispatch imports the document service to admit executions.
-    from overbae.services import experiment_dispatch
-
-    return {
-        "completed_runs": [
-            experiment_dispatch.receipt_record(run)
-            for run in experiment_dispatch.owned(assignment)
-            .filter(state="completed")
-            .order_by("created_at", "pk")
-        ]
-    }
-
-
 def require_outputs(assignment):
     # Flow dispatch consumes the document service when admitting an agent's run.
     from overbae.services import experiment_dispatch

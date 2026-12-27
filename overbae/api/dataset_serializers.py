@@ -410,14 +410,14 @@ class DatasetCreateSerializer(serializers.Serializer):
     source = SourceSerializer(required=False)
     prepare = serializers.BooleanField(
         default=False,
-        help_text="Queue the assistant's first pass, which starts once the source lands.",
+        help_text="Start the Workshop agent on the dataset when its source lands.",
     )
 
     def validate(self, attrs):
         if not attrs.get("source") and not attrs.get("brief"):
             raise serializers.ValidationError("Describe what you want to do or add source data.")
-        if attrs.get("prepare") and not attrs.get("source"):
-            raise serializers.ValidationError({"prepare": "The first pass needs source data."})
+        if attrs["prepare"] and not attrs.get("source"):
+            raise serializers.ValidationError({"prepare": "Preparation needs source data."})
         if (attrs.get("source") or {}).get("llm_calls") and attrs.get("intent") not in (
             Dataset.Intent.TRAIN,
             Dataset.Intent.EVAL,
@@ -448,7 +448,7 @@ class DatasetSplitCreateSerializer(serializers.Serializer):
     deduplicate = serializers.BooleanField(default=True)
     prepare = serializers.BooleanField(
         default=False,
-        help_text="Queue the assistant's first pass, which starts once the source lands.",
+        help_text="Start the Workshop agent on each half when the source lands.",
     )
 
 

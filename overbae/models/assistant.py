@@ -1,20 +1,10 @@
 import uuid
-from datetime import timedelta
 
 from django.conf import settings
 from django.db import models
-from django.utils import timezone
 
-# A running turn that has not moved for this long was lost with its worker.
-STALE = timedelta(minutes=15)
-
-
-class ThreadQuerySet(models.QuerySet):
-    def moving(self):
-        """Threads whose turn runs and still moves."""
-        return self.filter(
-            state=AssistantThread.State.RUNNING, updated_at__gt=timezone.now() - STALE
-        )
+# Nothing reads these tables since the dataset assistant was removed. They stay for one
+# release, because its older tasks still query them while a deploy replaces them.
 
 
 class AssistantThread(models.Model):
@@ -27,7 +17,6 @@ class AssistantThread(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
-    objects = ThreadQuerySet.as_manager()
     # Main's retained conversations may belong to historical experiments.
     experiment = models.OneToOneField(
         "overbae.Experiment", on_delete=models.CASCADE, related_name="assistant_thread", null=True

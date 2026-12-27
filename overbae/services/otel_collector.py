@@ -184,12 +184,6 @@ def _span_from_collector(
     return span
 
 
-def has_traces(project_id: Any) -> bool:
-    with _client(project_id) as client:
-        data = _rpc(client, _RPC_LIST_TRACES, {"pageSize": 1}, project_id=project_id) or {}
-    return int(data.get("totalCount") or 0) > 0
-
-
 def existing_trace_ids(project_id: Any, trace_ids: Iterable[str]) -> set[str]:
     ids = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
     if not ids:
@@ -712,16 +706,6 @@ def iter_spans(project_id: Any) -> Iterator[Span]:
                 return
 
 
-def list_models(project_id: Any) -> list[str]:
-    data = _call(project_id, _RPC_LIST_MODELS)
-    return [str(model) for model in data.get("models") or []]
-
-
-def list_services(project_id: Any) -> list[str]:
-    data = _call(project_id, _RPC_LIST_SERVICES)
-    return [str(name) for name in data.get("serviceNames") or []]
-
-
 def list_trace_scores(project_id: Any, trace_id: str, span_id: str = "") -> list[dict[str, Any]]:
     data = _call(
         project_id,
@@ -875,18 +859,6 @@ def set_signal_subscription(
 
 def list_signal_events(project_id: Any, **body: Any) -> dict[str, Any]:
     return _call(project_id, _RPC_SIGNALS_EVENTS, body)
-
-
-def signal_insights(project_id: Any, days: int = 7, service_name: str = "") -> dict[str, Any]:
-    return _call(
-        project_id,
-        _RPC_SIGNALS_INSIGHTS,
-        {"days": days, "serviceName": service_name},
-    )
-
-
-def run_signals(project_id: Any) -> dict[str, Any]:
-    return _call(project_id, _RPC_SIGNALS_RUN, {})
 
 
 def import_history(

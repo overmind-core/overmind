@@ -343,12 +343,6 @@ function inferProviderFromModelId(modelId: string): ProviderBundle | null {
   return null;
 }
 
-/** For provider-level UI such as filter chips, where there is no model id yet. */
-export const getProviderInfoById = (id: ProviderId): ProviderBundle =>
-  id === "unknown"
-    ? { id: "unknown", providerLabel: "Unknown", providerSlug: undefined }
-    : PROVIDER_BY_SLUG[id];
-
 export const getModelProviderInfo = (model: string): ModelProviderInfo => {
   const trimmed = model.trim();
   const fineTuned = /^ft-[0-9a-f]{8}-(.+)$/i.exec(trimmed);

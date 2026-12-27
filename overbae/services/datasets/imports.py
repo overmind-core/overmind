@@ -16,6 +16,7 @@ from django.db.models import DateTimeField, Exists, ExpressionWrapper, F, Q, Val
 from django.db.models.functions import Least
 from django.utils import timezone
 
+from overbae import jobs
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
     ConnectorSyncRun,
@@ -32,7 +33,6 @@ from overbae.services.datasets.progress import ProgressThrottle
 
 logger = logging.getLogger(__name__)
 
-LANDING_RECEIPT_VERSION = 1
 EXECUTION_SECONDS = 60 * 60
 LEASE_GRACE_SECONDS = 5 * 60
 LEASE_SECONDS = 5 * 60
@@ -674,6 +674,8 @@ def _column_groups(run, primary, groups):
 
 
 def execute(task_id, inputs):
+    from overbae.tasks.datasets import prepare_landed  # The tasks run this service.
+
     dataset = Dataset.objects.filter(pk=inputs["dataset_id"]).first()
     if dataset is None:
         return {"status": "gone"}
@@ -747,6 +749,9 @@ def execute(task_id, inputs):
                 landing.publish(target, result, user=user)
                 source_ready(target, result.cell_id, user)
                 rows += result.cell_fields["rows"]
+            if run.inputs.get("prepare"):
+                for target in targets:
+                    jobs.enqueue(prepare_landed, target.pk, run.inputs["user_id"])
             locked.state = DatasetImport.State.COMPLETE
 
             update_task(dataset.project_id, "dataset_run", dataset.pk, "completed")

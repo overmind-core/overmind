@@ -1,11 +1,10 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import apiClient from "@/client";
 import { notify } from "@/lib/notify";
 import { backoffPolling } from "@/lib/poll";
 import type {
   EvalMatrix,
-  EvalMatrixRequest,
   EvalRun,
   EvalRunRow,
   EvalRunsActivityListOrderingEnum,
@@ -74,29 +73,6 @@ export const useEvalMatrixQuery = (projectId: string | undefined, capabilityId?:
         ? data.results.filter((row) => !row.capability || row.capability === capabilityId)
         : data.results,
   });
-
-const invalidateMatrix = (qc: ReturnType<typeof useQueryClient>) => {
-  qc.invalidateQueries({ queryKey: ["eval-matrix"] });
-  qc.invalidateQueries({ queryKey: ["eval-sets"] });
-};
-
-export const useCreateEvalMatrixRowMutation = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (input: EvalMatrixRequest) =>
-      apiClient.evalMatrix.evalMatrixCreate({ evalMatrixRequest: input }),
-    onSuccess: () => invalidateMatrix(qc),
-  });
-};
-
-export const useDeleteEvalMatrixRowMutation = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => apiClient.evalMatrix.evalMatrixDestroy({ id }),
-    onError: (e) => notify.error(e, "Couldn't delete the row"),
-    onSuccess: () => invalidateMatrix(qc),
-  });
-};
 
 /** Membership-scoped server-side, with no project/capability filter — `projectId`
  *  only keys the cache; consumers narrow `.results` themselves. */
@@ -281,22 +257,6 @@ export function evalRowsPollingInterval(
       : false
   );
 }
-
-export const useEvalRunRowsQuery = (runId: string | undefined, active = false) =>
-  useQuery({
-    enabled: !!runId,
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => fetchEvalRunRows(runId!, signal),
-    queryKey: ["eval-run-rows", runId, active],
-    refetchInterval: (q) => evalRowsPollingInterval(q, active),
-  });
-
-export const useEvalRunRowQuery = (id: number | undefined) =>
-  useQuery({
-    enabled: id !== undefined,
-    queryFn: () => apiClient.evalRunRows.evalRunRowsRetrieve({ id: id! }),
-    queryKey: ["eval-run-row", id],
-  });
 
 export const useDeleteEvalRunMutation = (projectId: string | undefined) => {
   const qc = useQueryClient();

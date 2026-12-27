@@ -5,11 +5,11 @@ from django.db import transaction
 from django.db.models import F
 
 from overbae.core.errors import DatasetError
-from overbae.models import Cell, Project, WorkshopChatEvent, WorkshopTask
+from overbae.models import Cell, Dataset, Project, WorkshopChatEvent, WorkshopTask
 from overbae.services import execution_mandates
 from overbae.services.datasets import use
 from overbae.services.workshop_agent import lifecycle
-from overbae.services.workshop_agent.contracts import StartTask
+from overbae.services.workshop_agent.contracts import SendMessage, StartTask
 from workshop_runtime import presentation
 
 
@@ -381,6 +381,31 @@ def send(grant, payload):
         },
     )
     return task
+
+
+FIRST_REQUEST = {
+    Dataset.Intent.TRAIN: "Prepare this dataset for training.",
+    Dataset.Intent.EVAL: "Prepare this dataset for evaluation.",
+    Dataset.Intent.PENDING: "Prepare this dataset for the use its rows fit best.",
+}
+
+
+@transaction.atomic
+def prepare_landed(dataset, user):
+    """Start the first task of a dataset whose creator asked for its preparation. ``None``
+    when a task already works on it, or did: the user's own request comes first."""
+    Project.objects.lock(dataset.project_id)
+    if WorkshopTask.objects.filter(dataset=dataset).exists():
+        return None
+    text = FIRST_REQUEST[dataset.intent]
+    if dataset.source_spec.get("split"):
+        text = f"{text} It is one half of a train and evaluation split, so do not partition it."
+    if dataset.brief.strip():
+        text = f"{text}\n\n{dataset.brief.strip()}"
+    return send(
+        lifecycle.NativeGrant(dataset.project, user),
+        SendMessage(dataset=dataset.pk, text=text, request_key=f"first-request:{dataset.pk}"),
+    )
 
 
 def chat_cells(task):

@@ -22,9 +22,8 @@ import { cn } from "@/lib/utils";
 import type { Dataset } from "@/openapi";
 import { AttachmentsTray } from "./attachments-tray";
 import { ComposerAttachmentsMenu } from "./composer-attachments-menu";
-import { MessageLimit } from "./message-limit";
+import { MESSAGE_CHARS, MessageLimit } from "./message-limit";
 import { PromptInput } from "./prompt-input";
-import { MESSAGE_CHARS } from "./types";
 
 const ACCEPT = IMPORT_ACCEPT;
 const stripExtension = (name: string) => name.replace(/(\.[a-z0-9]+){1,2}$/i, "");

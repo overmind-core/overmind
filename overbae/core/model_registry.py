@@ -52,10 +52,6 @@ class Model:
     reasoning: Reasoning = NO_REASONING
     library: bool = False
 
-    @property
-    def supports_reasoning(self) -> bool:
-        return self.reasoning.adaptive is not None
-
 
 CATALOG: tuple[Model, ...] = (
     Model(
@@ -368,7 +364,6 @@ class TaskType(StrEnum):
     CRITERIA_GENERATION = "criteria_generation"
     EVAL_RECOMMENDATION = "eval_recommendation"
     EVAL_EXPLANATION = "eval_explanation"
-    ASSISTANT = "assistant"
     TRAINING_REVIEW = "training_review"
     RESEARCH_AGENT = "research_agent"
     WORKSHOP_AGENT = "workshop_agent"
@@ -380,7 +375,6 @@ TASK_ROLES: dict[TaskType, Role] = {
     TaskType.CRITERIA_GENERATION: Role.FAST,
     TaskType.EVAL_RECOMMENDATION: Role.FAST,
     TaskType.EVAL_EXPLANATION: Role.EXPLAIN,
-    TaskType.ASSISTANT: Role.AGENT,
     TaskType.TRAINING_REVIEW: Role.AGENT,
     TaskType.RESEARCH_AGENT: Role.RESEARCH,
     TaskType.WORKSHOP_AGENT: Role.AGENT,

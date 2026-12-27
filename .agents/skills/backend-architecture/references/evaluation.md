@@ -29,4 +29,4 @@ Training has four persisted choices: `eval_model_before` and `eval_model_after` 
 - Foundation entries in `models.json` carry a nullable `openrouter_id`. The resolver matches that mapping, then exact model or checkpoint identities, never fuzzy names or another size. Catalogues expose `openrouter_status`: `available`, `not_listed` or `catalog_unavailable`. A started evaluation or unresolved deployment keeps its route.
 - Training jobs and eval sets may have no capability. Unassigned eval sets are project-scoped and cannot be activated.
 
-API modules: `api/eval_views.py`, `api/signal_views.py`.
+API module: `api/eval_views.py`.

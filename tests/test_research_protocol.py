@@ -470,7 +470,6 @@ def test_automatic_flow_wait_retains_only_the_observed_evidence(arrival):
         assert lead.actions.filter(tool="model").count() == 1
 
 
-@pytest.mark.covers("assistant-turn")
 def test_automatic_yield_preserves_an_unanswered_user_question():
     work, lead = assignment()
     lead = research_agent.lease(lead.pk)

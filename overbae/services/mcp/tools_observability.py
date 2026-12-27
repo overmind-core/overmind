@@ -6,7 +6,6 @@ import datetime as dt
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.http import QueryDict
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -81,10 +80,6 @@ def _capability_or_error(project, ref: str) -> Capability:
     if capability is None:
         raise MCPError("capability_not_found", error or "The capability was not found.")
     return capability
-
-
-def _rate(numerator: int, denominator: int) -> float | None:
-    return round(numerator / denominator, 3) if denominator else None
 
 
 def _inspect_capability_health_sync(
@@ -203,12 +198,6 @@ def _trace_filter_data(payload: QueryTracesInput, context: MCPContext) -> dict[s
     elif payload.has_error is not None:
         data["has_error"] = str(payload.has_error).lower()
     return data
-
-
-def _query_dict(data: dict[str, str]) -> QueryDict:
-    query = QueryDict("", mutable=True)
-    query.update(data)
-    return query
 
 
 def _page_offset(cursor: str | None, offset: int) -> int:

@@ -39,7 +39,7 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 - Overwatch (`/api/internal/overwatch/*`, app in `sales-dashboard/`) only reads product records and runs no user authentication. Its tokens, caches and Slack boundary are in backend-architecture `references/auth-and-billing.md`.
 - `DESIGN.md` carries a fixed YAML frontmatter schema that tooling reads. Extend the values; don't restructure the document.
 
-Subsystem detail lives in the skills: backend-architecture (jobs, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, assistant, experiments), data-workshop, mcp, frontend-design.
+Subsystem detail lives in the skills: backend-architecture (jobs, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, experiments), data-workshop, mcp, frontend-design.
 
 ## Style
 

@@ -4,9 +4,8 @@ for it."""
 import logging
 
 from overbae import jobs
-from overbae.services import activity, container_meter, provider_check, workspaces
+from overbae.services import activity, container_meter, provider_check
 from overbae.services.datasets import ocr_cache
-from overbae.services.workspaces import idle as idle_workspaces
 from overbae.tasks import cleanup_modal, cleanup_tmp, connector_sync, guest_cleanup, queue_metrics
 
 logger = logging.getLogger(__name__)
@@ -35,8 +34,8 @@ def jobs_tick(timestamp):
 
 @jobs.task("background", cron="* * * * *")
 def meter_usage(timestamp):
-    """Charge the Modal containers and workspaces that did customers' work."""
-    _each(container_meter.collect, workspaces.provider().bill, every=60)
+    """Charge the Modal containers that did customers' work."""
+    _each(container_meter.collect, every=60)
 
 
 @jobs.task("background", cron="* * * * *")
@@ -59,8 +58,4 @@ def retention(timestamp):
 @jobs.task("background", cron="41 3 * * *")
 def reconcile_providers(timestamp):
     """Compare our records with what Modal and OpenRouter hold and bill."""
-    _each(
-        cleanup_modal.prune_modal_sft_volume,
-        idle_workspaces.sweep,
-        provider_check.check,
-    )
+    _each(cleanup_modal.prune_modal_sft_volume, provider_check.check)

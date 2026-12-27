@@ -11,13 +11,11 @@ from uuid import UUID
 from overbae.models import APIToken, MCPOAuthToken, Project, User
 from overbae.services.mcp.errors import MCPError
 
-ASSISTANT = "overmind assistant"
-
 
 @dataclass(frozen=True)
 class PlatformCredential:
-    """Stands where a token does when the platform's own assistant calls a tool for a user.
-    The assistant checks that user's project membership before each call."""
+    """Stands where a token does when the platform's own agents call a tool for a user.
+    The caller checks that user's project membership before each call."""
 
     project_id: UUID
     pk: str = "assistant"

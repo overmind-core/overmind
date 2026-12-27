@@ -177,18 +177,6 @@ def admitted_node(action):
     return node
 
 
-def owns_action(action):
-    owned = (
-        bool(action.experiment_node)
-        or bool(action.experiment_inputs)
-        or action.request_key.startswith("flow:")
-        or ExperimentNodeExecution.objects.filter(action=action).exists()
-    )
-    if owned:
-        admitted_node(action)
-    return owned
-
-
 def invoke_native(action, *, workspace=None):
     # The native dispatcher imports graph execution for experiment tools.
     from overbae.services import research_tools

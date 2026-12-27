@@ -2041,7 +2041,6 @@ def selected_child_with_queued_followup():
     return experiment, parent, child, followup
 
 
-@pytest.mark.covers("assistant-turn")
 def test_parent_stop_fences_queued_followup_and_late_selected_child_notification():
     experiment, parent, child, followup = selected_child_with_queued_followup()
     selected = deepcopy(child.result["outputs"]["selection"])

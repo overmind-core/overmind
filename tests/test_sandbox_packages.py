@@ -9,11 +9,53 @@ import httpx
 import pytest
 
 from overbae.services.datasets import store
-from overbae.services.workspaces.conformance import LIBRARY_USE
 from sandbox import execute, packages
 from sandbox.protocol import HeaderReader, header_bytes
 
 pytestmark = pytest.mark.covers("sandbox")
+
+# Every pinned library, used the way a step uses it: a library that cannot reach a file it
+# needs under the step's confinement may abort the whole process, not raise.
+LIBRARY_USE = """\
+import multiprocessing, subprocess, sys, tempfile
+import bs4, datasketch, dateutil.parser, duckdb, emoji, ftfy, jellyfish, jsonschema
+import langcodes, langdetect, Levenshtein, lxml.etree, markdownify, matplotlib, numpy, pandas
+import PIL.Image, pyarrow.parquet, pytz, rapidfuzz.fuzz, regex, scipy.stats, simhash
+import sklearn.ensemble, unidecode, wordfreq, yaml
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+frame = pandas.DataFrame({"x": numpy.arange(200) % 7, "y": numpy.arange(200) % 2})
+frame.to_parquet("check.parquet")
+assert len(pandas.read_parquet("check.parquet")) == pyarrow.parquet.read_table("check.parquet").num_rows
+database = duckdb.connect("check.duckdb")
+database.register("frame", frame)
+database.execute("create table kept as select * from frame order by x")
+assert database.execute("select count(*) from kept").fetchone()[0] == 200
+database.close()
+sklearn.ensemble.RandomForestClassifier(n_estimators=8, n_jobs=2).fit(frame[["x"]], frame["y"])
+scipy.stats.pearsonr(frame["x"], frame["y"])
+plt.plot(frame["x"])
+plt.title("check")
+plt.savefig("check.png")
+PIL.Image.open("check.png").verify()
+assert markdownify.markdownify(str(bs4.BeautifulSoup("<b>x</b>", "lxml")))
+lxml.etree.fromstring("<a><b/></a>")
+yaml.safe_load("a: 1")
+regex.findall(r"\\p{L}+", "wörld")
+rapidfuzz.fuzz.ratio("ab", "ac"), jellyfish.jaro_similarity("ab", "ac"), Levenshtein.distance("ab", "ac")
+ftfy.fix_text("wÃ¶rld"), unidecode.unidecode("wörld"), emoji.demojize("\\U0001F44D")
+langcodes.standardize_tag("en-us"), langdetect.detect("This is an English sentence.")
+wordfreq.word_frequency("the", "en"), simhash.Simhash("some text").value
+datasketch.MinHash().update(b"a")
+jsonschema.validate({"a": 1}, {"type": "object"})
+dateutil.parser.parse("2026-01-02"), pytz.timezone("Europe/London")
+with multiprocessing.Pool(2) as pool:
+    assert pool.map(abs, [-1, -2]) == [1, 2]
+child = subprocess.run([sys.executable, "-c", "print(1)"], capture_output=True, text=True)
+assert child.stdout == "1\\n", child
+tempfile.NamedTemporaryFile().close()
+"""
 
 
 def run_package(

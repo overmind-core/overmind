@@ -18,7 +18,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from overbae.api.auth_registration import UserMeSerializer
 from overbae.auth import ClerkAuthentication
-from overbae.models import IntegrationType, Project, ProjectMembership, User, UserOnboarding
+from overbae.models import IntegrationType, Project, ProjectMembership, User
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,6 @@ def start_guest_session() -> tuple[User, Project, str, str]:
             owner=user,
         )
         ProjectMembership.objects.create(user=user, project=project)
-        UserOnboarding.objects.create(user=user, status="completed")
     refresh = RefreshToken.for_user(user)
     logger.info(
         "guest_started",

@@ -210,20 +210,6 @@ def settled(assignment):
     return None, None
 
 
-def published_cells(assignment):
-    identifiers = {
-        identifier
-        for task in owned(assignment).filter(state="completed")
-        if (result := publication(task))
-        for identifier in result.get("outputs", [])
-    }
-    return set(
-        Cell.objects.filter(pk__in=identifiers, dataset__project=assignment.project).values_list(
-            "pk", flat=True
-        )
-    )
-
-
 def cancel(assignment):
     for task in owned(assignment):
         if task.state not in lifecycle.TERMINAL:

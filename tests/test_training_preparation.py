@@ -9,13 +9,15 @@ from conftest import TRAIN_ROWS, frozen_dataset
 from django.utils import timezone
 from factories import look_at_training, make_project, make_user
 from job_queue import queued
+from mcp_fixtures import call_tool
 from modal.exception import NotFoundError
 from rest_framework.test import APIClient
 
 from modal_shared.preparation import preparation_failure
 from overbae.core.errors import DatasetError
-from overbae.models import FinetuningJob, Project, ProjectMembership, User
+from overbae.models import APIToken, FinetuningJob, Project, ProjectMembership, User
 from overbae.services import training_preparation as preparation
+from overbae.services.mcp.context import MCPContext
 from overbae.services.sft_assets.preprocess import preprocess_rows
 from overbae.tasks.finetuning import export_training, follow_training
 from overbae.tasks.training_preparation import inspect_preparation
@@ -423,37 +425,43 @@ def test_retry_cancels_confirmed_remote_attempt_and_preserves_uncertain_failures
     assert prep.state == "queued" and not prep.remote_id and not prep.report
 
 
-def test_preparation_api_is_project_scoped_and_does_not_start_training(cell):
-    user = User.objects.create_user(
-        email="prep@example.test", password="test", clerk_user_id="prep"
-    )
-    ProjectMembership.objects.create(project=cell.dataset.project, user=user)
+def tool_context(cell, email):
+    user = User.objects.create_user(email=email, password="test")
+    project = cell.dataset.project
+    ProjectMembership.objects.create(project=project, user=user)
+    token = APIToken(scope={"scope": "project", "permission": ["read", "write"]})
+    return MCPContext(user=user, project=project, token=token)
+
+
+def test_a_preparation_is_reused_and_does_not_start_training(cell):
+    context = tool_context(cell, "prep@example.test")
     client = APIClient()
-    client.force_authenticate(user)
-    body = {"dataset": str(cell.dataset_id), "model": "Qwen/Qwen3.5-9B", "context_length": 4096}
-    response = client.post("/api/training-preparations/", body, format="json")
-    assert response.status_code == 202, response.data
-    job = FinetuningJob.objects.get(pk=response.data["training_job"])
-    assert job.status == "preprocessing" and str(job.preparation_id) == response.data["id"]
-    assert job.triggered_by == user and not job.requested_configuration
-    repeated = client.post("/api/training-preparations/", body, format="json")
-    assert repeated.data["training_job"] == str(job.pk)
+    client.force_authenticate(context.user)
+    body = {
+        "dataset": str(cell.dataset_id),
+        "base_model": "Qwen/Qwen3.5-9B",
+        "context_length": 4096,
+    }
+    prepared = call_tool("prepare_training_data", body, context)
+    assert not prepared.isError, prepared.structuredContent
+    preparation_id = prepared.structuredContent["id"]
+    job = FinetuningJob.objects.get(pk=prepared.structuredContent["training_job"]["id"])
+    assert job.status == "preprocessing" and str(job.preparation_id) == preparation_id
+    assert job.triggered_by == context.user and not job.requested_configuration
+    repeated = call_tool("prepare_training_data", body, context)
+    assert repeated.structuredContent["training_job"]["id"] == str(job.pk)
     assert FinetuningJob.objects.count() == 1
     listed = client.get("/api/finetuning-jobs/runs/", {"project": str(cell.dataset.project_id)})
     assert listed.status_code == 200, listed.data
     assert listed.data["results"][0]["jobs"][0]["id"] == str(job.pk)
-    assert queued(inspect_preparation) == [{"preparation_id": response.data["id"]}]
-    assert client.get(f"/api/training-preparations/{response.data['id']}/").status_code == 200
+    assert queued(inspect_preparation) == [{"preparation_id": preparation_id}]
     failure = preparation_failure("worker_out_of_date")
-    preparation.TrainingPreparation.objects.filter(pk=response.data["id"]).update(
+    preparation.TrainingPreparation.objects.filter(pk=preparation_id).update(
         state="failed", report=failure, error=failure["error"]
     )
-    failed = client.get(f"/api/training-preparations/{response.data['id']}/")
-    assert failed.data["state"] == "failed" and failed.data["error"] == failure["error"]
-    assert failed.data["report"]["retryable"] is True
-    ProjectMembership.objects.filter(user=user).delete()
-    assert client.get(f"/api/training-preparations/{response.data['id']}/").status_code == 404
-    assert client.post("/api/training-preparations/", body, format="json").status_code == 404
+    failed = call_tool("prepare_training_data", body, context).structuredContent
+    assert failed["state"] == "failed" and failed["error"] == failure["error"]
+    assert failed["report"]["retryable"] is True
 
 
 def test_preparation_job_waits_for_launch_and_promotes_once(cell, settings):
@@ -524,22 +532,18 @@ def test_failed_setup_retry_and_cancel_cannot_dispatch_training(cell, settings):
 
 
 @pytest.mark.parametrize("context_length", [128, 5000])
-def test_preparation_api_rejects_settings_that_would_be_changed(cell, context_length):
-    user = User.objects.create_user(email="prep-context@example.test", password="test")
-    ProjectMembership.objects.create(project=cell.dataset.project, user=user)
-    client = APIClient()
-    client.force_authenticate(user)
-    response = client.post(
-        "/api/training-preparations/",
+def test_a_preparation_rejects_settings_that_would_be_changed(cell, context_length):
+    refused = call_tool(
+        "prepare_training_data",
         {
             "dataset": str(cell.dataset_id),
-            "model": "Qwen/Qwen3.5-9B",
+            "base_model": "Qwen/Qwen3.5-9B",
             "context_length": context_length,
         },
-        format="json",
+        tool_context(cell, "prep-context@example.test"),
     )
-    assert response.status_code == 400, response.data
-    assert "context_length" in str(response.data)
+    assert refused.isError
+    assert "context_length" in str(refused.structuredContent)
     assert not preparation.TrainingPreparation.objects.exists()
     assert not queued(inspect_preparation)
 

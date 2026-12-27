@@ -18,8 +18,6 @@ x-env-common: &env-common
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-  WORKSPACE_PROVIDER: ${WORKSPACE_PROVIDER:-modal}
-  MODAL_WORKSPACE_REGION: ${MODAL_WORKSPACE_REGION:-eu}
   JEV_REQUESTS_PER_MINUTE: ${JEV_REQUESTS_PER_MINUTE:-1200}
   JEV_TOKENS_PER_SECOND: ${JEV_TOKENS_PER_SECOND:-250000}
   HF_TOKEN: ${HF_TOKEN:-}
@@ -221,7 +219,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
-    # Jobs run Python in the sandbox's workspaces and scripts in its runs.
+    # Jobs run scripts in the sandbox.
     networks: [default, sandbox_net]
     depends_on:
       api:
@@ -294,13 +292,10 @@ services:
       SANDBOX_TOKEN: ${SANDBOX_TOKEN:-change-me-in-production}
       SANDBOX_MEMORY_BYTES: ${SANDBOX_MEMORY_BYTES:-0}
       SANDBOX_OCR_WORKERS: ${SANDBOX_OCR_WORKERS:-2}
-      SANDBOX_WORKSPACES: /workspaces
     tmpfs:
       - /tmp:size=8g
     volumes:
       - ./sandbox:/code/sandbox:ro
-      # Project workspaces outlive their kernels and the container.
-      - workspaces:/workspaces
     networks:
       - sandbox_net
     healthcheck:
@@ -314,27 +309,6 @@ services:
       retries: 12
       start_period: 30s
 
-  grafana:
-    image: grafana/grafana:11.5.0
-    restart: unless-stopped
-    ports:
-      - "3001:3000"
-    environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      # AWS SSO profile — matches the profile you log in with via `aws sso login --profile`
-      AWS_SDK_LOAD_CONFIG: "1"
-      AWS_PROFILE: ${AWS_PROFILE:-administrator}
-      AWS_REGION: ${AWS_REGION:-eu-west-1}
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
-      # Mount ~/.aws so Grafana can read SSO token cache and config
-      - ${HOME}/.aws:/usr/share/grafana/.aws:ro
-
 volumes:
   # Pin explicit physical names so renaming the compose project (name:
   # overmind-dev) keeps mounting the EXISTING data volumes — which were created
@@ -344,10 +318,8 @@ volumes:
     name: overclaw_app_data
   pg_data:
     name: overclaw_pg_data
-  grafana_data:
   temporal_data:
   frontend_node_modules:
-  workspaces:
   collector_data:
 
 networks:

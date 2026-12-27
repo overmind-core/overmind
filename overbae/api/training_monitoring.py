@@ -55,12 +55,3 @@ class TrainingMonitoringSerializer(serializers.Serializer):
     checks = TrainingCheckSerializer(many=True)
     checkpoints = TrainingCheckpointSerializer(many=True)
     limitations = serializers.ListField(child=serializers.CharField())
-
-
-class TrainingEvidenceSerializer(serializers.Serializer):
-    items = serializers.ListField(child=serializers.JSONField())
-    count = serializers.IntegerField()
-    next_offset = serializers.IntegerField(allow_null=True)
-    available = serializers.BooleanField()
-    sha256 = serializers.CharField(required=False)
-    metadata = serializers.JSONField(required=False)

@@ -12,13 +12,12 @@ import modal
 import pytest
 from django.db import connection, transaction
 from django.utils import timezone
-from factories import decision_campaign, decision_row
 from modal.exception import NotFoundError
 from test_execution_settlement import in_worker
 from test_experiment_engine import admit_node, exhaust_controller, flow
 from test_experiment_engine import checkpoint_schema as checkpoint_schema
 from test_research_experiments import setup_experiment, start
-from test_research_team import assignment, invoke, specialist
+from test_research_team import assignment, invoke
 from test_workshop_session import session as session
 from test_workshop_session import settle
 
@@ -26,7 +25,6 @@ from agent_runtime.session import ensure, file_request, request
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
-    Dataset,
     ProjectMembership,
     ResearchAction,
     ResearchAssignment,
@@ -35,16 +33,13 @@ from overbae.models import (
 from overbae.services import (
     execution_mandates,
     experiment_artifacts,
-    experiment_dispatch,
     experiment_engine,
     experiment_execution,
     research,
-    research_evidence,
     research_experiments,
     research_workspace,
 )
-from overbae.services.datasets import land
-from overbae.services.research_contract import Artifact, Workspace
+from overbae.services.research_contract import Workspace
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -648,111 +643,3 @@ def test_workspace_allocation_uses_the_action_journal_lock_order(native_workspac
     assert lead.workspace["sandbox"] == sandbox.object_id
     assert lead.actions.filter(tool="workspace_lease").count() == 1
     assert research_workspace.stop(lead)
-
-
-def artifact_context_flow(settings, tmp_path, native_workspace):
-    initial, values = decision_campaign(settings, tmp_path)
-    hidden = "withheld-artifact-context-683170"
-    private = Dataset.objects.create(project=initial.project, name="Private notes", intent="train")
-    land.land_rows(private, [decision_row(hidden, i) for i in range(20)], user=initial.created_by)
-    private.refresh_from_db()
-    owner = research.create(
-        initial.project,
-        user=initial.created_by,
-        request_key="artifact-context-observer",
-        objective="Inspect retained output evidence",
-        task={"deliverable": "Output evidence"},
-        context_roots=[f"cell:{values['train_cell']}", f"cell:{private.source.pk}"],
-        budget={},
-    )
-    lead = owner.agents.get(parent__isnull=True)
-    inspected = invoke(lead, "inspect_source", {"cell": str(private.source.pk)})
-    assert hidden in json.dumps(inspected.result)
-    reader = specialist(lead, "artifact-context-reader")
-    experiment = research_experiments.create(
-        initial.project,
-        initial.created_by,
-        name="Retained source notes",
-        objective="Preserve inspected source notes",
-        cells=[values["train_cell"], private.source.pk],
-        request_key="artifact-context-flow",
-    )
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"].append(
-        {
-            "id": "notes",
-            "kind": "transform",
-            "title": "Retain notes",
-            "position": {"x": 400, "y": 0},
-            "config": {
-                "outputs": {
-                    "data": {
-                        "path": "notes.jsonl",
-                        "kind": "data",
-                        "title": f"Notes about {hidden}",
-                        "metadata": {"sample": decision_row(hidden, 0)["input"]},
-                    }
-                }
-            },
-            "operation": {
-                "tool": "workspace",
-                "arguments": {
-                    "operation": "python",
-                    "code": "from pathlib import Path\n"
-                    "source = next(path for path in Path('../../../inputs').rglob('*') if path.is_file())\n"
-                    "Path('notes.jsonl').write_bytes(source.read_bytes())",
-                },
-            },
-        }
-    )
-    document["edges"] = [{"source": "data_0", "output": "data", "target": "notes", "input": "data"}]
-    document["outputs"] = {"notes": {"node": "notes", "port": "data"}}
-    research_experiments.revise(
-        experiment, expected_version=1, document=document, request_key="artifact-context-definition"
-    )
-    parent = research_experiments.start(
-        experiment, initial.created_by, revision=2, request_key="artifact-context-start", budget={}
-    )
-    invoke(
-        parent.agents.get(parent__isnull=True), "experiment", {"operation": "run", "revision": 2}
-    )
-    run = experiment_dispatch.owned(parent).get()
-    invoke(
-        run.agents.get(parent__isnull=True),
-        "inspect_source",
-        {"cell": str(private.source.pk), "export": True},
-    )
-    experiment_engine.advance(run.pk)
-    node = run.execution.nodes.get(node="notes")
-    assert node.action_id, node.error
-    assert settle(native_workspace, str(node.action_id))["exit_code"] == 0
-    experiment_engine.advance(run.pk)
-    node.refresh_from_db()
-    artifact = research.accessible_artifact(parent, node.outputs["data"]["artifact"])
-    assert hidden in research.artifact_bytes(artifact, limit=32000).decode()
-    assert str(private.source.pk) in research_evidence.artifact_sources(artifact)
-    public_owner = research.create(
-        initial.project,
-        user=initial.created_by,
-        request_key="public-artifact-context",
-        objective="Retain public evidence",
-        task={"deliverable": "Public notes"},
-        context_roots=[f"cell:{values['train_cell']}"],
-        budget={},
-    )
-    control_action = research.claim(
-        public_owner.agents.get(parent__isnull=True), "independent-notes", "artifact", {}
-    )
-    control = research.retain(
-        control_action,
-        Artifact(
-            path="independent.txt",
-            title="Independent notes",
-            kind="report",
-            metadata={"sample": "public"},
-        ),
-        b"Independent notes",
-        source_cells=[values["train_cell"]],
-    )
-    research.complete(control_action, research.artifact_record(control), cost=0)
-    return initial, values, private, reader, node, artifact, control, hidden

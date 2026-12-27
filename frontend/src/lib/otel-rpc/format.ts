@@ -29,11 +29,6 @@ export function structJson(value: Struct | JsonObject | undefined): JsonObject {
   return raw as JsonObject;
 }
 
-export function percent(part: bigint, whole: bigint): number {
-  if (whole <= 0n) return 0;
-  return Number((part * 10_000n) / whole) / 100;
-}
-
 function trim(value: number): string {
   return value >= 100 ? value.toFixed(0) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
 }

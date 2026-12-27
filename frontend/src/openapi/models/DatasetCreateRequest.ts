@@ -71,7 +71,7 @@ export interface DatasetCreateRequest {
      */
     source?: SourceRequest;
     /**
-     * Queue the assistant's first pass, which starts once the source lands.
+     * Start the Workshop agent on the dataset when its source lands.
      * @type {boolean}
      * @memberof DatasetCreateRequest
      */

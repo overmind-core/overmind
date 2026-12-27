@@ -265,10 +265,6 @@ class Cell(models.Model):
         return f"{self.dataset_id} #{self.position} {self.title}"
 
     @property
-    def is_source(self) -> bool:
-        return self.position == 0
-
-    @property
     def frozen(self) -> bool:
         return self.used_at is not None or self.position <= self.dataset.frozen_before
 

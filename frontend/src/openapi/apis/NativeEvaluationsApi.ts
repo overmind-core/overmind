@@ -17,8 +17,6 @@ import * as runtime from '../runtime';
 import type {
   DecisionComparisonRequestRequest,
   DecisionModelOption,
-  EvaluationResumeRequest,
-  EvaluationReuseRequest,
   NativeEvaluation,
   NativeMonitor,
   PaginatedNativeEvaluationList,
@@ -28,10 +26,6 @@ import {
     DecisionComparisonRequestRequestToJSON,
     DecisionModelOptionFromJSON,
     DecisionModelOptionToJSON,
-    EvaluationResumeRequestFromJSON,
-    EvaluationResumeRequestToJSON,
-    EvaluationReuseRequestFromJSON,
-    EvaluationReuseRequestToJSON,
     NativeEvaluationFromJSON,
     NativeEvaluationToJSON,
     NativeMonitorFromJSON,
@@ -53,10 +47,6 @@ export interface NativeEvaluationsCreateRequest {
 }
 
 export interface NativeEvaluationsDestroyRequest {
-    id: string;
-}
-
-export interface NativeEvaluationsLaunchCreateRequest {
     id: string;
 }
 
@@ -82,31 +72,13 @@ export interface NativeEvaluationsMonitorRetrieveRequest {
     view?: NativeEvaluationsMonitorRetrieveViewEnum;
 }
 
-export interface NativeEvaluationsPauseCreateRequest {
-    id: string;
-}
-
-export interface NativeEvaluationsPrepareCreateRequest {
-    id: string;
-}
-
 export interface NativeEvaluationsReportRetrieveRequest {
     id: string;
     format?: NativeEvaluationsReportRetrieveFormatEnum;
 }
 
-export interface NativeEvaluationsResumeCreateRequest {
-    id: string;
-    evaluationResumeRequest?: EvaluationResumeRequest;
-}
-
 export interface NativeEvaluationsRetrieveRequest {
     id: string;
-}
-
-export interface NativeEvaluationsReuseCreateRequest {
-    id: string;
-    evaluationReuseRequest: EvaluationReuseRequest;
 }
 
 /**
@@ -340,61 +312,6 @@ export class NativeEvaluationsApi extends runtime.BaseAPI {
 
     /**
      */
-    async nativeEvaluationsLaunchCreateRaw(requestParameters: NativeEvaluationsLaunchCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<NativeEvaluation>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling nativeEvaluationsLaunchCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/native-evaluations/{id}/launch/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => NativeEvaluationFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async nativeEvaluationsLaunchCreate(requestParameters: NativeEvaluationsLaunchCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<NativeEvaluation> {
-        const response = await this.nativeEvaluationsLaunchCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     */
     async nativeEvaluationsListRaw(requestParameters: NativeEvaluationsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PaginatedNativeEvaluationList>> {
         const queryParameters: any = {};
 
@@ -557,116 +474,6 @@ export class NativeEvaluationsApi extends runtime.BaseAPI {
 
     /**
      */
-    async nativeEvaluationsPauseCreateRaw(requestParameters: NativeEvaluationsPauseCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<NativeEvaluation>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling nativeEvaluationsPauseCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/native-evaluations/{id}/pause/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => NativeEvaluationFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async nativeEvaluationsPauseCreate(requestParameters: NativeEvaluationsPauseCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<NativeEvaluation> {
-        const response = await this.nativeEvaluationsPauseCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     */
-    async nativeEvaluationsPrepareCreateRaw(requestParameters: NativeEvaluationsPrepareCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<NativeEvaluation>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling nativeEvaluationsPrepareCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/native-evaluations/{id}/prepare/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => NativeEvaluationFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async nativeEvaluationsPrepareCreate(requestParameters: NativeEvaluationsPrepareCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<NativeEvaluation> {
-        const response = await this.nativeEvaluationsPrepareCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     */
     async nativeEvaluationsReportRetrieveRaw(requestParameters: NativeEvaluationsReportRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Blob>> {
         if (requestParameters['id'] == null) {
             throw new runtime.RequiredError(
@@ -726,64 +533,6 @@ export class NativeEvaluationsApi extends runtime.BaseAPI {
 
     /**
      */
-    async nativeEvaluationsResumeCreateRaw(requestParameters: NativeEvaluationsResumeCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<NativeEvaluation>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling nativeEvaluationsResumeCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/native-evaluations/{id}/resume/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: EvaluationResumeRequestToJSON(requestParameters['evaluationResumeRequest']),
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => NativeEvaluationFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async nativeEvaluationsResumeCreate(requestParameters: NativeEvaluationsResumeCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<NativeEvaluation> {
-        const response = await this.nativeEvaluationsResumeCreateRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     */
     async nativeEvaluationsRetrieveRaw(requestParameters: NativeEvaluationsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<NativeEvaluation>> {
         if (requestParameters['id'] == null) {
             throw new runtime.RequiredError(
@@ -834,71 +583,6 @@ export class NativeEvaluationsApi extends runtime.BaseAPI {
      */
     async nativeEvaluationsRetrieve(requestParameters: NativeEvaluationsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<NativeEvaluation> {
         const response = await this.nativeEvaluationsRetrieveRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     */
-    async nativeEvaluationsReuseCreateRaw(requestParameters: NativeEvaluationsReuseCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<NativeEvaluation>> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling nativeEvaluationsReuseCreate().'
-            );
-        }
-
-        if (requestParameters['evaluationReuseRequest'] == null) {
-            throw new runtime.RequiredError(
-                'evaluationReuseRequest',
-                'Required parameter "evaluationReuseRequest" was null or undefined when calling nativeEvaluationsReuseCreate().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/native-evaluations/{id}/reuse/`;
-        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: EvaluationReuseRequestToJSON(requestParameters['evaluationReuseRequest']),
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => NativeEvaluationFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async nativeEvaluationsReuseCreate(requestParameters: NativeEvaluationsReuseCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<NativeEvaluation> {
-        const response = await this.nativeEvaluationsReuseCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

@@ -1050,27 +1050,6 @@ def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_chang
     assert research_acceptance.transformation_facts(unrelated) == []
 
 
-def toxicity_campaign(cells):
-    return {
-        "operation": "create",
-        "arguments": {
-            "task": "Classify request toxicity",
-            "train_cell": str(cells[0].pk),
-            "development_cell": str(cells[1].pk),
-            "allowed_models": ["Cloudflare/clef-flash"],
-            "budget": {
-                "max_cost_usd": 3,
-                "max_seconds": 1800,
-                "max_trials": 2,
-                "max_decisions": 4,
-                "evaluation_reserve_usd": 1,
-            },
-            "metric": "/eval_loss",
-            "direction": "minimize",
-        },
-    }
-
-
 def test_evaluator_authored_model_cannot_escape_candidate_coverage():
     work, lead = assignment()
     evaluator = lead.children.get(role="evaluation")

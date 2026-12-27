@@ -57,7 +57,6 @@ from overbae.services import (
 from overbae.services.mcp import tools_experiments
 from overbae.services.mcp.context import MCPContext, PlatformCredential
 from overbae.services.mcp.contracts.experiments import ConfigureExperimentTrigger
-from overbae.services.research_contract import TOOLS
 from overbae.services.research_triggers import TriggerError
 from overbae.services.workshop_agent import agent as workshop_agent
 from overbae.services.workshop_agent import sandbox as workshop_sandbox
@@ -1011,14 +1010,6 @@ def test_late_subscription_commit_catches_a_publication_already_matched_by_anoth
     assert late.fires.get().event_id == existing.fires.get().event_id == shared_event
     assert late.fires.get().trigger_version == existing.fires.get().trigger_version == 1
     assert ResearchTriggerEvent.objects.filter(source_id=str(cell.pk)).count() == 1
-
-
-def native_call(owner, key, tool, arguments):
-    TOOLS[tool].request.model_validate(arguments)
-    action = research.claim(owner.agents.get(parent__isnull=True), key, tool, arguments)
-    result = research_tools.invoke(action)
-    research.complete(action, result, cost=0)
-    return result
 
 
 def mcp_configure(experiment, user, *, payload, operation="create", trigger=None):

@@ -37,10 +37,6 @@ from overbae.api.filters import (
     ProjectFilter,
 )
 from overbae.api.finetuning_runs import FinetuningRunOrderingSerializer
-from overbae.api.native_evaluation import (
-    NativeEvaluationRequestSerializer,
-    NativeEvaluationSerializer,
-)
 from overbae.api.ordering import TableOrderingFilter
 from overbae.api.scoping import project_ids_for
 from overbae.api.serializers import (
@@ -62,7 +58,6 @@ from overbae.api.serializers import (
     FinetuningEstimateRequestSerializer,
     FinetuningEstimateResponseSerializer,
     FinetuningExperimentSerializer,
-    FinetuningJobEventSerializer,
     FinetuningJobListSerializer,
     FinetuningJobRunSerializer,
     FinetuningJobSerializer,
@@ -75,8 +70,6 @@ from overbae.api.serializers import (
     InferenceMetricsSerializer,
     InferenceMonitoringQuerySerializer,
     ModelCheckpointsSerializer,
-    ModelSwapPromptRequestSerializer,
-    ModelSwapPromptSerializer,
     ProjectInviteCreateSerializer,
     ProjectInviteSerializer,
     ProjectMemberSerializer,
@@ -89,15 +82,13 @@ from overbae.api.training_agent import (
     TrainingAgentSerializer,
     TrainingControlRequestSerializer,
     TrainingControlSerializer,
-    TrainingSupervisionRequestSerializer,
 )
 from overbae.api.training_logs import TrainingLogsMixin
 from overbae.api.training_monitoring import (
-    TrainingEvidenceSerializer,
     TrainingMonitoringQuerySerializer,
     TrainingMonitoringSerializer,
 )
-from overbae.core.errors import DatasetError, InputValidationError
+from overbae.core.errors import InputValidationError
 from overbae.jobs import enqueue
 from overbae.models import (
     APIToken,
@@ -117,9 +108,8 @@ from overbae.models import (
     User,
 )
 from overbae.services import feedback as feedback_service
-from overbae.services import native_evaluation as native_evaluation_service
 from overbae.services import otel_collector, training_agent, training_monitoring
-from overbae.services.deployment import ensure_training_deployment, retry_deployment
+from overbae.services.deployment import retry_deployment
 from overbae.services.finetuning_checkpoints import (
     CheckpointArchiveError,
     get_checkpoint_download_url,
@@ -142,7 +132,6 @@ from overbae.services.training_preparation import (
 from overbae.services.training_preparation import (
     retry_for_job as retry_training_preparation,
 )
-from overbae.tasks.assistant import remove_workspace
 from overbae.tasks.connector_sync import relabel_connector
 
 logger = logging.getLogger(__name__)
@@ -188,12 +177,6 @@ class ProjectViewSet(viewsets.ModelViewSet):
             )
         project = serializer.save(owner=self.request.user)
         ProjectMembership.objects.create(user=self.request.user, project=project)
-
-    def perform_destroy(self, instance):
-        with transaction.atomic():
-            # The assistant's workspace holds copies of the project's data.
-            enqueue(remove_workspace, instance.pk)
-            instance.delete()
 
 
 @extend_schema_view(
@@ -436,28 +419,6 @@ _FINETUNING_FACET_PARAMETERS = [
     destroy=extend_schema(summary="Delete finetuning job"),
 )
 class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
-    @extend_schema(
-        request=NativeEvaluationRequestSerializer, responses={202: NativeEvaluationSerializer}
-    )
-    @action(detail=True, methods=["post"], url_path="native-evaluation")
-    def native_evaluation(self, request, id=None):
-        from overbae.api.credit_gate import require_credits
-
-        job = self.get_object()
-        require_credits(job.project_id)
-        body = NativeEvaluationRequestSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        cells = Cell.objects.select_related("dataset").filter(dataset__project_id=job.project_id)
-        calibration = get_object_or_404(cells, pk=body.validated_data["calibration_cell"])
-        final = get_object_or_404(cells, pk=body.validated_data["final_cell"])
-        try:
-            plan = native_evaluation_service.schedule(
-                job, calibration_cell=calibration, final_cell=final
-            )
-        except (InputValidationError, DatasetError) as exc:
-            raise drf_serializers.ValidationError(exc.detail) from exc
-        return Response(NativeEvaluationSerializer(plan).data, status=202)
-
     queryset = FinetuningJob.objects.all()
     filterset_class = FinetuningJobFilter
     search_fields = ["name", "use_case", "base_model"]
@@ -665,53 +626,10 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
         )
         return Response(TrainingMonitoringSerializer(detail).data)
 
-    @extend_schema(
-        parameters=[TrainingMonitoringQuerySerializer], responses=TrainingEvidenceSerializer
-    )
-    @action(detail=True, methods=["get"], url_path="monitoring-evidence")
-    def monitoring_evidence(self, request, id=None):
-        query = TrainingMonitoringQuerySerializer(data=request.query_params)
-        query.is_valid(raise_exception=True)
-        data = query.validated_data
-        if sum(key in data for key in ("check", "probe", "field")) != 1:
-            raise drf_serializers.ValidationError(
-                {"check": "Select a training check, frozen probe or retained receipt field"}
-            )
-        try:
-            detail = (
-                training_monitoring.field_page(
-                    self.get_object(), data["field"], offset=data["offset"], limit=data["limit"]
-                )
-                if "field" in data
-                else training_monitoring.probe_rows(
-                    self.get_object(), data["probe"], offset=data["offset"], limit=data["limit"]
-                )
-                if "probe" in data
-                else training_monitoring.examples(
-                    self.get_object(), data["check"], offset=data["offset"], limit=data["limit"]
-                )
-            )
-        except (ValueError, training_monitoring.TrainingValidationRun.DoesNotExist) as exc:
-            raise drf_serializers.ValidationError(
-                "The requested training evidence is unavailable"
-            ) from exc
-        return Response(TrainingEvidenceSerializer(detail).data)
-
     @extend_schema(summary="The training agent of a job", responses=TrainingAgentSerializer)
     @action(detail=True, methods=["get"], url_path="training-agent")
     def training_agent(self, request, id=None):
         return Response(TrainingAgentSerializer(training_agent.detail(self.get_object())).data)
-
-    @extend_schema(request=TrainingSupervisionRequestSerializer, responses=TrainingAgentSerializer)
-    @training_agent.mapping.patch
-    def set_training_supervision(self, request, id=None):
-        body = TrainingSupervisionRequestSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        try:
-            detail = training_agent.set_supervision(self.get_object(), **body.validated_data)
-        except InputValidationError as exc:
-            raise drf_serializers.ValidationError(exc.detail) from exc
-        return Response(TrainingAgentSerializer(detail).data)
 
     @extend_schema(
         summary="Change a running training job",
@@ -790,47 +708,6 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
             enqueue(follow_training, job.pk)
         job.refresh_from_db()
         return Response(FinetuningJobSerializer(job).data)
-
-    @extend_schema(
-        summary="Copy-paste prompt that points the capability's code at its model alias",
-        parameters=[
-            OpenApiParameter(
-                "pin",
-                bool,
-                OpenApiParameter.QUERY,
-                required=False,
-                description=(
-                    "Write this deployment's concrete model id instead of the capability alias. "
-                    "A run without a capability is always pinned."
-                ),
-            ),
-        ],
-        responses={200: ModelSwapPromptSerializer},
-    )
-    @action(detail=True, methods=["get"], url_path="model-swap-prompt")
-    def model_swap_prompt(self, request, id=None):
-        from overbae.services.model_swap_prompt import model_swap_prompt_for_job
-
-        query = ModelSwapPromptRequestSerializer(data=request.query_params)
-        query.is_valid(raise_exception=True)
-        payload, error = model_swap_prompt_for_job(
-            self.get_object(),
-            pin=query.validated_data["pin"],
-            base_url=request.build_absolute_uri("/api/v1"),
-        )
-        if error:
-            return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(ModelSwapPromptSerializer(payload).data)
-
-    @extend_schema(
-        summary="List events for a finetuning job",
-        responses={200: FinetuningJobEventSerializer(many=True)},
-    )
-    @action(detail=True, methods=["get"], url_path="events")
-    def events(self, request, id=None):
-        job = self.get_object()
-        events = job.events.all()
-        return Response(FinetuningJobEventSerializer(events, many=True).data)
 
     @extend_schema(
         summary="Loss / metric curve data for a finetuning job",
@@ -1845,38 +1722,6 @@ class DeployedModelViewSet(
         get_inference_client().delete_model(instance.model_id)
 
     @extend_schema(
-        summary="Register or re-register a fine-tuned model (trigger quantize + register)",
-        request=None,
-        responses={200: DeployedModelSerializer},
-    )
-    @action(detail=True, methods=["post"], url_path="deploy")
-    def deploy(self, request, id=None):
-        """Trigger (re-)registration of a fine-tuned model via the vLLM pipeline."""
-        from overbae.api.credit_gate import require_credits
-
-        instance = self.get_object()
-        if instance.finetuning_job_id is None:
-            return Response(
-                {"detail": "No associated finetuning job."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        require_credits(instance.project_id)
-        try:
-            if instance.status in ("failed", "deleted"):
-                retry_deployment(instance.pk)
-            else:
-                ensure_training_deployment(str(instance.finetuning_job_id))
-        except InputValidationError as exc:
-            raise drf_serializers.ValidationError({"detail": exc.detail}) from exc
-        except (ValueError, RuntimeError, OSError) as exc:
-            logger.warning("Could not deploy model %s", instance.pk, exc_info=True)
-            raise drf_serializers.ValidationError(
-                {"detail": "Could not start model deployment. Try again."}
-            ) from exc
-        instance.refresh_from_db()
-        return Response(DeployedModelSerializer(instance).data)
-
-    @extend_schema(
         summary="Retry a failed model registration",
         request=None,
         responses={200: DeployedModelSerializer},
@@ -1920,25 +1765,6 @@ class DeployedModelViewSet(
             raise drf_serializers.ValidationError(
                 {"detail": "Could not retry model deployment. Try again."}
             ) from exc
-        instance.refresh_from_db()
-        return Response(DeployedModelSerializer(instance).data)
-
-    @extend_schema(
-        summary="Undeploy a model (clears inference URL and marks DELETED; weights preserved)",
-        request=None,
-        responses={200: DeployedModelSerializer},
-    )
-    @action(detail=True, methods=["post"], url_path="undeploy")
-    def undeploy(self, request, id=None):
-        """Clear the inference URL so no new requests are routed here.
-
-        The GPU pool scales to zero on its own once idle. Weights are preserved —
-        use deploy/retry to bring it back.
-        """
-        from overbae.services.inference_client import get_inference_client
-
-        instance = self.get_object()
-        get_inference_client().delete_model(instance.model_id)
         instance.refresh_from_db()
         return Response(DeployedModelSerializer(instance).data)
 

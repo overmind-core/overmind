@@ -4,7 +4,7 @@ UI "Training" is backend `finetuning`. All training runs on Modal with Unsloth; 
 
 ## Preparation
 
-`services/training_preparation.py` caches exact Modal preprocessing by training and validation cell fingerprints, model, training type, context length, training stack and the SFT asset code fingerprint. REST `POST /api/training-preparations/` and MCP `prepare_training_data` share it.
+`services/training_preparation.py` caches exact Modal preprocessing by training and validation cell fingerprints, model, training type, context length, training stack and the SFT asset code fingerprint. MCP `prepare_training_data` requests it.
 
 - Explicit preparation atomically creates the dashboard `FinetuningJob` before queuing preprocessing. Its `preprocessing` and `awaiting_launch` states are excluded from GPU dispatch and launch admission. A matching launch promotes that same job; retrying a setup failure never launches GPU training.
 - Preparation runs CPU-only `prepare_<train_function>` in the matching training image. `sft_assets/preprocess.py` uses the trainer's `pretok` path and rejects over-context rows and zero-supervision examples. It never truncates, filters or rewrites data.
@@ -17,7 +17,7 @@ UI "Training" is backend `finetuning`. All training runs on Modal with Unsloth; 
 
 - `training_record` freezes dataset selections, objective and requested configuration. `request_key` is project-unique: the same key and recipe return the same job; a changed recipe conflicts. Explicit context, batch, packing, dropout and seed are honored or rejected, never clamped.
 - Creation pins train, validation and eval cells atomically. Launch credit admission runs inside the project-locked creation path after request-key recovery.
-- `training_release` hashes the `*.py` files in `modal_shared/` and `sft_assets/`, the worker and the data format into the Modal app name. Preparations and jobs pin it; retries and observers use it after configuration changes. Templates (`.jinja`) and `run.sh` count only in the processor and training fingerprints, so a template-only change keeps the app name and a redeploy replaces that app's code. Never deploy over an active unpinned run.
+- `training_release` hashes the `*.py` files in `modal_shared/` and `sft_assets/`, the worker and the data format into the Modal app name. Preparations and jobs pin it; retries and observers use it after configuration changes. Templates (`.jinja`) count only in the processor and training fingerprints, so a template-only change keeps the app name and a redeploy replaces that app's code. Never deploy over an active unpinned run.
 - `training_submission` journals intent and run ID before provider submission. A lost acknowledgement is `submission_unknown`; `follow_training` resolves it from the saved call metadata and never starts a second trainer while ownership is unresolved.
 - Launches upload ordered SHA-256 row selections instead of the rows again; the worker verifies them against the pinned token artifact and preserves order and duplicates. At most five writers (`VOLUME_WRITERS`, shared by launches and preparation uploads) write to the SFT volume at once. The training volume commits when a stage finishes, not on a timer.
 - Modal training attempts keep a 24-hour function timeout. `runtime_limit_seconds` does not shorten that call and is not an invoice cap. The downloadable run record separates recorded GPU spend from unreported components.
