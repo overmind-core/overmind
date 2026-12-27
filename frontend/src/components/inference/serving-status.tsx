@@ -104,7 +104,7 @@ export function ServingStatusIndicator({
       state={
         status === "failed"
           ? "error"
-          : status === "deleted"
+          : status === "deleted" || status === "archived"
             ? "offline"
             : status !== "ready" || state === "warming"
               ? "busy"

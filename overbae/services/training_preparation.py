@@ -170,6 +170,9 @@ def request_preparation(
         )
         if created:
             _wake(preparation.pk)
+    if preparation.state == "expired":
+        _start_again(TrainingPreparation.objects.filter(pk=preparation.pk, state="expired"))
+        preparation.refresh_from_db()
     if preparation.state == "cancelled":
         if preparation.remote_id and not stop_remote(preparation):
             raise InputValidationError(

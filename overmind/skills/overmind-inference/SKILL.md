@@ -53,15 +53,18 @@ acknowledgement stops automatic retries until the remote operation is resolved; 
 not bypass that guard. Deployment failure preserves the successful training
 checkpoint and marks the dependent evaluation failed; retrying a deployment does not
 retrain the model. `retry_deployment` accepts a deployment UUID or serving model id
-and durably queues a new deployment generation, for a failed or deleted deployment
-with a linked successful or deploying fine-tuning job.
+and durably queues a new deployment generation, for a failed, deleted or archived
+deployment with a linked successful or deploying fine-tuning job. A chat model without a
+call for 60 days can be archived, unless it is a capability's active model or has a running
+dedicated deployment. Its checkpoint is kept, and calls answer 410 until it is deployed
+again.
 
 ## Test or activate
 
 Successful training automatically starts deployment using the model's inference
 contract. `deploy_finetune` backfills a completed historical job and reuses its
-existing deployment; it never changes application routing. Failed or deleted
-deployments still require `retry_deployment`.
+existing deployment; it never changes application routing. Failed, deleted or
+archived deployments still require `retry_deployment`.
 
 Use `run_inference` only for a requested test on a ready deployment, with the
 user's supplied messages and output budget, or input-only `decisions` for a
@@ -106,7 +109,7 @@ fine-tuning job are known. Otherwise inspect readiness, then use
 `model_activation` job. The previous alias remains selected until verification
 succeeds; a requested switch is not a completed switch.
 
-Use `retry_deployment` only for a failed or deleted deployment. Clearing routing
+Use `retry_deployment` only for a failed, deleted or archived deployment. Clearing routing
 is a separate requested action; omitting deployment from `set_active_model`
 clears it and cancels a pending switch. Do not change the benchmark to activate
 serving.

@@ -7,6 +7,8 @@ import uuid
 from pathlib import Path
 
 BASE_MANIFEST = ".base-manifest.json"
+# Its mtime is the last time training or a deployment asked for the base.
+BASE_USED = ".base-used"
 ARTIFACT_SCHEMA = 1
 SHARD_BYTES = 2 * 1024**3
 

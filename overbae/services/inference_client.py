@@ -13,6 +13,7 @@ from typing import Any
 import requests
 from django.conf import settings
 from django.db.models import Q
+from django.utils import timezone
 
 from modal_shared.context_budget import (
     CONTEXT_BUDGET_MESSAGE,
@@ -251,6 +252,7 @@ class InferenceClient:
 
         DeployedModel.objects.filter(model_id=model_id).update(
             status=DeployedModel.Status.DELETED,
+            status_changed_at=timezone.now(),
             inference_url="",
         )
 

@@ -83,7 +83,7 @@ const STATES_BY_TONE: Array<[StatusTone, readonly string[]]> = [
     "warning",
     ["degraded", "dormant", "partially_completed", "paused", "review", "stale", "ungraded"],
   ],
-  ["neutral", ["awaiting_launch", "draft", "skipped", "unknown"]],
+  ["neutral", ["archived", "awaiting_launch", "draft", "skipped", "unknown"]],
 ];
 
 const STATE_TONE: Record<string, StatusTone> = Object.fromEntries(

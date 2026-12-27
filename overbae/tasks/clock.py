@@ -4,9 +4,9 @@ for it."""
 import logging
 
 from overbae import jobs
-from overbae.services import activity, container_meter, provider_check
+from overbae.services import activity, container_meter, model_lifecycle, provider_check
 from overbae.services.datasets import ocr_cache
-from overbae.tasks import cleanup_modal, cleanup_tmp, connector_sync, guest_cleanup, queue_metrics
+from overbae.tasks import cleanup_tmp, connector_sync, guest_cleanup, queue_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -57,5 +57,5 @@ def retention(timestamp):
 
 @jobs.task("background", cron="41 3 * * *")
 def reconcile_providers(timestamp):
-    """Compare our records with what Modal and OpenRouter hold and bill."""
-    _each(cleanup_modal.prune_modal_sft_volume, provider_check.check)
+    """Bring what Modal holds in line with our records, and our records with the bills."""
+    _each(model_lifecycle.sweep, provider_check.check)

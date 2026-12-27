@@ -6,6 +6,8 @@ import io
 import itertools
 import json
 import math
+import os
+import sys
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -912,3 +914,54 @@ def open_chat_tunnel(cloud: FakeModal, cls_name: str, reply: dict, stream: bytes
     url = f"http://127.0.0.1:{server.server_address[1]}"
     cloud.deploy("overmind-dedicated", f"{cls_name}.direct_url", lambda **_kwargs: url)
     return server
+
+
+@dataclass
+class LifecycleBackend:
+    """``overmind-lifecycle`` over a list of items, and the ``modal`` command for apps."""
+
+    cloud: FakeModal
+    folder: Path
+    items: list[dict] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+
+    def install(self, monkeypatch) -> LifecycleBackend:
+        self.cloud.deploy("overmind-lifecycle", "inventory", lambda: list(self.items))
+        self.cloud.deploy("overmind-lifecycle", "remove", self._remove)
+        script = self.folder / "modal"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            f"folder = pathlib.Path({str(self.folder)!r})\n"
+            "if sys.argv[1:3] == ['app', 'stop']:\n"
+            "    with (folder / 'stopped').open('a') as log: log.write(sys.argv[3] + '\\n')\n"
+            "else:\n"
+            "    print((folder / (sys.argv[2] + '.json')).read_text())\n"
+        )
+        script.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{self.folder}{os.pathsep}{os.environ['PATH']}")
+        self.apps([])
+        self.deployed_at(datetime.now(UTC))
+        return self
+
+    def apps(self, rows: list[tuple[str, datetime]]) -> None:
+        listed = [
+            {"app_id": f"ap-{name}", "description": name, "state": "deployed"}
+            | {"created_at": created.isoformat(sep=" ", timespec="seconds")}
+            for name, created in rows
+        ]
+        (self.folder / "list.json").write_text(json.dumps(listed))
+
+    def deployed_at(self, moment: datetime) -> None:
+        row = {"time_deployed": moment.isoformat(sep=" ", timespec="seconds")}
+        (self.folder / "history.json").write_text(json.dumps([row]))
+
+    def stopped(self) -> list[str]:
+        log = self.folder / "stopped"
+        return log.read_text().split() if log.exists() else []
+
+    def _remove(self, removals: list[dict]) -> dict:
+        paths = [item["path"] for item in removals]
+        self.removed += paths
+        self.items = [item for item in self.items if item["path"] not in paths]
+        return {"removed": paths, "kept": [], "bytes": 0}

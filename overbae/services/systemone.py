@@ -19,6 +19,7 @@ from overbae.models import APIToken, DeployedModel
 from overbae.services import model_meter
 from overbae.services.decision_serving import worker
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
+from overbae.services.deployment import unavailable
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +182,8 @@ def call_deployment(
     deployment, user, auth, names: list[str], decisions: list[dict]
 ) -> tuple[int, dict]:
     if deployment.status != "ready":
-        return _error(409, f"Model '{deployment.model_id}' is not ready.", "invalid_request")
+        code = 410 if deployment.status == "archived" else 409
+        return _error(code, unavailable(deployment), "invalid_request")
     cold = is_cold_start(deployment)
     started = time.monotonic()
     source = "application" if isinstance(auth, APIToken) else "playground"

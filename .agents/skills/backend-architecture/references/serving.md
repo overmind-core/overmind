@@ -5,8 +5,20 @@
 - `deployment.serves_as_adapter` decides the shape. A dense or explicitly supported MoE Modal-trained LoRA is served as an adapter on a shared BF16 base, and every deployment on that base shares one container pool. Everything else (full finetunes, unsupported MoE, other providers) is merged into a private checkpoint, quantized to FP8 unless the catalog entry sets `fp8_supported: false`. Native decision deployments copy their verified artifact without a merge.
 - The shared base stays BF16: an FP8 base measurably degrades adapter quality. MoE models need verified `inference.lora_supported` in `models.json`. `inference.min_vram_gb` is a measured floor; a deployment below it is raised before the next boot.
 - Base weights live only in `.base_models/{org--model}` on the weights Volume. `fetch_base_model` is the only writer and a global mutex; it seals `.base-manifest.json` and validates it on reuse. Training waits for it before the GPU starts, so a cold base downloads on CPU. Training fails on an incomplete snapshot; there is no Hub fallback. Qwen3.5 27B and 35B-A3B, Qwen3 4B and 8B, Qwen3-Coder-30B-A3B, Llama-3.1-8B, gpt-oss-20b, and Gemma 4 26B-A4B and 31B also get their DFlash draft under `.drafts/` in that same call. Qwen3.5 0.8B, 2B, 4B, and 9B, and Qwen3.6-27B, use the checkpoint MTP head on SGLang (EAGLE, 3 steps, 4 draft tokens) and do not download a draft. Qwen3.8-27B, Muse-Glimmer-30B, and Muse-Glimmer-1.5-30B get DFlash2, 7 tokens. BF16 serving passes it as `--speculative-config`; an FP8 merged checkpoint does not.
-- Nothing on the `overmind-sft` Volume is read at serve time. `tasks/cleanup_modal.py` sweeps it daily. A Modal deploy restores from the S3 archive only when retention already pruned the checkpoint (`register_model._dispatch_download`); the first Modal deploy never round-trips through S3.
+- Nothing on the `overmind-sft` Volume is read at serve time. A Modal deploy restores from the S3 archive only when the sweep already removed the checkpoint (`register_model._dispatch_download`); the first Modal deploy never round-trips through S3.
 - Torch compile files stay on the container disk. A Modal volume's 500k inode cap cannot hold them.
+
+## Lifecycle on Modal
+
+`overbae/modal/lifecycle.py` holds how long everything on the Volumes stays, and which release apps stay deployed. Anything new that a worker writes to a Volume gets a kind and an age there. `services/model_lifecycle.py` says what the database still needs, and `clock.reconcile_providers` sweeps daily; `manage.py model_lifecycle` prints what the next sweep would do. The `overmind-lifecycle` app only lists and removes. The shared dev environment has no backend, so `modal-lifecycle.yml` runs `lifecycle.py` there by age alone, and a stack with `DEBUG` never sweeps.
+
+- `fetch_base_model` touches `.base-used`, and a cache entry's `current.json` is touched on reuse: those mtimes are their last use. An unused base goes after 30 days (14 in dev), but only while Hugging Face still serves it.
+- A decision model records the exact copy of its base, file dates included, so a base that a decision model names is never removed.
+- A GPU snapshot reads its cache entry until the next deploy of `overmind-inference`, so an entry goes only when it was last used before that deploy.
+- A chat model becomes `archived` after 60 days without a call, or when its files or its base are missing. A call answers 410 `model_archived`; `retry_deployment` rebuilds it from S3. A capability's active model, a model with a live dedicated deployment, and models of a project with `keep_models_ready` never idle out. A decision model never does either: its merged weights are not in the archive.
+- A missing model that S3 cannot bring back becomes `failed` and keeps the files it still has.
+- A sweep that would remove more than 500 GiB stops and logs an error. A person runs it with `--limit-gib`.
+- Deleting a training job deletes its run, its serving copy and its S3 archive.
 
 ## Dedicated deployments
 

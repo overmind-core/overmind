@@ -13,6 +13,7 @@ export function blockedReason(status: string): string | null {
   if (status === "ready") return null;
   if (status === "failed") return "This deployment failed, so it can't serve the alias.";
   if (status === "cancelled") return "This deployment was cancelled, so it can't serve the alias.";
+  if (status === "archived") return "This model is archived. Redeploy it to serve the alias.";
   if (status === "deleting" || status === "deleted") return "This deployment has been torn down.";
   return "Still deploying — it can serve the alias once it is ready.";
 }

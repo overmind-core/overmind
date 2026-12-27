@@ -19,7 +19,7 @@ from django.test import TransactionTestCase
 from fakes.clerk import ClerkAPI
 from fakes.http import ScriptedAPI
 from fakes.llm import FakeLLM, Network
-from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
+from fakes.modal import DecisionBackend, FakeModal, LifecycleBackend, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
 from procrastinate.schema import SchemaManager
 from temporalio.testing import WorkflowEnvironment
@@ -255,6 +255,13 @@ def fake_modal(monkeypatch) -> FakeModal:
 @pytest.fixture
 def sft(fake_modal) -> SftBackend:
     return SftBackend(fake_modal).install()
+
+
+@pytest.fixture
+def lifecycle_backend(fake_modal, tmp_path, monkeypatch) -> LifecycleBackend:
+    folder = tmp_path / "modal-cli"
+    folder.mkdir()
+    return LifecycleBackend(fake_modal, folder).install(monkeypatch)
 
 
 @pytest.fixture
