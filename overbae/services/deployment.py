@@ -40,7 +40,9 @@ POLL_SECONDS = 15
 CLAIM_SECONDS = 45
 MAX_ATTEMPTS = 3
 ACTIVE_STATUSES = ("queued", "quantizing", "deploying", "warming")
+RETRYABLE = ("failed", "deleted", "archived")
 STAGE_LABELS = {
+    "restore": "Restoring checkpoint",
     "base": "Preparing base weights",
     "archive": "Archiving checkpoint",
     "weights": "Preparing checkpoint",
@@ -179,6 +181,13 @@ def _wake(deployment_id) -> None:
     from overbae.tasks.model_deployment import advance_model_deployment  # The task runs this.
 
     enqueue(advance_model_deployment, deployment_id)
+
+
+def unavailable(deployed: DeployedModel) -> str:
+    """Why a model that is not ready does not answer."""
+    if deployed.status == DeployedModel.Status.ARCHIVED:
+        return f"Model '{deployed.model_id}' is archived. Redeploy it to use it again."
+    return f"Model '{deployed.model_id}' is not ready (status: {deployed.status})."
 
 
 def look_now(deployments) -> None:
@@ -360,8 +369,10 @@ def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> 
         ):
             raise InputValidationError("The deployment generation changed before retry admission")
         renewing = deployed.status == "ready" and lease and serving_lease.closed(deployed)
-        if deployed.status not in ("failed", "deleted") and not renewing:
-            raise InputValidationError("Only failed or deleted deployments can be retried.")
+        if deployed.status not in RETRYABLE and not renewing:
+            raise InputValidationError(
+                "Only failed, deleted or archived deployments can be retried."
+            )
         if deployed.deployment_cancel_pending or deployed.deployment_dispatching:
             raise InputValidationError(
                 "The previous remote operation is unresolved; confirm it has stopped before retrying."
@@ -381,12 +392,13 @@ def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> 
                 raise InputValidationError(
                     "A bounded research deployment needs a new admitted allocation to retry"
                 )
-        if lease:
+        decision = deployed.inference_contract == "decision"
+        if lease or decision:
             # A decision deployment is served by the release named in its runtime; the retry
             # starts from the current one, as a first deployment does.
-            runtime = current_runtime() if deployed.inference_contract == "decision" else {}
-            deployed.serving_runtime = {**runtime, "lease": lease}
-        _reset(deployed)
+            runtime = current_runtime() if decision else {}
+            deployed.serving_runtime = {**runtime, **({"lease": lease} if lease else {})}
+        _reset(deployed, stage="restore" if decision and not lease else "")
         FinetuningJobEval.objects.filter(
             job=job,
             kind="final",
@@ -479,6 +491,14 @@ def _remote_operation(deployed: DeployedModel):
         return modal.Function.from_name(
             "overmind-register", "fetch_base_model", environment_name=env
         ), {"base_model": base}
+    if stage == "restore":
+        return modal.Function.from_name(
+            "overmind-register", "restore_training_checkpoint", environment_name=env
+        ), {
+            "remote_id": job.remote_job_id,
+            "user_id": str(job.triggered_by_id) if job.triggered_by_id else "",
+            "job_id": str(job.id),
+        }
     if stage == "archive":
         return modal.Function.from_name(
             "overmind-register", "sync_modal_checkpoint_to_s3", environment_name=env
@@ -898,7 +918,9 @@ def _notify(deployed: DeployedModel) -> None:
 def _complete_stage(deployed: DeployedModel, result) -> None:
     values = {"deployment_call_id": "", "deployment_dispatching": False, "error_message": ""}
     stage = deployed.deployment_stage
-    if stage == "base":
+    if stage == "restore":
+        values["deployment_stage"] = "base"
+    elif stage == "base":
         # The zip is the download and rebuild copy. Serving reads final/ on the
         # training volume, so the archive runs beside the rest of the deploy.
         if deployed.finetuning_job and deployed.finetuning_job.provider == "modal":

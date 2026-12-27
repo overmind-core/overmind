@@ -25,6 +25,9 @@ class DeployedModel(models.Model):
         CANCELLED = "cancelled", "Cancelled"
         DELETING = "deleting", "Deleting"
         DELETED = "deleted", "Deleted"
+        # Off Modal, checkpoint in S3: idle, or its serving files went missing. A retry
+        # deploys it again.
+        ARCHIVED = "archived", "Archived"
 
     class Quantization(models.TextChoices):
         FP8 = "fp8", "FP8"

@@ -108,8 +108,8 @@ from overbae.models import (
     User,
 )
 from overbae.services import feedback as feedback_service
-from overbae.services import otel_collector, training_agent, training_monitoring
-from overbae.services.deployment import retry_deployment
+from overbae.services import model_lifecycle, otel_collector, training_agent, training_monitoring
+from overbae.services.deployment import RETRYABLE, retry_deployment
 from overbae.services.finetuning_checkpoints import (
     CheckpointArchiveError,
     get_checkpoint_download_url,
@@ -416,7 +416,10 @@ _FINETUNING_FACET_PARAMETERS = [
     retrieve=extend_schema(summary="Get finetuning job (with events)"),
     create=extend_schema(summary="Schedule a finetuning job"),
     partial_update=extend_schema(summary="Update finetuning job metadata"),
-    destroy=extend_schema(summary="Delete finetuning job"),
+    destroy=extend_schema(
+        summary="Delete finetuning job",
+        description="Also deletes the trained model and its checkpoint archive, for good.",
+    ),
 )
 class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
     queryset = FinetuningJob.objects.all()
@@ -486,6 +489,7 @@ class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
         held = FinetuningJob.objects.select_for_update().get(pk=instance.pk)
         if not held.is_terminal and held.status != FinetuningJob.Status.AWAITING_LAUNCH:
             raise drf_serializers.ValidationError({"detail": "Cancel the run before deleting it."})
+        model_lifecycle.forget(held)
         held.delete()
 
     @extend_schema(
@@ -1722,22 +1726,19 @@ class DeployedModelViewSet(
         get_inference_client().delete_model(instance.model_id)
 
     @extend_schema(
-        summary="Retry a failed model registration",
+        summary="Redeploy a failed, deleted or archived model",
         request=None,
         responses={200: DeployedModelSerializer},
     )
     @action(detail=True, methods=["post"], url_path="retry")
     def retry(self, request, id=None):
-        """Reset a FAILED model and re-queue registration."""
+        """Deploy a failed, deleted or archived model again from its checkpoint."""
         from overbae.api.credit_gate import require_credits
 
         instance = self.get_object()
-        if instance.status not in (
-            DeployedModel.Status.FAILED,
-            DeployedModel.Status.DELETED,
-        ):
+        if instance.status not in RETRYABLE:
             return Response(
-                {"detail": "Only FAILED or DELETED models can be retried."},
+                {"detail": "Only failed, deleted or archived models can be redeployed."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if instance.finetuning_job_id is None:

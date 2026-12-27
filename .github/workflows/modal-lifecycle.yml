@@ -1,0 +1,31 @@
+name: Modal lifecycle
+
+# Production and staging sweep themselves from the backend, which knows what is in use. The
+# dev environment is shared by local stacks and has no backend of its own, so it goes by age.
+on:
+  schedule:
+    - cron: "11 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modal-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  dev:
+    runs-on: ubuntu-latest
+    environment: development
+    timeout-minutes: 90
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install modal
+      - run: python overbae/modal/lifecycle.py --env overmind-dev --apply

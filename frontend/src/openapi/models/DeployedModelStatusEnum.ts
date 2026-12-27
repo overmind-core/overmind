@@ -23,6 +23,7 @@
  * * `cancelled` - Cancelled
  * * `deleting` - Deleting
  * * `deleted` - Deleted
+ * * `archived` - Archived
  * @export
  */
 export const DeployedModelStatusEnum = {
@@ -34,7 +35,8 @@ export const DeployedModelStatusEnum = {
     failed: 'failed',
     cancelled: 'cancelled',
     deleting: 'deleting',
-    deleted: 'deleted'
+    deleted: 'deleted',
+    archived: 'archived'
 } as const;
 export type DeployedModelStatusEnum = typeof DeployedModelStatusEnum[keyof typeof DeployedModelStatusEnum];
 

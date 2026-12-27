@@ -87,6 +87,12 @@ COVERAGE_MAP: dict[str, Entry] = {
         "A failed or cancelled GPU job stops its provider call, deploys nothing, and its "
         "volume data is purged.",
     ),
+    "model-lifecycle": Entry(
+        S1,
+        INVARIANT,
+        "The Modal sweep removes nothing a model, a job or a fresh use still needs, and an "
+        "archived model deploys again from its checkpoint.",
+    ),
     "lineage": Entry(
         S1,
         INVARIANT,

@@ -400,6 +400,7 @@ export function ModelsTab({ capability, capabilityId, projectId }: ModelsTabProp
                     <SelectItem value="ready">Ready</SelectItem>
                     <SelectItem value="failed">Failed</SelectItem>
                     <SelectItem value="cancelled">Cancelled</SelectItem>
+                    <SelectItem value="archived">Archived</SelectItem>
                     <SelectItem value="deleting">Deleting</SelectItem>
                   </SelectContent>
                 </Select>

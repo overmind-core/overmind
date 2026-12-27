@@ -40,7 +40,6 @@ import json
 import os
 import re
 import shutil
-import time
 import zipfile
 from pathlib import Path
 
@@ -48,7 +47,7 @@ import modal
 
 from modal_shared import container_meter
 from modal_shared.kev_bases import BASES
-from modal_shared.serving.artifacts import BASE_MANIFEST, seal_base
+from modal_shared.serving.artifacts import BASE_MANIFEST, BASE_USED, seal_base
 
 WEIGHTS_MOUNT = "/weights"
 STAGING_DIRNAME = ".staging"
@@ -381,11 +380,6 @@ inference_secret = modal.Secret.from_name("overmind-inference")
 app = modal.App("overmind-register")
 
 
-# Abandoned unzip with no serving copy (probes, crashed deploys). In-progress
-# merge/quantize is hours at the high end, not a day.
-_STAGING_ORPHAN_S = 24 * 60 * 60
-
-
 def _staging_dir(job_id: str) -> Path:
     return Path(WEIGHTS_MOUNT) / STAGING_DIRNAME / job_id
 
@@ -396,39 +390,6 @@ def _drop_staging(job_id: str) -> bool:
         return False
     shutil.rmtree(staging, ignore_errors=True)
     return True
-
-
-def _tree_mtime(path: Path) -> float:
-    newest = path.stat().st_mtime
-    for p in path.rglob("*"):
-        try:
-            newest = max(newest, p.stat().st_mtime)
-        except OSError:
-            continue
-    return newest
-
-
-def spent_staging_names(
-    weights: Path, *, now: float | None = None, max_age_s: float = _STAGING_ORPHAN_S
-) -> list[str]:
-    """Staging keys that already have a serving copy, or that sat unused past max_age_s."""
-    staging = weights / STAGING_DIRNAME
-    if not staging.is_dir():
-        return []
-    now = time.time() if now is None else now
-    names: list[str] = []
-    for child in staging.iterdir():
-        if not child.is_dir():
-            continue
-        key = child.name
-        adapter_ready = (weights / ADAPTERS_DIRNAME / key / ".meta.json").is_file()
-        merged = _read_json(weights / key / ".meta.json") or {}
-        if adapter_ready or merged.get("ready"):
-            names.append(key)
-            continue
-        if now - _tree_mtime(child) >= max_age_s:
-            names.append(key)
-    return names
 
 
 def _weights_dir(job_id: str) -> Path:
@@ -755,6 +716,36 @@ def sync_modal_checkpoint_to_s3(
     return {"job_id": job_id, "skipped": False}
 
 
+@app.function(
+    image=download_image,
+    timeout=30 * 60,
+    scaledown_window=2,
+    volumes={SFT_MOUNT: sft_vol, S3_MOUNT: _s3_mount(read_only=True)},
+    secrets=[inference_secret, aws_secret],
+)
+@modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda job_id, **_: f"finetune_job:{job_id}")
+def restore_training_checkpoint(*, remote_id: str, user_id: str, job_id: str) -> dict:
+    """Put an archived run's ``final/`` back on the training Volume, where a decision
+    deployment publishes from. Idempotent."""
+    run_id = remote_id.split(":", 1)[0]
+    sft_vol.reload()
+    final_dir = Path(SFT_MOUNT) / "runs" / run_id / "final"
+    if final_dir.is_dir() and _dir_has_weights(final_dir):
+        return {"job_id": job_id, "restored": False}
+    if not _s3_checkpoint_exists(user_id, job_id):
+        raise FileNotFoundError(f"No S3 checkpoint archive found for job {job_id}")
+    zip_path = _s3_prefix(user_id, job_id) / "checkpoints" / "checkpoint.zip"
+    staged = final_dir.with_name("final.restoring")
+    shutil.rmtree(staged, ignore_errors=True)
+    with zipfile.ZipFile(zip_path) as zf:
+        zf.extractall(staged)
+    shutil.rmtree(final_dir, ignore_errors=True)
+    staged.rename(final_dir)
+    sft_vol.commit()
+    return {"job_id": job_id, "restored": True}
+
+
 def _ensure_draft(base_model: str) -> None:
     from huggingface_hub import snapshot_download  # noqa: PLC0415
 
@@ -916,6 +907,7 @@ def fetch_base_model(*, base_model: str) -> dict:
         manifest = seal_ready_base(base_dir, base_model)
         print(f"[base] {base_model} ready at {base_dir}")
     _ensure_draft(base_model)
+    (base_dir / BASE_USED).touch()
     weights_vol.commit()
     return {
         "base_model": base_model,
@@ -1145,26 +1137,6 @@ def download_checkpoint_from_s3(
     weights_vol.commit()
     print(f"[S3→weights] Download done — staged at {staging}")
     return result
-
-
-@app.function(
-    image=download_image,
-    timeout=10 * 60,
-    scaledown_window=2,
-    volumes={WEIGHTS_MOUNT: weights_vol},
-    secrets=[inference_secret],
-)
-def prune_spent_staging(*, max_age_s: float = _STAGING_ORPHAN_S) -> dict:
-    """Drop staging trees that already have a serving copy, or that sat unused past max_age_s."""
-    weights_vol.reload()
-    root = Path(WEIGHTS_MOUNT)
-    removed = []
-    for key in spent_staging_names(root, max_age_s=max_age_s):
-        if _drop_staging(key):
-            removed.append(key)
-    if removed:
-        weights_vol.commit()
-    return {"removed": removed}
 
 
 @app.function(

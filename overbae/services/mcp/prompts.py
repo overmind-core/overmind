@@ -343,7 +343,7 @@ PROMPTS = (
             "using kind deployment, then use run_inference when it is ready with a stable request_key. "
             "Read the returned inference_request job until terminal before evaluating its answer. Then use "
             "set_active_model. Poll the returned model_activation job until complete; routing stays "
-            "on the previous model until verification succeeds. Use retry_deployment only to recover a failed or deleted "
+            "on the previous model until verification succeeds. Use retry_deployment only to recover a failed, deleted or archived "
             "deployment. If a repository model reference must "
             "change, use get_model_swap_prompt for the fine-tune and apply the returned "
             "prompt in the local repository. Verify final state from the deployment "

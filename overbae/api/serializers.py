@@ -89,7 +89,7 @@ class ProjectSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Project
-        fields = "__all__"
+        exclude = ["keep_models_ready"]
         # Server-owned: workers and MCP gate on ``is_active``; sync writes ``settings``.
         read_only_fields = ["id", "owner", "is_active", "settings", "created_at", "updated_at"]
         # ``_unique_project_slug`` resolves collisions; the auto

@@ -120,7 +120,7 @@ function ModelDetailPage() {
 
       {model && (
         <div className="space-y-6">
-          {(model.status === "failed" || model.status === "deleted") && model.finetuningJobId ? (
+          {["failed", "deleted", "archived"].includes(model.status) && model.finetuningJobId ? (
             <RedeployBanner model={model} />
           ) : null}
           {model.capabilityId && model.inferenceContract !== "decision" ? (
@@ -222,6 +222,7 @@ function ModelDetailPage() {
 function RedeployBanner({ model }: { model: DeployedModel }) {
   const retry = useRetryModelMutation();
   const failed = model.status === "failed";
+  const archived = model.status === "archived";
 
   const redeploy = () =>
     retry.mutate(model.id, {
@@ -238,16 +239,20 @@ function RedeployBanner({ model }: { model: DeployedModel }) {
       )}
     >
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold">{failed ? "Deployment failed" : "Not deployed"}</p>
+        <p className="text-sm font-semibold">
+          {failed ? "Deployment failed" : archived ? "Archived" : "Not deployed"}
+        </p>
         <p className="text-sm leading-snug break-words text-muted-foreground">
           {failed
             ? model.errorMessage || "The deploy pipeline did not finish."
-            : "Weights are preserved. Deploy again to bring this model back online."}
+            : archived
+              ? "The checkpoint is kept. Requests are refused until the model is redeployed."
+              : "Weights are preserved. Deploy again to bring this model back online."}
         </p>
       </div>
       <Button className="shrink-0" disabled={retry.isPending} onClick={redeploy} size="sm">
         <Icon.refresh />
-        {retry.isPending ? "Starting…" : failed ? "Retry" : "Deploy"}
+        {retry.isPending ? "Starting…" : failed ? "Retry" : archived ? "Redeploy" : "Deploy"}
       </Button>
     </div>
   );

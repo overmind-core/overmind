@@ -98,10 +98,10 @@ def publish(remote_id, artifact_identity):
     )
     if merged_marker:
         merged_source = Path("/data/runs") / run / "merged"
-        if not (merged_source / merged_marker).is_file():
-            raise ValueError("Training run is missing its merged serving checkpoint")
         serving = merged_path(artifact_identity)
         if not serving.exists():
+            if not (merged_source / merged_marker).is_file():
+                raise ValueError("Training run is missing its merged serving checkpoint")
             serving.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=serving.parent) as temporary:
                 staged = Path(temporary) / "merged"

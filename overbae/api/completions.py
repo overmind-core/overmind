@@ -49,6 +49,7 @@ from overbae.models import (
 )
 from overbae.services import billing_ledger, model_meter
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
+from overbae.services.deployment import unavailable
 from overbae.services.inference_client import (
     CONTEXT_BUDGET_MESSAGE,
     ContextBudgetError,
@@ -58,6 +59,23 @@ from overbae.services.inference_client import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _unavailable_response(deployed: DeployedModel, alias: str = "") -> Response:
+    # Name both ids: the alias alone hides which deployment is stuck.
+    message = f"{alias} → {unavailable(deployed)}" if alias else unavailable(deployed)
+    archived = deployed.status == DeployedModel.Status.ARCHIVED
+    return Response(
+        {
+            "error": {
+                "message": message,
+                "type": "invalid_request_error" if archived else "server_error",
+                "code": "model_archived" if archived else "model_not_ready",
+            }
+        },
+        # Clients retry a 503 by themselves; an archived model answers only after a redeploy.
+        status=status.HTTP_410_GONE if archived else status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
 
 
 def _credits_required_response() -> Response:
@@ -379,19 +397,7 @@ def _resolve_alias(request: Request, model_id: str) -> tuple[DeployedModel | Non
             status=status.HTTP_400_BAD_REQUEST,
         )
     if deployed.status != DeployedModel.Status.READY:
-        # Name both ids: the alias alone hides which deployment is stuck.
-        return None, Response(
-            {
-                "error": {
-                    "message": (
-                        f"{model_id} → {deployed.model_id} is not ready "
-                        f"(status: {deployed.status})."
-                    ),
-                    "type": "server_error",
-                }
-            },
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
+        return None, _unavailable_response(deployed, alias=model_id)
 
     return deployed, None
 
@@ -593,15 +599,7 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
         return _credits_required_response()
 
     if deployed.status != DeployedModel.Status.READY:
-        return Response(
-            {
-                "error": {
-                    "message": f"Model '{model_id}' is not ready (status: {deployed.status}).",
-                    "type": "server_error",
-                }
-            },
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
+        return _unavailable_response(deployed)
 
     max_tokens = _apply_family_infer_defaults(
         extra,

@@ -1010,8 +1010,8 @@ export class DeployedModelsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Reset a FAILED model and re-queue registration.
-     * Retry a failed model registration
+     * Deploy a failed, deleted or archived model again from its checkpoint.
+     * Redeploy a failed, deleted or archived model
      */
     async deployedModelsRetryCreateRaw(requestParameters: DeployedModelsRetryCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeployedModel>> {
         if (requestParameters['id'] == null) {
@@ -1060,8 +1060,8 @@ export class DeployedModelsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Reset a FAILED model and re-queue registration.
-     * Retry a failed model registration
+     * Deploy a failed, deleted or archived model again from its checkpoint.
+     * Redeploy a failed, deleted or archived model
      */
     async deployedModelsRetryCreate(requestParameters: DeployedModelsRetryCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeployedModel> {
         const response = await this.deployedModelsRetryCreateRaw(requestParameters, initOverrides);
@@ -1110,6 +1110,7 @@ export type DeployedModelsListDeploymentTypeEnum = typeof DeployedModelsListDepl
  * @export
  */
 export const DeployedModelsListStatusEnum = {
+    archived: 'archived',
     cancelled: 'cancelled',
     deleted: 'deleted',
     deleting: 'deleting',
