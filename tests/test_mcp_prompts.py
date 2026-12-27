@@ -229,7 +229,7 @@ def test_finetune_prompt_discovers_models_before_dataset_readiness():
     assert "deploy_model" not in text
 
 
-def test_ship_prompt_uses_retry_only_for_failed_or_deleted_deployments():
+def test_ship_prompt_uses_retry_only_for_deployments_that_do_not_serve():
     text = (
         get_prompt(
             "ship-model",
@@ -240,7 +240,7 @@ def test_ship_prompt_uses_retry_only_for_failed_or_deleted_deployments():
     )
 
     assert "run_inference when it is ready" in text
-    assert "retry_deployment only to recover a failed or deleted deployment" in text
+    assert "retry_deployment only to recover a failed, deleted or archived deployment" in text
     assert "deploy_model" not in text
 
 

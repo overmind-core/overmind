@@ -123,31 +123,3 @@ def test_zip_has_weights_rejects_metadata_only(tmp_path):
         zf.writestr("adapter_config.json", b"{}")
         zf.writestr("adapter_model.safetensors", b"weights")
     assert _zip_has_weights(good)
-
-
-def test_spent_staging_drops_ready_adapter_and_merged(tmp_path):
-    from overbae.modal.register_model import ADAPTERS_DIRNAME, STAGING_DIRNAME, spent_staging_names
-
-    staging = tmp_path / STAGING_DIRNAME
-    (staging / "adapter-job").mkdir(parents=True)
-    (staging / "merged-job").mkdir()
-    (staging / "in-flight").mkdir()
-    (tmp_path / ADAPTERS_DIRNAME / "adapter-job").mkdir(parents=True)
-    (tmp_path / ADAPTERS_DIRNAME / "adapter-job" / ".meta.json").write_text("{}")
-    (tmp_path / "merged-job").mkdir()
-    (tmp_path / "merged-job" / ".meta.json").write_text('{"ready": true}')
-    assert set(spent_staging_names(tmp_path, max_age_s=10**12)) == {
-        "adapter-job",
-        "merged-job",
-    }
-
-
-def test_spent_staging_keeps_fresh_unzip_without_serving_copy(tmp_path):
-    from overbae.modal.register_model import STAGING_DIRNAME, spent_staging_names
-
-    child = tmp_path / STAGING_DIRNAME / "probe"
-    child.mkdir(parents=True)
-    (child / "adapter_config.json").write_text("{}")
-    now = child.stat().st_mtime
-    assert spent_staging_names(tmp_path, now=now + 60, max_age_s=3600) == []
-    assert spent_staging_names(tmp_path, now=now + 4000, max_age_s=3600) == ["probe"]

@@ -428,6 +428,8 @@ def volumes(tmp_path):
     write("weights", ".adapters/ft-1/adapter_model.safetensors")
     write("weights", ".adapters/ft-2/.meta.json", '{"base_path": ".base_models/org--a"}', days=3)
     write("weights", "merged-1/model.safetensors")
+    write("weights", ".staging/crashed/model.safetensors", days=2)
+    write("weights", ".staging/deploying/model.safetensors", days=0)
     write("training", "runs/ft-1/recovery/checkpoint-1/state.pt")
     write("cache", "contract/part-0.safetensors")
     write("cache", "contract/current.json", days=2)
@@ -442,6 +444,8 @@ def test_the_worker_dates_a_base_and_a_cache_entry_by_use(volumes):
         ".base_models/org--b",
         ".adapters/ft-1",
         ".adapters/ft-2",
+        ".staging/crashed",
+        ".staging/deploying",
         "merged-1",
         "runs/ft-1",
         "contract",
@@ -460,6 +464,7 @@ def test_the_worker_dates_a_base_and_a_cache_entry_by_use(volumes):
     )
     assert {entry["path"] for entry in removals} == {
         ".adapters/ft-1",
+        ".staging/crashed",
         "merged-1",
         "runs/ft-1",
     }
