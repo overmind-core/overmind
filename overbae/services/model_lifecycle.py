@@ -26,6 +26,7 @@ from overbae.models import (
     DedicatedDeployment,
     DeployedModel,
     FinetuningJob,
+    NativeEvaluationPlan,
     TrainingCheckpoint,
     TrainingPreparation,
     TrainingValidationRun,
@@ -83,10 +84,11 @@ def _holds_files(now):
 
 
 def _models():
-    """Models a person can call. A base deployed for an evaluation fetches itself again."""
+    """Models a person can call. A base deployed only for an evaluation fetches itself again."""
     return DeployedModel.objects.filter(
         Q(finetuning_job__isnull=False)
         | Exists(DedicatedDeployment.objects.filter(deployed_model=OuterRef("pk")))
+        | Exists(Capability.objects.filter(active_model=OuterRef("pk")))
     )
 
 
@@ -110,11 +112,16 @@ def run_states(items: list[dict], now) -> dict[str, str]:
     retained = set(
         TrainingCheckpoint.objects.filter(state="available").values_list("job_id", flat=True)
     )
-    landed = set(
-        DeployedModel.objects.filter(
+    paths = {item["path"] for item in items if item["volume"] == "weights"}
+    # The archive does not hold a decision model's merged weights, so the run keeps them until
+    # both serving folders exist.
+    landed = {
+        deployed.finetuning_job_id
+        for deployed in DeployedModel.objects.filter(
             status__in=[Status.READY, Status.ARCHIVED], finetuning_job__isnull=False
-        ).values_list("finetuning_job_id", flat=True)
-    )
+        )
+        if deployed.inference_contract != "decision" or serving_paths(deployed) <= paths
+    }
     states = {}
     for job in FinetuningJob.objects.filter(provider=FinetuningJob.Provider.MODAL):
         found = _run_ids(job) & holds_final.keys()
@@ -153,6 +160,12 @@ def _pinned_releases() -> set[str]:
     for configuration in FinetuningJob.objects.exclude(
         status__in=["succeeded", "failed", "cancelled"]
     ).values_list("requested_configuration", flat=True):
+        pinned.add(((configuration or {}).get("runtime") or {}).get("app", ""))
+    for configuration in (
+        NativeEvaluationPlan.objects.filter(deleted_at=None)
+        .exclude(state="completed")
+        .values_list("config", flat=True)
+    ):
         pinned.add(((configuration or {}).get("runtime") or {}).get("app", ""))
     return pinned - {""}
 
@@ -194,11 +207,10 @@ def in_use(items: list[dict], now, *, leaving=()) -> lifecycle.Keep:
     )
 
 
-def idle_models(now) -> list[DeployedModel]:
-    """Chat models nobody called in ``IDLE`` that S3 can bring back. A decision model is never
-    idle: its merged weights are not in the archive."""
-    cutoff = now - IDLE
-    rows = (
+def _idle(now):
+    """Chat models nobody called in ``IDLE``. A decision model is never idle: its merged
+    weights are not in the archive."""
+    return (
         DeployedModel.objects.filter(
             status=Status.READY,
             inference_contract="chat",
@@ -219,11 +231,17 @@ def idle_models(now) -> list[DeployedModel]:
                 Coalesce("status_changed_at", "created_at"),
             )
         )
-        .filter(last_used__lt=cutoff)
+        .filter(last_used__lt=now - IDLE)
         .select_related("finetuning_job")
     )
+
+
+def idle_models(now) -> list[DeployedModel]:
+    """Idle models S3 can bring back."""
     return [
-        row for row in rows if finetuning_checkpoints.checkpoint_archive_exists(row.finetuning_job)
+        row
+        for row in _idle(now)
+        if finetuning_checkpoints.checkpoint_archive_exists(row.finetuning_job)
     ]
 
 
@@ -256,7 +274,12 @@ def _archive(models: list[DeployedModel]) -> int:
         restorable = finetuning_checkpoints.archive_state(deployed.finetuning_job)
         if restorable is None:
             continue
-        count += DeployedModel.objects.filter(pk=deployed.pk, status=Status.READY).update(
+        # The generation: a redeploy since the listing made this another deployment.
+        count += DeployedModel.objects.filter(
+            pk=deployed.pk,
+            status=Status.READY,
+            deployment_generation=deployed.deployment_generation,
+        ).update(
             status=Status.ARCHIVED if restorable else Status.FAILED,
             status_changed_at=now,
             deployment_stage="",
@@ -302,6 +325,19 @@ def _expire(removals: list[dict]) -> list[dict]:
     ]
 
 
+def _over_limit(removals: list[dict], limit_gib: float) -> bool:
+    size = lifecycle.total_gib(removals)
+    if size <= limit_gib:
+        return False
+    logger.error(
+        "Modal lifecycle sweep stopped: %.0f GiB is over the limit of %.0f. Check it with "
+        "manage.py model_lifecycle",
+        size,
+        limit_gib,
+    )
+    return True
+
+
 def sweep(*, apply: bool = True, limit_gib: float = lifecycle.LIMIT_GIB) -> dict:
     """Bring model states in line with the files, then remove what nothing needs."""
     if settings.DEBUG and apply:
@@ -331,17 +367,15 @@ def sweep(*, apply: bool = True, limit_gib: float = lifecycle.LIMIT_GIB) -> dict
     if not apply:
         return result
     _archive(missing)
-    if lifecycle.total_gib(removals) > limit_gib:
-        logger.error(
-            "Modal lifecycle sweep stopped: %s GiB is over the limit of %s. Check it with "
-            "manage.py model_lifecycle",
-            result["gib"],
-            limit_gib,
-        )
+    if _over_limit(removals, limit_gib):
         return {**result, "stopped": "limit"}
-    _archive(idle)
-    # Planned again on the rows as they are now: a model called or redeployed since stays.
-    removals = _expire(lifecycle.plan(items, in_use(items, now), **ages))
+    # Asked again: a model called or made active since the listing is no longer idle.
+    planned = {deployed.pk for deployed in idle}
+    _archive([deployed for deployed in _idle(now) if deployed.pk in planned])
+    removals = lifecycle.plan(items, in_use(items, now), **ages)
+    if _over_limit(removals, limit_gib):
+        return {**result, "stopped": "limit"}
+    removals = _expire(removals)
     if removals:
         done = lifecycle.remove(removals, environment)
         result.update(freed_gib=round(done["bytes"] / lifecycle.GIB, 1), kept=done["kept"])
@@ -362,19 +396,17 @@ def forget(job: FinetuningJob) -> None:
     folders = {"training": {f"runs/{run}" for run in _run_ids(job)}, "weights": set()}
     if deployed:
         folders["weights"] = serving_paths(deployed)
-    enqueue(
-        forget_training,
-        str(job.pk),
-        str(job.triggered_by_id or ""),
-        [
-            {"volume": volume, "path": path}
-            for volume, paths in folders.items()
-            for path in sorted(paths)
-        ],
-    )
+    removals = [
+        {"volume": volume, "path": path}
+        for volume, paths in folders.items()
+        for path in sorted(paths)
+    ]
+    # Twice: an archive that was still being written when the job went lands within the hour.
+    for delay in (0, 3600):
+        enqueue(forget_training, str(job.pk), str(job.triggered_by_id or ""), removals, delay=delay)
 
 
 def forget_files(job_id: str, user_id: str, removals: list[dict]) -> None:
+    finetuning_checkpoints.delete_archive(user_id, job_id)
     if removals:
         lifecycle.remove(removals, training_release.current()["environment"])
-    finetuning_checkpoints.delete_archive(user_id, job_id)

@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from conftest import TRAIN_ROWS, frozen_dataset
 from django.utils import timezone
 from factories import make_project, make_user
-from job_queue import run_jobs
+from job_queue import queued, run_jobs
 from rest_framework.test import APIClient
 
 from overbae.modal import lifecycle, modal_lifecycle_worker
@@ -25,7 +25,8 @@ from overbae.models import (
     TrainingCheckpoint,
     TrainingPreparation,
 )
-from overbae.services import model_lifecycle
+from overbae.services import decision_serving, deployment, model_lifecycle
+from overbae.services.finetuning_checkpoints import CheckpointArchiveError
 from overbae.tasks.model_lifecycle import forget_training
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("model-lifecycle")]
@@ -39,7 +40,7 @@ class Archive:
 
     def __init__(self):
         self.keys = set()
-        self.down = False
+        self.down = self.locked = False
 
     def head_object(self, *, Bucket, Key):  # noqa: N803
         if self.down:
@@ -52,7 +53,10 @@ class Archive:
         return {"Contents": [{"Key": key} for key in self.keys if key.startswith(Prefix)]}
 
     def delete_objects(self, *, Bucket, Delete):  # noqa: N803
+        if self.locked:
+            return {"Errors": [{"Key": "x", "Code": "AccessDenied"}]}
         self.keys -= {item["Key"] for item in Delete["Objects"]}
+        return {}
 
 
 @pytest.fixture
@@ -312,6 +316,43 @@ def test_a_run_goes_whole_only_when_nothing_can_come_of_it(cloud, project, case,
     assert cloud.removed == (paths if goes else [])
 
 
+def test_a_base_that_serves_a_capability_keeps_its_files(cloud, project):
+    served, spent = (
+        DeployedModel.objects.create(
+            project=project,
+            model_id=name,
+            base_model_id="Qwen/Qwen3-1.7B",
+            status="ready",
+            weights_path=f"/weights/{name}",
+        )
+        for name in ("base--served", "base--spent")
+    )
+    Capability.objects.create(project=project, name="a", slug="a", active_model=served)
+    cloud.items = [base(days=1)] + [item("serving", m.model_id) for m in (served, spent)]
+    model_lifecycle.sweep()
+    assert cloud.removed == ["base--spent"]
+
+
+def test_a_decision_run_keeps_its_merged_weights_until_the_serving_copy_exists(
+    cloud, archive, project
+):
+    job = train(project, archive)
+    name = "a" * 64
+    deploy(
+        job,
+        inference_contract="decision",
+        weights_path=f"/weights/.decisions/{name}",
+        adapter_path="",
+    )
+    run = run_item(job, "final", "merged")
+    cloud.items = [base(), item("serving", f".decisions/{name}", base=BASE), run]
+    model_lifecycle.sweep()
+    assert cloud.removed == []
+    cloud.items.append(item("serving", f".decision-serving/{name}"))
+    model_lifecycle.sweep()
+    assert set(cloud.removed) == {f"{run['path']}/final", f"{run['path']}/merged"}
+
+
 def test_the_cache_waits_for_a_deploy_that_no_longer_reads_it(cloud):
     cloud.items = [item("cache", "live", days=20, volume="cache")]
     cloud.deployed_at(datetime.now(UTC) - timedelta(days=40))
@@ -377,8 +418,6 @@ def test_a_redeployed_decision_model_restores_its_checkpoint_on_the_current_rele
     archive, project, monkeypatch, fake_modal
 ):
     monkeypatch.setenv("MODAL_ENVIRONMENT", "qualification")
-    from overbae.services import decision_serving, deployment
-
     restored = []
     fake_modal.deploy(
         "overmind-register", "restore_training_checkpoint", lambda **call: restored.append(call)
@@ -405,7 +444,16 @@ def test_deleting_a_job_deletes_its_files_and_its_archive(cloud, archive, projec
     assert client.delete(f"/api/finetuning-jobs/{model.finetuning_job_id}/").status_code == 204
     run_jobs(forget_training)
     assert set(cloud.removed) == {f"runs/{run}", "ft-merged"}
+    late = f"{project.owner_id}/{model.finetuning_job_id}/metrics.json"
     assert archive.keys == {f"{project.owner_id}/{other.pk}/checkpoints/checkpoint.zip"}
+    archive.keys.add(late)
+    [again] = queued(forget_training)
+    archive.locked = True
+    with pytest.raises(CheckpointArchiveError):
+        forget_training(**again)
+    archive.locked = False
+    forget_training(**again)
+    assert late not in archive.keys
 
 
 @pytest.fixture

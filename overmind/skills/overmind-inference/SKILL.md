@@ -54,9 +54,10 @@ not bypass that guard. Deployment failure preserves the successful training
 checkpoint and marks the dependent evaluation failed; retrying a deployment does not
 retrain the model. `retry_deployment` accepts a deployment UUID or serving model id
 and durably queues a new deployment generation, for a failed, deleted or archived
-deployment with a linked successful or deploying fine-tuning job. A model is archived
-after 60 days without a call; its checkpoint is kept, and calls answer 410 until it is
-deployed again.
+deployment with a linked successful or deploying fine-tuning job. A chat model without a
+call for 60 days can be archived, unless it is a capability's active model or has a running
+dedicated deployment. Its checkpoint is kept, and calls answer 410 until it is deployed
+again.
 
 ## Test or activate
 

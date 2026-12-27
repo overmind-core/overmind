@@ -398,7 +398,7 @@ def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> 
             # starts from the current one, as a first deployment does.
             runtime = current_runtime() if decision else {}
             deployed.serving_runtime = {**runtime, **({"lease": lease} if lease else {})}
-        _reset(deployed, stage="restore" if decision and not lease else "")
+        _reset(deployed, stage="restore" if decision else "")
         FinetuningJobEval.objects.filter(
             job=job,
             kind="final",
@@ -919,7 +919,8 @@ def _complete_stage(deployed: DeployedModel, result) -> None:
     values = {"deployment_call_id": "", "deployment_dispatching": False, "error_message": ""}
     stage = deployed.deployment_stage
     if stage == "restore":
-        values["deployment_stage"] = "base"
+        # A leased deployment found its base on the Volume when it was admitted.
+        values["deployment_stage"] = "weights" if serving_lease.policy(deployed) else "base"
     elif stage == "base":
         # The zip is the download and rebuild copy. Serving reads final/ on the
         # training volume, so the archive runs beside the rest of the deploy.

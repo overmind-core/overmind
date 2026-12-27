@@ -136,15 +136,23 @@ def _on_hub(repo: str) -> bool:
     return any(file.rfilename.endswith(".safetensors") for file in info.siblings or [])
 
 
-def discard(removals: list[dict], roots: dict[str, Path] = ROOTS, on_hub=_on_hub) -> dict:
+def discard(
+    removals: list[dict],
+    roots: dict[str, Path] = ROOTS,
+    on_hub=_on_hub,
+    refresh=lambda volume: None,
+) -> dict:
     """Remove each ``{volume, path, used_at, repo}``. An item used after the plan read it stays;
-    ``used_at`` absent means its owner deleted it."""
+    ``used_at`` absent means its owner deleted it. A use in the seconds between the refresh
+    and the removal is lost; whoever used a base then downloads it again on their retry."""
     freed, removed, kept = 0, [], []
     for entry in removals:
         path = roots[entry["volume"]] / entry["path"]
         parts = Path(entry["path"]).parts
         if not parts or ".." in parts or parts in PROTECTED or Path(entry["path"]).is_absolute():
             raise ValueError(f"Refusing to remove {entry['path']!r}")
+        if entry.get("used_at") is not None:
+            refresh(entry["volume"])
         if not path.exists():
             continue
         if entry.get("used_at") is not None and _used_at(path) > entry["used_at"] + 1:
@@ -174,9 +182,14 @@ def inventory() -> list[dict]:
     secrets=[modal.Secret.from_name("overmind-inference")],
 )
 def remove(removals: list[dict]) -> dict:
-    for volume in volumes.values():
-        volume.reload()
-    result = discard(removals)
+
+    def refresh(name):
+        volumes[f"/{name}"].commit()
+        volumes[f"/{name}"].reload()
+
+    for name in ROOTS:
+        refresh(name)
+    result = discard(removals, refresh=refresh)
     for volume in volumes.values():
         volume.commit()
     return result

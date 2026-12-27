@@ -73,9 +73,12 @@ def delete_archive(user_id: str, job_id: str) -> None:
     prefix = f"{user_id or 'unknown'}/{uuid.UUID(job_id)}/"
     listed = s3.list_objects_v2(Bucket=bucket, Prefix=prefix).get("Contents", [])
     if listed:
-        s3.delete_objects(
+        done = s3.delete_objects(
             Bucket=bucket, Delete={"Objects": [{"Key": item["Key"]} for item in listed]}
         )
+        # S3 answers 200 and lists the keys it could not delete.
+        if errors := done.get("Errors"):
+            raise CheckpointArchiveError(f"S3 kept {len(errors)} files: {errors[0].get('Code')}")
 
 
 def get_checkpoint_download_url(finetuning_job) -> dict | None:
