@@ -99,8 +99,8 @@ def _run_ids(job: FinetuningJob) -> set[str]:
 
 def run_states(items: list[dict], now) -> dict[str, str]:
     """The state ``lifecycle.Keep.runs`` wants for each run on the Volume that has a job."""
-    holds_final = {
-        item["path"].split("/")[1]: bool({"final", "merged"} & item["parts"].keys())
+    model_parts = {
+        item["path"].split("/")[1]: {"final", "merged"} & item["parts"].keys()
         for item in items
         if item["kind"] == "run"
     }
@@ -113,18 +113,27 @@ def run_states(items: list[dict], now) -> dict[str, str]:
         TrainingCheckpoint.objects.filter(state="available").values_list("job_id", flat=True)
     )
     paths = {item["path"] for item in items if item["volume"] == "weights"}
-    # The archive does not hold a decision model's merged weights, so the run keeps them until
-    # both serving folders exist.
-    landed = {
-        deployed.finetuning_job_id
+    deployments = {
+        deployed.finetuning_job_id: deployed
         for deployed in DeployedModel.objects.filter(
             status__in=[Status.READY, Status.ARCHIVED], finetuning_job__isnull=False
         )
-        if deployed.inference_contract != "decision" or serving_paths(deployed) <= paths
     }
+
+    def landed(job, parts):
+        """The archive does not hold a decision model's merged weights, so a run that has
+        them keeps them until both serving folders exist."""
+        deployed = deployments.get(job.pk)
+        if not deployed or not parts:
+            return False
+        merged = deployed.inference_contract == "decision" and "merged" in parts
+        if merged and not serving_paths(deployed) <= paths:
+            return False
+        return finetuning_checkpoints.checkpoint_archive_exists(job)
+
     states = {}
     for job in FinetuningJob.objects.filter(provider=FinetuningJob.Provider.MODAL):
-        found = _run_ids(job) & holds_final.keys()
+        found = _run_ids(job) & model_parts.keys()
         if not found:
             continue
         settled = job.completed_at or job.updated_at
@@ -134,11 +143,7 @@ def run_states(items: list[dict], now) -> dict[str, str]:
             state = "live"
         elif not succeeded:
             state = "failed"
-        elif (
-            job.pk in landed
-            and any(holds_final[run] for run in found)
-            and finetuning_checkpoints.checkpoint_archive_exists(job)
-        ):
+        elif landed(job, set().union(*(model_parts[run] for run in found))):
             state = "landed"
         else:
             state = "finished"
@@ -407,6 +412,8 @@ def forget(job: FinetuningJob) -> None:
 
 
 def forget_files(job_id: str, user_id: str, removals: list[dict]) -> None:
-    finetuning_checkpoints.delete_archive(user_id, job_id)
-    if removals:
-        lifecycle.remove(removals, training_release.current()["environment"])
+    try:
+        finetuning_checkpoints.delete_archive(user_id, job_id)
+    finally:
+        if removals:
+            lifecycle.remove(removals, training_release.current()["environment"])

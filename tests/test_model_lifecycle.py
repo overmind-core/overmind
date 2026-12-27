@@ -353,6 +353,23 @@ def test_a_decision_run_keeps_its_merged_weights_until_the_serving_copy_exists(
     assert set(cloud.removed) == {f"{run['path']}/final", f"{run['path']}/merged"}
 
 
+def test_a_decision_run_without_merged_weights_needs_only_its_checkpoint_copy(
+    cloud, archive, project
+):
+    job = train(project, archive)
+    name = "b" * 64
+    deploy(
+        job,
+        inference_contract="decision",
+        weights_path=f"/weights/.decisions/{name}",
+        adapter_path="",
+    )
+    run = run_item(job, "final")
+    cloud.items = [base(), item("serving", f".decisions/{name}", base=BASE), run]
+    model_lifecycle.sweep()
+    assert cloud.removed == [f"{run['path']}/final"]
+
+
 def test_the_cache_waits_for_a_deploy_that_no_longer_reads_it(cloud):
     cloud.items = [item("cache", "live", days=20, volume="cache")]
     cloud.deployed_at(datetime.now(UTC) - timedelta(days=40))
@@ -449,8 +466,10 @@ def test_deleting_a_job_deletes_its_files_and_its_archive(cloud, archive, projec
     archive.keys.add(late)
     [again] = queued(forget_training)
     archive.locked = True
+    cloud.removed.clear()
     with pytest.raises(CheckpointArchiveError):
         forget_training(**again)
+    assert "ft-merged" in cloud.removed
     archive.locked = False
     forget_training(**again)
     assert late not in archive.keys
