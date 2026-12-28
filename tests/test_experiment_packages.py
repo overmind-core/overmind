@@ -28,6 +28,7 @@ from overbae.services import (
 from overbae.services.datasets import (
     partition_plans,
     pipeline_packages,
+    pipeline_run,
     pipeline_runner,
     workbench,
 )
@@ -124,7 +125,7 @@ def settle(run):
     experiment_engine.advance(run.pk)
     receipt = run.execution.nodes.get(node="normalize")
     native = DatasetPipelineRun.objects.get(request_key=f"research:{receipt.action_id}")
-    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(native.pk, script_executor=pipeline_runner.execute_script)
     experiment_engine.advance(run.pk)
     run.refresh_from_db()
     assert run.state == "completed", run.result
@@ -285,7 +286,7 @@ def test_native_worker_enforces_admitted_definition_before_executing(fault):
             bundle=replacement.bundle.name,
             size=replacement.size,
         )
-    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(native.pk, script_executor=pipeline_runner.execute_script)
     native.refresh_from_db()
     assert native.state == "failed"
     assert native.output_id is None
@@ -371,7 +372,7 @@ def test_cell_preview_runs_only_dependency_closure_without_publication():
     preview = experiment_source.preview(experiment, user, **arguments)
     assert experiment_source.preview(experiment, user, **arguments)["id"] == preview["id"]
     run = DatasetPipelineRun.objects.get(pk=preview["id"])
-    workbench.execute(run.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(run.pk, script_executor=pipeline_runner.execute_script)
     run.refresh_from_db()
     dataset.refresh_from_db()
     assert run.state == "completed", run.error

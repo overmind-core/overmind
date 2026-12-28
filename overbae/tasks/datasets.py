@@ -427,7 +427,7 @@ def follow_binding(binding_id):
 @task("interactive", deadline=1500, recheck=60, about="DatasetPipelineRun.dataset__project")
 def execute_pipeline(run_id):
     """Run a pipeline once its project has a free place, and follow it until it ends."""
-    from overbae.services.datasets import pipeline_runner, workbench
+    from overbae.services.datasets import pipeline_run, pipeline_runner, workbench
 
     runs = DatasetPipelineRun.objects.filter(pk=run_id, state__in=["queued", "running"])
     workbench.settle_lost(run_id)
@@ -437,7 +437,7 @@ def execute_pipeline(run_id):
     if run.state == "queued":
         beat = heartbeat.start(pipeline_runner.heartbeat, owner=f"pipeline {run.pk}")
         try:
-            workbench.execute(run_id, script_executor=pipeline_runner.execute_script)
+            pipeline_run.execute(run_id, script_executor=pipeline_runner.execute_script)
         except DeadlineExceededError:
             workbench.fail(
                 run_id,

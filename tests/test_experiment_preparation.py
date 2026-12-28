@@ -41,8 +41,8 @@ from overbae.services.datasets import (
     lineage,
     partition_plans,
     paths,
+    pipeline_run,
     pipeline_runner,
-    workbench,
 )
 from sandbox.protocol import header_bytes
 
@@ -92,7 +92,7 @@ def prepare_and_partition(run, spec, split=None):
     child = execute_saved(run, split["revision"])
     receipt = child.execution.nodes.get(node="prepare")
     native = DatasetPipelineRun.objects.get(request_key=f"research:{receipt.action_id}")
-    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(native.pk, script_executor=pipeline_runner.execute_script)
     native.refresh_from_db()
     assert native.state == "completed", native.error
     experiment_engine.advance(child.pk)
@@ -367,7 +367,7 @@ def test_preparation_replies_retain_checks_errors_and_settled_identity(outcome, 
             {"ok": False, "exit_code": 1, "seconds": 0.25, "stdout": "", "error": private_error}
         )
         sandbox.then(lambda _: (200, {"content-type": "application/octet-stream"}, body))
-    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(native.pk, script_executor=pipeline_runner.execute_script)
     native.refresh_from_db()
     if outcome == "completed":
         assert native.state == "completed", native.error
@@ -397,7 +397,7 @@ def test_preparation_replies_retain_checks_errors_and_settled_identity(outcome, 
         assert failed["state"] == "failed" and private_error in failed["error"]
     retained = (native.state, native.output_id, deepcopy(native.result), native.error)
     provider_calls = len(sandbox.calls) if sandbox else None
-    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(native.pk, script_executor=pipeline_runner.execute_script)
     native.refresh_from_db()
     assert (native.state, native.output_id, native.result, native.error) == retained
     assert DatasetPipelineRun.objects.filter(request_key=f"research:{node.action_id}").count() == 1

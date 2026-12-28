@@ -10,7 +10,7 @@ from job_queue import run_jobs
 
 from overbae.jobs import enqueue
 from overbae.models import Cell, Dataset, DatasetPipelineRun
-from overbae.services.datasets import pipeline_runner, workbench
+from overbae.services.datasets import pipeline_run, pipeline_runner
 from overbae.tasks.datasets import execute_pipeline
 
 pytestmark = pytest.mark.covers("capacity")
@@ -54,7 +54,7 @@ def test_a_project_runs_its_limit_and_never_holds_up_another_project(settings):
         )
     third, other = waiting_run(project, "three"), waiting_run(make_project(), "other")
     for run in (third, other):
-        workbench.execute(run.pk)
+        pipeline_run.execute(run.pk)
         run.refresh_from_db()
     # The other project's run was taken, and failed because it has no recipe.
     assert third.state == "queued" and other.state != "queued"
@@ -62,7 +62,7 @@ def test_a_project_runs_its_limit_and_never_holds_up_another_project(settings):
     DatasetPipelineRun.objects.filter(pk=running[0].pk).update(
         lease_until=timezone.now() - timedelta(seconds=1)
     )
-    workbench.execute(third.pk)
+    pipeline_run.execute(third.pk)
     third.refresh_from_db()
     assert third.state != "queued"
 

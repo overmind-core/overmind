@@ -2,22 +2,17 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
-from job_queue import run_jobs
-from mcp_fixtures import call_tool
 
 from overbae.models import DatasetPipelineRun
-from overbae.services import operational_progress
 from overbae.services.datasets import (
     attachments,
     exploration,
     heartbeat,
     land,
     partition_plans,
-    pipeline_runner,
+    pipeline_run,
     workbench,
 )
-from overbae.services.mcp.catalog import CATALOG
-from overbae.tasks.datasets import execute_pipeline
 from tests.test_reusable_workshop_journey import call, execute, source, workspace
 from tests.workshop_script_fixtures import (
     execute_fixture,
@@ -148,53 +143,6 @@ def test_a_run_that_loses_its_worker_three_times_fails_and_preserves_its_source(
     assert repeated["run"]["state"] == "failed"
 
 
-def test_runner_heartbeat_survives_long_measurement_without_claiming_progress(monkeypatch):
-    project, client, context = workspace()
-    dataset = source(client, project, "Long measurement", [{"value": 1}])
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        name="Measured decisions",
-        request_key="measurement-recipe",
-        package=retained_package(project, context.user, [decision_step()]),
-    )["pipeline"]
-    submitted = call(
-        context,
-        "run_dataset_pipeline",
-        dataset=str(dataset.pk),
-        pipeline=recipe["id"],
-        source_cell=str(dataset.active_cell.pk),
-        source_fingerprint=dataset.active_cell.fingerprint,
-        request_key="measurement-run",
-    )
-    run_id = submitted["run"]["id"]
-    measure = workbench.measure.describe_frame
-    observed = []
-
-    def slow_measurement(*args, **kwargs):
-        previous = workbench.runner_status()["last_heartbeat_at"]
-        progress = operational_progress.latest(project.pk, "dataset_pipeline", run_id)
-        pipeline_runner.heartbeat()
-        status = workbench.runner_status()
-        observed.append(status)
-        assert status["status"] == "ready"
-        assert status["last_heartbeat_at"] > previous
-        assert (
-            operational_progress.latest(project.pk, "dataset_pipeline", run_id)["last_progress_at"]
-            == progress["last_progress_at"]
-        )
-        return measure(*args, **kwargs)
-
-    pipeline_runner.heartbeat()
-    monkeypatch.setattr(pipeline_runner, "execute_script", execute_fixture)
-    monkeypatch.setattr(workbench.measure, "describe_frame", slow_measurement)
-    run_jobs(execute_pipeline)
-    run = DatasetPipelineRun.objects.get(pk=run_id)
-    assert run.state == "completed", run.error
-    assert len(observed) == 1
-    assert workbench.runner_status()["status"] == "ready"
-
-
 def test_nested_decision_errors_fail_preview_before_full_publication():
     project, client, context = workspace()
     dataset = source(client, project, "Bad target", [{"value": 1}])
@@ -245,31 +193,6 @@ def test_preparation_follows_attached_sources_and_derived_datasets():
         str(added.pk),
         str(operation.output_dataset.active_cell.pk),
     }
-    assert len(response.data["edges"]) == 2
-
-
-def test_preparation_includes_successful_sibling_deliverables():
-    project, client, context = workspace()
-    dataset = source(client, project, "Branch source", [{"value": 1}])
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        name="Two deliverables",
-        request_key="branches",
-        package=retained_package(
-            project,
-            context.user,
-            [
-                decision_step(id="first", input="source"),
-                decision_step(id="second", input="source"),
-            ],
-        ),
-    )["pipeline"]
-    result = execute(context, dataset, recipe, "branches")
-    assert result["status"] == "completed", result
-    response = client.get(f"/api/datasets/{dataset.pk}/preparation/")
-    assert response.status_code == 200, response.data
-    assert len(response.data["nodes"]) == 3
     assert len(response.data["edges"]) == 2
 
 
@@ -370,47 +293,6 @@ def test_corrected_cell_diffs_use_actual_input_not_the_previous_attempt():
     assert result.data["marks"][0]["before"]["value"] == 1
 
 
-def test_workshop_surfaces_omit_retired_checks_but_keep_execution_receipts():
-    project, client, context = workspace()
-    dataset = source(client, project, "Retained preparation", [{"value": 1}])
-    for name in ("inspect_dataset_preparation", "record_dataset_findings"):
-        assert name not in {tool.name for tool in CATALOG.tools(frozenset({"read", "write"}))}
-        result = call_tool(name, {"dataset": str(dataset.pk)}, context)
-        assert result.isError
-        assert result.structuredContent["error"]["code"] == "invalid_tool"
-    assert client.get(f"/api/datasets/{dataset.pk}/preparation-checks/").status_code == 404
-    assert (
-        client.post(
-            f"/api/datasets/{dataset.pk}/preparation-findings/", {}, format="json"
-        ).status_code
-        == 404
-    )
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        dataset=str(dataset.pk),
-        name="Keep rows",
-        request_key="keep-rows",
-        package=retained_package(
-            project, context.user, [identity_script(checks={"preserve_rows": True})]
-        ),
-    )["pipeline"]
-    result = execute(context, dataset, recipe, "publish")
-    assert result["status"] == "completed", result
-    assert result["details"]["result"]["steps"][0]["check_results"]["passed"]["preserve_rows"]
-    detail = client.get(f"/api/datasets/{dataset.pk}/")
-    assert detail.status_code == 200
-    assert "preparation_status" not in detail.data
-    assert all("preparation_status" not in cell for cell in detail.data["cells"])
-    mcp = call(context, "inspect_dataset", dataset=str(dataset.pk))
-    assert "preparation_status" not in mcp
-    assert all("preparation_status" not in cell for cell in mcp["cells"])
-    process = call(context, "inspect_dataset_workbench", dataset=str(dataset.pk))
-    assert "preparation_status" not in process
-    assert len(process["preparation"]["nodes"]) == 2
-    assert process["current_pipeline"] == recipe["id"]
-
-
 @pytest.mark.covers("recovery")
 def test_a_running_script_holds_a_lease_a_lost_worker_lets_lapse_within_minutes():
     project, client, context = workspace()
@@ -441,7 +323,7 @@ def test_a_running_script_holds_a_lease_a_lost_worker_lets_lapse_within_minutes(
         left.append(lease - timezone.now())
         return execute_fixture(run, *args, **kwargs)
 
-    workbench.execute(receipt["run"]["id"], script_executor=observing)
+    pipeline_run.execute(receipt["run"]["id"], script_executor=observing)
     assert left
     assert all(timedelta(0) < lease <= timedelta(seconds=heartbeat.STALE_SECONDS) for lease in left)
     assert DatasetPipelineRun.objects.get(pk=receipt["run"]["id"]).state == "completed"

@@ -9,12 +9,12 @@ from overbae.models import Dataset, DatasetPipelinePackage, User
 from overbae.services.datasets import (
     land,
     paths,
+    pipeline_run,
     pipeline_runner,
     prepare,
     store,
     transform_checks,
     transform_compiler,
-    workbench,
 )
 from overbae.services.datasets.transform_spec import TransformSpec, columns_read
 
@@ -71,7 +71,7 @@ def run(dataset, user, spec, key="first", **options):
     submitted = prepare.prepare(
         dataset, user, source_cell=dataset.source.pk, spec=spec, request_key=key, **options
     )
-    workbench.execute(submitted.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(submitted.pk, script_executor=pipeline_runner.execute_script)
     submitted.refresh_from_db()
     return submitted
 
@@ -301,7 +301,7 @@ def test_an_external_agent_prepares_from_a_spec_and_reads_what_was_checked():
     assert not started.isError, started
     receipt = started.structuredContent
     assert receipt["job"]["kind"] == "dataset_pipeline" and receipt["run"]["state"] == "queued"
-    workbench.execute(receipt["run"]["id"], script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(receipt["run"]["id"], script_executor=pipeline_runner.execute_script)
     # The same request reads the same run: nothing is prepared twice.
     again = call_tool("prepare_dataset", arguments, grant).structuredContent
     assert again["run"]["id"] == receipt["run"]["id"] and again["run"]["state"] == "completed"

@@ -1,3 +1,5 @@
+import json
+from itertools import islice
 from pathlib import Path
 
 from overbae.services.datasets import lineage, store
@@ -6,6 +8,42 @@ PARENT_ROWS = "_overmind_parent_rows"
 # Identity columns an output row keeps from its parents when every parent agrees.
 INHERITED = ("trace_id", "source_trace_id", "conversation_id", store.EVIDENCE)
 _INTEGER_JSON = ("'BIGINT'", "'UBIGINT'", "'HUGEINT'")
+
+
+def merge_inputs(node: dict, frames: list[Path], directory: Path) -> Path:
+    """The one frame a step reads: its inputs in declared order, when they are disjoint."""
+    if len(frames) == 1:
+        return frames[0]
+    schemas = [
+        {
+            column["name"]: column["type"]
+            for column in store.read_manifest(path)
+            if not column["name"].startswith("_overmind_")
+        }
+        for path in frames
+        if store.row_count(path)
+    ]
+    if any(schema != schemas[0] for schema in schemas):
+        raise ValueError(
+            f"Step {node['id']} has incompatible columns or types across inputs. "
+            "Normalize each branch explicitly before merging; no values were coerced."
+        )
+    identities = [
+        {row[store.SOURCE_ROW] for row in store.iter_rows(path, columns=[store.SOURCE_ROW])}
+        for path in frames
+    ]
+    if len(set().union(*identities)) != sum(map(len, identities)):
+        raise ValueError(
+            f"Step {node['id']} has overlapping source_row identities across inputs. "
+            "Use disjoint branches; no rows were deduplicated or published."
+        )
+    merged = directory / f"{node['step']}-inputs.parquet"
+    store.write_rows(
+        merged,
+        (row for path in frames for row in store.iter_rows(path)),
+        None if schemas else store.read_manifest(frames[0]),
+    )
+    return merged
 
 
 def contract_violation(path: Path, contract: dict) -> str | None:
@@ -128,6 +166,69 @@ def carry(records, parents: Parents, inherited: list[lineage.Keys]):
         row.pop("human_reviewed", None)
         inherited.append(frozenset(keys))
         yield row
+
+
+def bounded_sample(path):
+    sample, size = [], 0
+    for row in islice(store.iter_rows(path), 5):
+        encoded = json.dumps(row, default=str)
+        size += len(encoded.encode())
+        if size > 16000:
+            break
+        sample.append(row)
+    return sample
+
+
+def external_rows(records):
+    for record in records:
+        yield {
+            key: value
+            for key, value in record.items()
+            # Platform lineage comes from the bound parents (carry), never from the output.
+            if key not in {"_overmind_provenance", "_overmind_document_id", store.EVIDENCE}
+        }
+
+
+def write_output(output: Path, records, step: dict) -> int:
+    """The rows written. A frame with none keeps the columns its step declares."""
+    store.write_rows(output, records)
+    count = store.row_count(output)
+    if not count:
+        declared = {**step.get("output_schema", {}), store.SOURCE_ROW: "integer"}
+        scalars = {"string", "integer", "number", "boolean"}
+        store.write_rows(
+            output,
+            [],
+            [
+                {"name": name, "type": kind if kind in scalars else "json"}
+                for name, kind in declared.items()
+            ],
+        )
+    return count
+
+
+def check_counts(checks: dict, count: int, input_rows: int, *, preview: bool) -> dict:
+    results = {"passed": {}, "failed": {}, "deferred": {}}
+    for key, expected in checks.items():
+        # Absolute population bounds cannot describe a bounded source preview.
+        if preview and key in {"min_rows", "max_rows"}:
+            results["deferred"][key] = expected
+            continue
+        valid = (
+            count >= expected
+            if key == "min_rows"
+            else count <= expected
+            if key == "max_rows"
+            else not expected or count == input_rows
+        )
+        if valid:
+            results["passed"][key] = expected
+        else:
+            results["failed"][key] = {
+                "expected": input_rows if key == "preserve_rows" else expected,
+                "actual": count,
+            }
+    return results
 
 
 def check_consumer(report: dict, consumer: str) -> dict:

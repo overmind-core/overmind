@@ -55,7 +55,7 @@ from overbae.services import (
     research_science,
     research_tools,
 )
-from overbae.services.datasets import land, partition_plans, pipeline_runner, workbench
+from overbae.services.datasets import land, partition_plans, pipeline_run, pipeline_runner
 from overbae.services.decision_providers import qualify_participants
 from overbae.services.research_contract import (
     Artifact,
@@ -1273,7 +1273,7 @@ def test_admitted_preview_holds_final_freeze_until_its_actual_execution_settles(
     preview.refresh_from_db()
     assert preview.state == "queued"
 
-    workbench.execute(preview.pk, script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(preview.pk, script_executor=pipeline_runner.execute_script)
     preview.refresh_from_db()
     dataset.refresh_from_db()
     assert preview.state == "completed", preview.error

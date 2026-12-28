@@ -32,7 +32,7 @@ Waiting work with per-project fairness is a domain row, not a queue of jobs:
 
 - `DatasetLandingWork`: one import per project, as many at once as there are `compute-interactive` processes over all workers (`jobs.workers`). Waiting never expires unless `DATASET_IMPORT_MAX_QUEUE_SECONDS` is nonzero. A started import whose worker or document parser stopped goes back to waiting under a new owner until `imports.MAX_ATTEMPTS`.
 - `EvalGenerationScheduler`: `EVAL_MAX_IN_FLIGHT`, `EVAL_MAX_IN_FLIGHT_PER_PROJECT` and `EVAL_MAX_IN_FLIGHT_PER_RUN`; each finished row refills the slots.
-- `DatasetPipelineRun`: `workbench._claim` takes a queued run while its project runs fewer than `WORKSHOP_PROJECT_CONCURRENCY`; a run that ends wakes the next. A run fails after 15 minutes without a place.
+- `DatasetPipelineRun`: `pipeline_run._claim` takes a queued run while its project runs fewer than `WORKSHOP_PROJECT_CONCURRENCY`; a run that ends wakes the next. A run fails after 15 minutes without a place.
 
 A lost started attempt is repeated only where a repeat has no outside effect: an upload until `imports.MAX_ATTEMPTS`, an eval row's generation once (`generation.GENERATION_ATTEMPTS`), since it replays recorded tools, a Workshop run twice, since its scripts run in a sandbox with no network, credentials or shared disk, and a training-preparation start that had not yet reached `function.spawn`. Anything else becomes an explicit unknown outcome and is never repeated automatically.
 

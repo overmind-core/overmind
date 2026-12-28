@@ -21,6 +21,7 @@ from overbae.services.datasets import (
     paths,
     pipeline_bindings,
     pipeline_packages,
+    pipeline_run,
     pipeline_runner,
     store,
     workbench,
@@ -162,133 +163,6 @@ def test_invalid_fan_in_graph_is_rejected_before_execution(fields):
         retained_package(context.project, context.user, [identity_script(**fields)])
 
 
-def test_conditional_revision_retrieval_adaptation_and_conflict_recovery():
-    project, client, context = workspace()
-    dataset = source(client, project, "Routing", [{"eligible": True}, {"eligible": False}])
-    first = call(
-        context,
-        "save_dataset_pipeline",
-        name="Eligible",
-        request_key="routing",
-        package=retained_package(
-            context.project,
-            context.user,
-            [filter_script("eligible", True, id="accepted", input="source")],
-        ),
-    )["pipeline"]
-    revised = call(
-        context,
-        "save_dataset_pipeline",
-        name="Ineligible",
-        request_key="routing-revised",
-        pipeline=first["pipeline_id"],
-        expected_revision=1,
-        package=retained_package(
-            context.project,
-            context.user,
-            [filter_script("eligible", False, id="accepted", input="source")],
-        ),
-    )["pipeline"]
-    variant = call(
-        context,
-        "save_dataset_pipeline",
-        name="Other input",
-        request_key="routing-derived",
-        derived_from=first["id"],
-        package=retained_package(
-            context.project,
-            context.user,
-            [filter_script("approved", True, id="accepted", input="source")],
-        ),
-    )["pipeline"]
-    inspected = call(context, "inspect_dataset_workbench", pipeline=first["id"], limit=1)
-    assert inspected["pipeline"] == first
-    assert inspected["pipeline_page"]["total"] == 2
-    assert inspected["pipelines"][0]["id"] == revised["id"]
-    older = call(
-        context, "inspect_dataset_workbench", pipeline=first["id"], pipeline_offset=1, limit=1
-    )
-    assert older["pipelines"][0]["id"] == first["id"]
-    assert all(item["id"] != variant["id"] for item in inspected["pipelines"])
-    assert any(first["id"] in str(link["uri"]) for link in inspected["resource_links"])
-    run = execute(context, dataset, first, "original-after-revision")
-    assert run["status"] == "completed"
-    scoped = call(context, "inspect_dataset_workbench", pipeline=revised["id"])
-    assert scoped["runs"] == []
-    stale = call_tool(
-        "save_dataset_pipeline",
-        {
-            "name": "Stale",
-            "request_key": "stale",
-            "pipeline": first["pipeline_id"],
-            "expected_revision": 1,
-            "package": first["package"],
-        },
-        context,
-    )
-    assert stale.isError and stale.structuredContent["error"]["code"] == "revision_conflict"
-    unrelated = Project.objects.create(name="Other project", slug="conditional-other")
-    foreign = workbench.save_pipeline(
-        unrelated,
-        context.user,
-        name="Private",
-        request_key="private",
-        package=retained_package(unrelated, context.user, [filter_script("eligible", True)]),
-    )
-    denied = call_tool("inspect_dataset_workbench", {"pipeline": str(foreign.pk)}, context)
-    assert denied.isError
-
-
-def test_agent_authored_branches_are_retained_executed_and_read_back(settings):
-    project, client, context = workspace()
-    dataset = source(
-        client, project, "Explicit branches", [{"eligible": True}, {"eligible": False}]
-    )
-    original = dataset.active_cell
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        name="Eligibility split",
-        request_key="branch",
-        package=retained_package(
-            context.project,
-            context.user,
-            [
-                filter_script("eligible", True, id="eligible", input="source"),
-                filter_script("eligible", False, id="ineligible", input="source"),
-            ],
-        ),
-    )["pipeline"]
-    assert [(edge["source"], edge["target"]) for edge in recipe["flow"]["edges"]] == [
-        ("source", "eligible"),
-        ("source", "ineligible"),
-    ]
-    assert recipe["flow"]["output"] == "ineligible"
-    result = execute(context, dataset, recipe, "branch-run")
-    assert result["status"] == "completed", result
-    cells = list(dataset.cells.exclude(pk=original.pk).order_by("position"))
-    assert [cell.rows for cell in cells] == [1, 1]
-    assert [cell.review["input_cells"] for cell in cells] == [
-        [str(original.pk)],
-        [str(original.pk)],
-    ]
-    assert [cell.review["step_id"] for cell in cells] == ["eligible", "ineligible"]
-    with bind_context(context):
-        retained = json.loads(
-            async_to_sync(read_resource)(f"overmind://dataset-pipelines/{recipe['id']}")[0].content
-        )
-    assert retained["flow"] == recipe["flow"]
-    with pytest.raises(DatasetError, match="Cycles"):
-        retained_package(
-            context.project,
-            context.user,
-            [
-                select_script(["eligible"], id="a", input="b"),
-                select_script(["eligible"], id="b", input="a"),
-            ],
-        )
-
-
 def call(context, tool_name, **arguments):
     result = call_tool(tool_name, arguments, context)
     assert not result.isError, result.structuredContent
@@ -342,7 +216,7 @@ def execute(context, dataset, recipe, key, *, source_cell=None, **kwargs):
         request_key=key,
         **kwargs,
     )
-    workbench.execute(receipt["run"]["id"], script_executor=execute_fixture)
+    pipeline_run.execute(receipt["run"]["id"], script_executor=execute_fixture)
     return call(context, "get_job", kind="dataset_pipeline", id=receipt["run"]["id"])
 
 
@@ -379,7 +253,7 @@ def test_cell_transformation_inspection_binds_publication_not_review_claims():
         provenance="Authored in local Python; not executed by Overmind.",
         imported_rows=[{"source_row": 0, "value": 2}],
     )
-    workbench.execute(imported["run"]["id"], script_executor=execute_fixture)
+    pipeline_run.execute(imported["run"]["id"], script_executor=execute_fixture)
     inspected = client.get(f"/api/datasets/{dataset.pk}/").data["cells"]
     assert inspected[-1]["transformation"]["execution"] == "external_import"
     assert inspected[-1]["transformation"]["package"] is None
@@ -529,7 +403,7 @@ def test_preview_defers_population_bounds_but_publish_enforces_them(settings):
                 assert run.result["stage_started_at"] == stage_started_at
             return store.iter_rows(path)
 
-        workbench.execute(
+        pipeline_run.execute(
             receipt["run"]["id"],
             script_executor=measured_executor,
         )
@@ -594,7 +468,7 @@ def test_empty_result_later_step_failure_and_exact_cancel():
     )["run"]
     cancelled = call(context, "cancel_dataset_pipeline_run", run=run["id"])
     assert cancelled["run"]["state"] == "cancelled"
-    workbench.execute(run["id"], script_executor=execute_fixture)
+    pipeline_run.execute(run["id"], script_executor=execute_fixture)
     assert dataset.cells.count() == 2
 
 
@@ -643,7 +517,7 @@ def test_empty_script_output_has_one_queryable_identity_column(settings, output_
         source_fingerprint=original.fingerprint,
         request_key="empty-script-run",
     )["run"]
-    workbench.execute(run["id"], script_executor=lambda *args: iter(()))
+    pipeline_run.execute(run["id"], script_executor=lambda *args: iter(()))
     job = call(context, "get_job", kind="dataset_pipeline", id=run["id"])
     assert job["status"] == "completed", job
     dataset.refresh_from_db()
@@ -744,7 +618,7 @@ def test_binding_is_paused_then_reuses_revision_without_an_agent():
     )
     run_jobs(follow_binding)
     run = destination.pipeline_runs.get()
-    workbench.execute(run.pk, script_executor=execute_fixture)
+    pipeline_run.execute(run.pk, script_executor=execute_fixture)
     destination.refresh_from_db()
     assert destination.active_cell.rows == 2
     pipeline_bindings.follow(binding["id"])
@@ -780,7 +654,7 @@ def test_failed_binding_stops_and_requires_an_explicit_retry():
     )["binding"]
     started = call(context, "run_dataset_pipeline_binding", binding=binding["id"])
     assert started["job"]["id"] == started["run"]["id"]
-    workbench.execute(started["run"]["id"], script_executor=execute_fixture)
+    pipeline_run.execute(started["run"]["id"], script_executor=execute_fixture)
     job = call(context, "get_job", kind="dataset_pipeline", id=started["run"]["id"])
     assert job["details"]["result"]["steps"][0]["state"] == "failed"
     destination.pipeline_bindings.update(next_check_at=None)
@@ -788,6 +662,7 @@ def test_failed_binding_stops_and_requires_an_explicit_retry():
     saved = destination.pipeline_bindings.get()
     assert not saved.enabled and saved.error and saved.checkpoint == ""
     assert saved.runs_started == 1 and destination.pipeline_runs.count() == 1
+    assert destination.cells.count() == 1
     assert pipeline_bindings.follow(binding["id"]) is None
     assert destination.pipeline_runs.count() == 1
     call(
@@ -823,6 +698,24 @@ def test_revisions_conflicts_tenancy_and_resources():
         ),
     )["pipeline"]
     assert revised["revision"] == 2 and revised["parent"] == recipe["id"]
+    call(
+        context,
+        "save_dataset_pipeline",
+        name="Derived",
+        request_key="derived",
+        derived_from=recipe["id"],
+        package=retained_package(context.project, context.user, [select_script(["value"])]),
+    )
+    # The derived pipeline starts its own family, so it is not on these pages.
+    inspected = call(context, "inspect_dataset_workbench", pipeline=recipe["id"], limit=1)
+    assert inspected["pipeline"] == recipe
+    assert inspected["pipeline_page"]["total"] == 2
+    assert [item["id"] for item in inspected["pipelines"]] == [revised["id"]]
+    assert any(recipe["id"] in str(link["uri"]) for link in inspected["resource_links"])
+    older = call(
+        context, "inspect_dataset_workbench", pipeline=recipe["id"], pipeline_offset=1, limit=1
+    )
+    assert [item["id"] for item in older["pipelines"]] == [recipe["id"]]
     stale = call_tool(
         "save_dataset_pipeline",
         {
@@ -834,7 +727,7 @@ def test_revisions_conflicts_tenancy_and_resources():
         },
         context,
     )
-    assert stale.isError
+    assert stale.isError and stale.structuredContent["error"]["code"] == "revision_conflict"
     other = Project.objects.create(name="Other", slug="other")
     outside = workbench.save_pipeline(
         other,
@@ -855,6 +748,7 @@ def test_revisions_conflicts_tenancy_and_resources():
         context,
     )
     assert rejected.isError
+    assert call_tool("inspect_dataset_workbench", {"pipeline": str(outside.pk)}, context).isError
     assert dataset.cells.count() == 1
     conflict = call_tool(
         "save_dataset_pipeline",
@@ -887,10 +781,12 @@ def test_revisions_conflicts_tenancy_and_resources():
             result = list(await read_resource(f"overmind://dataset-pipelines/{recipe['id']}"))
             return json.loads(result[0].content)
 
-    assert async_to_sync(read)()["revision"] == 1
+    retained = async_to_sync(read)()
+    assert retained["revision"] == 1 and retained["flow"] == recipe["flow"]
     job = execute(context, dataset, recipe, "original-still-works")
     assert job["status"] == "completed"
     assert job["details"]["operation"]["event_count"] > 0
+    assert call(context, "inspect_dataset_workbench", pipeline=revised["id"])["runs"] == []
 
 
 @pytest.mark.usefixtures("trace_collector")
@@ -928,13 +824,13 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
     )["binding"]
     store_spans(project, span)
     first = pipeline_bindings.advance(project, binding["id"], manual=True)
-    workbench.execute(first.pk, script_executor=execute_fixture)
+    pipeline_run.execute(first.pk, script_executor=execute_fixture)
     first.refresh_from_db()
     assert first.state == "completed", first.error
     span.end_time_ns = 9_000_001
     store_spans(project, span)
     second = pipeline_bindings.advance(project, binding["id"], manual=True)
-    workbench.execute(second.pk, script_executor=execute_fixture)
+    pipeline_run.execute(second.pk, script_executor=execute_fixture)
     second.refresh_from_db()
     assert second.state == "completed", second.error
     assert second.pk != first.pk
@@ -944,14 +840,14 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
     span.service_name = "removed"
     store_spans(project, span)
     third = pipeline_bindings.advance(project, binding["id"], manual=True)
-    workbench.execute(third.pk, script_executor=execute_fixture)
+    pipeline_run.execute(third.pk, script_executor=execute_fixture)
     third.refresh_from_db()
     assert third.state == "completed", third.error
     assert third.output.rows == 0
     assert first.output.rows == 1
 
 
-def test_large_nested_data_repeated_runs_and_failed_binding_keep_exact_inputs():
+def test_large_nested_data_and_repeated_runs_keep_exact_inputs():
     project, client, context = workspace()
     records = [
         {
@@ -983,29 +879,6 @@ def test_large_nested_data_repeated_runs_and_failed_binding_keep_exact_inputs():
     assert original.fingerprint == original_hash
     output = list(store.iter_rows(paths.cell_path(dataset.pk, first_cell.pk)))
     assert [{key: row[key] for key in records[0]} for row in output] == records
-    destination = source(client, project, "Unchanged", [{"value": 0}])
-    bad = call(
-        context,
-        "save_dataset_pipeline",
-        name="Missing input",
-        request_key="bad",
-        package=retained_package(context.project, context.user, [select_script(["absent"])]),
-    )["pipeline"]
-    binding = call(
-        context,
-        "save_dataset_pipeline_binding",
-        dataset=str(destination.pk),
-        pipeline=bad["id"],
-        source_dataset=str(dataset.pk),
-        request_key="bad-binding",
-    )["binding"]
-    run = pipeline_bindings.advance(project, binding["id"], manual=True)
-    workbench.execute(run.pk, script_executor=execute_fixture)
-    run.refresh_from_db()
-    assert run.state == "failed"
-    run.binding.refresh_from_db()
-    assert run.binding.checkpoint == ""
-    assert destination.cells.count() == 1
 
 
 def test_script_branch_declarations_have_code_evidence_and_measured_outputs(settings):
@@ -1067,7 +940,7 @@ with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
             mode=mode,
             preview_rows=100,
         )["run"]
-        workbench.execute(run["id"], script_executor=pipeline_runner.execute_script)
+        pipeline_run.execute(run["id"], script_executor=pipeline_runner.execute_script)
         job = call(context, "get_job", kind="dataset_pipeline", id=run["id"])
         assert job["status"] == "completed", job
         assert job["progress"]["seconds"] > 0
@@ -1087,6 +960,11 @@ with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
         [str(original.pk)],
         [str(original.pk)],
     ]
+    assert [cell.review["step_id"] for cell in outputs] == ["even", "odd"]
+    # Both branches are deliverables, also the one that is not the active version.
+    preparation = client.get(f"/api/datasets/{dataset.pk}/preparation/")
+    assert preparation.status_code == 200, preparation.data
+    assert len(preparation.data["nodes"]) == 3 and len(preparation.data["edges"]) == 2
     assert all(
         row["value"] % 2 == 0 for row in store.iter_rows(paths.cell_path(dataset.pk, outputs[0].pk))
     )
@@ -1170,7 +1048,7 @@ with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
             source_fingerprint=original.fingerprint,
             request_key=key,
         )["run"]
-        workbench.execute(run["id"], script_executor=pipeline_runner.execute_script)
+        pipeline_run.execute(run["id"], script_executor=pipeline_runner.execute_script)
         job = call(context, "get_job", kind="dataset_pipeline", id=run["id"])
         assert job["status"] == "completed", json.dumps(job)
         outputs.append(dataset.cells.get(pk=job["details"]["output_cell"]).fingerprint)
@@ -1188,7 +1066,7 @@ with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
         source_fingerprint=dataset.active_cell.fingerprint,
         request_key="timeout",
     )["run"]
-    workbench.execute(run["id"], script_executor=pipeline_runner.execute_script)
+    pipeline_run.execute(run["id"], script_executor=pipeline_runner.execute_script)
     job = call(context, "get_job", kind="dataset_pipeline", id=run["id"])
     assert job["status"] == "failed", job
     runtime = job["details"]["result"]["steps"][0]["runtime"]

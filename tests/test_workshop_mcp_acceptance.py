@@ -1,5 +1,4 @@
 import json
-import uuid
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +11,7 @@ from mcp_fixtures import call_tool
 from test_workshop_redesign import call, workspace
 
 from overbae.models import Dataset, DatasetLandingWork, DatasetPipelineRun
-from overbae.services.datasets import dispatch, paths, store, workbench
+from overbae.services.datasets import dispatch, paths, pipeline_run, store, workbench
 from overbae.services.mcp.context import bind_context
 from overbae.services.mcp.resources import read_resource
 from overbae.tasks.datasets import execute_landing
@@ -26,8 +25,7 @@ from tests.workshop_script_fixtures import (
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("mcp-surface")]
 
 
-@pytest.mark.parametrize("mode", ["preview", "publish"])
-def test_pipeline_poll_and_replay_keep_examples_in_drilldown_not_status(mode):
+def test_pipeline_poll_and_replay_keep_examples_in_drilldown_not_status():
     project, client, context = workspace()
     created = client.post(
         "/api/datasets/",
@@ -57,10 +55,11 @@ def test_pipeline_poll_and_replay_keep_examples_in_drilldown_not_status(mode):
         "source_cell": str(source.pk),
         "source_fingerprint": source.fingerprint,
         "request_key": "receipt-size-run",
-        "mode": mode,
+        # Only a preview's receipts hold sample rows.
+        "mode": "preview",
     }
     run = call(context, "run_dataset_pipeline", arguments)["run"]
-    workbench.execute(run["id"], script_executor=execute_fixture)
+    pipeline_run.execute(run["id"], script_executor=execute_fixture)
     recorded = DatasetPipelineRun.objects.get(pk=run["id"])
     original_result = json.dumps(recorded.result, sort_keys=True)
     job = call(context, "get_job", {"kind": "dataset_pipeline", "id": run["id"]})
@@ -280,7 +279,7 @@ def test_pipeline_job_exposes_measured_stage_and_completion_counts():
             "request_key": "progress",
         },
     )
-    impact = workbench.measure.describe_frame
+    impact = pipeline_run.measure.describe_frame
     observations = []
 
     def inspect_impact(*args, **kwargs):
@@ -289,8 +288,8 @@ def test_pipeline_job_exposes_measured_stage_and_completion_counts():
         )
         return impact(*args, **kwargs)
 
-    with patch.object(workbench.measure, "describe_frame", side_effect=inspect_impact):
-        workbench.execute(run["run"]["id"], script_executor=execute_fixture)
+    with patch.object(pipeline_run.measure, "describe_frame", side_effect=inspect_impact):
+        pipeline_run.execute(run["run"]["id"], script_executor=execute_fixture)
     assert observations[0]["progress"]["stage"] == "step_1_measuring"
     assert observations[0]["progress"]["source_rows"] == 2
     assert observations[0]["progress"]["output_rows"] == 1
@@ -333,48 +332,6 @@ def test_cancelled_initial_landing_cannot_replace_a_new_attachment():
     )
 
 
-def test_workbench_pages_every_immutable_recipe_without_losing_older_records():
-    project, client, context = workspace()
-    response = client.post(
-        "/api/datasets/",
-        {"project": str(project.pk), "brief": "Inspect a long transformation history"},
-        format="json",
-    )
-    land_sources()
-    dataset = response.data["id"]
-    saved = set()
-    for index in range(105):
-        result = call(
-            context,
-            "save_dataset_pipeline",
-            {
-                "dataset": dataset,
-                "name": f"Selection {index}",
-                "request_key": uuid.uuid4().hex,
-                "package": retained_package(
-                    context.project, context.user, [select_script(["text"])]
-                ),
-            },
-        )
-        saved.add(result["pipeline"]["id"])
-    found = []
-    offset = 0
-    while True:
-        result = call(
-            context,
-            "inspect_dataset_workbench",
-            {"dataset": dataset, "pipeline_offset": offset, "limit": 20},
-        )
-        found.extend(row["id"] for row in result["pipelines"])
-        page = result["pipeline_page"]
-        assert page["total"] == 105
-        if not page["has_more"]:
-            break
-        offset = int(page["next_cursor"])
-    assert len(found) == len(set(found)) == 105
-    assert set(found) == saved
-
-
 def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
     project, client, context = workspace()
     response = client.post(
@@ -404,7 +361,7 @@ def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
         "request_key": "interrupted",
     }
     replacement = []
-    impact = workbench.measure.describe_frame
+    impact = pipeline_run.measure.describe_frame
 
     def interrupt(*positional, **keyword):
         assert (
@@ -416,15 +373,15 @@ def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
         return impact(*positional, **keyword)
 
     first = call(context, "run_dataset_pipeline", args)
-    with patch.object(workbench.measure, "describe_frame", side_effect=interrupt):
-        workbench.execute(first["run"]["id"], script_executor=execute_fixture)
+    with patch.object(pipeline_run.measure, "describe_frame", side_effect=interrupt):
+        pipeline_run.execute(first["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     assert dataset.active_cell.pk == source.pk and dataset.state == "running"
     assert dataset.cells.count() == 1
-    workbench.execute(first["run"]["id"], script_executor=execute_fixture)
+    pipeline_run.execute(first["run"]["id"], script_executor=execute_fixture)
     assert dataset.cells.count() == 1
-    workbench.execute(replacement[0]["run"]["id"], script_executor=execute_fixture)
-    workbench.execute(replacement[0]["run"]["id"], script_executor=execute_fixture)
+    pipeline_run.execute(replacement[0]["run"]["id"], script_executor=execute_fixture)
+    pipeline_run.execute(replacement[0]["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     assert dataset.state == "idle" and dataset.cells.count() == 2
     assert paths.cell_path(dataset.pk, source.pk).read_bytes() == original
@@ -455,7 +412,7 @@ def test_a_run_whose_worker_stopped_runs_again_and_only_its_new_attempt_publishe
             "package": retained_package(context.project, context.user, [select_script(["text"])]),
         },
     )
-    impact = workbench.measure.describe_frame
+    impact = pipeline_run.measure.describe_frame
 
     def stop_worker(*positional, **keyword):
         DatasetPipelineRun.objects.filter(pk=run["run"]["id"]).update(
@@ -475,11 +432,11 @@ def test_a_run_whose_worker_stopped_runs_again_and_only_its_new_attempt_publishe
             "request_key": "handed-off",
         },
     )
-    with patch.object(workbench.measure, "describe_frame", side_effect=stop_worker):
-        workbench.execute(run["run"]["id"], script_executor=execute_fixture)
+    with patch.object(pipeline_run.measure, "describe_frame", side_effect=stop_worker):
+        pipeline_run.execute(run["run"]["id"], script_executor=execute_fixture)
     handed = DatasetPipelineRun.objects.get(pk=run["run"]["id"])
     assert (handed.state, handed.handoffs, dataset.cells.count()) == ("queued", 1, 1)
-    workbench.execute(handed.pk, script_executor=execute_fixture)
+    pipeline_run.execute(handed.pk, script_executor=execute_fixture)
     handed.refresh_from_db()
     dataset.refresh_from_db()
     assert handed.state == "completed" and dataset.cells.count() == 2
@@ -618,7 +575,7 @@ def test_landing_and_pipeline_preserve_scalar_values_without_lossy_coercion(valu
             "request_key": "scalar-copy-run",
         },
     )["run"]
-    workbench.execute(run["id"], script_executor=execute_fixture)
+    pipeline_run.execute(run["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     assert dataset.state == "idle", dataset.error
     assert dataset.active_cell.pk != source.pk
@@ -758,7 +715,7 @@ def test_mcp_query_round_trips_native_json_without_decoding_text_columns():
             ],
         },
     )
-    workbench.execute(receipt["run"]["id"], script_executor=execute_fixture)
+    pipeline_run.execute(receipt["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     imported = list(store.iter_rows(paths.cell_path(dataset.pk, dataset.active_cell.pk)))
     assert [row["decision"] for row in imported] == [decision, decision]
