@@ -10,7 +10,6 @@ from django.db import transaction
 from overbae.core.errors import InputValidationError
 from overbae.jobs import enqueue
 from overbae.services import otel_collector
-from overbae.services.connectors.schema import CONNECTOR_CREDENTIAL_ID_ATTR
 
 
 def boundary_import_key(mapping: dict | None) -> str:
@@ -41,14 +40,15 @@ def import_projects(credential) -> set:
     return {credential.project_id, *targets}
 
 
-def connector_imported_spans(credential):
-    cred_id = str(credential.id)
-    return [
-        span
+def count_imported(credential, trace_attribute, **window) -> tuple[int, int]:
+    """The spans and the source traces this connector imported (``count_connector_spans``)."""
+    counts = [
+        otel_collector.count_connector_spans(
+            project_id, str(credential.pk), trace_attribute, **window
+        )
         for project_id in import_projects(credential)
-        for span in otel_collector.iter_spans(project_id)
-        if (span.resource_attrs or {}).get(CONNECTOR_CREDENTIAL_ID_ATTR) == cred_id
     ]
+    return sum(spans for spans, _ in counts), sum(traces for _, traces in counts)
 
 
 def reset_connector_import(credential) -> int:

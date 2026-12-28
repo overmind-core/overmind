@@ -10,7 +10,8 @@ use tokio::sync::Semaphore;
 use crate::activity;
 use crate::cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 use crate::pb::{
-    CapabilityActivity, ConnectorSpanGroup, DeleteConnectorSpansRequest,
+    CapabilityActivity, ConnectorSpanGroup, CountConnectorSpansRequest,
+    CountConnectorSpansResponse, DeleteConnectorSpansRequest,
     DeleteConnectorSpansResponse, FailureRow, GetCapabilityHealthRequest,
     GetCapabilityHealthResponse, GetCapabilityUsageRequest, GetCapabilityUsageResponse,
     GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest, GetTraceResponse,
@@ -23,17 +24,22 @@ use crate::pb::{
     ListSessionsResponse, ListTraceScoresRequest, ListTraceScoresResponse, ListTracesRequest,
     ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint, MetricSeries,
     MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, NamedCount, QueryMetricsRequest,
-    QueryMetricsResponse, RelabelConnectorSpansRequest, RelabelConnectorSpansResponse, RootOutcome,
-    ServiceMetricSummary, Session, Span, SpanEvent, SpanRow, TelemetryBucket, TraceScore,
+    QueryMetricsResponse, ReadSpansRequest, ReadSpansResponse, RelabelConnectorSpansRequest, RelabelConnectorSpansResponse, RootOutcome,
+    ServiceMetricSummary, Session, Span, SpanEvent, SpanRow, SpanSummary, TelemetryBucket, TraceScore,
     TraceService, Usage,
 };
 use crate::store::{
     ConnectorSpanGroup as StoreConnectorSpanGroup, LogEntry, MetricCatalogEntryData,
-    MetricPoint as StoreMetricPoint, SpanEventRecord, SpanRecord, Store, UsageTotals,
+    MetricPoint as StoreMetricPoint, SpanEventRecord, SpanRecord, SpanSummary as StoreSpanSummary,
+    Store, TraceScoreRow, UsageTotals,
 };
+use crate::stream::ReadIds;
+use trace_types::classify_span_type;
 
 const DEFAULT_PAGE_SIZE: i64 = 50;
 const MAX_PAGE_SIZE: i64 = 500;
+const MAX_READ_IDS: usize = 500;
+const READ_BYTES: i64 = 16 * 1024 * 1024;
 
 pub struct TraceServer {
     pub store: Store,
@@ -84,11 +90,12 @@ impl TraceService for TraceServer {
                 Ok::<_, ConnectError>(ListTracesResponse {
                     next_page_token: next_token(offset, page.rows.len(), page.total_count),
                     total_count: page.total_count,
+                    trace_count: page.trace_count,
                     rows: page
                         .rows
                         .into_iter()
                         .map(|(span, usage)| SpanRow {
-                            span: Some(span_to_pb(span)).into(),
+                            span: Some(summary_to_pb(span)).into(),
                             usage: Some(usage_to_pb(usage)).into(),
                             ..Default::default()
                         })
@@ -98,6 +105,37 @@ impl TraceService for TraceServer {
             })
             .await?;
         Response::ok(response)
+    }
+
+    async fn read_spans(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ReadSpansRequest>,
+    ) -> ServiceResult<ReadSpansResponse> {
+        let req = request.to_owned_message();
+        let ids = match (req.trace_ids.len(), req.span_ids.len()) {
+            (1..=MAX_READ_IDS, 0) => ReadIds::Traces(req.trace_ids),
+            (0, 1..=MAX_READ_IDS) => ReadIds::Spans(req.span_ids),
+            _ => {
+                return Err(ConnectError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("give 1 to {MAX_READ_IDS} trace_ids, or as many span_ids"),
+                ));
+            }
+        };
+        let _permit = self
+            .read_semaphore
+            .acquire()
+            .await
+            .expect("read concurrency semaphore is never closed");
+        let store = self.store.clone();
+        let found = blocking(move || store.read_spans(&ids, READ_BYTES)).await?;
+        Response::ok(ReadSpansResponse {
+            spans: found.spans.into_iter().map(span_to_pb).collect(),
+            scores: found.scores.into_iter().map(score_to_pb).collect(),
+            ids_read: found.ids_read as i32,
+            ..Default::default()
+        })
     }
 
     async fn get_trace(
@@ -410,21 +448,11 @@ impl TraceService for TraceServer {
     ) -> ServiceResult<ListTraceScoresResponse> {
         let req = request.to_owned_message();
         let store = self.store.clone();
-        let scores = blocking(move || store.list_trace_scores(&req.trace_id, &req.span_id)).await?;
+        let mut trace_ids = req.trace_ids;
+        trace_ids.extend(Some(req.trace_id).filter(|id| !id.is_empty()));
+        let scores = blocking(move || store.list_trace_scores(&trace_ids, &req.span_id)).await?;
         Response::ok(ListTraceScoresResponse {
-            scores: scores
-                .into_iter()
-                .map(|row| TraceScore {
-                    span_count: row.span_count,
-                    source_type: row.source_type,
-                    source_id: row.source_id,
-                    trace_id: row.trace_id,
-                    score: row.score,
-                    metrics_json: row.metrics_json,
-                    created_at_ms: row.created_at_ms,
-                    ..Default::default()
-                })
-                .collect(),
+            scores: scores.into_iter().map(score_to_pb).collect(),
             ..Default::default()
         })
     }
@@ -679,6 +707,35 @@ impl TraceService for TraceServer {
         })
     }
 
+    async fn count_connector_spans(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, CountConnectorSpansRequest>,
+    ) -> ServiceResult<CountConnectorSpansResponse> {
+        let req = request.to_owned_message();
+        if req.trace_attribute.is_empty() || req.trace_attribute.contains(['"', '\\']) {
+            return Err(ConnectError::new(
+                ErrorCode::InvalidArgument,
+                "trace_attribute must be an attribute key without quotes",
+            ));
+        }
+        let store = self.store.clone();
+        let (spans, traces) = blocking(move || {
+            store.count_connector_spans(
+                &req.credential_id,
+                &req.trace_attribute,
+                req.start_time_ns_gte,
+                req.start_time_ns_lt,
+            )
+        })
+        .await?;
+        Response::ok(CountConnectorSpansResponse {
+            spans,
+            traces,
+            ..Default::default()
+        })
+    }
+
     async fn relabel_connector_spans(
         &self,
         _ctx: RequestContext,
@@ -777,8 +834,48 @@ fn usage_to_pb(usage: UsageTotals) -> Usage {
     }
 }
 
+fn summary_to_pb(span: StoreSpanSummary) -> SpanSummary {
+    SpanSummary {
+        span_id: span.span_id,
+        trace_id: span.trace_id,
+        parent_span_id: span.parent_span_id,
+        name: span.name,
+        kind: span.kind,
+        start_time_ns: span.start_time_ns,
+        end_time_ns: span.end_time_ns,
+        duration_ns: span.duration_ns,
+        status_code: span.status_code,
+        status_message: span.status_message,
+        service_name: span.service_name,
+        received_at: Some(timestamp_ms(span.received_at_ms)).into(),
+        span_type: span.span_type,
+        operation: span.operation,
+        capability_id: span.capability_id,
+        capability_name: span.capability_name,
+        ..Default::default()
+    }
+}
+
+fn score_to_pb(row: TraceScoreRow) -> TraceScore {
+    TraceScore {
+        span_count: row.span_count,
+        source_type: row.source_type,
+        source_id: row.source_id,
+        trace_id: row.trace_id,
+        score: row.score,
+        metrics_json: row.metrics_json,
+        created_at_ms: row.created_at_ms,
+        ..Default::default()
+    }
+}
+
 fn span_to_pb(span: SpanRecord) -> Span {
+    let span_type = match &span.attributes {
+        serde_json::Value::Object(attributes) => classify_span_type(&span.name, attributes),
+        _ => classify_span_type(&span.name, &serde_json::Map::new()),
+    };
     Span {
+        span_type,
         span_id: span.span_id,
         trace_id: span.trace_id,
         parent_span_id: span.parent_span_id,

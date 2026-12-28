@@ -69,40 +69,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn usage(value: Value) -> SpanUsage {
-        SpanUsage::from_attributes(value.as_object().unwrap())
-    }
-
     #[test]
-    fn reported_total_wins_over_prompt_plus_completion() {
-        let u = usage(json!({"genai.total_tokens": 9, "gen_ai.usage.input_tokens": 100}));
-        assert_eq!(u.total_tokens, Some(9));
-    }
-
-    #[test]
-    fn prompt_plus_completion_when_no_total() {
-        let u = usage(json!({"gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": "5"}));
-        assert_eq!(u.total_tokens, Some(15));
-    }
-
-    #[test]
-    fn unreported_usage_stays_unknown() {
-        let u = usage(json!({"http.method": "GET"}));
-        assert_eq!(u, SpanUsage::default());
-    }
-
-    #[test]
-    fn cache_read_is_not_folded_into_total() {
-        let u = usage(json!({"genai.cache_read_tokens": 4, "genai.prompt_tokens": 6}));
-        assert_eq!((u.total_tokens, u.cache_read_tokens), (Some(6), Some(4)));
-    }
-
-    #[test]
-    fn response_model_wins_over_request_model() {
-        let u = usage(json!({
+    fn reads_what_was_reported_and_adds_nothing() {
+        let usage = |value: Value| SpanUsage::from_attributes(value.as_object().unwrap());
+        for (attributes, total, cached) in [
+            (json!({"genai.total_tokens": 9, "gen_ai.usage.input_tokens": 100}), 9, None),
+            (json!({"gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": "5"}), 15, None),
+            (json!({"genai.cache_read_tokens": 4, "genai.prompt_tokens": 6}), 6, Some(4)),
+        ] {
+            let found = usage(attributes.clone());
+            assert_eq!((found.total_tokens, found.cache_read_tokens), (Some(total), cached), "{attributes}");
+        }
+        assert_eq!(usage(json!({"http.method": "GET"})), SpanUsage::default());
+        let models = json!({
             "gen_ai.request.model": "openai/gpt-5-mini",
             "gen_ai.response.model": "openai/gpt-5-mini-2026-01"
-        }));
-        assert_eq!(u.model.as_deref(), Some("openai/gpt-5-mini-2026-01"));
+        });
+        assert_eq!(usage(models).model.as_deref(), Some("openai/gpt-5-mini-2026-01"));
     }
 }

@@ -4,11 +4,11 @@ The Rust collector owns traces, sessions, live scores and signals in per-project
 
 ## Span model
 
-Span-only: there is no Trace table. A trace is the spans sharing a `trace_id`; the root has `parent_span_id IS NULL`. Timing is nanosecond integers. Wire identity is `overmind.capability.id` on the span. Live scores are `eval_scores` rows and `overmind.score` span events in the collector. A session is the spans that share a `gen_ai.conversation.id`; that ID names it. `classify_span_type` exists in Rust (`trace-types`) and Python (`services/spans.py`) and must agree.
+Span-only: there is no Trace table. A trace is the spans sharing a `trace_id`; the root has `parent_span_id IS NULL`. Timing is nanosecond integers. Wire identity is `overmind.capability.id` on the span. Live scores are `eval_scores` rows and `overmind.score` span events in the collector. A session is the spans that share a `gen_ai.conversation.id`; that ID names it. The collector alone decides a span's type (`trace-types` `classify_span_type`) and sends it as `span_type`.
 
 ## Ingest
 
-`POST /v1/traces` and `POST /api/v1/traces` on the collector accept OTLP protobuf or JSON. The Caddy edge sends those paths, and `/api.v1.*` Connect RPCs, to the collector. Python and TypeScript SDKs export OTLP/HTTP protobuf. Connector sync posts OTLP JSON through `otel_collector.ingest_spans`. Live scoring runs in `packages/server` `eval_worker` and records OpenRouter cost on `BillingTelemetry` with service `scoring`.
+`POST /v1/traces` and `POST /api/v1/traces` on the collector accept OTLP protobuf or JSON. The Caddy edge sends those paths, and `/api.v1.*` Connect RPCs, to the collector. Python and TypeScript SDKs export OTLP/HTTP protobuf. Connector sync posts OTLP JSON through `otel_collector.ingest_spans`. The collector keeps a stored connector span unless the new copy has a higher `connector.version` or completes `connector.incomplete_ancestry`; every other span is replaced by its latest copy. A synchronous export answers with `x-overmind-spans-created`. Live scoring runs in `packages/server` `eval_worker` and records OpenRouter cost on `BillingTelemetry` with service `scoring`.
 
 A served chat completion that carries its messages sends one `llm_call` span from `record_inference_call` (`service_name` `overmind.inference`) to the collector, which scores it. Decision calls, which have no chat transcript, stay on `InferenceCall` only. `overmind/<capability id>` binds the capability; otherwise the fine-tune's job capability does. A W3C `traceparent` makes the span a child of the caller's trace. The span carries the request and assistant turn when they fit, and `genai.time_to_first_token_seconds` when vLLM reported it. It carries no `genai.cost`, and `stamp_span_cost` leaves it so (`genai.provider` `overmind`): gateway billing stays on the container meter and the OpenRouter charge.
 
@@ -28,11 +28,11 @@ A database from before the current layout (`layout` table) gets new tables when 
 
 DuckDB stops a database for good when a checkpoint fails after a commit. `close_failed` closes such a database, and the next use opens it again with what it had committed.
 
-One process writes. `WriterLease` takes over from a holder that has been silent for 30 seconds, because RDS Proxy can keep a dead task's session, and its lock, for minutes.
+Each project file has one writer. A project belongs to one of 64 slots (`packages/server/src/shards.rs`), and collector `i` of `COLLECTOR_COUNT` (default 1) holds the Postgres locks of the slots it owns, all in one session, before it opens a file; a request for another collector's project is passed on to its owner. `WriterLease` takes over from a holder that has been silent for 30 seconds, because RDS Proxy can keep a dead task's session, and its lock, for minutes.
 
 ## Read surface
 
-Console observability, MCP `query_traces`, dataset selection and connector import read `TraceService`. `GET /api/traces/{trace_id}/` returns one trace with its receipt (`services/trace_usage.py` counts a call once, however many spans report it). Live scores for a trace are `TraceService.ListTraceScores`. `ListCapabilityActivity` and `GetCapabilityUsage` answer what a capability's traces show.
+Console observability, MCP `query_traces`, dataset selection and connector import read `TraceService`. `ListTraces` returns `SpanSummary` rows and never reads a prompt or an output; `ReadSpans` returns whole spans with their scores for up to 500 trace or span IDs and stops at 16 MB, so ask again with the IDs after `ids_read`. `otel_collector.iter_traces` does that and holds one answer at a time. `GET /api/traces/{trace_id}/` returns one trace with its receipt (`services/trace_usage.py` counts a call once, however many spans report it). Live scores for a trace are `TraceService.ListTraceScores`. `ListCapabilityActivity` and `GetCapabilityUsage` answer what a capability's traces show.
 
 The collector writes each project's spans and traces per day to `TraceDay` in Postgres once a minute, so Overwatch reports never open trace databases. The `note_first_traces` clock job turns a project's first day into its "Received first trace" activity.
 

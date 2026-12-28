@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import timedelta
+from itertools import batched
 from math import ceil
 from typing import Any
 
-from django.db.models import F, Q
+from django.db.models import Q
 from django.utils import timezone
 from procrastinate import RetryStrategy
 
 from overbae.jobs import DeadlineExceededError, task, until
 from overbae.services.connectors.capabilities import relabel_connector_capabilities
 from overbae.services.connectors.progress import checkpoint_progress
-from overbae.services.connectors.sync import connector_imported_spans
+from overbae.services.connectors.sync import count_imported
 from overbae.services.datasets import heartbeat
-from overbae.services.otel_collector import fetch_traces, ingest_spans
+from overbae.services.otel_collector import ingest_spans
 
 logger = logging.getLogger(__name__)
 
@@ -28,38 +30,11 @@ _MAX_SYNC_RETRIES = 12
 _CHUNK_DEADLINE = 60 * 18
 
 
-def upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, job=None) -> int:
-    """Idempotently insert spans keyed by ``span_id``; returns rows created.
-
-    A provider that rewrites rows in place (Braintrust: async scoring, human
-    review) stamps ``connector.version`` and its spans are overwritten when a
-    higher version arrives. Rescoring is deliberately not re-enqueued for those —
-    a scorer writing back upstream would otherwise loop.
-    """
-    if not span_dicts:
-        return 0
-    existing = {
-        span.span_id: span
-        for spans in fetch_traces(project.id, {span["trace_id"] for span in span_dicts}).values()
-        for span in spans
-    }
-    accepted = []
-    for incoming in span_dicts:
-        previous = existing.get(incoming["span_id"])
-        if previous is None:
-            accepted.append(incoming)
-            continue
-        attrs = incoming.get("attributes") or {}
-        old = previous.attributes or {}
-        repaired = old.get("connector.incomplete_ancestry") and not attrs.get(
-            "connector.incomplete_ancestry"
-        )
-        version = attrs.get("connector.version")
-        newer = version is not None and int(version) > int(old.get("connector.version") or 0)
-        if repaired or newer:
-            accepted.append(incoming)
-    ingest_spans(project.id, accepted)
-    return len({span["span_id"] for span in accepted} - existing.keys())
+def upsert_spans(project, span_dicts: Iterable[dict[str, Any]]) -> int:
+    """Store imported spans; returns how many are new. The collector keeps the span it has unless
+    the incoming one has a higher ``connector.version`` or repairs an incomplete ancestry."""
+    # Every export is one durable transaction in the collector, so a small one costs as much.
+    return sum(ingest_spans(project.id, batch) for batch in batched(span_dicts, 500, strict=False))
 
 
 def _save_sync_state(credential, **fields) -> None:
@@ -130,13 +105,6 @@ def _apply_backoff(credential, exc: Exception) -> dict:
     return {"status": "error", "retry_after": delay, "error": str(exc)}
 
 
-def _add_imported(credential, spans: int, traces: int) -> None:
-    type(credential).objects.filter(pk=credential.pk).update(
-        total_spans_imported=F("total_spans_imported") + spans,
-        total_traces_imported=F("total_traces_imported") + traces,
-    )
-
-
 def _run_adapter_chunk(credential, cursor: dict) -> dict:
     """Provider-blind chunk: adapter.fetch_page → upsert → checkpoint cursor."""
     from overbae.models import ConnectorCredential, ConnectorSyncRun
@@ -175,49 +143,37 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
     )
 
     imported = 0
-    traces_seen = 0
-    # A source trace is new only when none of its spans existed. Pages can repeat a
-    # tree and chunks can retry, so counting visits would inflate the total.
-    gained = 0
+    traces_seen = len(page.units)
+    run.traces_seen = traces_seen
+    trace_attribute = f"{adapter.source}.trace_id"
     try:
-        for unit in page.units:
-            traces_seen += 1
-            span_dicts = adapter.to_span_dicts(
-                unit,
-                credential=credential,
-                project=target_project,
-            )
-            created = upsert_spans(target_project, span_dicts, credential=credential)
-            imported += created
-            gained += bool(span_dicts) and created == len(span_dicts)
+        imported = upsert_spans(
+            target_project,
+            (
+                span
+                for unit in page.units
+                for span in adapter.to_span_dicts(
+                    unit, credential=credential, project=target_project
+                )
+            ),
+        )
+        # Pages can repeat a tree and chunks can retry or die, so the stored spans are counted.
+        spans, traces = count_imported(credential, trace_attribute)
     except Exception as exc:
         run.status = ConnectorSyncRun.Status.FAILED
         run.error = str(exc)[:1000]
         run.finished_at = timezone.now()
-        run.traces_seen = traces_seen
-        run.spans_created = imported
         run.save()
-        _add_imported(credential, imported, gained)
         raise
 
     run.status = ConnectorSyncRun.Status.COMPLETED
     run.finished_at = timezone.now()
-    run.traces_seen = traces_seen
     run.spans_created = imported
     run.save()
 
-    _add_imported(credential, imported, gained)
-    if page.mode == "backfill" and page.done:
-        # A chunk killed with its worker leaves its spans uncounted; settle once.
-        persisted = connector_imported_spans(credential)
-        type(credential).objects.filter(pk=credential.pk).update(
-            total_spans_imported=len(persisted),
-            total_traces_imported=len(
-                {span.attributes.get(f"{adapter.source}.trace_id") for span in persisted}
-            ),
-        )
     credential.refresh_from_db()
-    new_traces = credential.total_traces_imported
+    gained, new_traces = max(0, traces - credential.total_traces_imported), traces
+    _save_sync_state(credential, total_spans_imported=spans, total_traces_imported=traces)
 
     if page.mode == "backfill" and page.next_state.get("progress"):
         checkpoint_progress(credential, page.next_state["progress"], gained=gained, done=page.done)

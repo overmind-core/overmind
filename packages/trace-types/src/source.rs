@@ -212,23 +212,14 @@ mod tests {
             attributes[format!("custom.{id}")] = json!("x".repeat(500));
         }
         attributes["connector.agent_key"] = json!("a".repeat(400));
+        attributes["overmind.input"] = json!("x".repeat(LABEL_BYTES + 1));
+        attributes["gen_ai.input.messages"] = json!([{ "content": "x".repeat(LABEL_BYTES) }]);
         let labels = span_labels(&attributes);
         assert!(labels.to_string().len() <= LABELS_BYTES);
         assert!(labels.get("connector.agent_key").is_some());
         assert!(labels.as_object().unwrap().len() > 10);
-    }
-
-    #[test]
-    fn labels_leave_out_long_values() {
-        let labels = span_labels(&json!({
-            "gen_ai.tool.name": "search",
-            "gen_ai.usage.input_tokens": 12,
-            "overmind.input": "x".repeat(LABEL_BYTES + 1),
-            "gen_ai.input.messages": [{ "content": "x".repeat(LABEL_BYTES) }],
-        }));
-        assert_eq!(
-            labels,
-            json!({ "gen_ai.tool.name": "search", "gen_ai.usage.input_tokens": 12 })
-        );
+        for long in ["overmind.input", "gen_ai.input.messages"] {
+            assert!(labels.get(long).is_none(), "{long}");
+        }
     }
 }

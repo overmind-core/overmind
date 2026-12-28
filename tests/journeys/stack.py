@@ -167,19 +167,16 @@ def drain(worker: Worker, timeout: float = 120) -> None:
 
 
 def drain_scoring(worker: Worker, timeout: float = 120) -> None:
+    from collector import stored_spans
     from overbae.models import Project
-    from overbae.services import otel_collector
 
     def scored():
         for project in Project.objects.all():
-            spans = list(otel_collector.iter_spans(project.pk))
-            traces = otel_collector.fetch_traces(project.pk, {span.trace_id for span in spans})
-            for items in traces.values():
-                for span in items:
-                    if not (span.eval_attributes or {}).get("metrics"):
-                        return False
-                    if span.parent_span_id is None and not span.eval_attributes.get("trajectory"):
-                        return False
+            for span in stored_spans(project):
+                if not (span.eval_attributes or {}).get("metrics"):
+                    return False
+                if span.parent_span_id is None and not span.eval_attributes.get("trajectory"):
+                    return False
         return True
 
     settle(worker, scored, timeout=timeout)

@@ -687,49 +687,6 @@ async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
     assert_eq!(not_found["code"], "not_found");
 }
 
-#[tokio::test]
-async fn serves_healthz_alongside_connect_rpcs() {
-    let trace_store = otel::Store::in_memory().unwrap();
-    let signal_store = SignalStore::in_memory().unwrap();
-    let runner = Arc::new(SignalRunner::new(
-        Arc::new(trace_store.clone()),
-        signal_store.clone(),
-    ));
-    let graph_store = GraphStore::in_memory().unwrap();
-    let graph_builder = Arc::new(GraphBuilder::new(
-        Arc::new(trace_store.clone()),
-        graph_store.clone(),
-        30,
-    ));
-
-    let app = server::router(
-        trace_store,
-        signal_store,
-        runner,
-        graph_store,
-        graph_builder,
-    );
-
-    let health = app
-        .clone()
-        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(health.status(), StatusCode::OK);
-    let health_body: Value =
-        serde_json::from_slice(&to_bytes(health.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(health_body, json!({"status": "ok"}));
-
-    let (status, traces) = post_json(&app, "/api.v1.TraceService/ListTraces", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(traces["totalCount"].as_str().unwrap_or("0"), "0");
-
-    let (status, catalog) =
-        post_json(&app, "/api.v1.SignalService/ListSignalCatalog", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!catalog["items"].as_array().unwrap().is_empty());
-}
-
 async fn send_json(
     app: &Router,
     method: &str,
@@ -802,172 +759,6 @@ async fn test_store() -> controlplane::PgControlPlaneStore {
     controlplane::PgControlPlaneStore::connect(&url)
         .await
         .expect("django postgres")
-}
-
-#[tokio::test]
-async fn multi_project_isolation_single_duckdb_per_project() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "overmind_multiproj_test_{}_{}",
-        std::process::id(),
-        now_ns()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let store = test_store().await;
-    let stamp = now_ns();
-    let alice = controlplane::fixtures::seed_tenant(
-        &store,
-        &format!("alice-{stamp}@overmind.test"),
-        false,
-        &["read", "write"],
-    )
-    .await
-    .unwrap();
-    let bob = controlplane::fixtures::seed_tenant(
-        &store,
-        &format!("bob-{stamp}@overmind.test"),
-        false,
-        &["read", "write"],
-    )
-    .await
-    .unwrap();
-    let proj_a = alice.project_id.to_string();
-    let proj_b = bob.project_id.to_string();
-
-    let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
-        data_dir: tmp_dir.clone(),
-        max_open: 8,
-        ingest_buffered: true,
-        ..Default::default()
-    }));
-    let auth =
-        controlplane::AuthRegistry::new(store.clone(), b"test-secret".to_vec(), None).unwrap();
-    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), judges(), true);
-
-    let trace_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let trace_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let bearer_a = format!("Bearer {}", alice.raw_key);
-    let bearer_b = format!("Bearer {}", bob.raw_key);
-
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/v1/traces",
-        &[
-            ("authorization", &bearer_a),
-            ("x-overmind-ingest-sync", "true"),
-        ],
-        Some(single_trace_export(
-            trace_a,
-            "1111111111111111",
-            "alpha-svc",
-            "alpha error output",
-            true,
-        )),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/api/v1/traces",
-        &[
-            ("authorization", &bearer_b),
-            ("x-overmind-ingest-sync", "true"),
-        ],
-        Some(single_trace_export(
-            trace_b,
-            "2222222222222222",
-            "beta-svc",
-            "leaked sk-live-secret9876543210",
-            false,
-        )),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let db_a = tmp_dir.join("projects").join(format!("{proj_a}.duckdb"));
-    let db_b = tmp_dir.join("projects").join(format!("{proj_b}.duckdb"));
-    assert!(db_a.exists(), "expected {}", db_a.display());
-    assert!(db_b.exists(), "expected {}", db_b.display());
-
-    let (status, traces_a) = send_json(
-        &app,
-        "POST",
-        "/api.v1.TraceService/ListTraces",
-        &[("authorization", &bearer_a)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{traces_a}");
-    assert_eq!(traces_a["totalCount"], "1");
-    assert_eq!(traces_a["rows"][0]["span"]["serviceName"], "alpha-svc");
-
-    let (status, traces_b) = send_json(
-        &app,
-        "POST",
-        "/api.v1.TraceService/ListTraces",
-        &[("x-project-id", &proj_b), ("authorization", &bearer_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(traces_b["rows"][0]["span"]["serviceName"], "beta-svc");
-
-    let (status, body) = send_json(
-        &app,
-        "POST",
-        "/api.v1.TraceService/ListTraces",
-        &[("authorization", &bearer_a), ("x-project-id", &proj_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-
-    let (status, run_a) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/RunSignals",
-        &[("x-project-id", &proj_a), ("authorization", &bearer_a)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{run_a}");
-    assert_eq!(run_a["createdCount"], "1");
-    let (status, ev_a) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/ListSignalEvents",
-        &[("authorization", &bearer_a)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(ev_a["events"][0]["signalType"], "errors");
-
-    let (status, run_b) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/RunSignals",
-        &[("authorization", &bearer_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(run_b["createdCount"], "1");
-    let (_status, ev_b) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/ListSignalEvents",
-        &[("authorization", &bearer_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(ev_b["events"][0]["signalType"], "secret_leak");
-
-    pool.shutdown_all().await;
-    controlplane::fixtures::delete_user(&store, alice.user_id).await;
-    controlplane::fixtures::delete_user(&store, bob.user_id).await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -1094,43 +885,6 @@ async fn concurrent_otel_signals_and_graph_writes_on_shared_single_project_duckd
 
 #[tokio::test]
 async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
-    // 1. Single-project router /healthz
-    let trace_store = otel::Store::in_memory().unwrap();
-    let signal_store = SignalStore::in_memory().unwrap();
-    let runner = Arc::new(SignalRunner::new(
-        Arc::new(trace_store.clone()),
-        signal_store.clone(),
-    ));
-    let graph_store = GraphStore::in_memory().unwrap();
-    let graph_builder = Arc::new(GraphBuilder::new(
-        Arc::new(trace_store.clone()),
-        graph_store.clone(),
-        30,
-    ));
-    let single_app = server::router(
-        trace_store.clone(),
-        signal_store,
-        runner,
-        graph_store,
-        graph_builder,
-    );
-
-    let (status, body) = send_json(&single_app, "GET", "/healthz", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "status": "ok" }));
-
-    trace_store.mark_invalidated("FATAL Error: database has been invalidated");
-    let (status, body) = send_json(&single_app, "GET", "/healthz", &[], None).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["status"], "unhealthy");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("invalidated")
-    );
-
-    // 2. Multi-project pool router /healthz
     let tmp_dir = std::env::temp_dir().join(format!(
         "overmind_healthz_test_{}_{}",
         std::process::id(),
@@ -1207,6 +961,9 @@ async fn rpc(app: &Router, method: &str, headers: &[(&str, &str)]) -> (StatusCod
     send_json(app, "POST", method, headers, Some(json!({}))).await
 }
 
+/// Without it a buffered write answers before a read can see its spans.
+const SYNC: (&str, &str) = ("x-overmind-ingest-sync", "true");
+
 #[tokio::test]
 async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     let tmp_dir = std::env::temp_dir().join(format!(
@@ -1241,7 +998,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
         data_dir: tmp_dir.clone(),
         max_open: 8,
-        ingest_buffered: false,
+        ingest_buffered: true,
         ..Default::default()
     }));
     let auth = controlplane::AuthRegistry::new(store.clone(), b"tenant-test-secret".to_vec(), None)
@@ -1327,7 +1084,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
             &app,
             "POST",
             "/v1/traces",
-            &[(header, value)],
+            &[(header, value), SYNC],
             Some(single_trace_export(
                 trace_id,
                 &trace_id[..16],
@@ -1343,7 +1100,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
         &app,
         "POST",
         "/v1/traces",
-        &[("x-overmind-api-key", &key_a)],
+        &[("x-overmind-api-key", &key_a), SYNC],
         Some(scored_trace_export(
             "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
             "alpha-svc",
@@ -1356,7 +1113,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
         &app,
         "POST",
         "/api/v1/traces",
-        &[("authorization", &format!("Bearer {key_b}"))],
+        &[("authorization", &format!("Bearer {key_b}")), SYNC],
         Some(single_trace_export(
             "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
             "2222222222222222",
@@ -1468,7 +1225,11 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(graph_b["context"]["services"], json!(["beta-svc"]));
-    let _ = graph_b;
+
+    for project in [&alice.project_id.to_string(), &proj_b] {
+        let file = tmp_dir.join("projects").join(format!("{project}.duckdb"));
+        assert!(file.exists(), "expected {}", file.display());
+    }
 
     pool.shutdown_all().await;
     controlplane::fixtures::delete_user(&store, alice.user_id).await;

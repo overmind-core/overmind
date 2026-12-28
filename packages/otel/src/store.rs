@@ -19,7 +19,7 @@ use crate::pb::{
 use trace_types::texts::{
     self, TextIds, TextWriter, restore_events, restore_logs, restore_plain, restore_spans,
 };
-use trace_types::{group_key, span_capability, span_labels, span_session};
+use trace_types::{classify_span_type, group_key, span_capability, span_labels, span_session};
 pub use trace_types::{
     LogEntry, MetricPoint, OpenFile, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
 };
@@ -127,11 +127,11 @@ pub(crate) const SPAN_SELECT: &str = "span_id, trace_id, parent_span_id, name, k
 /// How many columns `SPAN_SELECT` has.
 pub(crate) const SPAN_COLUMNS: usize = 23;
 
-const SPAN_SELECT_S: &str = "s.span_id, s.trace_id, s.parent_span_id, s.name, s.kind, \
-    s.start_time_ns, s.end_time_ns, s.duration_ns, s.status_code, s.status_message, \
-    s.service_name, s.resource_attrs::VARCHAR, s.scope_name, s.scope_version, \
-    s.attributes::VARCHAR, s.events::VARCHAR, s.links::VARCHAR, s.usage::VARCHAR, \
-    s.total_tokens, s.cost, s.cache_read_tokens, s.model, s.received_at_ms";
+const SUMMARY_SELECT: &str = "span_id, trace_id, parent_span_id, name, kind, start_time_ns, \
+    end_time_ns, duration_ns, status_code, status_message, service_name, received_at_ms, \
+    capability_id, labels::VARCHAR";
+const SUMMARY_COLUMNS: usize = 14;
+const SUMMARY_MESSAGE_CHARS: usize = 1_000;
 
 const METRIC_SELECT: &str = "metric_name, description, unit, metric_type, temporality, \
     is_monotonic, service_name, resource_attrs::VARCHAR, scope_name, scope_version, \
@@ -150,9 +150,43 @@ const METRIC_VAL_SQL: &str = "COALESCE(double_value, CAST(int_value AS DOUBLE), 
 
 const READ_POOL_SIZE: usize = 8;
 
+/// A span as a list shows it. It leaves out everything that can be long.
+#[derive(Debug, Clone)]
+pub struct SpanSummary {
+    pub span_id: String,
+    pub trace_id: String,
+    pub parent_span_id: Option<String>,
+    pub name: String,
+    pub kind: i32,
+    pub start_time_ns: i64,
+    pub end_time_ns: i64,
+    pub duration_ns: i64,
+    pub status_code: i32,
+    pub status_message: String,
+    pub service_name: String,
+    pub received_at_ms: i64,
+    pub span_type: String,
+    pub operation: String,
+    pub capability_id: String,
+    pub capability_name: String,
+}
+
+#[derive(Default)]
 pub struct SpanPage {
-    pub rows: Vec<(SpanRecord, UsageTotals)>,
+    pub rows: Vec<(SpanSummary, UsageTotals)>,
     pub total_count: i64,
+    pub trace_count: i64,
+}
+
+/// What one write stored.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Inserted {
+    pub spans: usize,
+    /// Spans whose ID had no row before.
+    pub created: usize,
+    pub metrics: usize,
+    pub logs: usize,
+    pub events: usize,
 }
 
 pub struct MetricPage {
@@ -669,14 +703,19 @@ impl Store {
         })
     }
 
-    fn whole_page(
-        &self,
+    fn summary_page(
         conn: &Connection,
-        mut rows: Vec<(SpanRecord, UsageTotals)>,
+        mut rows: Vec<(SpanSummary, UsageTotals)>,
         total_count: i64,
+        trace_count: i64,
     ) -> Result<SpanPage> {
-        restore_spans(conn, rows.iter_mut().map(|(span, _)| span))?;
-        Ok(SpanPage { rows, total_count })
+        restore_plain(conn, rows.iter_mut().map(|(span, _)| &mut span.status_message))?;
+        for (span, _) in &mut rows {
+            if let Some((end, _)) = span.status_message.char_indices().nth(SUMMARY_MESSAGE_CHARS) {
+                span.status_message.truncate(end);
+            }
+        }
+        Ok(SpanPage { rows, total_count, trace_count })
     }
 
     /// Upserts by `span_id`; a span exported twice keeps its latest copy and events.
@@ -684,8 +723,7 @@ impl Store {
         if spans.is_empty() {
             return Ok(0);
         }
-        let (count, _, _, _) = self.insert_batch(spans, Vec::new(), Vec::new(), Vec::new())?;
-        Ok(count)
+        Ok(self.insert_batch(spans, Vec::new(), Vec::new(), Vec::new())?.spans)
     }
 
     /// Loads every `span_id` currently in `spans` in one columnar scan so bulk
@@ -730,24 +768,21 @@ impl Store {
         if points.is_empty() {
             return Ok(0);
         }
-        let (_, count, _, _) = self.insert_batch(Vec::new(), points, Vec::new(), Vec::new())?;
-        Ok(count)
+        Ok(self.insert_batch(Vec::new(), points, Vec::new(), Vec::new())?.metrics)
     }
 
     pub fn insert_logs(&self, logs: Vec<LogEntry>) -> Result<usize> {
         if logs.is_empty() {
             return Ok(0);
         }
-        let (_, _, count, _) = self.insert_batch(Vec::new(), Vec::new(), logs, Vec::new())?;
-        Ok(count)
+        Ok(self.insert_batch(Vec::new(), Vec::new(), logs, Vec::new())?.logs)
     }
 
     pub fn insert_span_events(&self, events: Vec<SpanEventRecord>) -> Result<usize> {
         if events.is_empty() {
             return Ok(0);
         }
-        let (_, _, _, count) = self.insert_batch(Vec::new(), Vec::new(), Vec::new(), events)?;
-        Ok(count)
+        Ok(self.insert_batch(Vec::new(), Vec::new(), Vec::new(), events)?.events)
     }
 
     /// Writes an accumulated mega-batch of spans, metric points, logs, and standalone
@@ -758,9 +793,9 @@ impl Store {
         metrics: Vec<MetricPoint>,
         logs: Vec<LogEntry>,
         extra_events: Vec<SpanEventRecord>,
-    ) -> Result<(usize, usize, usize, usize)> {
+    ) -> Result<Inserted> {
         if spans.is_empty() && metrics.is_empty() && logs.is_empty() && extra_events.is_empty() {
-            return Ok((0, 0, 0, 0));
+            return Ok(Inserted::default());
         }
         if self.is_invalidated() {
             anyhow::bail!("duckdb database has been fatally invalidated");
@@ -797,6 +832,11 @@ impl Store {
         }
 
         let mut colliding_ids = known_span_ids(&conn, latest.keys())?;
+        let created = latest.len() - colliding_ids.len();
+        for span_id in outdated_imports(&conn, &latest, &colliding_ids)? {
+            latest.remove(&span_id);
+            colliding_ids.remove(&span_id);
+        }
         // The row of one that was deleted since can have left events behind.
         let recent = lock(&self.recent_span_ids);
         colliding_ids.extend(latest.keys().filter(|id| recent.contains(id)).cloned());
@@ -839,30 +879,47 @@ impl Store {
                     .store(SIMPLE_ROOTS_FALSE, Ordering::Release);
             }
         }
-        result
+        result.map(|()| Inserted {
+            spans: latest.len(),
+            created,
+            metrics: metrics.len(),
+            logs: logs.len(),
+            events: extra_events.len(),
+        })
     }
 
-    pub fn list_trace_scores(&self, trace_id: &str, span_id: &str) -> Result<Vec<TraceScoreRow>> {
+    /// The final scores of `trace_ids`, or of every trace when there are none.
+    pub fn list_trace_scores(
+        &self,
+        trace_ids: &[String],
+        span_id: &str,
+    ) -> Result<Vec<TraceScoreRow>> {
         if !self.table_exists("eval_scores")? {
             return Ok(Vec::new());
         }
         let conn = self.reader()?;
-        let mut stmt = conn.prepare(
+        let of_traces = if trace_ids.is_empty() {
+            "TRUE".into()
+        } else {
+            format!("trace_id IN ({})", vec!["?"; trace_ids.len()].join(", "))
+        };
+        let mut stmt = conn.prepare(&format!(
             "SELECT source_type, source_id, trace_id, score, metrics::VARCHAR, created_at_ms,
                 (SELECT e.span_count FROM trajectory_evals e
                  WHERE source_type = 'trajectory' AND e.trace_id = eval_scores.trace_id
                    AND e.updated_at_ms = eval_scores.created_at_ms)
              FROM eval_scores
-             WHERE (? = '' OR trace_id = ?) AND (? = '' OR source_id = ?)
+             WHERE {of_traces} AND (? = '' OR source_id = ?)
                AND ((source_type = 'span' AND EXISTS (
                     SELECT 1 FROM span_evals e WHERE e.span_id = source_id AND e.has_score
                )) OR (source_type = 'trajectory' AND EXISTS (
                     SELECT 1 FROM trajectory_evals e WHERE e.trace_id = eval_scores.trace_id AND e.has_trajectory
                )))
-             ORDER BY created_at_ms ASC",
-        )?;
+             ORDER BY created_at_ms ASC"
+        ))?;
+        let args = trace_ids.iter().map(String::as_str).chain([span_id, span_id]);
         let rows = stmt
-            .query_map(params![trace_id, trace_id, span_id, span_id], |row| {
+            .query_map(params_from_iter(args), |row| {
                 Ok(TraceScoreRow {
                     span_count: row.get(6)?,
                     source_type: row.get(0)?,
@@ -1081,6 +1138,33 @@ impl Store {
         Ok(groups)
     }
 
+    /// How many spans a connector imported, and how many of its source's traces they name in
+    /// `trace_attribute`.
+    pub fn count_connector_spans(
+        &self,
+        credential_id: &str,
+        trace_attribute: &str,
+        start_gte: Option<i64>,
+        start_lt: Option<i64>,
+    ) -> Result<(i64, i64)> {
+        let conn = self.reader()?;
+        let counts = conn.query_row(
+            &format!(
+                "SELECT count(*), count(DISTINCT json_extract_string(labels, ?))
+                 FROM spans
+                 WHERE {CONNECTOR_CREDENTIAL} = ? AND start_time_ns >= ? AND start_time_ns < ?"
+            ),
+            params![
+                format!("$.\"{trace_attribute}\""),
+                credential_id,
+                start_gte.unwrap_or(i64::MIN),
+                start_lt.unwrap_or(i64::MAX)
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(counts)
+    }
+
     /// Returns how many spans changed capability.
     pub fn relabel_connector_spans(
         &self,
@@ -1165,15 +1249,16 @@ impl Store {
             args.extend(filters.usage_args);
             args.extend(filters.trace_args);
 
-            let total_count: i64 = conn.query_row(
-                &format!("SELECT CAST(count(*) AS BIGINT) FROM spans WHERE {where_sql}"),
+            let (total_count, trace_count): (i64, i64) = conn.query_row(
+                &format!("SELECT count(*), count(DISTINCT trace_id) FROM spans WHERE {where_sql}"),
                 params_from_iter(args.iter()),
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             if total_count == 0 || offset >= total_count {
                 return Ok(SpanPage {
-                    rows: Vec::new(),
                     total_count,
+                    trace_count,
+                    ..Default::default()
                 });
             }
 
@@ -1189,25 +1274,17 @@ impl Store {
                      ORDER BY {order_sql}
                      LIMIT ? OFFSET ?
                  )
-                 SELECT {SPAN_SELECT}, total_tokens, cost, cache_read_tokens, model
+                 SELECT {SUMMARY_SELECT}, total_tokens, cost, cache_read_tokens, model
                  FROM spans
                  WHERE span_id IN (SELECT span_id FROM page_ids)
                  ORDER BY {order_sql}"
             ))?;
             let rows = stmt
                 .query_map(params_from_iter(page_args.iter()), |row| {
-                    Ok((
-                        read_span(row)?,
-                        UsageTotals {
-                            total_tokens: row.get(23)?,
-                            total_cost: row.get(24)?,
-                            cache_read_tokens: row.get(25)?,
-                            model: row.get(26)?,
-                        },
-                    ))
+                    Ok((read_summary(row)?, read_usage(row, SUMMARY_COLUMNS)?))
                 })?
                 .collect::<duckdb::Result<Vec<_>>>()?;
-            return self.whole_page(&conn, rows, total_count);
+            return Self::summary_page(&conn, rows, total_count, trace_count);
         }
 
         let order_needs_usage = matches!(
@@ -1237,8 +1314,9 @@ impl Store {
             )?;
             if total_count == 0 || offset >= total_count {
                 return Ok(SpanPage {
-                    rows: Vec::new(),
                     total_count,
+                    trace_count: total_count,
+                    ..Default::default()
                 });
             }
 
@@ -1254,13 +1332,13 @@ impl Store {
                      ORDER BY {order_sql}
                      LIMIT ? OFFSET ?
                  )
-                 SELECT {SPAN_SELECT}
+                 SELECT {SUMMARY_SELECT}
                  FROM spans
                  WHERE span_id IN (SELECT span_id FROM page_ids)
                  ORDER BY {order_sql}"
             ))?;
             let spans = stmt
-                .query_map(params_from_iter(page_args.iter()), read_span)?
+                .query_map(params_from_iter(page_args.iter()), read_summary)?
                 .collect::<duckdb::Result<Vec<_>>>()?;
             let trace_ids: Vec<String> = spans.iter().map(|s| s.trace_id.clone()).collect();
             let mut usage_map = fetch_trace_usage(&conn, &trace_ids)?;
@@ -1271,7 +1349,7 @@ impl Store {
                     (span, usage)
                 })
                 .collect();
-            return self.whole_page(&conn, rows, total_count);
+            return Self::summary_page(&conn, rows, total_count, total_count);
         }
 
         // Filters may reference attributes or arrival time omitted from the narrow head projection.
@@ -1307,16 +1385,15 @@ impl Store {
                      ORDER BY {order_sql}
                      LIMIT ? OFFSET ?
                  )
-                 SELECT {SPAN_SELECT_S}, p.total_count
-                 FROM page p
-                 JOIN spans s ON s.span_id = p.span_id
-                 ORDER BY p.rn"
+                 SELECT {SUMMARY_SELECT}, total_count
+                 FROM page JOIN spans USING (span_id)
+                 ORDER BY rn"
             ))?;
             let mut total_count = 0;
             let spans = stmt
                 .query_map(params_from_iter(page_args.iter()), |row| {
-                    total_count = row.get(23)?;
-                    read_span(row)
+                    total_count = row.get(SUMMARY_COLUMNS)?;
+                    read_summary(row)
                 })?
                 .collect::<duckdb::Result<Vec<_>>>()?;
             if spans.is_empty() && offset > 0 {
@@ -1338,8 +1415,9 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 return Ok(SpanPage {
-                    rows: Vec::new(),
                     total_count,
+                    trace_count: total_count,
+                    ..Default::default()
                 });
             }
             let trace_ids: Vec<String> = spans.iter().map(|s| s.trace_id.clone()).collect();
@@ -1351,7 +1429,7 @@ impl Store {
                     (span, usage)
                 })
                 .collect();
-            return self.whole_page(&conn, rows, total_count);
+            return Self::summary_page(&conn, rows, total_count, total_count);
         }
 
         // General narrow-column path for trace-level usage/model filters or usage ordering.
@@ -1404,24 +1482,15 @@ impl Store {
                  ORDER BY {order_sql}
                  LIMIT ? OFFSET ?
              )
-             SELECT {SPAN_SELECT_S}, p.u_tokens, p.u_cost, p.u_cache, p.u_model, p.total_count
-             FROM page p
-             JOIN spans s ON s.span_id = p.span_id
-             ORDER BY p.rn"
+             SELECT {SUMMARY_SELECT}, u_tokens, u_cost, u_cache, u_model, total_count
+             FROM page JOIN spans USING (span_id)
+             ORDER BY rn"
         ))?;
         let mut total_count = 0;
         let rows = stmt
             .query_map(params_from_iter(page_args.iter()), |row| {
-                total_count = row.get(27)?;
-                Ok((
-                    read_span(row)?,
-                    UsageTotals {
-                        total_tokens: row.get(23)?,
-                        total_cost: row.get(24)?,
-                        cache_read_tokens: row.get(25)?,
-                        model: row.get(26)?,
-                    },
-                ))
+                total_count = row.get(SUMMARY_COLUMNS + 4)?;
+                Ok((read_summary(row)?, read_usage(row, SUMMARY_COLUMNS)?))
             })?
             .collect::<duckdb::Result<Vec<_>>>()?;
 
@@ -1434,7 +1503,7 @@ impl Store {
                 |row| row.get(0),
             )?;
         }
-        self.whole_page(&conn, rows, total_count)
+        Self::summary_page(&conn, rows, total_count, total_count)
     }
 
     pub fn list_metrics(
@@ -2500,6 +2569,54 @@ pub(crate) fn known_span_ids<'i>(
     Ok(known)
 }
 
+fn import_version(attributes: &Value) -> Option<i64> {
+    match attributes.get("connector.version")? {
+        Value::String(text) => text.trim().parse().ok(),
+        other => other.as_i64(),
+    }
+}
+
+fn lacks_ancestry(attributes: &Value) -> bool {
+    attributes.get("connector.incomplete_ancestry").and_then(Value::as_bool) == Some(true)
+}
+
+/// The imported spans that say no more than their stored copy. A connector reads the same window
+/// again and again, so a copy replaces the stored one only with a higher version, or when it brings
+/// the ancestry that the stored one lacks.
+fn outdated_imports(
+    conn: &Connection,
+    latest: &HashMap<String, SpanRecord>,
+    known: &HashSet<String>,
+) -> Result<Vec<String>> {
+    let again: Vec<&String> = known
+        .iter()
+        .filter(|id| latest[*id].resource_attrs.get("connector.credential_id").is_some())
+        .collect();
+    if again.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stored: Vec<(String, Option<String>, Option<String>)> = conn
+        .prepare(&format!(
+            "SELECT span_id, {}, {} FROM spans WHERE span_id IN ({})",
+            label("connector.version"),
+            label("connector.incomplete_ancestry"),
+            vec!["?"; again.len()].join(", ")
+        ))?
+        .query_map(params_from_iter(again), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<duckdb::Result<_>>()?;
+    Ok(stored
+        .into_iter()
+        .filter(|(span_id, version, incomplete)| {
+            let incoming = &latest[span_id].attributes;
+            let version = version.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let newer = import_version(incoming).is_some_and(|incoming| incoming > version);
+            let repaired = incomplete.as_deref() == Some("true") && !lacks_ancestry(incoming);
+            !newer && !repaired
+        })
+        .map(|(span_id, _, _)| span_id)
+        .collect())
+}
+
 /// Appends the batch in one transaction, after the rows of `delete_ids`, which it replaces.
 #[allow(clippy::too_many_arguments)]
 fn insert_rows(
@@ -2511,7 +2628,7 @@ fn insert_rows(
     logs: &[LogEntry],
     extra_events: &[SpanEventRecord],
     change_seq: i64,
-) -> Result<(usize, usize, usize, usize)> {
+) -> Result<()> {
     let tx = conn.transaction()?;
     if !delete_ids.is_empty() {
         let has_evals: bool = tx.query_row(
@@ -2520,12 +2637,7 @@ fn insert_rows(
             |row| row.get(0),
         )?;
         if has_evals {
-            for span in latest.values().filter(|span| {
-                span.attributes
-                    .get("connector.incomplete_ancestry")
-                    .and_then(Value::as_bool)
-                    != Some(true)
-            }) {
+            for span in latest.values().filter(|span| !lacks_ancestry(&span.attributes)) {
                 tx.execute(
                     "UPDATE span_evals SET has_score = FALSE, score = NULL, metrics = '{}'::JSON,
                         partial = '{}'::JSON, claimed_at_ms = NULL
@@ -2567,8 +2679,7 @@ fn insert_rows(
     append_logs(&tx, &mut texts, logs)?;
     append_metrics(&tx, metrics)?;
     texts.finish()?;
-    tx.commit()?;
-    Ok((latest.len(), metrics.len(), logs.len(), extra_events.len()))
+    Ok(tx.commit()?)
 }
 
 fn fetch_trace_usage(
@@ -2594,12 +2705,7 @@ fn fetch_trace_usage(
         .query_map(params_from_iter(args.iter()), |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                UsageTotals {
-                    total_tokens: row.get(1)?,
-                    total_cost: row.get(2)?,
-                    cache_read_tokens: row.get(3)?,
-                    model: row.get(4)?,
-                },
+                read_usage(row, 1)?,
             ))
         })?
         .collect::<duckdb::Result<HashMap<_, _>>>()?;
@@ -2849,8 +2955,15 @@ impl ListFilters {
                 f.trace_args.push(text(&req.capability_id));
             }
         }
-        if req.unbound_only {
-            f.span("capability_id IS NULL", None);
+        if !req.exclude_trace_ids.is_empty() {
+            let placeholders = vec!["?"; req.exclude_trace_ids.len()].join(", ");
+            f.span.push(format!("trace_id NOT IN ({placeholders})"));
+            f.span_args.extend(req.exclude_trace_ids.iter().map(|id| text(id)));
+        }
+        match req.unbound_only {
+            Some(true) => f.span("capability_id IS NULL", None),
+            Some(false) => f.span("capability_id IS NOT NULL", None),
+            None => {}
         }
         if !req.conversation_id.is_empty() {
             if req.all_spans {
@@ -2975,6 +3088,44 @@ fn list_order_for(req: &ListTracesRequest, use_usage_alias: bool) -> String {
 fn parse_json(row: &Row<'_>, idx: usize) -> duckdb::Result<Value> {
     let text: String = row.get(idx)?;
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// Usage from four columns that start at `at`.
+fn read_usage(row: &Row<'_>, at: usize) -> duckdb::Result<UsageTotals> {
+    Ok(UsageTotals {
+        total_tokens: row.get(at)?,
+        total_cost: row.get(at + 1)?,
+        cache_read_tokens: row.get(at + 2)?,
+        model: row.get(at + 3)?,
+    })
+}
+
+fn read_summary(row: &Row<'_>) -> duckdb::Result<SpanSummary> {
+    let labels: Option<String> = row.get(13)?;
+    let labels: serde_json::Map<String, Value> =
+        labels.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let label = |key: &str| {
+        labels.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string()
+    };
+    let name: String = row.get(3)?;
+    Ok(SpanSummary {
+        span_id: row.get(0)?,
+        trace_id: row.get(1)?,
+        parent_span_id: row.get(2)?,
+        span_type: classify_span_type(&name, &labels),
+        name,
+        kind: row.get(4)?,
+        start_time_ns: row.get(5)?,
+        end_time_ns: row.get(6)?,
+        duration_ns: row.get(7)?,
+        status_code: row.get(8)?,
+        status_message: row.get(9)?,
+        service_name: row.get(10)?,
+        received_at_ms: row.get(11)?,
+        capability_id: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        operation: label("gen_ai.operation.name"),
+        capability_name: label("overmind.capability.name"),
+    })
 }
 
 pub(crate) fn read_span(row: &Row<'_>) -> duckdb::Result<SpanRecord> {

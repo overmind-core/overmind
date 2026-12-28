@@ -46,19 +46,17 @@ describe("traceRowFromCollector", () => {
       {
         $typeName: "api.v1.SpanRow",
         span: {
-          $typeName: "api.v1.Span",
-          attributes: { "genai.model": "openai/gpt-5-mini" },
+          $typeName: "api.v1.SpanSummary",
+          capabilityId: "capability-1",
+          capabilityName: "Answer",
           durationNs: 8_000_000n,
           endTimeNs: 1_700_000_000_008_000_000n,
-          events: undefined,
           kind: 1,
-          links: undefined,
           name: "sample.trace",
-          resourceAttributes: undefined,
-          scopeName: "overmind",
-          scopeVersion: "",
+          operation: "",
           serviceName: "sample-trace",
           spanId: "44220486b22a87ba",
+          spanType: "workflow",
           startTimeNs: 1_700_000_000_000_000_000n,
           statusCode: 2,
           statusMessage: "boom",
@@ -76,6 +74,8 @@ describe("traceRowFromCollector", () => {
 
     expect(row).toMatchObject({
       applicationName: "sample.trace",
+      capability: "capability-1",
+      capabilityName: "Answer",
       durationNs: 8_000_000,
       error: "boom",
       model: "openai/gpt-5-mini",

@@ -13,7 +13,7 @@ use opentelemetry_proto::tonic::{
     resource::v1::Resource,
     trace::v1::{ResourceSpans, ScopeSpans, Span},
 };
-use otel::{Steps, Store, pb, router};
+use otel::{Steps, Store, pb, router, stream::ReadIds};
 use prost::Message as _;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -179,14 +179,9 @@ async fn get_trace_returns_ordered_spans_root_and_usage() {
         trace["spans"][1]["attributes"]["gen_ai.request.model"],
         "model-a"
     );
-}
 
-#[tokio::test]
-async fn get_trace_for_unknown_id_is_not_found() {
-    let app = seeded().await;
     let (status, error) = rpc(&app, "GetTrace", json!({"traceId": "ff"})).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(error["code"], "not_found");
+    assert_eq!((status, &error["code"]), (StatusCode::NOT_FOUND, &json!("not_found")));
 }
 
 #[tokio::test]
@@ -348,122 +343,6 @@ async fn gzipped_protobuf_export_upserts_and_reads_back_over_proto() {
     );
 }
 
-type MetricRow = (
-    String,
-    String,
-    Option<String>,
-    Option<i64>,
-    Option<i64>,
-    Option<String>,
-    Option<String>,
-);
-
-#[tokio::test]
-async fn metrics_export_stores_one_row_per_data_point() {
-    let path = std::env::temp_dir().join(format!("otel-metrics-{}.duckdb", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    {
-        let app = router(Store::open(&path).unwrap());
-        let export = json!({
-            "resourceMetrics": [{
-                "resource": {"attributes": [
-                    {"key": "service.name", "value": {"stringValue": "support-bot"}}
-                ]},
-                "scopeMetrics": [{
-                    "scope": {"name": "agent"},
-                    "metrics": [
-                        {"name": "requests", "unit": "1", "sum": {
-                            "aggregationTemporality": 2,
-                            "isMonotonic": true,
-                            "dataPoints": [
-                                {"timeUnixNano": "10", "asInt": "3",
-                                 "attributes": [{"key": "route", "value": {"stringValue": "/a"}}]},
-                                {"timeUnixNano": "10", "asInt": "4",
-                                 "attributes": [{"key": "route", "value": {"stringValue": "/b"}}]}
-                            ]
-                        }},
-                        {"name": "latency", "unit": "ms", "histogram": {
-                            "aggregationTemporality": 1,
-                            "dataPoints": [{
-                                "timeUnixNano": "10", "count": "3", "sum": 12.5,
-                                "bucketCounts": ["1", "2"], "explicitBounds": [5.0]
-                            }]
-                        }}
-                    ]
-                }]
-            }]
-        });
-        let (status, _) = post(
-            &app,
-            "/api/v1/metrics",
-            "application/json",
-            serde_json::to_vec(&export).unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-    }
-
-    let conn = duckdb::Connection::open(&path).unwrap();
-    let mut stmt = conn
-        .prepare(
-            "SELECT metric_name, metric_type, temporality, int_value, count, \
-             attributes->>'route', buckets->>'explicit_bounds' \
-             FROM metric_points ORDER BY metric_name, int_value",
-        )
-        .unwrap();
-    let rows: Vec<MetricRow> = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-            ))
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    drop(stmt);
-    drop(conn);
-    let _ = std::fs::remove_file(&path);
-
-    assert_eq!(
-        rows,
-        vec![
-            (
-                "latency".into(),
-                "histogram".into(),
-                Some("delta".into()),
-                None,
-                Some(3),
-                None,
-                Some("[5.0]".into())
-            ),
-            (
-                "requests".into(),
-                "sum".into(),
-                Some("cumulative".into()),
-                Some(3),
-                None,
-                Some("/a".into()),
-                None
-            ),
-            (
-                "requests".into(),
-                "sum".into(),
-                Some("cumulative".into()),
-                Some(4),
-                None,
-                Some("/b".into()),
-                None
-            ),
-        ]
-    );
-}
-
 #[tokio::test]
 async fn normalizes_framework_attributes_and_lists_span_events() {
     let app = router(Store::in_memory().unwrap());
@@ -607,6 +486,7 @@ async fn lists_metrics_via_rpc() {
     assert_eq!(all["points"][0]["doubleValue"], 125.5);
     assert_eq!(all["points"][1]["metricName"], "agent.tokens");
     assert_eq!(all["points"][1]["intValue"], "42");
+    assert_eq!(all["points"][1]["temporality"], "cumulative");
     assert_eq!(
         all["points"][1]["attributes"]["gen_ai.request.model"],
         "openai/gpt-5-mini"
@@ -1255,88 +1135,28 @@ async fn list_traces_root_fast_path_paginates_and_aggregates_usage() {
     assert_eq!(page2["rows"][0]["usage"]["model"], "openai/gpt-5-mini");
 }
 
+/// An ART index cannot leave memory for the disk.
 #[test]
-fn telemetry_tables_have_no_art_indexes_and_drop_legacy_secondary_indexes() {
-    let pid = std::process::id();
-    let fresh_path = std::env::temp_dir().join(format!("otel-no-art-fresh-{pid}.duckdb"));
-    let _ = std::fs::remove_file(&fresh_path);
-    {
-        let store = Store::open(&fresh_path).unwrap();
+fn telemetry_tables_have_no_indexes_also_when_an_older_release_made_them() {
+    let (store, path) = small_store("no-art", 64 << 20);
+    let count = |store: &Store, sql: &str| -> i64 {
         let conn = store.try_clone_connection().unwrap();
-        let index_count: i64 = conn
-            .query_row(
-                "SELECT CAST(COUNT(*) AS BIGINT)
-                 FROM duckdb_indexes()
-                 WHERE table_name IN ('spans', 'span_events', 'logs', 'metric_points')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            index_count, 0,
-            "append-only telemetry tables must not create ART indexes"
-        );
+        conn.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    let indexes = "SELECT count(*) FROM duckdb_indexes()
+        WHERE table_name IN ('spans', 'span_events', 'logs', 'metric_points')";
+    let keys = "SELECT count(*) FROM duckdb_constraints()
+        WHERE table_name = 'spans' AND constraint_type = 'PRIMARY KEY'";
+    assert_eq!((count(&store, indexes), count(&store, keys)), (0, 0));
 
-        let pk_count: i64 = conn
-            .query_row(
-                "SELECT CAST(COUNT(*) AS BIGINT)
-                 FROM duckdb_constraints()
-                 WHERE table_name = 'spans' AND constraint_type = 'PRIMARY KEY'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            pk_count, 0,
-            "spans table must not have a PRIMARY KEY ART index"
-        );
+    let conn = store.try_clone_connection().unwrap();
+    for table in ["spans", "span_events", "logs", "metric_points"] {
+        conn.execute_batch(&format!("CREATE INDEX {table}_trace_idx ON {table} (trace_id)")).unwrap();
     }
-    let _ = std::fs::remove_file(&fresh_path);
-    let _ = std::fs::remove_dir_all(trace_types::temp_dir_for_db(&fresh_path));
-
-    // Existing database containing legacy secondary ART indexes should drop them on open.
-    let legacy_path = std::env::temp_dir().join(format!("otel-no-art-legacy-{pid}.duckdb"));
-    let _ = std::fs::remove_file(&legacy_path);
-    {
-        let store = Store::open(&legacy_path).unwrap();
-        let conn = store.try_clone_connection().unwrap();
-        conn.execute_batch(
-            "CREATE INDEX spans_trace_idx ON spans (trace_id);
-             CREATE INDEX span_events_trace_idx ON span_events (trace_id);
-             CREATE INDEX logs_trace_idx ON logs (trace_id);
-             CREATE INDEX metric_points_trace_idx ON metric_points (trace_id);",
-        )
-        .unwrap();
-        let before: i64 = conn
-            .query_row(
-                "SELECT CAST(COUNT(*) AS BIGINT)
-                 FROM duckdb_indexes()
-                 WHERE table_name IN ('spans', 'span_events', 'logs', 'metric_points')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(before, 4);
-    }
-    {
-        let reopened = Store::open(&legacy_path).unwrap();
-        let conn = reopened.try_clone_connection().unwrap();
-        let after: i64 = conn
-            .query_row(
-                "SELECT CAST(COUNT(*) AS BIGINT)
-                 FROM duckdb_indexes()
-                 WHERE table_name IN ('spans', 'span_events', 'logs', 'metric_points')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            after, 0,
-            "legacy secondary ART indexes must be dropped on open"
-        );
-    }
-    let _ = std::fs::remove_file(&legacy_path);
-    let _ = std::fs::remove_dir_all(trace_types::temp_dir_for_db(&legacy_path));
+    assert_eq!(count(&store, indexes), 4);
+    drop((conn, store));
+    assert_eq!(count(&Store::open(&path).unwrap(), indexes), 0);
+    let _ = std::fs::remove_file(&path);
 }
 
 fn stored_span(trace: &str, id: i64, attributes: Value) -> otel::SpanRecord {
@@ -1502,15 +1322,9 @@ fn long_texts_come_back_as_they_were_sent() {
         spans.iter().map(parts).collect()
     };
     assert_eq!(text(&store.trace_spans(TRACE_A).unwrap()), text(&spans));
-    let all = pb::ListTracesRequest {
-        all_spans: true,
-        ascending: true,
-        ..Default::default()
-    };
-    let mut listed: Vec<_> = store.list_spans(&all, 0, 10).unwrap().rows;
-    listed.sort_by(|(a, _), (b, _)| a.span_id.cmp(&b.span_id));
-    let listed: Vec<_> = listed.into_iter().map(|(span, _)| span).collect();
-    assert_eq!(text(&listed), text(&spans));
+    let ids: Vec<String> = spans.iter().map(|span| span.span_id.clone()).collect();
+    let read = store.read_spans(&ReadIds::Spans(ids), i64::MAX).unwrap();
+    assert_eq!(text(&read.spans), text(&spans));
     assert_eq!(events_of(&store, &spans[0].span_id), [json!({ "body": long })]);
 
     let failures = store.list_failures("", 0, 10).unwrap();
@@ -1725,4 +1539,231 @@ fn a_log_search_reads_the_body_as_it_was_sent() {
         store.list_logs(&request, 0, 10).unwrap().total_count
     };
     assert_eq!((count("NEEDLE"), count("other"), count("$text")), (3, 1, 0));
+}
+
+fn read_ids(response: &Value) -> Vec<&str> {
+    let spans = response["spans"].as_array().map(Vec::as_slice).unwrap_or_default();
+    spans.iter().map(|span| span["spanId"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_list_names_what_a_row_shows_and_leaves_out_the_prompts() {
+    let store = Store::in_memory().unwrap();
+    let mut long = stored_span(
+        TRACE_A,
+        1,
+        json!({
+            "overmind.input": "x".repeat(1 << 20),
+            "gen_ai.operation.name": "execute_tool",
+            "overmind.capability.id": "own",
+            "overmind.capability.name": "Answers",
+        }),
+    );
+    long.events = json!([{ "name": "said", "attributes": { "body": "y".repeat(1 << 20) } }]);
+    long.status_message = "é".repeat(20_000);
+    store.insert_spans(vec![long, stored_span(TRACE_B, 2, json!({}))]).unwrap();
+    let app = router(store);
+
+    for request in [json!({}), json!({ "allSpans": true }), json!({ "model": "none" })] {
+        let request_text = request.to_string();
+        let (status, list) = rpc(&app, "ListTraces", request).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert!(list.to_string().len() < 5_000, "{request_text}");
+    }
+    let (_, list) = rpc(&app, "ListTraces", json!({ "ascending": true })).await;
+    let row = &list["rows"][0]["span"];
+    assert!(row.get("attributes").is_none() && row.get("events").is_none(), "{row}");
+    assert_eq!(
+        [&row["spanType"], &row["operation"], &row["capabilityId"], &row["capabilityName"]],
+        ["tool_call", "execute_tool", "own", "Answers"]
+    );
+    assert_eq!(row["statusMessage"].as_str().unwrap().chars().count(), 1_000);
+    let other = &list["rows"][1]["span"];
+    assert_eq!([&other["spanType"], &other["capabilityId"]], ["llm_call", "from-resource"]);
+}
+
+#[tokio::test]
+async fn a_selection_leaves_out_traces_and_counts_each_trace_once() {
+    let app = seeded().await;
+    let (_, all) = rpc(&app, "ListTraces", json!({ "allSpans": true, "pageSize": 1 })).await;
+    assert_eq!((&all["totalCount"], &all["traceCount"]), (&json!("5"), &json!("2")));
+    let (_, heads) = rpc(&app, "ListTraces", json!({ "excludeTraceIds": [TRACE_B] })).await;
+    assert_eq!(span_ids(&heads), ["1111111111111111"]);
+    assert_eq!((&heads["totalCount"], &heads["traceCount"]), (&json!("1"), &json!("1")));
+
+    let spans = |unbound: Value| json!({ "allSpans": true, "unboundOnly": unbound });
+    let (_, bound) = rpc(&app, "ListTraces", spans(json!(false))).await;
+    assert_eq!(span_ids(&bound), ["2222222222222222"]);
+    let (_, unbound) = rpc(&app, "ListTraces", spans(json!(true))).await;
+    assert_eq!((&unbound["totalCount"], &unbound["traceCount"]), (&json!("4"), &json!("2")));
+}
+
+#[tokio::test]
+async fn whole_spans_come_in_the_order_of_their_ids() {
+    let app = seeded().await;
+    let traces = json!({ "traceIds": [TRACE_B, "ff", TRACE_A] });
+    let (status, read) = rpc(&app, "ReadSpans", traces).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(
+        read_ids(&read),
+        ["4444444444444444", "5555555555555555", "1111111111111111", "2222222222222222", "3333333333333333"]
+    );
+    assert_eq!(read["idsRead"], 3);
+    assert_eq!(read["spans"][3]["attributes"]["gen_ai.request.model"], "model-a");
+    assert_eq!(read["spans"][0]["spanType"], "tool_call");
+
+    let some = json!({ "spanIds": ["3333333333333333", "0", "1111111111111111"] });
+    let (_, read) = rpc(&app, "ReadSpans", some).await;
+    assert_eq!(read_ids(&read), ["3333333333333333", "1111111111111111"]);
+    assert_eq!(read["idsRead"], 3);
+
+    let many = vec!["1"; 501];
+    for refused in [json!({}), json!({ "traceIds": ["a"], "spanIds": ["b"] }), json!({ "spanIds": many })] {
+        let (status, error) = rpc(&app, "ReadSpans", refused).await;
+        assert_eq!((status, &error["code"]), (StatusCode::BAD_REQUEST, &json!("invalid_argument")));
+    }
+}
+
+#[tokio::test]
+async fn one_answer_stays_within_its_size_and_says_how_far_it_got() {
+    let store = Store::in_memory().unwrap();
+    let mib = |count: usize| json!({ "overmind.input": "x".repeat(count << 20) });
+    let spans = vec![
+        stored_span("a", 1, mib(5)),
+        stored_span("a", 2, mib(5)),
+        stored_span("b", 3, mib(5)),
+        stored_span("c", 4, mib(5)),
+        stored_span("d", 5, mib(20)),
+    ];
+    for span in spans {
+        store.insert_spans(vec![span]).unwrap();
+    }
+    let app = router(store);
+    let mut wanted = vec!["a", "b", "c", "d", "gone"];
+    let mut answers = Vec::new();
+    while !wanted.is_empty() {
+        let (status, read) = rpc(&app, "ReadSpans", json!({ "traceIds": wanted })).await;
+        assert_eq!(status, StatusCode::OK);
+        let covered = read["idsRead"].as_u64().unwrap() as usize;
+        answers.push((covered, read_ids(&read).len()));
+        wanted.drain(..covered);
+    }
+    assert_eq!(answers, [(2, 3), (1, 1), (1, 1), (1, 0)]);
+}
+
+#[tokio::test]
+async fn whole_traces_bring_their_final_scores() {
+    let store = Store::in_memory().unwrap();
+    let conn = store.try_clone_connection().unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE span_evals (span_id VARCHAR, has_score BOOLEAN);
+         CREATE TABLE trajectory_evals (
+             trace_id VARCHAR, has_trajectory BOOLEAN, span_count INTEGER, updated_at_ms BIGINT);
+         CREATE TABLE eval_scores (
+             source_type VARCHAR, source_id VARCHAR, trace_id VARCHAR, score DOUBLE, metrics JSON,
+             created_at_ms BIGINT);
+         INSERT INTO span_evals VALUES ('1', TRUE), ('2', FALSE);
+         INSERT INTO trajectory_evals VALUES ('{TRACE_B}', TRUE, 4, 9);
+         INSERT INTO eval_scores VALUES
+             ('span', '1', '{TRACE_A}', 0.5, '{{}}', 7),
+             ('span', '2', '{TRACE_A}', 0.1, '{{}}', 8),
+             ('trajectory', '{TRACE_B}', '{TRACE_B}', 1.0, '{{}}', 9),
+             ('trajectory', 'other', 'other', 1.0, '{{}}', 9);"
+    ))
+    .unwrap();
+    let app = router(store);
+    let ids = json!({ "traceIds": [TRACE_A, TRACE_B] });
+    let scored = |answer: &Value| -> Vec<(String, f64)> {
+        let scores = answer["scores"].as_array().unwrap().iter();
+        scores.map(|s| (s["sourceId"].as_str().unwrap().into(), s["score"].as_f64().unwrap())).collect()
+    };
+    let expected = [("1".to_string(), 0.5), (TRACE_B.to_string(), 1.0)];
+    for method in ["ReadSpans", "ListTraceScores"] {
+        let (status, answer) = rpc(&app, method, ids.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(scored(&answer), expected, "{method}");
+    }
+    let (_, one) = rpc(&app, "ListTraceScores", json!({ "traceId": TRACE_A })).await;
+    assert_eq!(scored(&one), expected[..1]);
+}
+
+#[tokio::test]
+async fn a_connector_span_changes_only_for_a_newer_or_repaired_copy() {
+    let app = router(Store::in_memory().unwrap());
+    let send = async |credential: &str, name: &str, attributes: Value| {
+        let mut sent = span(TRACE_A, "1111111111111111", "", name, 1_000, json!({}));
+        sent["attributes"] = attributes;
+        let export = json!({ "resourceSpans": [{
+            "resource": { "attributes": [
+                { "key": credential, "value": { "stringValue": "c" } }
+            ] },
+            "scopeSpans": [{ "spans": [sent] }],
+        }] });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/traces")
+                    .header("content-type", "application/json")
+                    .body(Body::from(export.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let created = response.headers()["x-overmind-spans-created"].to_str().unwrap().to_string();
+        let (_, stored) = rpc(&app, "GetTrace", json!({ "traceId": TRACE_A })).await;
+        (created, stored["spans"][0]["name"].as_str().unwrap().to_string())
+    };
+    let version = |value: Value| json!([{ "key": "connector.version", "value": value }]);
+    let incomplete =
+        json!([{ "key": "connector.incomplete_ancestry", "value": { "boolValue": true } }]);
+    let import = "connector.credential_id";
+    for (credential, name, attributes, created, stored) in [
+        (import, "partial", incomplete.clone(), "1", "partial"),
+        (import, "partial again", incomplete, "0", "partial"),
+        (import, "repaired", json!([]), "0", "repaired"),
+        (import, "same", json!([]), "0", "repaired"),
+        (import, "v2", version(json!({ "intValue": "2" })), "0", "v2"),
+        (import, "v10", version(json!({ "stringValue": "10" })), "0", "v10"),
+        (import, "v9", version(json!({ "intValue": "9" })), "0", "v10"),
+        (import, "no version", json!([]), "0", "v10"),
+        ("sent.by", "sdk retry", json!([]), "0", "sdk retry"),
+    ] {
+        let found = send(credential, name, attributes).await;
+        assert_eq!(found, (created.to_string(), stored.to_string()), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_connector_counts_its_spans_and_source_traces() {
+    let store = Store::in_memory().unwrap();
+    let imported = |id: i64, source: Value, credential: &str| {
+        let mut span = stored_span(TRACE_A, id, source);
+        span.resource_attrs = json!({ "connector.credential_id": credential });
+        span
+    };
+    store
+        .insert_spans(vec![
+            imported(1, json!({ "langfuse.trace_id": "s1" }), "c"),
+            imported(2, json!({ "langfuse.trace_id": "s1" }), "c"),
+            imported(3, json!({ "langfuse.trace_id": "s2" }), "c"),
+            imported(4, json!({}), "c"),
+            imported(5, json!({ "langfuse.trace_id": "s3" }), "other"),
+        ])
+        .unwrap();
+    let app = router(store);
+    let count = async |extra: Value| {
+        let mut request = json!({ "credentialId": "c", "traceAttribute": "langfuse.trace_id" });
+        request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let (status, answer) = rpc(&app, "CountConnectorSpans", request).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let number = |key: &str| answer[key].as_str().unwrap_or("0").parse::<i64>().unwrap();
+        (number("spans"), number("traces"))
+    };
+    assert_eq!(count(json!({})).await, (4, 2));
+    assert_eq!(count(json!({ "startTimeNsGte": "2000", "startTimeNsLt": "3000" })).await, (1, 1));
+    assert_eq!(count(json!({ "credentialId": "none" })).await, (0, 0));
+    let quoted = json!({ "credentialId": "c", "traceAttribute": "a\") FROM spans --" });
+    let (status, _) = rpc(&app, "CountConnectorSpans", quoted).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 import type { TraceRow, TracesListParams, TracesListRequest } from "@/hooks/use-traces";
-import { buildTracesListRequest, pickModel } from "@/hooks/use-traces";
+import { buildTracesListRequest } from "@/hooks/use-traces";
 import { signalClient, traceClient } from "@/lib/otel-rpc/connect";
-import { structJson } from "@/lib/otel-rpc/format";
 import {
   type SpanRow as CollectorSpanRow,
   type ListTracesRequest,
@@ -44,6 +43,7 @@ export function collectorListRequest(request: TracesListRequest): ListTracesRequ
     allSpans: request.allSpans ?? false,
     ascending,
     capabilityId: request.capability ?? "",
+    excludeTraceIds: [],
     conversationId: request.session ?? "",
     model: request.model ?? "",
     nameContains: request.name || request.search || request.operation || "",
@@ -56,7 +56,7 @@ export function collectorListRequest(request: TracesListRequest): ListTracesRequ
     spanType: request.spanType === "llm_call" ? "" : (request.spanType ?? ""),
     traceId: request.traceId ?? "",
     traceIds: [],
-    unboundOnly: request.unbound ?? false,
+    unboundOnly: request.unbound,
   };
   if (request.hasError != null) list.hasError = request.hasError;
   if (request.hasModel != null) list.hasModel = request.hasModel;
@@ -84,25 +84,19 @@ function msToNs(ms: number | undefined): number | undefined {
   return ms * 1_000_000;
 }
 
-function stringAttr(attrs: Record<string, unknown>, key: string): string | null {
-  const value = attrs[key];
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
 export function traceRowFromCollector(row: CollectorSpanRow, projectId: string): TraceRow {
   const span = row.span;
-  const attrs = structJson(span?.attributes) as Record<string, unknown>;
   const statusCode = span?.statusCode ?? 0;
   const statusMessage = span?.statusMessage ?? "";
   const startTimeNs = span ? Number(span.startTimeNs) : 0;
   return {
     applicationName: span?.name,
-    capability: stringAttr(attrs, "overmind.capability.id"),
-    capabilityName: stringAttr(attrs, "overmind.capability.name"),
+    capability: span?.capabilityId || null,
+    capabilityName: span?.capabilityName || null,
     createdAt: new Date(startTimeNs / 1_000_000).toISOString(),
     durationNs: span ? Number(span.durationNs) : undefined,
     error: statusCode === 2 ? statusMessage || "No error message captured" : null,
-    model: row.usage?.model || pickModel(attrs),
+    model: row.usage?.model || null,
     parentSpanId: span?.parentSpanId || null,
     project: projectId,
     serviceName: span?.serviceName,
