@@ -30,6 +30,7 @@ pub mod lease;
 pub mod memory;
 pub mod project_pool;
 pub mod service;
+pub mod shards;
 pub mod trace_days;
 
 use auth::attach_auth_context;
@@ -145,6 +146,8 @@ pub fn multi_project_router(
         pool,
         auth_required,
     };
+    let forwarder = shards::Forwarder::new(state.clone());
+    let owns_all = state.pool.share().is_all();
 
     let ingest_routes = Router::new()
         .route("/api/v1/traces", post(ingest_traces))
@@ -169,7 +172,13 @@ pub fn multi_project_router(
 
     let app = Router::new()
         .merge(ingest_routes)
-        .merge(rpc_routes)
+        .merge(rpc_routes);
+    let app = if owns_all {
+        app
+    } else {
+        app.layer(middleware::from_fn_with_state(forwarder, shards::to_owner))
+    };
+    let app = app
         .layer(middleware::from_fn_with_state(auth, attach_auth_context))
         .merge(health_route);
 
@@ -263,6 +272,9 @@ async fn resolve_project_id(
     access: ProjectAccess,
     fallback_project_id: Option<&str>,
 ) -> controlplane::model::Result<String> {
+    if let Some(id) = &auth.resolved_project_id {
+        return Ok(id.clone());
+    }
     let requested = auth.requested_project_id.clone();
     match auth.principal()? {
         Some(principal) => authorize_project(

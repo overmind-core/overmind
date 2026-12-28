@@ -26,6 +26,8 @@ pub struct AuthContext {
     pub credential: Credential,
     pub requested_project_id: Option<String>,
     pub client_ip: Option<String>,
+    /// The project that the request may use, once that was looked up.
+    pub resolved_project_id: Option<String>,
 }
 
 impl AuthContext {
@@ -99,6 +101,7 @@ pub async fn attach_auth_context(
         credential,
         requested_project_id,
         client_ip: ip,
+        resolved_project_id: None,
     });
     next.run(req).await
 }
