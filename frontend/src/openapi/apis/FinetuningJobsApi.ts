@@ -544,6 +544,7 @@ export class FinetuningJobsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Also deletes the trained model and its checkpoint archive, for good.
      * Delete finetuning job
      */
     async finetuningJobsDestroyRaw(requestParameters: FinetuningJobsDestroyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
@@ -593,6 +594,7 @@ export class FinetuningJobsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Also deletes the trained model and its checkpoint archive, for good.
      * Delete finetuning job
      */
     async finetuningJobsDestroy(requestParameters: FinetuningJobsDestroyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {

@@ -123,7 +123,7 @@ A new SGLang image can 403 `/load_lora_adapter` until the server and the caller 
 
 ## 11. Copy the base checkpoint to staging and prod after dev is done
 
-Each Modal environment has its own weights volume. A snapshot on `overmind-dev` is not visible to staging or prod. Dev is where the proof runs, including the base download. Once finetuning, serverless inference, and dedicated inference all work end to end for that row, call `fetch_base_model` on `overmind-register` for the same `hf_model_id` in `overmind-staging` and `overmind-prod`. That function is the only writer, and it also pulls the draft when the row has one. Do this after the proof, not during it. A row that is still `disabled`, or whose adapter completion did not select the LoRA, does not get a staging or prod download.
+Each Modal environment has its own weights volume. A snapshot on `overmind-dev` is not visible to staging or prod, and an unused one leaves dev after 14 days. Dev is where the proof runs, including the base download. Once finetuning, serverless inference, and dedicated inference all work end to end for that row, call `fetch_base_model` on `overmind-register` for the same `hf_model_id` in `overmind-staging` and `overmind-prod`. That function is the only writer, and it also pulls the draft when the row has one. Do this after the proof, not during it. A row that is still `disabled`, or whose adapter completion did not select the LoRA, does not get a staging or prod download.
 
 ## 12. Retiring a model
 

@@ -66,7 +66,6 @@ from overbae.services.mcp.resources import (
     safe_json,
 )
 from overbae.services.model_activation import activation_progress
-from overbae.services.spans import classify_span_type
 
 _NS_PER_SECOND = 1_000_000_000
 
@@ -237,34 +236,33 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
             page_token=str(offset),
             all_spans=payload.all_spans,
         )
+        found = page.get("rows") or []
+        scores = otel_collector.list_trace_scores(
+            context.project.id, [item["span"]["traceId"] for item in found]
+        )
     except otel_collector.CollectorError as exc:
         raise MCPError("collector_unavailable", str(exc)) from None
     total = int(page.get("totalCount") or 0)
     rows = []
-    scores_by_trace = {}
+    # Oldest first, so the latest score of a span or a trace stays.
+    spans_scored = {
+        (score.get("traceId"), score.get("sourceId")): score.get("score")
+        for score in scores
+        if score.get("sourceType") == "span"
+    }
+    trajectories = {
+        score.get("traceId"): score.get("score")
+        for score in scores
+        if score.get("sourceType") == "trajectory"
+    }
     capabilities = {
         str(capability.id): capability.slug
         for capability in Capability.objects.filter(project=context.project)
     }
-    for item in page.get("rows") or []:
-        span = item.get("span") or {}
+    for item in found:
+        span = item["span"]
         usage = item.get("usage") or {}
-        attrs = span.get("attributes") or {}
-        trace_id = str(span.get("traceId") or "")
-        if trace_id not in scores_by_trace:
-            try:
-                scores_by_trace[trace_id] = otel_collector.list_trace_scores(
-                    context.project.id, trace_id
-                )
-            except otel_collector.CollectorError as exc:
-                raise MCPError("collector_unavailable", str(exc)) from None
-        scores = scores_by_trace[trace_id]
-        span_scores = [
-            s.get("score")
-            for s in scores
-            if s.get("sourceType") == "span" and s.get("sourceId") == span.get("spanId")
-        ]
-        trajectory_scores = [s.get("score") for s in scores if s.get("sourceType") == "trajectory"]
+        trace_id = span["traceId"]
         received = span.get("receivedAt")
         received_at = parse_datetime(received) if isinstance(received, str) else timezone.now()
         rows.append(
@@ -272,9 +270,9 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
                 trace_id=trace_id,
                 span_id=str(span.get("spanId") or ""),
                 name=str(span.get("name") or ""),
-                capability=capabilities.get(attrs.get("overmind.capability.id")),
-                span_type=classify_span_type(str(span.get("name") or ""), attrs),
-                operation=str(attrs.get("gen_ai.operation.name") or ""),
+                capability=capabilities.get(span.get("capabilityId")),
+                span_type=str(span.get("spanType") or ""),
+                operation=str(span.get("operation") or ""),
                 service_name=str(span.get("serviceName") or ""),
                 status_code=int(span.get("statusCode") or 0),
                 duration_ms=round(int(span.get("durationNs") or 0) / 1_000_000, 1),
@@ -284,8 +282,8 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
                 total_cost=usage.get("totalCost"),
                 model=usage.get("model"),
                 trace_status="error" if int(span.get("statusCode") or 0) == 2 else "ok",
-                eval_score=span_scores[-1] if span_scores else None,
-                trajectory_score=trajectory_scores[-1] if trajectory_scores else None,
+                eval_score=spans_scored.get((trace_id, span.get("spanId"))),
+                trajectory_score=trajectories.get(trace_id),
                 resource=_link("traces", trace_id, f"Trace {trace_id}"),
             )
         )

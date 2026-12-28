@@ -696,6 +696,9 @@ async fn rpc(app: &Router, method: &str, headers: &[(&str, &str)]) -> (StatusCod
     send_json(app, "POST", method, headers, Some(json!({}))).await
 }
 
+/// Without it a buffered write answers before a read can see its spans.
+const SYNC: (&str, &str) = ("x-overmind-ingest-sync", "true");
+
 #[tokio::test]
 async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     let tmp_dir = std::env::temp_dir().join(format!(
@@ -730,7 +733,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
     let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
         data_dir: tmp_dir.clone(),
         max_open: 8,
-        ingest_buffered: false,
+        ingest_buffered: true,
         ..Default::default()
     }));
     let auth = controlplane::AuthRegistry::new(store.clone(), b"tenant-test-secret".to_vec(), None)
@@ -816,7 +819,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
             &app,
             "POST",
             "/v1/traces",
-            &[(header, value)],
+            &[(header, value), SYNC],
             Some(single_trace_export(
                 trace_id,
                 &trace_id[..16],
@@ -832,7 +835,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
         &app,
         "POST",
         "/v1/traces",
-        &[("x-overmind-api-key", &key_a)],
+        &[("x-overmind-api-key", &key_a), SYNC],
         Some(scored_trace_export(
             "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
             "alpha-svc",
@@ -845,7 +848,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
         &app,
         "POST",
         "/api/v1/traces",
-        &[("authorization", &format!("Bearer {key_b}"))],
+        &[("authorization", &format!("Bearer {key_b}")), SYNC],
         Some(single_trace_export(
             "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
             "2222222222222222",

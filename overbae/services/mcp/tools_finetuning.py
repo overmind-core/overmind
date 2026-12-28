@@ -43,7 +43,11 @@ from overbae.services.datasets import review
 from overbae.services.datasets import use as dataset_use
 from overbae.services.datasets.contract import public_intent
 from overbae.services.datasets.rows import RowStoreError
-from overbae.services.deployment import ensure_training_deployment, retry_deployment
+from overbae.services.deployment import (
+    RETRYABLE,
+    ensure_training_deployment,
+    retry_deployment,
+)
 from overbae.services.finetuning_mcp import launch_finetune
 from overbae.services.finetuning_prereqs import (
     default_eval_dataset,
@@ -823,8 +827,10 @@ def _retry_deployment_sync(
     job = deployment.finetuning_job
     if job is None:
         raise MCPError("deployment_invalid", "The deployment has no fine-tuning job.")
-    if deployment.status not in (DeployedModel.Status.FAILED, DeployedModel.Status.DELETED):
-        raise MCPError("deployment_not_ready", "Only failed or deleted deployments can be retried.")
+    if deployment.status not in RETRYABLE:
+        raise MCPError(
+            "deployment_not_ready", "Only failed, deleted or archived deployments can be retried."
+        )
     if job.status not in (FinetuningJob.Status.SUCCEEDED, FinetuningJob.Status.DEPLOYING):
         raise MCPError(
             "finetune_not_ready",
@@ -1414,7 +1420,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "deploy_finetune",
             "Deploy trained model",
-            "Ensure a successful fine-tune has an inference deployment, including historical decision checkpoints. Reuses existing deployments; failed/deleted deployments require retry_deployment. Does not activate application routing.",
+            "Ensure a successful fine-tune has an inference deployment, including historical decision checkpoints. Reuses existing deployments; failed, deleted or archived deployments require retry_deployment. Does not activate application routing.",
             DeployFinetuneInput,
             DeployFinetuneOutput,
             _deploy_finetune_sync,
@@ -1427,7 +1433,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "retry_deployment",
             "Retry deployment",
-            "Retry a failed or deleted fine-tuned deployment.",
+            "Retry a failed, deleted or archived fine-tuned deployment.",
             RetryDeploymentInput,
             RetryDeploymentOutput,
             _retry_deployment_sync,

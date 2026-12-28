@@ -210,7 +210,7 @@ def create_dataset(action, request):
         source={"traces": {"trace_ids": run.result["trace_ids"]}},
         infer_capability=False,
     )
-    landing = dataset.import_run
+    landing = dataset.imports.get()
     landing.inputs = {**landing.inputs, "research_action": str(action.pk)}
     landing.save(update_fields=["inputs"])
     action.result = {"native": "trace_dataset", "id": str(landing.pk)}
@@ -270,7 +270,7 @@ def observe(action):
             if run.state == "complete" and cell
             else "failed"
             if run.state in {"blocked", "complete"}
-            else run.state,
+            else run.progress_state,
             "error": run.error,
             "outputs": {"data": cell_output(cell)} if run.state == "complete" and cell else {},
         }
@@ -402,7 +402,7 @@ def pending_work(assignments):
         .filter(
             dataset__project_id__in=Subquery(projects),
             action_key__in=Subquery(identifiers),
-            state__in=["queued", "running"],
+            state__in=DatasetImport.OPEN,
         )
         .exists()
         or DecisionPerformanceRun.objects.filter(
@@ -422,7 +422,7 @@ def cancel(assignment):
     # before any subsequent page can be fetched.
     list(syncs.select_for_update().values_list("pk", flat=True))
     syncs.filter(status__in=["queued", "running"]).update(status="cancelled")
-    for landing in landings.filter(state__in=["queued", "running"]):
+    for landing in landings.filter(state__in=DatasetImport.OPEN):
         operations.cancel(landing.dataset_id, only_landing=True)
     measurements.filter(state="queued").update(state="cancelled")
     measurements.filter(state="running").update(state="stopping")

@@ -12,7 +12,7 @@ use trace_types::{
 use trace_types::texts::restore_spans;
 
 use crate::{
-    store::{SPAN_COLUMNS, SPAN_SELECT, Store, read_span},
+    store::{SPAN_COLUMNS, SPAN_SELECT, Store, TraceScoreRow, read_span},
 };
 
 const BATCH_SPANS: usize = 512;
@@ -40,6 +40,18 @@ fn batches<T>(items: &[T], bytes: impl Fn(&T) -> i64) -> Vec<&[T]> {
         out.push(&items[start..]);
     }
     out
+}
+
+pub enum ReadIds {
+    Traces(Vec<String>),
+    Spans(Vec<String>),
+}
+
+pub struct WholeSpans {
+    pub spans: Vec<SpanRecord>,
+    pub scores: Vec<TraceScoreRow>,
+    /// How many of the IDs, from the first one on, the spans and scores cover.
+    pub ids_read: usize,
 }
 
 pub(crate) fn marks(count: usize) -> String {
@@ -105,6 +117,59 @@ impl Store {
         let conn = self.reader()?;
         read_refs(&*conn.unchecked_transaction()?, refs, visit)?;
         Ok(())
+    }
+
+    /// The whole spans of `ids`, in the order of the IDs, until they hold `max_bytes` of text. The
+    /// first ID always counts, however large it is.
+    pub fn read_spans(&self, ids: &ReadIds, max_bytes: i64) -> Result<WholeSpans> {
+        let (column, ids, with_scores) = match ids {
+            ReadIds::Traces(ids) => ("trace_id", ids, true),
+            ReadIds::Spans(ids) => ("span_id", ids, false),
+        };
+        let mut out = WholeSpans { spans: Vec::new(), scores: Vec::new(), ids_read: 0 };
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.reader()?;
+        // One snapshot: a checkpoint between two reads can give the rows other numbers.
+        let tx = conn.unchecked_transaction()?;
+        let mut found: HashMap<String, Vec<SpanRef>> = HashMap::new();
+        let mut stmt = tx.prepare(&format!(
+            "SELECT {column}, span_id, rowid, payload_bytes
+             FROM spans
+             WHERE {column} IN ({})
+             ORDER BY start_time_ns, span_id",
+            marks(ids.len())
+        ))?;
+        let rows = stmt.query_map(params_from_iter(ids), |row| {
+            let span = SpanRef { span_id: row.get(1)?, row: row.get(2)?, bytes: row.get(3)? };
+            Ok((row.get::<_, String>(0)?, span))
+        })?;
+        for row in rows {
+            let (id, span) = row?;
+            found.entry(id).or_default().push(span);
+        }
+        let mut refs: Vec<SpanRef> = Vec::new();
+        let mut held = 0;
+        for id in ids {
+            let spans = found.remove(id).unwrap_or_default();
+            let bytes: i64 = spans.iter().map(|span| span.bytes).sum();
+            if out.ids_read > 0 && held + bytes > max_bytes {
+                break;
+            }
+            held += bytes;
+            refs.extend(spans);
+            out.ids_read += 1;
+        }
+        let missing = read_refs(&tx, &refs, &mut |span| {
+            out.spans.push(span);
+            ControlFlow::Continue(())
+        })?;
+        anyhow::ensure!(missing == 0, "{missing} spans moved while they were read");
+        if with_scores {
+            out.scores = self.list_trace_scores(&ids[..out.ids_read], "")?;
+        }
+        Ok(out)
     }
 
     /// The number of the last write to spans.

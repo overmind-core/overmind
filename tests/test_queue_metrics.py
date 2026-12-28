@@ -74,15 +74,15 @@ def test_only_open_imports_request_capacity_and_only_new_system_blocks_alarm():
         ("bad rows", "blocked", 700, "import_failed"),
     ]:
         dataset = Dataset.objects.create(project=project, name=name)
-        run = DatasetImport.objects.create(
+        DatasetImport.objects.create(
+            project=project,
             dataset=dataset,
             state=state,
             queued_at=now - timedelta(seconds=age),
             inputs={},
             failure_code=code,
+            finished_at=now - timedelta(minutes=6 if name == "old block" else 0),
         )
-        if name == "old block":
-            DatasetImport.objects.filter(pk=run.pk).update(updated_at=now - timedelta(minutes=6))
     snapshot = read_workloads()["landing"]
     assert snapshot["waiting"] == 1
     assert snapshot["running"] == 1
@@ -162,43 +162,3 @@ def test_enabled_monitor_refuses_archive_credentials_without_an_ecs_role(setting
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "archive-secret")
     with pytest.raises(RuntimeError, match="ECS task role"):
         publish()
-
-
-@pytest.mark.django_db
-def test_a_landing_and_its_import_count_once():
-    from factories import make_project
-
-    from overbae.models import Dataset, DatasetImport, DatasetLandingWork
-
-    project = make_project()
-    now = timezone.now()
-    for index in range(20):
-        dataset = Dataset.objects.create(project=project, name=f"waiting-{index}", state="landing")
-        work = DatasetLandingWork.objects.create(project=project, dataset=dataset, state="waiting")
-        DatasetImport.objects.create(pk=work.pk, dataset=dataset, queued_at=now, state="queued")
-    assert read_workloads()["landing"]["waiting"] == 20
-
-
-@pytest.mark.django_db
-def test_landing_metrics_distinguish_user_data_failures_and_current_retry_age():
-    from factories import make_project
-
-    from overbae.models import Dataset, DatasetLandingWork
-
-    project = make_project()
-    now = timezone.now()
-    dataset = Dataset.objects.create(project=project, name="source")
-    DatasetLandingWork.objects.create(
-        project=project,
-        dataset=dataset,
-        state="failed",
-        failure_code="import_failed",
-        finished_at=now,
-    )
-    work = DatasetLandingWork.objects.create(
-        project=project, dataset=dataset, state="waiting", queued_at=now
-    )
-    DatasetLandingWork.objects.filter(pk=work.pk).update(created_at=now - timedelta(days=30))
-    measured = read_workloads()["landing"]
-    assert measured["blocked"] == 0
-    assert measured["oldest"] == now

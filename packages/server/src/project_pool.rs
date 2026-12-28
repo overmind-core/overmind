@@ -15,7 +15,7 @@ use otel::{IngestConfig, IngestFlusher, IngestQueue};
 use signals::{SignalRunner, SignalStore, runner::DEFAULT_WINDOW_DAYS};
 use trace_types::OpenFile;
 
-use crate::service::SignalServer;
+use crate::{service::SignalServer, shards::Share};
 
 const MAX_OPEN: usize = 16;
 /// The least memory with which every query of a large project finishes.
@@ -34,6 +34,8 @@ pub struct ProjectPoolConfig {
     pub ingest_buffered: bool,
     pub ingest_config: IngestConfig,
     pub signals_window_days: i64,
+    /// Only these projects open. Another collector writes the files of the others.
+    pub share: Share,
 }
 
 impl Default for ProjectPoolConfig {
@@ -46,6 +48,7 @@ impl Default for ProjectPoolConfig {
             ingest_buffered: true,
             ingest_config: IngestConfig::default(),
             signals_window_days: DEFAULT_WINDOW_DAYS,
+            share: Share::ALL,
         }
     }
 }
@@ -263,6 +266,20 @@ impl ProjectStorePool {
         &self.config
     }
 
+    pub fn share(&self) -> Share {
+        self.config.share
+    }
+
+    /// The ID as the pool keeps it, or an error for a project of another collector.
+    fn own_id(&self, project_id: &str) -> anyhow::Result<String> {
+        let id = controlplane::normalize_uuid(project_id).map_err(|e| anyhow::anyhow!("{e}"))?;
+        anyhow::ensure!(
+            self.config.share.owns(id),
+            "project {id} belongs to another collector"
+        );
+        Ok(id.to_string())
+    }
+
     /// Lock-free (read-locked) lookup for already-open project contexts.
     pub fn get_cached(&self, project_id: &str) -> Option<Arc<ProjectContext>> {
         let guard = self.open.read().unwrap_or_else(|p| p.into_inner());
@@ -292,9 +309,7 @@ impl ProjectStorePool {
     /// All telemetry (`spans`, `metrics`, `logs`) and `signals` tables share
     /// `<data_dir>/projects/<PROJECT_ULID>.duckdb` via cloned DuckDB connections.
     pub fn get_or_open(&self, project_id: &str) -> anyhow::Result<Arc<ProjectContext>> {
-        let id = controlplane::normalize_uuid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .to_string();
+        let id = self.own_id(project_id)?;
 
         if let Some(ctx) = self.get_cached(&id) {
             return Ok(ctx);
@@ -390,9 +405,7 @@ impl ProjectStorePool {
         self: &Arc<Self>,
         project_id: &str,
     ) -> anyhow::Result<Arc<ProjectContext>> {
-        let id = controlplane::normalize_uuid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .to_string();
+        let id = self.own_id(project_id)?;
         if let Some(ctx) = self.get_cached(&id) {
             return Ok(ctx);
         }
@@ -438,9 +451,7 @@ impl ProjectStorePool {
     /// Evicts a project from the pool, drains its ingest flusher, closes DuckDB handles,
     /// and deletes `<data_dir>/projects/<project_id>.duckdb*` from disk.
     pub async fn evict_and_delete(&self, project_id: &str) -> anyhow::Result<()> {
-        let id = controlplane::normalize_uuid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .to_string();
+        let id = self.own_id(project_id)?;
         let db_path = controlplane::project_db_path(&self.config.data_dir, &id)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 

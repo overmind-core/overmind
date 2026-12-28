@@ -13,8 +13,7 @@ use server::{
     backfill::Backfill,
     eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
     lease::WriterLease,
-    memory,
-    trace_days,
+    memory, shards, trace_days,
 };
 
 /// How long one project may hold up the others in one round of signals work.
@@ -36,7 +35,13 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let memory_bytes = memory::process_limit().await?;
-    let pool_config = ProjectPoolConfig::from_env().within(memory_bytes);
+    let mut pool_config = ProjectPoolConfig::from_env().within(memory_bytes);
+    let addr = std::env::var("OTEL_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:4318".into());
+    let collectors = shards::count_from_env()?;
+    let own_address = match collectors {
+        1 => None,
+        _ => Some(shards::own_address(&addr).await?),
+    };
     let database_url = database_url_from_env()?;
     // /live is healthy while this process waits for the writer lease, so ECS can
     // start the waiter before stopping the holder. The data port stays closed
@@ -52,8 +57,14 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     tracing::info!("waiting for the collector writer lease");
-    let mut lease = WriterLease::acquire(&database_url).await?;
-    tracing::info!("collector writer lease acquired");
+    let mut lease = WriterLease::acquire(&database_url, collectors, own_address.as_deref()).await?;
+    pool_config.share = lease.share();
+    tracing::info!(
+        collector = pool_config.share.index(),
+        collectors,
+        address = own_address.as_deref(),
+        "collector writer lease acquired"
+    );
 
     let auth_required = std::env::var("AUTH_REQUIRED")
         .ok()
@@ -62,7 +73,6 @@ async fn main() -> anyhow::Result<()> {
             !matches!(low.as_str(), "0" | "false" | "no" | "off")
         })
         .unwrap_or(true);
-    let addr = std::env::var("OTEL_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:4318".into());
     let signals_interval_secs: u64 = std::env::var("SIGNALS_INTERVAL_SECS")
         .ok()
         .and_then(|v| v.parse().ok())

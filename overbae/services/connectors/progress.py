@@ -12,7 +12,7 @@ from django.utils import timezone
 from pydantic import BaseModel, Field
 
 from overbae.services.connectors.langfuse.client import LangFuseError
-from overbae.services.connectors.sync import connector_imported_spans
+from overbae.services.connectors.sync import count_imported
 from overbae.services.connectors.windows import TimeWindow
 
 
@@ -36,13 +36,8 @@ def _scoped_imported(credential, snapshot):
         else None
     )
     end = int(datetime.fromisoformat(snapshot["window_to"]).timestamp() * 1_000_000_000)
-    return len(
-        {
-            span.attributes.get("langfuse.trace_id")
-            for span in connector_imported_spans(credential)
-            if (start is None or span.start_time_ns >= start) and span.start_time_ns < end
-        }
-    )
+    _, traces = count_imported(credential, "langfuse.trace_id", start_ns=start, end_ns=end)
+    return traces
 
 
 def prepare_backfill_progress(credential, client, state, windows, anchor):

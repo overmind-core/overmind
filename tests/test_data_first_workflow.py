@@ -23,10 +23,10 @@ from overbae.services.datasets import (
     lifecycle,
     partition_assignment,
     paths,
+    pipeline_run,
     rows,
     store,
     use,
-    workbench,
 )
 from overbae.services.datasets.partition_plans import build, request_plan
 
@@ -319,7 +319,7 @@ def test_native_agent_imports_declared_mean_without_inventing_probabilities(sett
         format="json",
     )
     assert receipt.status_code == 202, receipt.data
-    workbench.execute(receipt.data["id"])
+    pipeline_run.execute(receipt.data["id"])
     dataset.refresh_from_db()
     row = next(rows.iter_rows(dataset.active_cell))
     assert row.expected_output == {"mean": 3.4, "values": [1, 2, 3, 4, 5]}

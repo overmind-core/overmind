@@ -140,6 +140,8 @@ class SharedBaseWeights:
             atomic_json(parent / "current.json", {"generation": directory.name})
         manifest = read_artifact(directory, contract)
         if reused:
+            # The lifecycle sweep ages an artifact by this mtime.
+            (root / digest_json(contract) / "current.json").touch()
             for name, info in manifest["files"].items():
                 if digest_file(directory / name) != info["sha256"]:
                     raise RuntimeError(f"Inference artifact checksum mismatch: {name}")

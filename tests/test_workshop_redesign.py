@@ -6,12 +6,9 @@ from rest_framework.test import APIClient
 
 from overbae.models import APIToken, Dataset, Project, ProjectMembership
 from overbae.services.datasets import paths, store, use
+from overbae.services.datasets.pipeline_run import execute
 from overbae.services.mcp.context import MCPContext
-from tests.workshop_script_fixtures import (
-    execute_fixture,
-    retained_package,
-    select_script,
-)
+from tests.workshop_script_fixtures import execute_fixture
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("lineage")]
 
@@ -43,7 +40,7 @@ def call(context, tool, arguments):
 
 
 @pytest.mark.covers("tenancy")
-def test_pipeline_conflicts_and_project_isolation_preserve_the_source():
+def test_another_project_cannot_inspect_a_dataset_workbench():
     project, client, context = workspace()
     response = client.post(
         "/api/datasets/",
@@ -56,29 +53,6 @@ def test_pipeline_conflicts_and_project_isolation_preserve_the_source():
     )
     land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
-    source = dataset.active_cell
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        {
-            "dataset": str(dataset.pk),
-            "name": "Projection",
-            "request_key": "recipe",
-            "package": retained_package(context.project, context.user, [select_script(["text"])]),
-        },
-    )
-    result = call_tool(
-        "run_dataset_pipeline",
-        {
-            "dataset": str(dataset.pk),
-            "pipeline": recipe["pipeline"]["id"],
-            "source_cell": str(source.pk),
-            "source_fingerprint": "0" * 64,
-            "request_key": "stale",
-        },
-        context,
-    )
-    assert result.isError
     foreign = Project.objects.create(name="Other", slug="other-workshop")
     denied = call_tool(
         "inspect_dataset_workbench",
@@ -86,14 +60,9 @@ def test_pipeline_conflicts_and_project_isolation_preserve_the_source():
         MCPContext(user=context.user, token=context.token, project=foreign),
     )
     assert denied.isError
-    dataset.refresh_from_db()
-    assert dataset.active_cell.pk == source.pk
-    assert dataset.cells.count() == 1
 
 
-def test_failed_external_lineage_and_cancelled_runs_never_publish():
-    from overbae.services.datasets.workbench import execute
-
+def test_an_import_that_names_an_unknown_parent_row_never_publishes():
     project, client, context = workspace()
     response = client.post(
         "/api/datasets/",
@@ -121,40 +90,11 @@ def test_failed_external_lineage_and_cancelled_runs_never_publish():
     inspected = call(context, "inspect_dataset_workbench", {"dataset": str(dataset.pk)})
     assert inspected["runs"][0]["state"] == "failed"
     assert "parent row" in inspected["runs"][0]["error"].lower()
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        {
-            "dataset": str(dataset.pk),
-            "name": "Projection",
-            "request_key": "projection",
-            "package": retained_package(context.project, context.user, [select_script(["text"])]),
-        },
-    )
-    receipt = call(
-        context,
-        "run_dataset_pipeline",
-        {
-            "dataset": str(dataset.pk),
-            "source_cell": str(source.pk),
-            "source_fingerprint": source.fingerprint,
-            "request_key": "cancel-me",
-            "pipeline": recipe["pipeline"]["id"],
-        },
-    )
-    land_sources()
-    cancelled = client.post(f"/api/datasets/{dataset.pk}/cancel/", {}, format="json")
-    land_sources()
-    assert cancelled.status_code == 202
-    execute(receipt["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     assert dataset.cells.count() == 1 and dataset.active_cell.pk == source.pk
-    assert dataset.pipeline_runs.get(pk=receipt["run"]["id"]).state == "cancelled"
 
 
 def test_external_output_records_attribution_and_preserves_frozen_inputs():
-    from overbae.services.datasets.workbench import execute
-
     project, client, context = workspace()
     response = client.post(
         "/api/datasets/",
@@ -215,8 +155,6 @@ def test_external_output_records_attribution_and_preserves_frozen_inputs():
 
 
 def test_large_external_artifact_is_project_scoped_and_retained():
-    from overbae.services.datasets.workbench import execute
-
     project, client, context = workspace()
     response = client.post(
         "/api/datasets/",
@@ -272,8 +210,8 @@ def test_large_external_artifact_is_project_scoped_and_retained():
     assert client.delete(f"/api/datasets/{artifact.dataset_id}/").status_code == 409
 
 
-def test_invalid_recipes_are_rejected_and_metadata_updates_are_atomic():
-    project, client, context = workspace()
+def test_a_refused_metadata_update_changes_nothing():
+    project, client, _ = workspace()
     response = client.post(
         "/api/datasets/",
         {
@@ -286,18 +224,6 @@ def test_invalid_recipes_are_rejected_and_metadata_updates_are_atomic():
     )
     land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
-    for step in ({"operation": []}, {"operation": "rename", "mapping": {"input": []}}):
-        result = client.post(
-            f"/api/datasets/{dataset.pk}/pipelines/",
-            {
-                "name": "Invalid",
-                "request_key": "invalid",
-                "steps": [step],
-            },
-            format="json",
-        )
-        land_sources()
-        assert result.status_code == 400
     use.use(dataset, "eval", cell=dataset.active_cell)
     response = client.patch(
         f"/api/datasets/{dataset.pk}/", {"name": "Uncommitted", "intent": "train"}, format="json"

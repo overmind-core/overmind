@@ -569,7 +569,7 @@ def test_api_persists_all_four_choices_and_incumbent_snapshot(job):
 
 
 def test_selected_judge_is_persisted_and_frozen_without_editing_the_set(job):
-    selected = "gpt-5.6-luna"
+    selected = "gpt-6-luna"
     serializer = serializer_for(job, eval_judge_model=selected)
     assert serializer.is_valid(), serializer.errors
     assert serializer.save().eval_judge_model == selected
@@ -589,7 +589,7 @@ def test_selected_judge_is_persisted_and_frozen_without_editing_the_set(job):
 @pytest.mark.parametrize("same_judge", [True, False])
 def test_shared_baseline_requires_the_same_run_judge(job, same_judge):
     job.group_id = job.id
-    job.eval_judge_model = "gpt-5.6-luna"
+    job.eval_judge_model = "gpt-6-luna"
     job.save(update_fields=["group_id", "eval_judge_model"])
     tick_job_evals(job)
     baseline = job.job_evals.get(kind="baseline").eval_run_id
@@ -617,7 +617,7 @@ def test_shared_baseline_requires_the_same_run_judge(job, same_judge):
 def test_job_judge_cannot_change_after_creation(job):
     serializer = FinetuningJobSerializer(
         job,
-        data={"eval_judge_model": "gpt-5.6-luna"},
+        data={"eval_judge_model": "gpt-6-luna"},
         partial=True,
         context={"request": SimpleNamespace(user=job.triggered_by)},
     )
@@ -838,7 +838,7 @@ def test_disabled_evaluations_do_not_require_evaluation_inputs(job, field):
 @pytest.mark.parametrize("changed", [None, "cell", "matrix", "prompt"])
 def test_shared_baseline_requires_identical_pinned_inputs(job, changed):
     job.group_id = job.id
-    job.eval_judge_model = "gpt-5.6-luna"
+    job.eval_judge_model = "gpt-6-luna"
     job.save(update_fields=["group_id", "eval_judge_model"])
     tick_job_evals(job)
     baseline = job.job_evals.get(kind="baseline").eval_run_id

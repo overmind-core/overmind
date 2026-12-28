@@ -171,7 +171,7 @@ def invoke(action, request):
                 research_team.admit_mutation(agent)
                 if current is None:
                     current = deployment.ensure_training_deployment(str(job.pk))
-                elif current.status in ("failed", "deleted"):
+                elif current.status in deployment.RETRYABLE:
                     current = deployment.retry_deployment(current.pk)
             if current is None:
                 raise InputValidationError("The selected checkpoint is unavailable for deployment")
@@ -180,7 +180,7 @@ def invoke(action, request):
             research_team.admit_mutation(agent)
             current = DeployedModel.objects.select_for_update().filter(finetuning_job=job).first()
             lease = serving_lease.policy(current) if current else None
-            if bounded and current and not lease and current.status not in ("failed", "deleted"):
+            if bounded and current and not lease and current.status not in deployment.RETRYABLE:
                 raise InputValidationError(
                     "This checkpoint already has a persistent deployment. It cannot accept "
                     "serving time limits; reuse it without limits or select another checkpoint."

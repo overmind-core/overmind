@@ -144,7 +144,7 @@ class Selection:
     def iter_spans(self, project_id: Any):
         from types import SimpleNamespace
 
-        from overbae.services.otel_collector import list_trace_page
+        from overbae.services.otel_collector import list_trace_page, read_spans
 
         token = ""
         seen = 0
@@ -157,11 +157,10 @@ class Selection:
                 page_token=token,
                 all_spans=True,
             )
-            rows = page.get("rows") or []
-            if not rows:
+            ids = [row["span"]["spanId"] for row in page.get("rows") or []]
+            if not ids:
                 break
-            for row in rows:
-                raw = row.get("span") or {}
+            for raw in read_spans(project_id, ids):
                 attributes = dict(raw.get("attributes") or {})
                 yield SimpleNamespace(
                     span_id=str(raw.get("spanId") or ""),

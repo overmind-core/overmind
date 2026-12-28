@@ -5,7 +5,7 @@ import { backoffPolling } from "@/lib/poll";
 import type { DeployedModelsListStatusEnum } from "@/openapi";
 
 /** Lifecycle states nothing moves out of on its own. */
-const SETTLED_MODEL_STATUSES = new Set(["ready", "failed", "deleted"]);
+const SETTLED_MODEL_STATUSES = new Set(["ready", "failed", "deleted", "archived"]);
 
 /** Stops once every model has settled: those rows then go stale until the next
  *  mount or refocus, rather than holding a permanent 10s loop per page. */

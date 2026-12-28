@@ -10,7 +10,7 @@ import requests
 from factories import make_project, make_user
 from job_queue import queued
 
-from overbae.models import APIToken, Dataset, DatasetLandingWork
+from overbae.models import APIToken, Dataset, DatasetImport
 from overbae.tasks.datasets import land
 from tests.load.processes import ProcessWorker
 
@@ -65,7 +65,7 @@ def test_a_thousand_waiting_imports_do_not_delay_another_project(process_api, se
     assert not observer.is_alive()
     assert reads and all(x["status"] == 200 for x in reads), reads
     latencies = sorted(x["seconds"] for x in reads)
-    assert DatasetLandingWork.objects.filter(project=noisy).count() == 1000
+    assert DatasetImport.objects.filter(project=noisy).count() == 1000
     target = submit(quiet, 0)
     admitted = len(queued(land))
     latency_summary = {
@@ -114,5 +114,5 @@ def test_a_thousand_waiting_imports_do_not_delay_another_project(process_api, se
         warm_result = Dataset.objects.get(pk=warm["id"])
         assert warm_result.state == "idle", warm_result.error
         report["warm_quiet_total_seconds"] = warm["seconds"] + time.monotonic() - started
-        assert DatasetLandingWork.objects.filter(project=noisy, state="waiting").exists()
+        assert DatasetImport.objects.filter(project=noisy, state="queued").exists()
         Path("/tmp/overmind-landing-burst.json").write_text(json.dumps(report, indent=2))

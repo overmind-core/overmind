@@ -19,7 +19,7 @@ from django.test import TransactionTestCase
 from fakes.clerk import ClerkAPI
 from fakes.http import ScriptedAPI
 from fakes.llm import FakeLLM, Network
-from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
+from fakes.modal import DecisionBackend, FakeModal, LifecycleBackend, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
 from procrastinate.schema import SchemaManager
 from temporalio.testing import WorkflowEnvironment
@@ -258,6 +258,13 @@ def sft(fake_modal) -> SftBackend:
 
 
 @pytest.fixture
+def lifecycle_backend(fake_modal, tmp_path, monkeypatch) -> LifecycleBackend:
+    folder = tmp_path / "modal-cli"
+    folder.mkdir()
+    return LifecycleBackend(fake_modal, folder).install(monkeypatch)
+
+
+@pytest.fixture
 def serving(fake_modal) -> ServingBackend:
     return ServingBackend(fake_modal, url="http://inference.test").install()
 
@@ -396,7 +403,7 @@ def frozen_dataset(project, rows=None, *, capability=None, name="ds", contract=N
 def import_version(dataset, records, *, name="Native transformation"):
     from uuid import uuid4
 
-    from overbae.services.datasets import workbench
+    from overbae.services.datasets import pipeline_run, workbench
 
     source = dataset.active_cell
     imported = {"imported_rows": records}
@@ -420,7 +427,7 @@ def import_version(dataset, records, *, name="Native transformation"):
         **imported,
         provenance="Explicit transformation supplied by the test's native-agent fixture.",
     )
-    workbench.execute(run.pk)
+    pipeline_run.execute(run.pk)
     run.refresh_from_db()
     assert run.state == "completed", run.error
     dataset.refresh_from_db()

@@ -8,7 +8,7 @@ use std::{
 
 use axum::{
     extract::State,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
@@ -23,7 +23,7 @@ use tokio::time::Instant;
 
 use crate::codec::{self, Format};
 use crate::otlp;
-use crate::store::{LogEntry, MetricPoint, SpanEventRecord, SpanRecord, Store};
+use crate::store::{Inserted, LogEntry, MetricPoint, SpanEventRecord, SpanRecord, Store};
 
 pub const DEFAULT_QUEUE_CAP: usize = 2048;
 pub const DEFAULT_FLUSH_MS: u64 = 50;
@@ -253,12 +253,12 @@ async fn flush_pending(store: &Store, pending: &mut PendingBatch) {
     })
     .await
     {
-        Ok(Ok((s, m, l, e))) => {
+        Ok(Ok(stored)) => {
             tracing::debug!(
-                spans = s,
-                metrics = m,
-                logs = l,
-                events = e,
+                spans = stored.spans,
+                metrics = stored.metrics,
+                logs = stored.logs,
+                events = stored.events,
                 "flushed ingest mega-batch"
             );
         }
@@ -377,29 +377,39 @@ enum ExportError {
     Storage(anyhow::Error),
 }
 
+/// Spans of a synchronous export whose ID had no row before.
+const SPANS_CREATED: HeaderName = HeaderName::from_static("x-overmind-spans-created");
+
 pub async fn traces(State(store): State<Store>, headers: HeaderMap, body: Bytes) -> Response {
-    export_sync::<ExportTraceServiceRequest, ExportTraceServiceResponse>(
-        headers,
-        body,
-        move |req| store.insert_spans(otlp::span_records(req, now_ms())),
-    )
-    .await
+    let stored = export_sync(headers, body, move |req: ExportTraceServiceRequest| {
+        let spans = otlp::span_records(req, now_ms());
+        store.insert_batch(spans, Vec::new(), Vec::new(), Vec::new())
+    })
+    .await;
+    match stored {
+        Ok((format, Inserted { created, .. })) => {
+            let mut response = ok_response::<ExportTraceServiceResponse>(format);
+            response.headers_mut().insert(SPANS_CREATED, HeaderValue::from(created));
+            response
+        }
+        Err(response) => response,
+    }
 }
 
 pub async fn metrics(State(store): State<Store>, headers: HeaderMap, body: Bytes) -> Response {
-    export_sync::<ExportMetricsServiceRequest, ExportMetricsServiceResponse>(
-        headers,
-        body,
-        move |req| store.insert_metric_points(otlp::metric_points(req, now_ms())),
-    )
+    export_sync(headers, body, move |req: ExportMetricsServiceRequest| {
+        store.insert_metric_points(otlp::metric_points(req, now_ms()))
+    })
     .await
+    .map_or_else(|error| error, |(format, _)| ok_response::<ExportMetricsServiceResponse>(format))
 }
 
 pub async fn logs(State(store): State<Store>, headers: HeaderMap, body: Bytes) -> Response {
-    export_sync::<ExportLogsServiceRequest, ExportLogsServiceResponse>(headers, body, move |req| {
+    export_sync(headers, body, move |req: ExportLogsServiceRequest| {
         store.insert_logs(otlp::log_records(req, now_ms()))
     })
     .await
+    .map_or_else(|error| error, |(format, _)| ok_response::<ExportLogsServiceResponse>(format))
 }
 
 pub async fn traces_buffered(
@@ -444,17 +454,17 @@ pub async fn logs_buffered(
     .await
 }
 
-async fn export_sync<Req, Resp>(
+async fn export_sync<Req, T>(
     headers: HeaderMap,
     body: Bytes,
-    write: impl FnOnce(Req) -> anyhow::Result<usize> + Send + 'static,
-) -> Response
+    write: impl FnOnce(Req) -> anyhow::Result<T> + Send + 'static,
+) -> Result<(Format, T), Response>
 where
     Req: prost::Message + Default + DeserializeOwned + Send + 'static,
-    Resp: prost::Message + Default + Serialize,
+    T: std::fmt::Debug + Send + 'static,
 {
     let Some(format) = Format::from_headers(&headers, &["application/x-protobuf"]) else {
-        return unsupported_media_type();
+        return Err(unsupported_media_type());
     };
 
     let result = tokio::task::spawn_blocking(move || {
@@ -466,21 +476,22 @@ where
     .await;
 
     match result {
-        Ok(Ok(count)) => tracing::debug!(count, "stored export"),
+        Ok(Ok(stored)) => {
+            tracing::debug!(?stored, "stored export");
+            Ok((format, stored))
+        }
         Ok(Err(ExportError::BadRequest(message))) => {
-            return (StatusCode::BAD_REQUEST, message).into_response();
+            Err((StatusCode::BAD_REQUEST, message).into_response())
         }
         Ok(Err(ExportError::Storage(error))) => {
             tracing::error!(?error, "storing export failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "storage failed").into_response();
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "storage failed").into_response())
         }
         Err(error) => {
             tracing::error!(?error, "storage task panicked");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "storage failed").into_response();
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "storage failed").into_response())
         }
     }
-
-    ok_response::<Resp>(format)
 }
 
 async fn export_buffered<Req, Resp>(

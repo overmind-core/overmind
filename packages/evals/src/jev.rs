@@ -21,8 +21,8 @@ use crate::{
 pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_DECISION_MODEL: &str = "typesafe/jev-1.13";
 pub const DEFAULT_EXPLANATION_MODELS: &[&str] = &[
-    "openai/gpt-5-mini",
-    "anthropic/claude-haiku-4.5",
+    "openai/gpt-6-luna",
+    "anthropic/claude-haiku-5.5",
     "google/gemini-3.8-flash",
 ];
 
@@ -284,7 +284,7 @@ pub async fn judge_expectation(
     if score < REASON_BELOW {
         let prompt = format!(
             "An evaluator scored this {:.2} out of 1 against its expectation.\n\
-             In one or two sentences, state the specific reason the output falls short. \
+             In one or two English sentences, state the specific reason the output falls short. \
              Name what is missing or wrong; do not restate the expectation.\n\n{}",
             score,
             serde_json::to_string_pretty(&Evidence(&fitted_val)).unwrap_or_default()
@@ -762,6 +762,7 @@ impl DecisionBackend for OpenRouterJevClient {
                 let payload = json!({
                     "model": model,
                     "max_tokens": EXPLAIN_MAX_TOKENS,
+                    "reasoning": { "effort": "low" },
                     "usage": { "include": true },
                     "messages": [
                         { "role": "user", "content": prompt }

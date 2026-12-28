@@ -7,6 +7,7 @@ Layout written by ``overbae/modal/register_model.py``'s sync_*_to_s3 Functions:
 from __future__ import annotations
 
 import logging
+import uuid
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -42,22 +43,42 @@ def _s3_client():
 
 
 def checkpoint_archive_exists(finetuning_job) -> bool:
-    """Whether the job's weights are durably archived, i.e. safe to prune from the Modal volume.
+    """Whether the job's weights are durably archived, i.e. safe to remove from Modal. An
+    unreachable bucket is not "archived": the caller deletes the only other copy."""
+    return archive_state(finetuning_job) is True
 
-    Errors answer False: an unreachable bucket must never be read as "archived", because the
-    caller deletes the only other copy on the strength of it.
-    """
+
+def archive_state(finetuning_job) -> bool | None:
+    """Whether S3 holds the job's weights; None when S3 did not say."""
     bucket = getattr(settings, "AWS_BUCKET_NAME", "") or ""
     if not bucket:
-        return False
+        return None
 
     key = _s3_key(finetuning_job)
     try:
         head = _s3_client().head_object(Bucket=bucket, Key=key)
     except Exception as exc:  # noqa: BLE001
         logger.info("Checkpoint archive not confirmed for %s: %s", key, exc)
-        return False
+        code = exc.response.get("Error", {}).get("Code") if isinstance(exc, ClientError) else None
+        return False if code in ("404", "NoSuchKey", "NotFound") else None
     return (head.get("ContentLength") or 0) >= _MIN_ARCHIVE_BYTES
+
+
+def delete_archive(user_id: str, job_id: str) -> None:
+    """Delete everything archived for a job whose row is gone: checkpoint, log and metrics."""
+    bucket = getattr(settings, "AWS_BUCKET_NAME", "") or ""
+    if not bucket:
+        return
+    s3 = _s3_client()
+    prefix = f"{user_id or 'unknown'}/{uuid.UUID(job_id)}/"
+    listed = s3.list_objects_v2(Bucket=bucket, Prefix=prefix).get("Contents", [])
+    if listed:
+        done = s3.delete_objects(
+            Bucket=bucket, Delete={"Objects": [{"Key": item["Key"]} for item in listed]}
+        )
+        # S3 answers 200 and lists the keys it could not delete.
+        if errors := done.get("Errors"):
+            raise CheckpointArchiveError(f"S3 kept {len(errors)} files: {errors[0].get('Code')}")
 
 
 def get_checkpoint_download_url(finetuning_job) -> dict | None:

@@ -1,8 +1,9 @@
 from django.core.management.base import BaseCommand
+from django.db import connection
 from django.db.models import Q
 
 from overbae import models
-from overbae.jobs import enqueue
+from overbae.jobs import enqueue, pending
 from overbae.models.slack import SlackDelivery
 from overbae.services import (
     deployment,
@@ -11,7 +12,6 @@ from overbae.services import (
     research_qualification,
     training_experiments,
 )
-from overbae.services.datasets import admission
 from overbae.tasks import (
     connector_sync,
     data_exploration,
@@ -124,7 +124,7 @@ def unfinished():
     )
     yield (
         datasets.follow_landing,
-        models.DatasetLandingWork.objects.filter(state__in=["waiting", *admission.ACTIVE]),
+        models.DatasetImport.objects.filter(state__in=models.DatasetImport.OPEN),
     )
     yield (
         datasets.execute_pipeline,
@@ -146,10 +146,33 @@ def unfinished():
     )
 
 
+# Attachments that the release with two import tables left open. The next release drops this.
+ADOPT = """
+WITH open AS (
+    DELETE FROM overbae_datasetlandingwork
+    WHERE state IN ('waiting', 'admitted', 'running') RETURNING *
+)
+INSERT INTO overbae_datasetimport (
+    id, project_id, dataset_id, evaluation_id, attachment, state, inputs, source_manifest,
+    queued_at, attempts, failure_code, error, result, created_at, updated_at
+)
+SELECT
+    open.id, dataset.project_id, dataset.id,
+    (SELECT id FROM overbae_dataset
+        WHERE id::text = open.inputs -> 'split' ->> 'eval_dataset_id'),
+    true, 'queued', open.inputs, '[]', open.queued_at, 0, '', '', '{}', open.created_at, now()
+FROM open JOIN overbae_dataset AS dataset ON dataset.id = open.dataset_id
+ON CONFLICT (id) DO NOTHING
+"""
+
+
 class Command(BaseCommand):
     help = "Give every unfinished item the job that drives it. Running it again changes nothing."
 
     def handle(self, *args, **options):
+        if "overbae_datasetlandingwork" in connection.introspection.table_names():
+            with connection.cursor() as cursor:
+                cursor.execute(ADOPT)
         for job, items in unfinished():
             identifiers = list(items.order_by().values_list("pk", flat=True).distinct())
             for identifier in identifiers:
@@ -162,5 +185,8 @@ class Command(BaseCommand):
             scoring_task_id=""
         ):
             enqueue(innermind.score_eval_run, run.pk, run.scoring_task_id)
+        for run in models.DatasetImport.objects.filter(state="admitted"):
+            if not pending(datasets.land, task_id=run.pk, owner=run.owner):
+                enqueue(datasets.land, run.pk, run.owner)
         for run in models.ConnectorSyncRun.objects.filter(mode="manual", status="queued"):
             enqueue(connector_sync.import_connector_run, run.credential_id, run.pk)

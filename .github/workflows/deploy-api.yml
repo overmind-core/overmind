@@ -12,10 +12,15 @@ on:
     paths:
       - "Dockerfile"
       - "overbae/**"
+      - "modal_shared/**"
       - "sandbox/**"
+      - "agent_runtime/**"
+      - "workflows/**"
+      - "workshop_runtime/**"
       - "docker/**"
       - "scripts/deploy_ecs.py"
       - "pyproject.toml"
+      - "uv.lock"
       - "manage.py"
       - ".github/workflows/deploy-api.yml"
   release:

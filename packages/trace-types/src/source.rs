@@ -134,9 +134,10 @@ pub fn is_label(value: &Value) -> bool {
 }
 
 /// Queries read these from the labels, or from the row itself, so they come before other values.
-const QUERIED: [&str; 9] = [
+const QUERIED: [&str; 10] = [
     "connector.",
     "overmind.capability.id",
+    "overmind.capability.name",
     "overmind.span.type",
     "overmind.span_type",
     "type",
@@ -148,9 +149,11 @@ const QUERIED: [&str; 9] = [
 const LABELS_BYTES: usize = 8 * 1024;
 
 fn is_queried(key: &str) -> bool {
-    QUERIED.iter().any(|name| {
-        key == *name || (name.ends_with('.') && key.starts_with(name))
-    })
+    // A connector names the trace of its source in `<source>.trace_id`.
+    key.ends_with(".trace_id")
+        || QUERIED.iter().any(|name| {
+            key == *name || (name.ends_with('.') && key.starts_with(name))
+        })
 }
 
 /// The values without prompts, outputs and other long texts, as many as fit in 8 KB.
@@ -209,24 +212,22 @@ mod tests {
         for id in 0..200 {
             attributes[format!("custom.{id}")] = json!("x".repeat(500));
         }
+        for id in 0..800 {
+            attributes[format!("n{id}")] = json!(id);
+        }
         attributes["connector.agent_key"] = json!("a".repeat(400));
+        attributes["overmind.capability.name"] = json!("Answers");
+        attributes["langfuse.trace_id"] = json!("0af7651916cd43dd8448eb211c80319c");
+        attributes["overmind.input"] = json!("x".repeat(LABEL_BYTES + 1));
+        attributes["gen_ai.input.messages"] = json!([{ "content": "x".repeat(LABEL_BYTES) }]);
         let labels = span_labels(&attributes);
         assert!(labels.to_string().len() <= LABELS_BYTES);
-        assert!(labels.get("connector.agent_key").is_some());
+        for kept in ["connector.agent_key", "overmind.capability.name", "langfuse.trace_id"] {
+            assert!(labels.get(kept).is_some(), "{kept}");
+        }
         assert!(labels.as_object().unwrap().len() > 10);
-    }
-
-    #[test]
-    fn labels_leave_out_long_values() {
-        let labels = span_labels(&json!({
-            "gen_ai.tool.name": "search",
-            "gen_ai.usage.input_tokens": 12,
-            "overmind.input": "x".repeat(LABEL_BYTES + 1),
-            "gen_ai.input.messages": [{ "content": "x".repeat(LABEL_BYTES) }],
-        }));
-        assert_eq!(
-            labels,
-            json!({ "gen_ai.tool.name": "search", "gen_ai.usage.input_tokens": 12 })
-        );
+        for long in ["overmind.input", "gen_ai.input.messages"] {
+            assert!(labels.get(long).is_none(), "{long}");
+        }
     }
 }

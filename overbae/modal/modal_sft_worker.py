@@ -16,9 +16,8 @@ Volume ``overmind-sft`` at /data holds, per run:
 register_model.py reads straight out of ``final/`` — no external download step. Training itself is
 overbae/services/sft_assets/train.py.
 
-Nothing on this Volume is read at serve time. ``overbae.tasks.cleanup_modal`` sweeps it daily:
-dead runs go whole, and a succeeded run loses its dataset, then ``final/`` too once the deploy
-has landed and the S3 archive is confirmed.
+Nothing on this Volume is read at serve time. ``overbae/modal/lifecycle.py`` says how long each part
+of a run stays.
 """
 
 from __future__ import annotations
@@ -489,95 +488,3 @@ def upload_dataset(
     sft_vol.commit()
     report_progress({"stage": "training_data_ready"})
     return {"run_id": run_id, "run_dir": str(run_dir), "monitoring_plan": plan}
-
-
-def _dir_bytes(path: Path) -> int:
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
-
-
-@app.function(
-    image=light_image,
-    timeout=300,
-    volumes={DATA_MOUNT: sft_vol},
-)
-def list_run_ids() -> dict[str, float]:
-    """Run id → unix mtime of its most recently written file.
-
-    The Volume decides what still costs anything. Driving the sweep off the job table alone would
-    re-send every historical run forever, since a pruned run leaves no trace there — and would
-    never see a run with no job row at all, which is most of what accumulates here.
-
-    Timestamps come from the immediate children rather than the directory itself, which does not
-    move when a file inside it is rewritten.
-    """
-    sft_vol.reload()
-    runs = Path(RUNS_DIR)
-    if not runs.is_dir():
-        return {}
-
-    out: dict[str, float] = {}
-    for entry in runs.iterdir():
-        if not entry.is_dir():
-            continue
-        stamps = [child.stat().st_mtime for child in entry.iterdir()]
-        out[entry.name] = max(stamps) if stamps else entry.stat().st_mtime
-    return out
-
-
-@app.function(
-    image=light_image,
-    timeout=1800,
-    volumes={DATA_MOUNT: sft_vol},
-)
-def prune_runs(*, purge: list[str], trim: list[str], drop_final: list[str] | None = None) -> dict:
-    """``purge`` drops a run directory whole; ``trim`` drops the uploaded dataset; ``drop_final``
-    additionally drops the trained checkpoint, leaving the run's log behind.
-
-    ``drop_final`` is the caller's judgement, not this Function's: it has already established that
-    the deploy extracted everything ``final/`` holds onto the weights Volume and that the S3
-    archive covers a rebuild.
-    """
-    sft_vol.reload()
-    freed = 0
-    purged: list[str] = []
-    trimmed: list[str] = []
-    finals: list[str] = []
-
-    for run_id in purge:
-        run_dir = _run_dir(run_id)
-        if not run_dir.is_dir():
-            continue
-        freed += _dir_bytes(run_dir)
-        shutil.rmtree(run_dir, ignore_errors=True)
-        purged.append(run_id)
-
-    for run_id in trim:
-        run_dir = _run_dir(run_id)
-        if not run_dir.is_dir():
-            continue
-        dropped = False
-        for name in ("data.jsonl", "val.jsonl", "selected-data.keys", "selected-val.keys"):
-            path = run_dir / name
-            if path.is_file():
-                freed += path.stat().st_size
-                path.unlink()
-                dropped = True
-        if dropped:
-            trimmed.append(run_id)
-
-    for run_id in drop_final or []:
-        final_dir = _run_dir(run_id) / "final"
-        if not final_dir.is_dir():
-            continue
-        freed += _dir_bytes(final_dir)
-        shutil.rmtree(final_dir, ignore_errors=True)
-        finals.append(run_id)
-
-    if purged or trimmed or finals:
-        sft_vol.commit()
-    return {
-        "purged": purged,
-        "trimmed": trimmed,
-        "finals_dropped": finals,
-        "bytes_freed": freed,
-    }

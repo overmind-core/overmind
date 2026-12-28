@@ -228,6 +228,16 @@ def test_inference_client_delete_sends_weights_path(scripted):
     assert deployed.status == DeployedModel.Status.DELETED
 
 
+def test_a_model_whose_files_never_landed_can_be_deleted(scripted):
+    gateway = scripted(GATEWAY).reply(400, json_body={"detail": "Missing weights path"})
+    deployed = _deployed("ft-none")
+    DeployedModel.objects.filter(pk=deployed.pk).update(status=DeployedModel.Status.FAILED)
+    InferenceClient(base_url=GATEWAY, api_key="k").delete_model(deployed.model_id)
+    assert gateway.calls == []
+    deployed.refresh_from_db()
+    assert deployed.status == DeployedModel.Status.DELETED
+
+
 def test_deleting_an_adapter_leaves_the_shared_base_alone(scripted):
     gateway = scripted(GATEWAY).reply(json_body={})
     deployed = _deployed(

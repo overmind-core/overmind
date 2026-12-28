@@ -11,11 +11,11 @@ import pytest
 from conftest import frozen_dataset
 from factories import make_capability, make_project, make_user
 
+from collector import stored_spans
 from overbae.models.finetuning import FinetuningJob
 from overbae.models.inference import DeployedModel, InferenceCall
 from overbae.services.datasets.llm_calls import call_record
 from overbae.services.deployed_chat import record_inference_call
-from overbae.services.otel_collector import iter_spans
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("measured-facts")]
 
@@ -47,7 +47,7 @@ def test_warm_call_uses_vllm_metrics_not_wall_clock(trace_collector) -> None:
     assert call.tokens_per_second == pytest.approx(103.2)
     assert call.latency_ms == pytest.approx(85.2 + 1240.5)
     assert call.ttft_ms == pytest.approx(85.2)
-    assert not list(iter_spans(m.project_id))
+    assert not list(stored_spans(m.project))
 
 
 def test_cold_call_keeps_wall_clock_for_boot_overhead() -> None:
@@ -119,7 +119,7 @@ def test_served_call_becomes_a_capability_span_in_the_collector(trace_collector)
         streaming=True,
         finish_reason="stop",
     )
-    (span,) = iter_spans(m.project_id)
+    (span,) = stored_spans(m.project)
     assert span.trace_id == "0123456789abcdef0123456789abcdef"
     assert span.parent_span_id == "0123456789abcdef"
     assert span.attributes["overmind.capability.id"] == str(capability.id)

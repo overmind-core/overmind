@@ -1,119 +1,73 @@
 """Control work must stay proportional to live imports, not retained history."""
 
 import json
-import uuid
 from datetime import timedelta
 
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from factories import make_project
 
-from overbae.models import Dataset, DatasetImport, DatasetLandingWork, Project
+from overbae.models import Dataset, DatasetImport
+from overbae.services.datasets import admission
 from overbae.services.queue_capacity import read_workloads
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("capacity")]
 
 
-@pytest.fixture
-def receipt_history():
-    now = timezone.now()
-    project = Project.objects.create(name="Import history", slug=f"history-{uuid.uuid4().hex[:8]}")
-    history = Dataset.objects.bulk_create(
-        [
-            Dataset(project=project, name=f"Completed {index}", state="idle")
-            for index in range(4000)
-        ],
-        batch_size=500,
-    )
-    DatasetImport.objects.bulk_create(
-        [
-            DatasetImport(
-                dataset=dataset, state="complete", queued_at=now - timedelta(days=30), inputs={}
-            )
-            for dataset in history
-        ],
-        batch_size=500,
-    )
-    DatasetLandingWork.objects.bulk_create(
-        [
-            DatasetLandingWork(
-                project=project,
-                dataset=dataset,
-                state=state,
-                failure_code="worker_timeout" if state == "failed" else "",
-                finished_at=now - timedelta(days=30),
-            )
-            for dataset in history
-            for state in ("finished", "failed")
-        ],
-        batch_size=500,
-    )
-    for state in ("queued", "running", "blocked"):
-        dataset = Dataset.objects.create(project=project, name=state)
-        DatasetImport.objects.create(
-            dataset=dataset,
-            state=state,
-            queued_at=now,
-            inputs={},
-            lease_until=now + timedelta(minutes=60) if state == "running" else None,
-            failure_code="worker_timeout" if state == "blocked" else "",
-        )
-    with connection.cursor() as cursor:
-        cursor.execute("ANALYZE overbae_dataset")
-        cursor.execute("ANALYZE overbae_datasetimport")
-        cursor.execute("ANALYZE overbae_datasetlandingwork")
-    return now
-
-
-def examined_import_rows(node, relation="overbae_datasetimport"):
+def examined_import_rows(node):
     examined = 0
-    if node.get("Relation Name") == relation:
+    if node.get("Relation Name") == "overbae_datasetimport":
         examined = (
             node.get("Actual Rows", 0)
             + node.get("Rows Removed by Filter", 0)
             + node.get("Rows Removed by Index Recheck", 0)
         ) * node.get("Actual Loops", 1)
-    return examined + sum(examined_import_rows(child, relation) for child in node.get("Plans", []))
+    return examined + sum(examined_import_rows(child) for child in node.get("Plans", []))
 
 
-def test_control_queries_do_not_walk_completed_import_history(receipt_history, tmp_path):
+def test_metrics_and_admission_do_not_walk_finished_imports():
+    now = timezone.now()
+    old = now - timedelta(days=30)
+    project = make_project()
+
+    def add(state, **fields):
+        return DatasetImport(
+            project=project,
+            dataset=Dataset(project=project, name=state, state="landing"),
+            state=state,
+            **{"queued_at": now, **fields},
+        )
+
+    ended = {"queued_at": old, "admitted_at": old, "finished_at": old}
+    rows = [
+        add("queued"),
+        add("running", lease_until=now + timedelta(minutes=60)),
+        add("blocked", failure_code="worker_timeout", finished_at=now),
+        *(
+            add(state, failure_code="worker_timeout" if state == "blocked" else "", **ended)
+            for state in ("complete", "blocked")
+            for _ in range(4000)
+        ),
+    ]
+    Dataset.objects.bulk_create([row.dataset for row in rows], batch_size=500)
+    DatasetImport.objects.bulk_create(rows, batch_size=500)
+    with connection.cursor() as cursor:
+        cursor.execute("ANALYZE overbae_dataset")
+        cursor.execute("ANALYZE overbae_datasetimport")
     with CaptureQueriesContext(connection) as captured:
         workload = read_workloads()["landing"]
-        assert (workload["waiting"], workload["running"], workload["blocked"]) == (1, 1, 1)
+        admission.reconcile()
+    assert (workload["waiting"], workload["running"], workload["blocked"]) == (1, 1, 1)
     queries = [
         item["sql"]
         for item in captured
-        if "overbae_datasetimport" in item["sql"] and item["sql"].lstrip().startswith("SELECT")
+        if "overbae_datasetimport" in item["sql"] and item["sql"].startswith(("SELECT", "UPDATE"))
     ]
-    assert len(queries) == 1
-    with connection.cursor() as cursor:
-        cursor.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + queries[0])
-        explained = cursor.fetchone()[0]
-    artifact = {
-        "terminal_receipts": 4000,
-        "live_receipts": 3,
-        "sql": queries[0],
-        "plan": explained,
-    }
-    (tmp_path / "capacity-plan.json").write_text(json.dumps(artifact, indent=2, default=str))
-    examined = examined_import_rows(explained[0]["Plan"])
-    assert examined < 100, (
-        f"Read {examined} import rows for only 3 live receipts; plan: {explained}"
-    )
-
-
-def test_landing_metrics_do_not_walk_old_failed_or_finished_work(receipt_history):
-    with CaptureQueriesContext(connection) as captured:
-        read_workloads()
-    queries = [
-        item["sql"]
-        for item in captured
-        if "overbae_datasetlandingwork" in item["sql"] and item["sql"].lstrip().startswith("SELECT")
-    ]
-    assert queries
+    assert len(queries) >= 4
     for query in queries:
         with connection.cursor() as cursor:
-            cursor.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query)
-            plan = cursor.fetchone()[0][0]["Plan"]
-        assert examined_import_rows(plan, "overbae_datasetlandingwork") < 100, plan
+            cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + query)
+            [explained] = cursor.fetchone()[0]
+        assert examined_import_rows(explained["Plan"]) < 100, json.dumps(explained, indent=2)

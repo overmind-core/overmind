@@ -59,10 +59,15 @@ impl Backfill {
         }
     }
 
+    fn own(&self, mut projects: Vec<Uuid>) -> Vec<Uuid> {
+        projects.retain(|project| self.pool.share().owns(*project));
+        projects
+    }
+
     /// How many projects could not be moved.
     async fn pass(&self) -> Result<usize> {
         let mut failed = 0;
-        for project in self.pg.projects_to_backfill().await? {
+        for project in self.own(self.pg.projects_to_backfill().await?) {
             match self.project(project).await {
                 Ok(moved) => tracing::info!(
                     project_id = %project,
@@ -87,7 +92,7 @@ impl Backfill {
     /// A project that only ever sent to the collector, and is quiet now, has no counted days:
     /// the days worker sees a project once something opens it.
     async fn count_quiet_projects(&self) -> Result<()> {
-        for project in self.pg.projects_without_trace_days().await? {
+        for project in self.own(self.pg.projects_without_trace_days().await?) {
             if *self.stop.borrow() {
                 break;
             }

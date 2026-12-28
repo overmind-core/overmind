@@ -8,6 +8,7 @@ import "google/protobuf/timestamp.proto";
 service TraceService {
   rpc ListTraces(ListTracesRequest) returns (ListTracesResponse);
   rpc GetTrace(GetTraceRequest) returns (GetTraceResponse);
+  rpc ReadSpans(ReadSpansRequest) returns (ReadSpansResponse);
   rpc ListServices(ListServicesRequest) returns (ListServicesResponse);
   rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
   rpc ListMetrics(ListMetricsRequest) returns (ListMetricsResponse);
@@ -25,6 +26,7 @@ service TraceService {
   rpc DeleteConnectorSpans(DeleteConnectorSpansRequest) returns (DeleteConnectorSpansResponse);
   rpc ListConnectorSpanGroups(ListConnectorSpanGroupsRequest) returns (ListConnectorSpanGroupsResponse);
   rpc RelabelConnectorSpans(RelabelConnectorSpansRequest) returns (RelabelConnectorSpansResponse);
+  rpc CountConnectorSpans(CountConnectorSpansRequest) returns (CountConnectorSpansResponse);
 }
 
 message Span {
@@ -48,6 +50,31 @@ message Span {
   google.protobuf.ListValue events = 16;
   google.protobuf.ListValue links = 17;
   google.protobuf.Timestamp received_at = 18;
+  // The type an eval matrix row names: llm_call, tool_call, retrieval, workflow or the sender's own.
+  string span_type = 19;
+}
+
+// A span without its attributes, events and links. The shared fields keep the numbers of Span.
+message SpanSummary {
+  string span_id = 1;
+  string trace_id = 2;
+  optional string parent_span_id = 3;
+  string name = 4;
+  int32 kind = 5;
+  int64 start_time_ns = 6;
+  int64 end_time_ns = 7;
+  int64 duration_ns = 8;
+  int32 status_code = 9;
+  // At most 1,000 characters.
+  string status_message = 10;
+  string service_name = 11;
+  google.protobuf.Timestamp received_at = 18;
+  string span_type = 19;
+  // gen_ai.operation.name, when the span names one.
+  string operation = 20;
+  // The span's own capability, else its resource's. Empty without one.
+  string capability_id = 21;
+  string capability_name = 22;
 }
 
 // Unset fields mean no span reported that value.
@@ -59,7 +86,7 @@ message Usage {
 }
 
 message SpanRow {
-  Span span = 1;
+  SpanSummary span = 1;
   // Trace-wide totals for a trace head row; the span's own usage with all_spans.
   Usage usage = 2;
 }
@@ -107,7 +134,8 @@ message ListTracesRequest {
 
   // overmind.capability.id. Empty matches every capability.
   string capability_id = 22;
-  bool unbound_only = 23;
+  // True takes only spans without a capability, false only spans with one.
+  optional bool unbound_only = 23;
   string conversation_id = 24;
   optional int32 span_kind = 25;
   string span_type = 26;
@@ -117,12 +145,31 @@ message ListTracesRequest {
   optional int64 received_at_ms_gte = 29;
   optional int64 received_at_ms_lte = 30;
   repeated string trace_ids = 31;
+  repeated string exclude_trace_ids = 32;
 }
 
 message ListTracesResponse {
   repeated SpanRow rows = 1;
   string next_page_token = 2;
   int64 total_count = 3;
+  // The traces that the matching rows belong to.
+  int64 trace_count = 4;
+}
+
+// Whole spans, by trace or by span. Give one kind of ID, at most 500 of them.
+message ReadSpansRequest {
+  repeated string trace_ids = 1;
+  repeated string span_ids = 2;
+}
+
+message ReadSpansResponse {
+  // In the order of the IDs. The spans of a trace are in start order.
+  repeated Span spans = 1;
+  // The scores of the traces that were asked for.
+  repeated TraceScore scores = 2;
+  // How many of the IDs this answer covers. Ask again with the others: an answer stops growing
+  // at 16 MB of text.
+  int32 ids_read = 3;
 }
 
 message GetTraceRequest {
@@ -390,6 +437,7 @@ message QueryMetricsResponse {
 message ListTraceScoresRequest {
   string trace_id = 1;
   string span_id = 2;
+  repeated string trace_ids = 3;
 }
 
 message TraceScore {
@@ -596,4 +644,20 @@ message RelabelConnectorSpansRequest {
 
 message RelabelConnectorSpansResponse {
   int64 updated = 1;
+}
+
+message CountConnectorSpansRequest {
+  string credential_id = 1;
+  // The attribute that holds the source's own trace ID.
+  string trace_attribute = 2;
+  optional int64 start_time_ns_gte = 3;
+  optional int64 start_time_ns_lt = 4;
+  // Answers with the source trace IDs too, for a connector that imported into several projects.
+  bool with_trace_ids = 5;
+}
+
+message CountConnectorSpansResponse {
+  int64 spans = 1;
+  int64 traces = 2;
+  repeated string trace_ids = 3;
 }

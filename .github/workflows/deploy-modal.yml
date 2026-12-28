@@ -10,6 +10,7 @@ on:
       - "overbae/modal/modal_decision_serving.py"
       - "overbae/modal/modal_decision_evaluation.py"
       - "overbae/modal/register_model.py"
+      - "overbae/modal/modal_lifecycle_worker.py"
       - "overbae/modal/weight_ops.py"
       - "overbae/modal/models.json"
       - "modal_shared/**"
@@ -81,6 +82,11 @@ jobs:
         env:
           MODAL_ENVIRONMENT: ${{ matrix.modal_env }}
         run: modal deploy overbae/modal/register_model.py --env ${{ matrix.modal_env }}
+
+      - name: Deploy lifecycle worker
+        env:
+          MODAL_ENVIRONMENT: ${{ matrix.modal_env }}
+        run: modal deploy overbae/modal/modal_lifecycle_worker.py --env ${{ matrix.modal_env }}
 
       - name: Deploy SFT worker
         env:

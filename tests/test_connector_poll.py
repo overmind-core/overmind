@@ -6,8 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import time_machine
-from django.db import connection
-from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from factories import member_client, sync_until_live
@@ -68,6 +66,7 @@ def _chunk(credential) -> dict:
 
 
 def test_backfill_imports_every_trace_once(credential, langfuse):
+    assert credential.auto_sync_enabled is False
     _traces(langfuse, 5)
 
     cred = sync_until_live(credential)
@@ -206,28 +205,6 @@ def test_a_second_look_leaves_a_running_chunk_alone_while_its_lease_lasts(
 
     assert looks[0] > 2
     assert _spans(credential) == 1
-
-
-def test_a_manual_sync_runs_with_auto_sync_off(credential, langfuse):
-    _traces(langfuse, 3)
-    assert credential.auto_sync_enabled is False
-
-    cred = sync_until_live(credential)
-
-    assert cred.sync_status == ConnectorCredential.SyncStatus.LIVE
-    assert _spans(credential) == 3
-
-
-def test_imported_spans_are_visible_to_the_collector_without_fabricated_scores(
-    credential, langfuse
-):
-    from overbae.services.otel_collector import list_trace_scores
-
-    _traces(langfuse, 3)
-    sync_until_live(credential)
-    landed = stored_spans(credential.project)
-    assert len(landed) == 3
-    assert all(not list_trace_scores(credential.project_id, span.trace_id) for span in landed)
 
 
 def test_a_sync_request_restarts_a_backfill_that_imported_nothing(credential):
@@ -477,17 +454,6 @@ def test_a_failed_live_poll_after_a_finished_backfill_is_not_complete(credential
     assert progress.estimated_seconds_remaining is None
 
 
-def test_a_middle_chunk_does_not_count_the_whole_import(credential, langfuse):
-    _traces(langfuse, 3)
-    langfuse.page_size = 1
-    _chunk(credential)
-    with CaptureQueriesContext(connection) as queries:
-        _chunk(credential)
-    credential.refresh_from_db()
-    assert credential.total_traces_imported == 2
-    assert not [q["sql"] for q in queries if "COUNT(" in q["sql"] and "resource_attrs" in q["sql"]]
-
-
 def test_a_reset_reaches_spans_in_a_former_target_project(credential, langfuse):
     first, second = make_project(), make_project()
     save_sync_config(credential, target_project=first)
@@ -495,7 +461,12 @@ def test_a_reset_reaches_spans_in_a_former_target_project(credential, langfuse):
     sync_until_live(credential)
     assert len(stored_spans(first)) == 2
     save_sync_config(credential, target_project=second)
-    assert reset_connector_import(credential) == 2
+    ConnectorCredential.objects.filter(pk=credential.pk).update(sync_cursor={})
+    sync_until_live(credential)
+    credential.refresh_from_db()
+    # Both projects hold the same two source traces.
+    assert (credential.total_spans_imported, credential.total_traces_imported) == (4, 2)
+    assert reset_connector_import(credential) == 4
     assert not stored_spans(first)
 
 

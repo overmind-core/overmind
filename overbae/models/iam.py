@@ -106,6 +106,9 @@ class Project(models.Model):
     )
     is_active = models.BooleanField(default=True)
     settings = models.JSONField(default=dict, blank=True)
+    keep_models_ready = models.BooleanField(
+        default=False, db_default=False, help_text="Idle models of this project are not archived."
+    )
     # Pays for what the project's work costs. Empty only once the owner's account is gone.
     owner = models.ForeignKey(
         "overbae.User",

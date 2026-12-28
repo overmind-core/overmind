@@ -288,15 +288,14 @@ export function ProjectCard({ id, name }: { id: string; name: string }) {
 
 export function TraceCard({ id, name }: { id: string; name: string }) {
   const { data, isPending } = useQuery({
-    queryFn: () => traceClient.getTrace({ traceId: id }),
+    queryFn: () => traceClient.listTraces({ allSpans: true, pageSize: 1, traceId: id }),
     queryKey: ["trace-summary", id],
   });
   if (isPending) return <EntityCardSkeleton kind="trace" name={name} />;
-  if (!data) return <EntityCardMissing kind="trace" name={name} />;
-  const spans = data.spans?.length ?? data.spanCount;
+  if (!data?.totalCount) return <EntityCardMissing kind="trace" name={name} />;
   return (
     <EntityCardShell kind="trace" name={name}>
-      <Row label="Spans">{spans?.toLocaleString()}</Row>
+      <Row label="Spans">{data.totalCount.toLocaleString()}</Row>
     </EntityCardShell>
   );
 }

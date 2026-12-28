@@ -3,7 +3,7 @@ import json
 from .conftest import GOOD_REPLY
 
 SYSTEM = "You are a support agent. Answer the customer in two sentences."
-JUDGE = "gpt-5.6-terra"
+JUDGE = "gpt-6.1-terra"
 
 
 def upload(cli, sample_agent, path, *extra) -> str:

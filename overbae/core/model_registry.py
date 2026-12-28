@@ -86,22 +86,31 @@ CATALOG: tuple[Model, ...] = (
         library=True,
     ),
     Model(
-        "gpt-5.6-terra",
+        "gpt-6.1-terra",
         Vendor.OPENAI,
-        "openai/gpt-5.6-terra",
+        "openai/gpt-6.1-terra",
         Tier.BALANCED,
         "OpenAI's balanced tier for long agentic tasks.",
         EFFORT,
         library=True,
     ),
     Model(
-        "gpt-5.6-luna",
+        "gpt-6-luna",
         Vendor.OPENAI,
-        "openai/gpt-5.6-luna",
+        "openai/gpt-6-luna",
         Tier.FAST,
         "OpenAI's fast tier: near-frontier quality at a fraction of the price.",
         EFFORT,
     ),
+    Model(
+        "gpt-5.6-terra",
+        Vendor.OPENAI,
+        "openai/gpt-5.6-terra",
+        Tier.LEGACY,
+        reasoning=EFFORT,
+        library=True,
+    ),
+    Model("gpt-5.6-luna", Vendor.OPENAI, "openai/gpt-5.6-luna", Tier.LEGACY, reasoning=EFFORT),
     Model("gpt-5.5", Vendor.OPENAI, "openai/gpt-5.5", Tier.LEGACY, reasoning=EFFORT),
     Model("gpt-5.5-pro", Vendor.OPENAI, "openai/gpt-5.5-pro", Tier.LEGACY, reasoning=EFFORT_HIGH),
     Model("gpt-5.4", Vendor.OPENAI, "openai/gpt-5.4", Tier.LEGACY, reasoning=EFFORT),
@@ -142,12 +151,19 @@ CATALOG: tuple[Model, ...] = (
         library=True,
     ),
     Model(
+        "claude-haiku-5-5",
+        Vendor.ANTHROPIC,
+        "anthropic/claude-haiku-5.5",
+        Tier.FAST,
+        "Anthropic's fastest model.",
+        EFFORT_MAX,
+    ),
+    Model(
         "claude-haiku-4-5",
         Vendor.ANTHROPIC,
         "anthropic/claude-haiku-4.5",
-        Tier.FAST,
-        "Anthropic's fastest model.",
-        BUDGET_8K,
+        Tier.LEGACY,
+        reasoning=BUDGET_8K,
     ),
     Model(
         "claude-opus-4-6",
@@ -352,10 +368,10 @@ class Role(StrEnum):
 
 
 ROLE_CHAINS: dict[Role, tuple[str, ...]] = {
-    Role.FAST: ("gpt-5.6-luna", "claude-sonnet-5", "gemini-3.8-flash"),
+    Role.FAST: ("gpt-6-luna", "claude-sonnet-5", "gemini-3.8-flash"),
     Role.AGENT: ("gpt-6.1-sol", "claude-sonnet-5", "gemini-3.1-pro-preview"),
-    Role.EXPLAIN: ("gpt-5-mini", "claude-haiku-4-5", "gemini-3.8-flash"),
-    Role.RESEARCH: ("gpt-5.6-terra", "claude-sonnet-5", "gemini-3.1-pro-preview"),
+    Role.EXPLAIN: ("gpt-6-luna", "claude-haiku-5-5", "gemini-3.8-flash"),
+    Role.RESEARCH: ("gpt-6.1-terra", "claude-sonnet-5", "gemini-3.1-pro-preview"),
 }
 
 
