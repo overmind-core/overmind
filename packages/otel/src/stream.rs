@@ -323,26 +323,6 @@ impl SpanSource for Store {
         Ok(found)
     }
 
-    fn latest_groups(&self, since_received_ms: i64, spans: usize) -> Result<Vec<String>> {
-        let conn = self.reader()?;
-        let mut stmt = conn.prepare(
-            "SELECT group_key FROM (
-                 SELECT group_key, latest,
-                        sum(spans) OVER (ORDER BY latest DESC, group_key) - spans AS before
-                 FROM (
-                     SELECT group_key, max(start_time_ns) AS latest, count(*) AS spans
-                     FROM spans WHERE received_at_ms >= ? GROUP BY group_key
-                 )
-             )
-             WHERE before < ?
-             ORDER BY latest DESC, group_key",
-        )?;
-        let found = stmt
-            .query_map(params![since_received_ms, spans as i64], |row| row.get(0))?
-            .collect::<duckdb::Result<_>>()?;
-        Ok(found)
-    }
-
     fn for_each_span(
         &self,
         key: SpanKey,

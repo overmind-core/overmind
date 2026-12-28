@@ -1103,19 +1103,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "graph"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "duckdb",
- "otel",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "trace-types",
-]
-
-[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1920,37 +1907,6 @@ dependencies = [
  "js-sys",
  "pin-project-lite",
  "thiserror",
- "tracing",
-]
-
-[[package]]
-name = "opentelemetry-http"
-version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "302249bd8ee804789faaa7b5b2cbf79bc61cb864714079c644e3828af5b7e811"
-dependencies = [
- "async-trait",
- "bytes",
- "http",
- "opentelemetry",
- "reqwest",
-]
-
-[[package]]
-name = "opentelemetry-otlp"
-version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0756af24841e367128ef31c831999937b8b5c5197d47914590d8f4e2e88c2e1a"
-dependencies = [
- "http",
- "httpdate",
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-proto",
- "opentelemetry_sdk",
- "prost",
- "reqwest",
- "thiserror",
 ]
 
 [[package]]
@@ -1996,10 +1952,7 @@ dependencies = [
  "duckdb",
  "flate2",
  "hex",
- "opentelemetry",
- "opentelemetry-otlp",
  "opentelemetry-proto",
- "opentelemetry_sdk",
  "prost",
  "serde",
  "serde_json",
@@ -2438,9 +2391,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "futures-channel",
  "futures-core",
- "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -2753,7 +2704,6 @@ dependencies = [
  "connectrpc",
  "controlplane",
  "evals",
- "graph",
  "otel",
  "reqwest",
  "serde",
@@ -2836,12 +2786,10 @@ dependencies = [
  "chrono",
  "duckdb",
  "otel",
- "regex",
  "serde",
  "serde_json",
  "sha2 0.11.2",
  "trace-types",
- "tracing",
 ]
 
 [[package]]

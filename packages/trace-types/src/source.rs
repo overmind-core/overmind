@@ -67,8 +67,6 @@ pub trait SpanSource: Send + Sync {
         limit: usize,
     ) -> Result<Vec<Change>>;
 
-    /// The signal groups with the latest spans, newest first, until they hold `spans` spans.
-    fn latest_groups(&self, since_received_ms: i64, spans: usize) -> Result<Vec<String>>;
 
     /// Hands over each span of `keys` in order of start time and span ID. The spans never sit in
     /// memory together.

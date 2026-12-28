@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = ["bundled"]
-bundled = ["otel/bundled", "signals/bundled", "graph/bundled", "evals/bundled"]
+bundled = ["otel/bundled", "signals/bundled", "evals/bundled"]
 client = ["connectrpc/client"]
 
 [dependencies]
@@ -17,7 +17,6 @@ bytes = "1.12.2"
 connectrpc = { version = "0.9", features = ["axum"] }
 controlplane = { path = "../controlplane" }
 evals = { path = "../evals", default-features = false }
-graph = { path = "../graph", default-features = false }
 otel = { path = "../otel", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }

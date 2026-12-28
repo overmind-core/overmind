@@ -159,7 +159,7 @@ impl Backfill {
         let spans = self.verify(project).await?;
         let ctx = self.open(project).await?;
         trace_days::record(&self.pg, &ctx).await?;
-        // The graph and signal workers run again over what arrived.
+        // The signal worker runs again over what arrived.
         self.pg.record_backfill(project, spans).await?;
         Ok(moved)
     }

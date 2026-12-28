@@ -34,7 +34,7 @@ pub async fn record(pg: &PgControlPlaneStore, ctx: &Arc<ProjectContext>) -> Resu
 }
 
 /// Counts the projects whose spans changed, until the server stops. It runs apart from the other
-/// workers, so a project whose graph or scores take long does not hold up the counts.
+/// workers, so a project whose signals or scores take long does not hold up the counts.
 pub async fn keep(
     pg: PgControlPlaneStore,
     pool: Arc<ProjectStorePool>,

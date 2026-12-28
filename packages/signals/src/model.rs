@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::custom::CustomSignalSpec;
-
 pub const MAX_EVIDENCE_ITEMS: usize = 10;
 pub const MAX_EXCERPT_CHARS: usize = 500;
 
@@ -51,10 +49,6 @@ pub struct SignalCatalogItem {
     pub default_enabled: bool,
     pub default_params: Value,
     pub remedy: String,
-    #[serde(default)]
-    pub is_custom: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spec: Option<CustomSignalSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,7 +126,6 @@ pub struct SignalInsight {
     pub signal_type: String,
     pub title: String,
     pub category: String,
-    pub is_custom: bool,
     pub severity: SignalSeverity,
     /// `"new"`, `"rising"`, `"ongoing"`, or `"falling"`.
     pub status: String,

@@ -4,7 +4,6 @@ members = [
     "packages/controlplane",
     "packages/otel",
     "packages/signals",
-    "packages/graph",
     "packages/evals",
     "packages/server",
 ]

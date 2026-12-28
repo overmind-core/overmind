@@ -91,7 +91,6 @@ const platformNavTree: NavEntry[] = [
     items: [
       { flag: null, icon: Icon.chartBar, label: "Reporting", to: "/telemetry/reporting" },
       { flag: null, icon: Icon.observability, label: "Tracing", to: "/observability" },
-      { flag: "graph", icon: Icon.gitBranch, label: "Graph", to: "/telemetry/graph" },
     ],
     label: "Observability",
   },

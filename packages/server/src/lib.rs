@@ -15,7 +15,6 @@ use controlplane::{
     authorize_project,
 };
 use evals::OpenRouterJevClient;
-use graph::{GraphBuilder, GraphStore};
 use serde_json::{Value, json};
 use signals::{SignalRunner, SignalStore};
 use tower::ServiceExt;
@@ -25,7 +24,6 @@ pub mod auth;
 pub mod backfill;
 pub mod eval_service;
 pub mod eval_worker;
-pub mod graph_service;
 pub mod lease;
 pub mod memory;
 pub mod project_pool;
@@ -56,15 +54,11 @@ pub fn router(
     trace_store: otel::Store,
     signal_store: SignalStore,
     runner: Arc<SignalRunner>,
-    graph_store: GraphStore,
-    graph_builder: Arc<GraphBuilder>,
 ) -> Router {
     router_with_options(
         trace_store,
         signal_store,
         runner,
-        graph_store,
-        graph_builder,
         None,
     )
 }
@@ -73,8 +67,6 @@ pub fn router_with_options(
     trace_store: otel::Store,
     signal_store: SignalStore,
     runner: Arc<SignalRunner>,
-    graph_store: GraphStore,
-    graph_builder: Arc<GraphBuilder>,
     ingest_queue: Option<otel::IngestQueue>,
 ) -> Router {
     let ingest_routes = match ingest_queue {
@@ -103,10 +95,6 @@ pub fn router_with_options(
             trace_store.clone(),
         )))
         .add_service(Arc::new(service::SignalServer::new(signal_store, runner)))
-        .add_service(Arc::new(graph_service::GraphServer::new(
-            graph_store,
-            graph_builder,
-        )))
         .into_axum_service();
 
     let health_route = Router::new()
@@ -117,8 +105,7 @@ pub fn router_with_options(
         .merge(health_route)
         .merge(ingest_routes)
         .route_service("/api.v1.TraceService/{*method}", rpc_service.clone())
-        .route_service("/api.v1.SignalService/{*method}", rpc_service.clone())
-        .route_service("/api.v1.GraphService/{*method}", rpc_service);
+        .route_service("/api.v1.SignalService/{*method}", rpc_service);
 
     app.layer(CorsLayer::permissive())
 }
@@ -166,7 +153,6 @@ pub fn multi_project_router(
     let rpc_routes = Router::new()
         .route("/api.v1.TraceService/{*method}", any(dispatch_rpc))
         .route("/api.v1.SignalService/{*method}", any(dispatch_rpc))
-        .route("/api.v1.GraphService/{*method}", any(dispatch_rpc))
         .route("/api.v1.EvalService/{*method}", any(dispatch_scoring))
         .with_state(state);
 
@@ -216,11 +202,6 @@ fn rpc_access(path: &str) -> ProjectAccess {
         "RunSignals",
         "MarkSignalsSeen",
         "SetSignalSubscription",
-        "CreateCustomSignal",
-        "UpdateCustomSignal",
-        "DeleteCustomSignal",
-        "TestCustomSignal",
-        "RebuildGraph",
         "DeleteConnectorSpans",
         "RelabelConnectorSpans",
     ];

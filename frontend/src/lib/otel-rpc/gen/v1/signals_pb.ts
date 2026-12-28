@@ -12,7 +12,7 @@ import type { JsonObject, Message } from "@bufbuild/protobuf";
  * Describes the file v1/signals.proto.
  */
 export const file_v1_signals: GenFile = /*@__PURE__*/
-  fileDesc("ChB2MS9zaWduYWxzLnByb3RvEgZhcGkudjEikAMKDlNpZ25hbEV2aWRlbmNlEg8KB3NwYW5faWQYASABKAkSEAoIdHJhY2VfaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIWCglzcGFuX3R5cGUYBCABKAlIAIgBARIOCgZzdGF0dXMYBSABKAkSGwoOc3RhdHVzX21lc3NhZ2UYBiABKAlIAYgBARISCgVtb2RlbBgHIAEoCUgCiAEBEhEKBHRvb2wYCCABKAlIA4gBARITCgtkdXJhdGlvbl9tcxgJIAEoARITCgZ0b2tlbnMYCiABKANIBIgBARIRCgRjb3N0GAsgASgBSAWIAQESEgoFaW5wdXQYDCABKAlIBogBARITCgZvdXRwdXQYDSABKAlIB4gBARITCgZyZWFzb24YDiABKAlICIgBAUIMCgpfc3Bhbl90eXBlQhEKD19zdGF0dXNfbWVzc2FnZUIICgZfbW9kZWxCBwoFX3Rvb2xCCQoHX3Rva2Vuc0IHCgVfY29zdEIICgZfaW5wdXRCCQoHX291dHB1dEIJCgdfcmVhc29uIjAKEVJlY29tbWVuZGVkQWN0aW9uEgwKBGtpbmQYASABKAkSDQoFbGFiZWwYAiABKAki0gIKDVNpZ25hbERldGFpbHMSDQoFc3BhbnMYASABKAUSDQoFZ3JvdXAYAiABKAkSEQoJdHJhY2VfaWRzGAMgAygJEhcKD2dyb3VwX3RyYWNlX2lkcxgEIAMoCRIQCghzcGFuX2lkcxgFIAMoCRILCgN3aHkYBiABKAkSKwoKcGFyYW1ldGVycxgHIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3QSLQoMbWVhc3VyZW1lbnRzGAggASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdBIoCghldmlkZW5jZRgJIAMoCzIWLmFwaS52MS5TaWduYWxFdmlkZW5jZRIaChJldmlkZW5jZV90cnVuY2F0ZWQYCiABKAgSNgoTcmVjb21tZW5kZWRfYWN0aW9ucxgLIAMoCzIZLmFwaS52MS5SZWNvbW1lbmRlZEFjdGlvbiKFAwoLU2lnbmFsRXZlbnQSCgoCaWQYASABKAkSEwoLc2lnbmFsX3R5cGUYAiABKAkSEAoIc2V2ZXJpdHkYAyABKAkSFAoMc2VydmljZV9uYW1lGAQgASgJEg8KB21lc3NhZ2UYBSABKAkSJgoHZGV0YWlscxgGIAEoCzIVLmFwaS52MS5TaWduYWxEZXRhaWxzEhAKCHRyYWNlX2lkGAcgASgJEhwKD2NvbnZlcnNhdGlvbl9pZBgIIAEoCUgAiAEBEhIKCmRlZHVwZV9rZXkYCSABKAkSFgoOb2NjdXJyZWRfYXRfbXMYCiABKAMSFwoKc2Vlbl9hdF9tcxgLIAEoA0gBiAEBEi8KC29jY3VycmVkX2F0GAwgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgdzZWVuX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEISChBfY29udmVyc2F0aW9uX2lkQg0KC19zZWVuX2F0X21zItoBChdMaXN0U2lnbmFsRXZlbnRzUmVxdWVzdBIRCglwYWdlX3NpemUYASABKAUSEgoKcGFnZV90b2tlbhgCIAEoCRIUCgxzZXJ2aWNlX25hbWUYAyABKAkSEwoLc2lnbmFsX3R5cGUYBCABKAkSEAoIc2V2ZXJpdHkYBSABKAkSEwoLdW5zZWVuX29ubHkYBiABKAgSEAoIdHJhY2VfaWQYByABKAkSFQoIc2luY2VfbXMYCCABKANIAIgBARIQCghldmVudF9pZBgJIAEoCUILCglfc2luY2VfbXMigwEKGExpc3RTaWduYWxFdmVudHNSZXNwb25zZRIjCgZldmVudHMYASADKAsyEy5hcGkudjEuU2lnbmFsRXZlbnQSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJEhMKC3RvdGFsX2NvdW50GAMgASgDEhQKDHVuc2Vlbl9jb3VudBgEIAEoAyIpCgpEYWlseUNvdW50EgwKBGRhdGUYASABKAkSDQoFY291bnQYAiABKAMiugIKDVNpZ25hbEluc2lnaHQSEwoLc2lnbmFsX3R5cGUYASABKAkSDQoFdGl0bGUYAiABKAkSEAoIc2V2ZXJpdHkYAyABKAkSDgoGc3RhdHVzGAQgASgJEhMKC3RvdGFsX2NvdW50GAUgASgDEhQKDHVuc2Vlbl9jb3VudBgGIAEoAxIUCgxyZWNlbnRfY291bnQYByABKAMSFgoOcHJldmlvdXNfY291bnQYCCABKAMSFwoPYWZmZWN0ZWRfdHJhY2VzGAkgASgDEg4KBnJlbWVkeRgKIAEoCRISCgp0b3BfY2F1c2VzGAsgAygJEigKDGRhaWx5X2NvdW50cxgMIAMoCzISLmFwaS52MS5EYWlseUNvdW50EhAKCGNhdGVnb3J5GA0gASgJEhEKCWlzX2N1c3RvbRgOIAEoCCI+ChhHZXRTaWduYWxJbnNpZ2h0c1JlcXVlc3QSDAoEZGF5cxgBIAEoBRIUCgxzZXJ2aWNlX25hbWUYAiABKAkimgEKGUdldFNpZ25hbEluc2lnaHRzUmVzcG9uc2USJwoIaW5zaWdodHMYASADKAsyFS5hcGkudjEuU2lnbmFsSW5zaWdodBIUCgx0b3RhbF9ldmVudHMYAiABKAMSFAoMdG90YWxfdW5zZWVuGAMgASgDEigKDGRhaWx5X2NvdW50cxgEIAMoCzISLmFwaS52MS5EYWlseUNvdW50InIKE0N1c3RvbVNpZ25hbEZpbHRlcnMSFAoMc2VydmljZV9uYW1lGAEgASgJEhEKCXNwYW5fdHlwZRgCIAEoCRIaChJzcGFuX25hbWVfY29udGFpbnMYAyABKAkSFgoObW9kZWxfY29udGFpbnMYBCABKAkiOwoPQ3VzdG9tQ29uZGl0aW9uEg0KBWZpZWxkGAEgASgJEgoKAm9wGAIgASgJEg0KBXZhbHVlGAMgASgJIpABChBDdXN0b21TaWduYWxTcGVjEg0KBXNjb3BlGAEgASgJEiwKB2ZpbHRlcnMYAiABKAsyGy5hcGkudjEuQ3VzdG9tU2lnbmFsRmlsdGVycxISCgptYXRjaF9tb2RlGAMgASgJEisKCmNvbmRpdGlvbnMYBCADKAsyFy5hcGkudjEuQ3VzdG9tQ29uZGl0aW9uItcCChFTaWduYWxDYXRhbG9nSXRlbRITCgtzaWduYWxfdHlwZRgBIAEoCRINCgV0aXRsZRgCIAEoCRITCgtkZXNjcmlwdGlvbhgDIAEoCRIQCghjYXRlZ29yeRgEIAEoCRIQCghzZXZlcml0eRgFIAEoCRIXCg9kZWZhdWx0X2VuYWJsZWQYBiABKAgSLwoOZGVmYXVsdF9wYXJhbXMYByABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0Eg4KBnJlbWVkeRgIIAEoCRIPCgdlbmFibGVkGAkgASgIEjEKEGVmZmVjdGl2ZV9jb25maWcYCiABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0EhEKCWlzX2N1c3RvbRgLIAEoCBIrCgRzcGVjGAwgASgLMhguYXBpLnYxLkN1c3RvbVNpZ25hbFNwZWNIAIgBAUIHCgVfc3BlYyKQAQoSU2lnbmFsU3Vic2NyaXB0aW9uEhQKDHNlcnZpY2VfbmFtZRgBIAEoCRITCgtzaWduYWxfdHlwZRgCIAEoCRIPCgdlbmFibGVkGAMgASgIEicKBmNvbmZpZxgEIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3QSFQoNdXBkYXRlZF9hdF9tcxgFIAEoAyIwChhMaXN0U2lnbmFsQ2F0YWxvZ1JlcXVlc3QSFAoMc2VydmljZV9uYW1lGAEgASgJIngKGUxpc3RTaWduYWxDYXRhbG9nUmVzcG9uc2USKAoFaXRlbXMYASADKAsyGS5hcGkudjEuU2lnbmFsQ2F0YWxvZ0l0ZW0SMQoNc3Vic2NyaXB0aW9ucxgCIAMoCzIaLmFwaS52MS5TaWduYWxTdWJzY3JpcHRpb24igwEKHFNldFNpZ25hbFN1YnNjcmlwdGlvblJlcXVlc3QSFAoMc2VydmljZV9uYW1lGAEgASgJEhMKC3NpZ25hbF90eXBlGAIgASgJEg8KB2VuYWJsZWQYAyABKAgSJwoGY29uZmlnGAQgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdCJRCh1TZXRTaWduYWxTdWJzY3JpcHRpb25SZXNwb25zZRIwCgxzdWJzY3JpcHRpb24YASABKAsyGi5hcGkudjEuU2lnbmFsU3Vic2NyaXB0aW9uImIKFk1hcmtTaWduYWxzU2VlblJlcXVlc3QSCwoDaWRzGAEgAygJEhAKCG1hcmtfYWxsGAIgASgIEhQKDHNlcnZpY2VfbmFtZRgDIAEoCRITCgtzaWduYWxfdHlwZRgEIAEoCSIwChdNYXJrU2lnbmFsc1NlZW5SZXNwb25zZRIVCg11cGRhdGVkX2NvdW50GAEgASgDIhMKEVJ1blNpZ25hbHNSZXF1ZXN0IisKElJ1blNpZ25hbHNSZXNwb25zZRIVCg1jcmVhdGVkX2NvdW50GAEgASgDIsABChlDcmVhdGVDdXN0b21TaWduYWxSZXF1ZXN0EhMKC3NpZ25hbF90eXBlGAEgASgJEg0KBXRpdGxlGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhAKCHNldmVyaXR5GAQgASgJEg4KBnJlbWVkeRgFIAEoCRIUCgdlbmFibGVkGAYgASgISACIAQESJgoEc3BlYxgHIAEoCzIYLmFwaS52MS5DdXN0b21TaWduYWxTcGVjQgoKCF9lbmFibGVkIkUKGkNyZWF0ZUN1c3RvbVNpZ25hbFJlc3BvbnNlEicKBGl0ZW0YASABKAsyGS5hcGkudjEuU2lnbmFsQ2F0YWxvZ0l0ZW0iwAEKGVVwZGF0ZUN1c3RvbVNpZ25hbFJlcXVlc3QSEwoLc2lnbmFsX3R5cGUYASABKAkSDQoFdGl0bGUYAiABKAkSEwoLZGVzY3JpcHRpb24YAyABKAkSEAoIc2V2ZXJpdHkYBCABKAkSDgoGcmVtZWR5GAUgASgJEhQKB2VuYWJsZWQYBiABKAhIAIgBARImCgRzcGVjGAcgASgLMhguYXBpLnYxLkN1c3RvbVNpZ25hbFNwZWNCCgoIX2VuYWJsZWQiRQoaVXBkYXRlQ3VzdG9tU2lnbmFsUmVzcG9uc2USJwoEaXRlbRgBIAEoCzIZLmFwaS52MS5TaWduYWxDYXRhbG9nSXRlbSIwChlEZWxldGVDdXN0b21TaWduYWxSZXF1ZXN0EhMKC3NpZ25hbF90eXBlGAEgASgJIi0KGkRlbGV0ZUN1c3RvbVNpZ25hbFJlc3BvbnNlEg8KB2RlbGV0ZWQYASABKAgidwoXVGVzdEN1c3RvbVNpZ25hbFJlcXVlc3QSDQoFdGl0bGUYASABKAkSEAoIc2V2ZXJpdHkYAiABKAkSJgoEc3BlYxgDIAEoCzIYLmFwaS52MS5DdXN0b21TaWduYWxTcGVjEhMKC3dpbmRvd19kYXlzGAQgASgFIo8BChdDdXN0b21TaWduYWxTYW1wbGVNYXRjaBIQCgh0cmFjZV9pZBgBIAEoCRIUCgxzZXJ2aWNlX25hbWUYAiABKAkSDwoHc3VtbWFyeRgDIAEoCRILCgN3aHkYBCABKAkSFgoOZXZpZGVuY2VfY291bnQYBSABKAUSFgoOb2NjdXJyZWRfYXRfbnMYBiABKAMifAoYVGVzdEN1c3RvbVNpZ25hbFJlc3BvbnNlEhYKDm1hdGNoZWRfZ3JvdXBzGAEgASgFEhYKDnNjYW5uZWRfZ3JvdXBzGAIgASgFEjAKB3NhbXBsZXMYAyADKAsyHy5hcGkudjEuQ3VzdG9tU2lnbmFsU2FtcGxlTWF0Y2gyhwcKDVNpZ25hbFNlcnZpY2USVQoQTGlzdFNpZ25hbEV2ZW50cxIfLmFwaS52MS5MaXN0U2lnbmFsRXZlbnRzUmVxdWVzdBogLmFwaS52MS5MaXN0U2lnbmFsRXZlbnRzUmVzcG9uc2USWAoRR2V0U2lnbmFsSW5zaWdodHMSIC5hcGkudjEuR2V0U2lnbmFsSW5zaWdodHNSZXF1ZXN0GiEuYXBpLnYxLkdldFNpZ25hbEluc2lnaHRzUmVzcG9uc2USWAoRTGlzdFNpZ25hbENhdGFsb2cSIC5hcGkudjEuTGlzdFNpZ25hbENhdGFsb2dSZXF1ZXN0GiEuYXBpLnYxLkxpc3RTaWduYWxDYXRhbG9nUmVzcG9uc2USZAoVU2V0U2lnbmFsU3Vic2NyaXB0aW9uEiQuYXBpLnYxLlNldFNpZ25hbFN1YnNjcmlwdGlvblJlcXVlc3QaJS5hcGkudjEuU2V0U2lnbmFsU3Vic2NyaXB0aW9uUmVzcG9uc2USUgoPTWFya1NpZ25hbHNTZWVuEh4uYXBpLnYxLk1hcmtTaWduYWxzU2VlblJlcXVlc3QaHy5hcGkudjEuTWFya1NpZ25hbHNTZWVuUmVzcG9uc2USQwoKUnVuU2lnbmFscxIZLmFwaS52MS5SdW5TaWduYWxzUmVxdWVzdBoaLmFwaS52MS5SdW5TaWduYWxzUmVzcG9uc2USWwoSQ3JlYXRlQ3VzdG9tU2lnbmFsEiEuYXBpLnYxLkNyZWF0ZUN1c3RvbVNpZ25hbFJlcXVlc3QaIi5hcGkudjEuQ3JlYXRlQ3VzdG9tU2lnbmFsUmVzcG9uc2USWwoSVXBkYXRlQ3VzdG9tU2lnbmFsEiEuYXBpLnYxLlVwZGF0ZUN1c3RvbVNpZ25hbFJlcXVlc3QaIi5hcGkudjEuVXBkYXRlQ3VzdG9tU2lnbmFsUmVzcG9uc2USWwoSRGVsZXRlQ3VzdG9tU2lnbmFsEiEuYXBpLnYxLkRlbGV0ZUN1c3RvbVNpZ25hbFJlcXVlc3QaIi5hcGkudjEuRGVsZXRlQ3VzdG9tU2lnbmFsUmVzcG9uc2USVQoQVGVzdEN1c3RvbVNpZ25hbBIfLmFwaS52MS5UZXN0Q3VzdG9tU2lnbmFsUmVxdWVzdBogLmFwaS52MS5UZXN0Q3VzdG9tU2lnbmFsUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_struct, file_google_protobuf_timestamp]);
+  fileDesc("ChB2MS9zaWduYWxzLnByb3RvEgZhcGkudjEikAMKDlNpZ25hbEV2aWRlbmNlEg8KB3NwYW5faWQYASABKAkSEAoIdHJhY2VfaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIWCglzcGFuX3R5cGUYBCABKAlIAIgBARIOCgZzdGF0dXMYBSABKAkSGwoOc3RhdHVzX21lc3NhZ2UYBiABKAlIAYgBARISCgVtb2RlbBgHIAEoCUgCiAEBEhEKBHRvb2wYCCABKAlIA4gBARITCgtkdXJhdGlvbl9tcxgJIAEoARITCgZ0b2tlbnMYCiABKANIBIgBARIRCgRjb3N0GAsgASgBSAWIAQESEgoFaW5wdXQYDCABKAlIBogBARITCgZvdXRwdXQYDSABKAlIB4gBARITCgZyZWFzb24YDiABKAlICIgBAUIMCgpfc3Bhbl90eXBlQhEKD19zdGF0dXNfbWVzc2FnZUIICgZfbW9kZWxCBwoFX3Rvb2xCCQoHX3Rva2Vuc0IHCgVfY29zdEIICgZfaW5wdXRCCQoHX291dHB1dEIJCgdfcmVhc29uIjAKEVJlY29tbWVuZGVkQWN0aW9uEgwKBGtpbmQYASABKAkSDQoFbGFiZWwYAiABKAki0gIKDVNpZ25hbERldGFpbHMSDQoFc3BhbnMYASABKAUSDQoFZ3JvdXAYAiABKAkSEQoJdHJhY2VfaWRzGAMgAygJEhcKD2dyb3VwX3RyYWNlX2lkcxgEIAMoCRIQCghzcGFuX2lkcxgFIAMoCRILCgN3aHkYBiABKAkSKwoKcGFyYW1ldGVycxgHIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3QSLQoMbWVhc3VyZW1lbnRzGAggASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdBIoCghldmlkZW5jZRgJIAMoCzIWLmFwaS52MS5TaWduYWxFdmlkZW5jZRIaChJldmlkZW5jZV90cnVuY2F0ZWQYCiABKAgSNgoTcmVjb21tZW5kZWRfYWN0aW9ucxgLIAMoCzIZLmFwaS52MS5SZWNvbW1lbmRlZEFjdGlvbiKFAwoLU2lnbmFsRXZlbnQSCgoCaWQYASABKAkSEwoLc2lnbmFsX3R5cGUYAiABKAkSEAoIc2V2ZXJpdHkYAyABKAkSFAoMc2VydmljZV9uYW1lGAQgASgJEg8KB21lc3NhZ2UYBSABKAkSJgoHZGV0YWlscxgGIAEoCzIVLmFwaS52MS5TaWduYWxEZXRhaWxzEhAKCHRyYWNlX2lkGAcgASgJEhwKD2NvbnZlcnNhdGlvbl9pZBgIIAEoCUgAiAEBEhIKCmRlZHVwZV9rZXkYCSABKAkSFgoOb2NjdXJyZWRfYXRfbXMYCiABKAMSFwoKc2Vlbl9hdF9tcxgLIAEoA0gBiAEBEi8KC29jY3VycmVkX2F0GAwgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgdzZWVuX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEISChBfY29udmVyc2F0aW9uX2lkQg0KC19zZWVuX2F0X21zItoBChdMaXN0U2lnbmFsRXZlbnRzUmVxdWVzdBIRCglwYWdlX3NpemUYASABKAUSEgoKcGFnZV90b2tlbhgCIAEoCRIUCgxzZXJ2aWNlX25hbWUYAyABKAkSEwoLc2lnbmFsX3R5cGUYBCABKAkSEAoIc2V2ZXJpdHkYBSABKAkSEwoLdW5zZWVuX29ubHkYBiABKAgSEAoIdHJhY2VfaWQYByABKAkSFQoIc2luY2VfbXMYCCABKANIAIgBARIQCghldmVudF9pZBgJIAEoCUILCglfc2luY2VfbXMigwEKGExpc3RTaWduYWxFdmVudHNSZXNwb25zZRIjCgZldmVudHMYASADKAsyEy5hcGkudjEuU2lnbmFsRXZlbnQSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJEhMKC3RvdGFsX2NvdW50GAMgASgDEhQKDHVuc2Vlbl9jb3VudBgEIAEoAyIpCgpEYWlseUNvdW50EgwKBGRhdGUYASABKAkSDQoFY291bnQYAiABKAMirQIKDVNpZ25hbEluc2lnaHQSEwoLc2lnbmFsX3R5cGUYASABKAkSDQoFdGl0bGUYAiABKAkSEAoIc2V2ZXJpdHkYAyABKAkSDgoGc3RhdHVzGAQgASgJEhMKC3RvdGFsX2NvdW50GAUgASgDEhQKDHVuc2Vlbl9jb3VudBgGIAEoAxIUCgxyZWNlbnRfY291bnQYByABKAMSFgoOcHJldmlvdXNfY291bnQYCCABKAMSFwoPYWZmZWN0ZWRfdHJhY2VzGAkgASgDEg4KBnJlbWVkeRgKIAEoCRISCgp0b3BfY2F1c2VzGAsgAygJEigKDGRhaWx5X2NvdW50cxgMIAMoCzISLmFwaS52MS5EYWlseUNvdW50EhAKCGNhdGVnb3J5GA0gASgJSgQIDhAPIj4KGEdldFNpZ25hbEluc2lnaHRzUmVxdWVzdBIMCgRkYXlzGAEgASgFEhQKDHNlcnZpY2VfbmFtZRgCIAEoCSKaAQoZR2V0U2lnbmFsSW5zaWdodHNSZXNwb25zZRInCghpbnNpZ2h0cxgBIAMoCzIVLmFwaS52MS5TaWduYWxJbnNpZ2h0EhQKDHRvdGFsX2V2ZW50cxgCIAEoAxIUCgx0b3RhbF91bnNlZW4YAyABKAMSKAoMZGFpbHlfY291bnRzGAQgAygLMhIuYXBpLnYxLkRhaWx5Q291bnQimgIKEVNpZ25hbENhdGFsb2dJdGVtEhMKC3NpZ25hbF90eXBlGAEgASgJEg0KBXRpdGxlGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhAKCGNhdGVnb3J5GAQgASgJEhAKCHNldmVyaXR5GAUgASgJEhcKD2RlZmF1bHRfZW5hYmxlZBgGIAEoCBIvCg5kZWZhdWx0X3BhcmFtcxgHIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3QSDgoGcmVtZWR5GAggASgJEg8KB2VuYWJsZWQYCSABKAgSMQoQZWZmZWN0aXZlX2NvbmZpZxgKIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3RKBAgLEAxKBAgMEA0ikAEKElNpZ25hbFN1YnNjcmlwdGlvbhIUCgxzZXJ2aWNlX25hbWUYASABKAkSEwoLc2lnbmFsX3R5cGUYAiABKAkSDwoHZW5hYmxlZBgDIAEoCBInCgZjb25maWcYBCABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0EhUKDXVwZGF0ZWRfYXRfbXMYBSABKAMiMAoYTGlzdFNpZ25hbENhdGFsb2dSZXF1ZXN0EhQKDHNlcnZpY2VfbmFtZRgBIAEoCSJ4ChlMaXN0U2lnbmFsQ2F0YWxvZ1Jlc3BvbnNlEigKBWl0ZW1zGAEgAygLMhkuYXBpLnYxLlNpZ25hbENhdGFsb2dJdGVtEjEKDXN1YnNjcmlwdGlvbnMYAiADKAsyGi5hcGkudjEuU2lnbmFsU3Vic2NyaXB0aW9uIoMBChxTZXRTaWduYWxTdWJzY3JpcHRpb25SZXF1ZXN0EhQKDHNlcnZpY2VfbmFtZRgBIAEoCRITCgtzaWduYWxfdHlwZRgCIAEoCRIPCgdlbmFibGVkGAMgASgIEicKBmNvbmZpZxgEIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3QiUQodU2V0U2lnbmFsU3Vic2NyaXB0aW9uUmVzcG9uc2USMAoMc3Vic2NyaXB0aW9uGAEgASgLMhouYXBpLnYxLlNpZ25hbFN1YnNjcmlwdGlvbiJiChZNYXJrU2lnbmFsc1NlZW5SZXF1ZXN0EgsKA2lkcxgBIAMoCRIQCghtYXJrX2FsbBgCIAEoCBIUCgxzZXJ2aWNlX25hbWUYAyABKAkSEwoLc2lnbmFsX3R5cGUYBCABKAkiMAoXTWFya1NpZ25hbHNTZWVuUmVzcG9uc2USFQoNdXBkYXRlZF9jb3VudBgBIAEoAyITChFSdW5TaWduYWxzUmVxdWVzdCIrChJSdW5TaWduYWxzUmVzcG9uc2USFQoNY3JlYXRlZF9jb3VudBgBIAEoAzKZBAoNU2lnbmFsU2VydmljZRJVChBMaXN0U2lnbmFsRXZlbnRzEh8uYXBpLnYxLkxpc3RTaWduYWxFdmVudHNSZXF1ZXN0GiAuYXBpLnYxLkxpc3RTaWduYWxFdmVudHNSZXNwb25zZRJYChFHZXRTaWduYWxJbnNpZ2h0cxIgLmFwaS52MS5HZXRTaWduYWxJbnNpZ2h0c1JlcXVlc3QaIS5hcGkudjEuR2V0U2lnbmFsSW5zaWdodHNSZXNwb25zZRJYChFMaXN0U2lnbmFsQ2F0YWxvZxIgLmFwaS52MS5MaXN0U2lnbmFsQ2F0YWxvZ1JlcXVlc3QaIS5hcGkudjEuTGlzdFNpZ25hbENhdGFsb2dSZXNwb25zZRJkChVTZXRTaWduYWxTdWJzY3JpcHRpb24SJC5hcGkudjEuU2V0U2lnbmFsU3Vic2NyaXB0aW9uUmVxdWVzdBolLmFwaS52MS5TZXRTaWduYWxTdWJzY3JpcHRpb25SZXNwb25zZRJSCg9NYXJrU2lnbmFsc1NlZW4SHi5hcGkudjEuTWFya1NpZ25hbHNTZWVuUmVxdWVzdBofLmFwaS52MS5NYXJrU2lnbmFsc1NlZW5SZXNwb25zZRJDCgpSdW5TaWduYWxzEhkuYXBpLnYxLlJ1blNpZ25hbHNSZXF1ZXN0GhouYXBpLnYxLlJ1blNpZ25hbHNSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_struct, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message api.v1.SignalEvidence
@@ -441,11 +441,6 @@ export type SignalInsight = Message<"api.v1.SignalInsight"> & {
    * @generated from field: string category = 13;
    */
   category: string;
-
-  /**
-   * @generated from field: bool is_custom = 14;
-   */
-  isCustom: boolean;
 };
 
 /**
@@ -510,97 +505,6 @@ export const GetSignalInsightsResponseSchema: GenMessage<GetSignalInsightsRespon
   messageDesc(file_v1_signals, 9);
 
 /**
- * @generated from message api.v1.CustomSignalFilters
- */
-export type CustomSignalFilters = Message<"api.v1.CustomSignalFilters"> & {
-  /**
-   * @generated from field: string service_name = 1;
-   */
-  serviceName: string;
-
-  /**
-   * @generated from field: string span_type = 2;
-   */
-  spanType: string;
-
-  /**
-   * @generated from field: string span_name_contains = 3;
-   */
-  spanNameContains: string;
-
-  /**
-   * @generated from field: string model_contains = 4;
-   */
-  modelContains: string;
-};
-
-/**
- * Describes the message api.v1.CustomSignalFilters.
- * Use `create(CustomSignalFiltersSchema)` to create a new message.
- */
-export const CustomSignalFiltersSchema: GenMessage<CustomSignalFilters> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 10);
-
-/**
- * @generated from message api.v1.CustomCondition
- */
-export type CustomCondition = Message<"api.v1.CustomCondition"> & {
-  /**
-   * @generated from field: string field = 1;
-   */
-  field: string;
-
-  /**
-   * @generated from field: string op = 2;
-   */
-  op: string;
-
-  /**
-   * @generated from field: string value = 3;
-   */
-  value: string;
-};
-
-/**
- * Describes the message api.v1.CustomCondition.
- * Use `create(CustomConditionSchema)` to create a new message.
- */
-export const CustomConditionSchema: GenMessage<CustomCondition> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 11);
-
-/**
- * @generated from message api.v1.CustomSignalSpec
- */
-export type CustomSignalSpec = Message<"api.v1.CustomSignalSpec"> & {
-  /**
-   * @generated from field: string scope = 1;
-   */
-  scope: string;
-
-  /**
-   * @generated from field: api.v1.CustomSignalFilters filters = 2;
-   */
-  filters?: CustomSignalFilters | undefined;
-
-  /**
-   * @generated from field: string match_mode = 3;
-   */
-  matchMode: string;
-
-  /**
-   * @generated from field: repeated api.v1.CustomCondition conditions = 4;
-   */
-  conditions: CustomCondition[];
-};
-
-/**
- * Describes the message api.v1.CustomSignalSpec.
- * Use `create(CustomSignalSpecSchema)` to create a new message.
- */
-export const CustomSignalSpecSchema: GenMessage<CustomSignalSpec> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 12);
-
-/**
  * @generated from message api.v1.SignalCatalogItem
  */
 export type SignalCatalogItem = Message<"api.v1.SignalCatalogItem"> & {
@@ -653,16 +557,6 @@ export type SignalCatalogItem = Message<"api.v1.SignalCatalogItem"> & {
    * @generated from field: google.protobuf.Struct effective_config = 10;
    */
   effectiveConfig?: JsonObject | undefined;
-
-  /**
-   * @generated from field: bool is_custom = 11;
-   */
-  isCustom: boolean;
-
-  /**
-   * @generated from field: optional api.v1.CustomSignalSpec spec = 12;
-   */
-  spec?: CustomSignalSpec | undefined;
 };
 
 /**
@@ -670,7 +564,7 @@ export type SignalCatalogItem = Message<"api.v1.SignalCatalogItem"> & {
  * Use `create(SignalCatalogItemSchema)` to create a new message.
  */
 export const SignalCatalogItemSchema: GenMessage<SignalCatalogItem> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 13);
+  messageDesc(file_v1_signals, 10);
 
 /**
  * @generated from message api.v1.SignalSubscription
@@ -707,7 +601,7 @@ export type SignalSubscription = Message<"api.v1.SignalSubscription"> & {
  * Use `create(SignalSubscriptionSchema)` to create a new message.
  */
 export const SignalSubscriptionSchema: GenMessage<SignalSubscription> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 14);
+  messageDesc(file_v1_signals, 11);
 
 /**
  * @generated from message api.v1.ListSignalCatalogRequest
@@ -724,7 +618,7 @@ export type ListSignalCatalogRequest = Message<"api.v1.ListSignalCatalogRequest"
  * Use `create(ListSignalCatalogRequestSchema)` to create a new message.
  */
 export const ListSignalCatalogRequestSchema: GenMessage<ListSignalCatalogRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 15);
+  messageDesc(file_v1_signals, 12);
 
 /**
  * @generated from message api.v1.ListSignalCatalogResponse
@@ -746,7 +640,7 @@ export type ListSignalCatalogResponse = Message<"api.v1.ListSignalCatalogRespons
  * Use `create(ListSignalCatalogResponseSchema)` to create a new message.
  */
 export const ListSignalCatalogResponseSchema: GenMessage<ListSignalCatalogResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 16);
+  messageDesc(file_v1_signals, 13);
 
 /**
  * @generated from message api.v1.SetSignalSubscriptionRequest
@@ -778,7 +672,7 @@ export type SetSignalSubscriptionRequest = Message<"api.v1.SetSignalSubscription
  * Use `create(SetSignalSubscriptionRequestSchema)` to create a new message.
  */
 export const SetSignalSubscriptionRequestSchema: GenMessage<SetSignalSubscriptionRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 17);
+  messageDesc(file_v1_signals, 14);
 
 /**
  * @generated from message api.v1.SetSignalSubscriptionResponse
@@ -795,7 +689,7 @@ export type SetSignalSubscriptionResponse = Message<"api.v1.SetSignalSubscriptio
  * Use `create(SetSignalSubscriptionResponseSchema)` to create a new message.
  */
 export const SetSignalSubscriptionResponseSchema: GenMessage<SetSignalSubscriptionResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 18);
+  messageDesc(file_v1_signals, 15);
 
 /**
  * @generated from message api.v1.MarkSignalsSeenRequest
@@ -827,7 +721,7 @@ export type MarkSignalsSeenRequest = Message<"api.v1.MarkSignalsSeenRequest"> & 
  * Use `create(MarkSignalsSeenRequestSchema)` to create a new message.
  */
 export const MarkSignalsSeenRequestSchema: GenMessage<MarkSignalsSeenRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 19);
+  messageDesc(file_v1_signals, 16);
 
 /**
  * @generated from message api.v1.MarkSignalsSeenResponse
@@ -844,7 +738,7 @@ export type MarkSignalsSeenResponse = Message<"api.v1.MarkSignalsSeenResponse"> 
  * Use `create(MarkSignalsSeenResponseSchema)` to create a new message.
  */
 export const MarkSignalsSeenResponseSchema: GenMessage<MarkSignalsSeenResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 20);
+  messageDesc(file_v1_signals, 17);
 
 /**
  * @generated from message api.v1.RunSignalsRequest
@@ -857,7 +751,7 @@ export type RunSignalsRequest = Message<"api.v1.RunSignalsRequest"> & {
  * Use `create(RunSignalsRequestSchema)` to create a new message.
  */
 export const RunSignalsRequestSchema: GenMessage<RunSignalsRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 21);
+  messageDesc(file_v1_signals, 18);
 
 /**
  * @generated from message api.v1.RunSignalsResponse
@@ -874,270 +768,7 @@ export type RunSignalsResponse = Message<"api.v1.RunSignalsResponse"> & {
  * Use `create(RunSignalsResponseSchema)` to create a new message.
  */
 export const RunSignalsResponseSchema: GenMessage<RunSignalsResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 22);
-
-/**
- * @generated from message api.v1.CreateCustomSignalRequest
- */
-export type CreateCustomSignalRequest = Message<"api.v1.CreateCustomSignalRequest"> & {
-  /**
-   * @generated from field: string signal_type = 1;
-   */
-  signalType: string;
-
-  /**
-   * @generated from field: string title = 2;
-   */
-  title: string;
-
-  /**
-   * @generated from field: string description = 3;
-   */
-  description: string;
-
-  /**
-   * @generated from field: string severity = 4;
-   */
-  severity: string;
-
-  /**
-   * @generated from field: string remedy = 5;
-   */
-  remedy: string;
-
-  /**
-   * @generated from field: optional bool enabled = 6;
-   */
-  enabled?: boolean | undefined;
-
-  /**
-   * @generated from field: api.v1.CustomSignalSpec spec = 7;
-   */
-  spec?: CustomSignalSpec | undefined;
-};
-
-/**
- * Describes the message api.v1.CreateCustomSignalRequest.
- * Use `create(CreateCustomSignalRequestSchema)` to create a new message.
- */
-export const CreateCustomSignalRequestSchema: GenMessage<CreateCustomSignalRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 23);
-
-/**
- * @generated from message api.v1.CreateCustomSignalResponse
- */
-export type CreateCustomSignalResponse = Message<"api.v1.CreateCustomSignalResponse"> & {
-  /**
-   * @generated from field: api.v1.SignalCatalogItem item = 1;
-   */
-  item?: SignalCatalogItem | undefined;
-};
-
-/**
- * Describes the message api.v1.CreateCustomSignalResponse.
- * Use `create(CreateCustomSignalResponseSchema)` to create a new message.
- */
-export const CreateCustomSignalResponseSchema: GenMessage<CreateCustomSignalResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 24);
-
-/**
- * @generated from message api.v1.UpdateCustomSignalRequest
- */
-export type UpdateCustomSignalRequest = Message<"api.v1.UpdateCustomSignalRequest"> & {
-  /**
-   * @generated from field: string signal_type = 1;
-   */
-  signalType: string;
-
-  /**
-   * @generated from field: string title = 2;
-   */
-  title: string;
-
-  /**
-   * @generated from field: string description = 3;
-   */
-  description: string;
-
-  /**
-   * @generated from field: string severity = 4;
-   */
-  severity: string;
-
-  /**
-   * @generated from field: string remedy = 5;
-   */
-  remedy: string;
-
-  /**
-   * @generated from field: optional bool enabled = 6;
-   */
-  enabled?: boolean | undefined;
-
-  /**
-   * @generated from field: api.v1.CustomSignalSpec spec = 7;
-   */
-  spec?: CustomSignalSpec | undefined;
-};
-
-/**
- * Describes the message api.v1.UpdateCustomSignalRequest.
- * Use `create(UpdateCustomSignalRequestSchema)` to create a new message.
- */
-export const UpdateCustomSignalRequestSchema: GenMessage<UpdateCustomSignalRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 25);
-
-/**
- * @generated from message api.v1.UpdateCustomSignalResponse
- */
-export type UpdateCustomSignalResponse = Message<"api.v1.UpdateCustomSignalResponse"> & {
-  /**
-   * @generated from field: api.v1.SignalCatalogItem item = 1;
-   */
-  item?: SignalCatalogItem | undefined;
-};
-
-/**
- * Describes the message api.v1.UpdateCustomSignalResponse.
- * Use `create(UpdateCustomSignalResponseSchema)` to create a new message.
- */
-export const UpdateCustomSignalResponseSchema: GenMessage<UpdateCustomSignalResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 26);
-
-/**
- * @generated from message api.v1.DeleteCustomSignalRequest
- */
-export type DeleteCustomSignalRequest = Message<"api.v1.DeleteCustomSignalRequest"> & {
-  /**
-   * @generated from field: string signal_type = 1;
-   */
-  signalType: string;
-};
-
-/**
- * Describes the message api.v1.DeleteCustomSignalRequest.
- * Use `create(DeleteCustomSignalRequestSchema)` to create a new message.
- */
-export const DeleteCustomSignalRequestSchema: GenMessage<DeleteCustomSignalRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 27);
-
-/**
- * @generated from message api.v1.DeleteCustomSignalResponse
- */
-export type DeleteCustomSignalResponse = Message<"api.v1.DeleteCustomSignalResponse"> & {
-  /**
-   * @generated from field: bool deleted = 1;
-   */
-  deleted: boolean;
-};
-
-/**
- * Describes the message api.v1.DeleteCustomSignalResponse.
- * Use `create(DeleteCustomSignalResponseSchema)` to create a new message.
- */
-export const DeleteCustomSignalResponseSchema: GenMessage<DeleteCustomSignalResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 28);
-
-/**
- * @generated from message api.v1.TestCustomSignalRequest
- */
-export type TestCustomSignalRequest = Message<"api.v1.TestCustomSignalRequest"> & {
-  /**
-   * @generated from field: string title = 1;
-   */
-  title: string;
-
-  /**
-   * @generated from field: string severity = 2;
-   */
-  severity: string;
-
-  /**
-   * @generated from field: api.v1.CustomSignalSpec spec = 3;
-   */
-  spec?: CustomSignalSpec | undefined;
-
-  /**
-   * @generated from field: int32 window_days = 4;
-   */
-  windowDays: number;
-};
-
-/**
- * Describes the message api.v1.TestCustomSignalRequest.
- * Use `create(TestCustomSignalRequestSchema)` to create a new message.
- */
-export const TestCustomSignalRequestSchema: GenMessage<TestCustomSignalRequest> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 29);
-
-/**
- * @generated from message api.v1.CustomSignalSampleMatch
- */
-export type CustomSignalSampleMatch = Message<"api.v1.CustomSignalSampleMatch"> & {
-  /**
-   * @generated from field: string trace_id = 1;
-   */
-  traceId: string;
-
-  /**
-   * @generated from field: string service_name = 2;
-   */
-  serviceName: string;
-
-  /**
-   * @generated from field: string summary = 3;
-   */
-  summary: string;
-
-  /**
-   * @generated from field: string why = 4;
-   */
-  why: string;
-
-  /**
-   * @generated from field: int32 evidence_count = 5;
-   */
-  evidenceCount: number;
-
-  /**
-   * @generated from field: int64 occurred_at_ns = 6;
-   */
-  occurredAtNs: bigint;
-};
-
-/**
- * Describes the message api.v1.CustomSignalSampleMatch.
- * Use `create(CustomSignalSampleMatchSchema)` to create a new message.
- */
-export const CustomSignalSampleMatchSchema: GenMessage<CustomSignalSampleMatch> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 30);
-
-/**
- * @generated from message api.v1.TestCustomSignalResponse
- */
-export type TestCustomSignalResponse = Message<"api.v1.TestCustomSignalResponse"> & {
-  /**
-   * @generated from field: int32 matched_groups = 1;
-   */
-  matchedGroups: number;
-
-  /**
-   * @generated from field: int32 scanned_groups = 2;
-   */
-  scannedGroups: number;
-
-  /**
-   * @generated from field: repeated api.v1.CustomSignalSampleMatch samples = 3;
-   */
-  samples: CustomSignalSampleMatch[];
-};
-
-/**
- * Describes the message api.v1.TestCustomSignalResponse.
- * Use `create(TestCustomSignalResponseSchema)` to create a new message.
- */
-export const TestCustomSignalResponseSchema: GenMessage<TestCustomSignalResponse> = /*@__PURE__*/
-  messageDesc(file_v1_signals, 31);
+  messageDesc(file_v1_signals, 19);
 
 /**
  * @generated from service api.v1.SignalService
@@ -1190,38 +821,6 @@ export const SignalService: GenService<{
     methodKind: "unary";
     input: typeof RunSignalsRequestSchema;
     output: typeof RunSignalsResponseSchema;
-  },
-  /**
-   * @generated from rpc api.v1.SignalService.CreateCustomSignal
-   */
-  createCustomSignal: {
-    methodKind: "unary";
-    input: typeof CreateCustomSignalRequestSchema;
-    output: typeof CreateCustomSignalResponseSchema;
-  },
-  /**
-   * @generated from rpc api.v1.SignalService.UpdateCustomSignal
-   */
-  updateCustomSignal: {
-    methodKind: "unary";
-    input: typeof UpdateCustomSignalRequestSchema;
-    output: typeof UpdateCustomSignalResponseSchema;
-  },
-  /**
-   * @generated from rpc api.v1.SignalService.DeleteCustomSignal
-   */
-  deleteCustomSignal: {
-    methodKind: "unary";
-    input: typeof DeleteCustomSignalRequestSchema;
-    output: typeof DeleteCustomSignalResponseSchema;
-  },
-  /**
-   * @generated from rpc api.v1.SignalService.TestCustomSignal
-   */
-  testCustomSignal: {
-    methodKind: "unary";
-    input: typeof TestCustomSignalRequestSchema;
-    output: typeof TestCustomSignalResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_v1_signals, 0);

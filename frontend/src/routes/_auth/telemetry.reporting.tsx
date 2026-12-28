@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
-import { OverviewTab } from "@/components/otel/metrics/overview-tab";
+import { type MetricsSearch, OverviewTab } from "@/components/otel/metrics/overview-tab";
 import { SignalBreakdown } from "@/components/otel/signal-breakdown";
 import { SignalEventsPanel } from "@/components/otel/signal-events-panel";
 import { SignalsTimePicker } from "@/components/otel/signals-time-picker";
@@ -21,7 +21,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { errorMessage } from "@/lib/otel-rpc/error";
-import type { MetricsSearch } from "@/lib/otel-rpc/page-search";
 import { useConsoleProjectId } from "@/lib/otel-rpc/project";
 import { servicesQuery, signalInsightsQuery } from "@/lib/otel-rpc/queries";
 import { type ReportingSearch, reportingSearchSchema } from "@/lib/schemas";

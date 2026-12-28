@@ -11,10 +11,6 @@ service SignalService {
   rpc SetSignalSubscription(SetSignalSubscriptionRequest) returns (SetSignalSubscriptionResponse);
   rpc MarkSignalsSeen(MarkSignalsSeenRequest) returns (MarkSignalsSeenResponse);
   rpc RunSignals(RunSignalsRequest) returns (RunSignalsResponse);
-  rpc CreateCustomSignal(CreateCustomSignalRequest) returns (CreateCustomSignalResponse);
-  rpc UpdateCustomSignal(UpdateCustomSignalRequest) returns (UpdateCustomSignalResponse);
-  rpc DeleteCustomSignal(DeleteCustomSignalRequest) returns (DeleteCustomSignalResponse);
-  rpc TestCustomSignal(TestCustomSignalRequest) returns (TestCustomSignalResponse);
 }
 
 message SignalEvidence {
@@ -94,6 +90,7 @@ message DailyCount {
 }
 
 message SignalInsight {
+  reserved 14;
   string signal_type = 1;
   string title = 2;
   string severity = 3;
@@ -107,7 +104,6 @@ message SignalInsight {
   repeated string top_causes = 11;
   repeated DailyCount daily_counts = 12;
   string category = 13;
-  bool is_custom = 14;
 }
 
 message GetSignalInsightsRequest {
@@ -122,27 +118,8 @@ message GetSignalInsightsResponse {
   repeated DailyCount daily_counts = 4;
 }
 
-message CustomSignalFilters {
-  string service_name = 1;
-  string span_type = 2;
-  string span_name_contains = 3;
-  string model_contains = 4;
-}
-
-message CustomCondition {
-  string field = 1;
-  string op = 2;
-  string value = 3;
-}
-
-message CustomSignalSpec {
-  string scope = 1;
-  CustomSignalFilters filters = 2;
-  string match_mode = 3;
-  repeated CustomCondition conditions = 4;
-}
-
 message SignalCatalogItem {
+  reserved 11, 12;
   string signal_type = 1;
   string title = 2;
   string description = 3;
@@ -153,8 +130,6 @@ message SignalCatalogItem {
   string remedy = 8;
   bool enabled = 9;
   google.protobuf.Struct effective_config = 10;
-  bool is_custom = 11;
-  optional CustomSignalSpec spec = 12;
 }
 
 message SignalSubscription {
@@ -200,62 +175,4 @@ message RunSignalsRequest {}
 
 message RunSignalsResponse {
   int64 created_count = 1;
-}
-
-message CreateCustomSignalRequest {
-  string signal_type = 1;
-  string title = 2;
-  string description = 3;
-  string severity = 4;
-  string remedy = 5;
-  optional bool enabled = 6;
-  CustomSignalSpec spec = 7;
-}
-
-message CreateCustomSignalResponse {
-  SignalCatalogItem item = 1;
-}
-
-message UpdateCustomSignalRequest {
-  string signal_type = 1;
-  string title = 2;
-  string description = 3;
-  string severity = 4;
-  string remedy = 5;
-  optional bool enabled = 6;
-  CustomSignalSpec spec = 7;
-}
-
-message UpdateCustomSignalResponse {
-  SignalCatalogItem item = 1;
-}
-
-message DeleteCustomSignalRequest {
-  string signal_type = 1;
-}
-
-message DeleteCustomSignalResponse {
-  bool deleted = 1;
-}
-
-message TestCustomSignalRequest {
-  string title = 1;
-  string severity = 2;
-  CustomSignalSpec spec = 3;
-  int32 window_days = 4;
-}
-
-message CustomSignalSampleMatch {
-  string trace_id = 1;
-  string service_name = 2;
-  string summary = 3;
-  string why = 4;
-  int32 evidence_count = 5;
-  int64 occurred_at_ns = 6;
-}
-
-message TestCustomSignalResponse {
-  int32 matched_groups = 1;
-  int32 scanned_groups = 2;
-  repeated CustomSignalSampleMatch samples = 3;
 }
