@@ -660,16 +660,20 @@ def count_connector_spans(
     *,
     start_ns: int | None = None,
     end_ns: int | None = None,
-) -> tuple[int, int]:
-    """The spans a connector imported that start in the window, and the source traces that
-    ``trace_attribute`` names on them."""
-    body = {"credentialId": credential_id, "traceAttribute": trace_attribute}
+    with_trace_ids: bool = False,
+) -> dict[str, Any]:
+    """How many ``spans`` a connector imported that start in the window, and how many source
+    ``traces`` (and which ``traceIds``) ``trace_attribute`` names on them."""
+    body = {
+        "credentialId": credential_id,
+        "traceAttribute": trace_attribute,
+        "withTraceIds": with_trace_ids,
+    }
     if start_ns is not None:
         body["startTimeNsGte"] = str(start_ns)
     if end_ns is not None:
         body["startTimeNsLt"] = str(end_ns)
-    data = _call(project_id, _RPC_COUNT_CONNECTOR, body)
-    return int(data.get("spans") or 0), int(data.get("traces") or 0)
+    return _call(project_id, _RPC_COUNT_CONNECTOR, body)
 
 
 def relabel_connector_spans(

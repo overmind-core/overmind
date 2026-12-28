@@ -7,6 +7,8 @@ import pytest
 from django.db.migrations.executor import MigrationExecutor
 from migration_replay import scratch_database
 
+from overbae.management.commands.seed_jobs import ADOPT
+
 pytestmark = pytest.mark.covers("migrations")
 
 BEFORE = [("overbae", "0102_archived_models")]
@@ -82,6 +84,9 @@ def test_every_import_keeps_its_state_and_the_old_release_can_still_write(django
         apps = MigrationExecutor(database).migrate(AFTER).apps
         imported = apps.get_model("overbae", "DatasetImport")
         rows = imported.objects.in_bulk()
+        # The old worker takes an attachment with an import row for a first import.
+        opened = {state: added.pop(state) for state in ("queued", "admitted", "running")}
+        assert not {work.pk for work in opened.values()} & set(rows)
         assert len(rows) == 4 + len(added) + 1
         assert {row.project_id for row in rows.values()} == {old.project.pk}
 
@@ -97,7 +102,6 @@ def test_every_import_keeps_its_state_and_the_old_release_can_still_write(django
         for state, work in added.items():
             row = rows[work.pk]
             assert (row.state, row.attachment, row.inputs) == (state, True, work.inputs)
-            assert (row.owner, row.lease_until) == (work.owner, work.lease_until)
             assert (row.failure_code, row.error) == (work.failure_code, work.error)
         assert (rows[task_id].state, rows[task_id].attachment) == ("blocked", False)
 
@@ -117,20 +121,30 @@ def test_every_import_keeps_its_state_and_the_old_release_can_still_write(django
             heartbeat.execute("SET lock_timeout = '1s'")
             write(running, lease_until=renewed)
         publication.close()
-        assert write(added["running"], lease_until=renewed).lease_until == renewed
-        ended = write(added["running"], state="finished", lease_until=None, finished_at=LATER)
-        assert (ended.state, ended.finished_at, ended.lease_until) == ("complete", LATER, None)
+        ended = write(opened.pop("running"), state="finished", finished_at=LATER)
+        assert (ended.state, ended.attachment, ended.finished_at) == ("complete", True, LATER)
 
         created = old.receipt(old.dataset("landing"), "queued")
         old.work(created.dataset, "waiting", pk=created.pk)
         assert imported.objects.get(pk=created.pk).project_id == old.project.pk
-        accepted = imported.objects.get(pk=old.attached("waiting").pk)
-        assert (accepted.state, accepted.attachment) == ("queued", True)
+        opened["accepted"] = old.attached("waiting")
 
-        # An import that the new release took over no longer follows the old table.
-        taken = added["queued"]
-        imported.objects.filter(pk=taken.pk).update(state="running", owner=owner)
-        assert write(taken, state="cancelled").state == "running"
+        # The old recovery finds no work for an import that the new release admitted.
+        works = old.models["DatasetLandingWork"].objects
+        imported.objects.filter(pk=waiting.pk).update(state="admitted", owner=owner)
+        assert not works.filter(pk=waiting.pk).exists()
+        assert imported.objects.get(pk=waiting.pk).owner == owner
+
+        # Once the old release is gone, what it left open waits in the one table.
+        for _ in range(2):
+            with database.cursor() as cursor:
+                cursor.execute(ADOPT)
+        assert not works.filter(state__in=["waiting", "admitted", "running"]).exists()
+        for work in opened.values():
+            row = imported.objects.get(pk=work.pk)
+            assert (row.state, row.attachment, row.owner) == ("queued", True, None)
+            assert (row.inputs, row.project_id) == (work.inputs, old.project.pk)
+        assert imported.objects.get(pk=running.pk).owner == owner
 
         # A dataset can be deleted while its old row is still there.
         apps.get_model("overbae", "Dataset").objects.get(pk=landed.dataset_id).delete()

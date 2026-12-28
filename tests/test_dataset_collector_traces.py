@@ -12,6 +12,8 @@ from factories import make_project, make_user
 
 from overbae.models import Capability, Dataset, ProjectMembership
 from overbae.services.datasets import land, selection
+from overbae.services.otel_collector import CollectorError
+from overbae.tasks.connector_sync import upsert_spans
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
 
@@ -148,3 +150,19 @@ def test_collector_errors_surface_as_trace_source_and_land_errors(scripted):
     dataset = Dataset.objects.create(project=project, name="broken")
     with pytest.raises(land.LandError, match="unreachable"):
         land.land_traces(dataset, {"trace_ids": [uuid.uuid4().hex]})
+
+
+@override_settings(OTEL_URL=COLLECTOR)
+def test_a_failed_export_keeps_the_count_of_the_stored_ones(scripted):
+    project = make_project(member=make_user())
+    api = scripted(COLLECTOR)
+    api.reply(json_body={}, headers={"x-overmind-spans-created": "500"}).reply(500, text="down")
+    spans = [
+        {"span_id": f"{n:016x}", "trace_id": f"{n:032x}", "start_time_ns": 1, "end_time_ns": 2}
+        for n in range(501)
+    ]
+    created = 0
+    with pytest.raises(CollectorError):
+        for count in upsert_spans(project, spans):
+            created += count
+    assert created == 500

@@ -18,7 +18,9 @@ END $$;
 """
 
 # The release before this one runs until its workers and API are replaced. It inserts imports
-# without a project, and writes admission, and every attachment, only to the old table.
+# without a project, and writes admission, and every attachment, only to the old table. Its worker
+# takes an attachment that has an import row for a first import, so an open attachment has none
+# until ``seed_jobs`` takes it over.
 MIRROR = """
 CREATE FUNCTION dataset_import_project() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -33,24 +35,24 @@ CREATE FUNCTION mirror_landing_work() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     -- A first import has its own row, whose state the old release writes itself. A heartbeat
     -- must not wait for that row: the old release holds it while it publishes.
-    IF EXISTS (SELECT 1 FROM overbae_datasetimport WHERE id = NEW.id AND NOT attachment) THEN
-        UPDATE overbae_datasetimport AS import SET
-            admitted_at = NEW.admitted_at,
-            finished_at = COALESCE(
-                import.finished_at,
-                CASE WHEN import.state IN ('complete', 'blocked', 'cancelled')
-                    THEN NEW.finished_at END
-            )
-        WHERE import.id = NEW.id AND (
-            import.admitted_at IS DISTINCT FROM NEW.admitted_at
-            OR (import.finished_at IS NULL AND NEW.finished_at IS NOT NULL)
-        );
+    UPDATE overbae_datasetimport AS import SET
+        admitted_at = NEW.admitted_at,
+        finished_at = COALESCE(
+            import.finished_at,
+            CASE WHEN import.state IN ('complete', 'blocked', 'cancelled')
+                THEN NEW.finished_at END
+        )
+    WHERE import.id = NEW.id AND NOT import.attachment AND (
+        import.admitted_at IS DISTINCT FROM NEW.admitted_at
+        OR (import.finished_at IS NULL AND NEW.finished_at IS NOT NULL)
+    );
+    IF NEW.state NOT IN ('finished', 'failed', 'cancelled') THEN
         RETURN NULL;
     END IF;
     INSERT INTO overbae_datasetimport (
         id, project_id, dataset_id, evaluation_id, attachment, state, inputs, source_manifest,
-        queued_at, admitted_at, started_at, finished_at, lease_until, owner, attempts,
-        failure_code, error, result, created_at, updated_at
+        queued_at, admitted_at, started_at, finished_at, attempts, failure_code, error, result,
+        created_at, updated_at
     )
     SELECT
         NEW.id, dataset.project_id, dataset.id,
@@ -66,26 +68,28 @@ BEGIN
                 WHERE dataset_id = dataset.id AND NOT attachment
             )
         ),
-        CASE NEW.state WHEN 'waiting' THEN 'queued' WHEN 'finished' THEN 'complete'
-            WHEN 'failed' THEN 'blocked' ELSE NEW.state END,
-        NEW.inputs, '[]', NEW.queued_at, NEW.admitted_at, NEW.started_at, NEW.finished_at,
-        NEW.lease_until, NEW.owner, 0, NEW.failure_code, NEW.error, '{}',
-        NEW.created_at, NEW.updated_at
+        CASE NEW.state WHEN 'finished' THEN 'complete' WHEN 'failed' THEN 'blocked'
+            ELSE 'cancelled' END,
+        NEW.inputs, '[]', NEW.queued_at, NEW.admitted_at, NEW.started_at, NEW.finished_at, 0,
+        NEW.failure_code, NEW.error, '{}', NEW.created_at, NEW.updated_at
     FROM overbae_dataset AS dataset WHERE dataset.id = NEW.dataset_id
-    ON CONFLICT (id) DO UPDATE SET
-        state = EXCLUDED.state, queued_at = EXCLUDED.queued_at,
-        admitted_at = EXCLUDED.admitted_at, started_at = EXCLUDED.started_at,
-        finished_at = EXCLUDED.finished_at, lease_until = EXCLUDED.lease_until,
-        owner = EXCLUDED.owner, failure_code = EXCLUDED.failure_code, error = EXCLUDED.error,
-        updated_at = EXCLUDED.updated_at
-    -- An import that this release has taken over has another owner.
-    WHERE overbae_datasetimport.owner IS NOT DISTINCT FROM OLD.owner
-        AND overbae_datasetimport.state IN ('queued', 'admitted', 'running');
+    ON CONFLICT (id) DO NOTHING;
     RETURN NULL;
 END $$;
 
 CREATE TRIGGER mirror_landing_work AFTER INSERT OR UPDATE ON overbae_datasetlandingwork
     FOR EACH ROW EXECUTE FUNCTION mirror_landing_work();
+
+-- Only this release admits an import in its own row. Without its old row, the recovery of the
+-- old release cannot take it away again.
+CREATE FUNCTION forget_landing_work() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM overbae_datasetlandingwork WHERE id = NEW.id;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER forget_landing_work AFTER UPDATE OF state ON overbae_datasetimport
+    FOR EACH ROW WHEN (NEW.state = 'admitted') EXECUTE FUNCTION forget_landing_work();
 
 -- The rows there already go through the same trigger.
 UPDATE overbae_datasetlandingwork SET id = id;
@@ -96,7 +100,7 @@ class Migration(migrations.Migration):
     """One row holds an import from its request to its rows.
 
     ``overbae_datasetlandingwork`` stays for one release, with no model. The next release drops
-    it, both triggers and their functions.
+    it, the three triggers, their functions and ``seed_jobs.ADOPT``.
     """
 
     dependencies = [("overbae", "0102_archived_models")]

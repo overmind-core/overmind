@@ -652,9 +652,12 @@ message CountConnectorSpansRequest {
   string trace_attribute = 2;
   optional int64 start_time_ns_gte = 3;
   optional int64 start_time_ns_lt = 4;
+  // Answers with the source trace IDs too, for a connector that imported into several projects.
+  bool with_trace_ids = 5;
 }
 
 message CountConnectorSpansResponse {
   int64 spans = 1;
   int64 traces = 2;
+  repeated string trace_ids = 3;
 }

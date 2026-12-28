@@ -1138,31 +1138,38 @@ impl Store {
         Ok(groups)
     }
 
-    /// How many spans a connector imported, and how many of its source's traces they name in
+    /// How many spans a connector imported, and the source traces that they name in
     /// `trace_attribute`.
-    pub fn count_connector_spans(
+    pub fn connector_source_traces(
         &self,
         credential_id: &str,
         trace_attribute: &str,
         start_gte: Option<i64>,
         start_lt: Option<i64>,
-    ) -> Result<(i64, i64)> {
+    ) -> Result<(i64, Vec<String>)> {
         let conn = self.reader()?;
-        let counts = conn.query_row(
-            &format!(
-                "SELECT count(*), count(DISTINCT json_extract_string(labels, ?))
-                 FROM spans
-                 WHERE {CONNECTOR_CREDENTIAL} = ? AND start_time_ns >= ? AND start_time_ns < ?"
-            ),
+        let mut stmt = conn.prepare(&format!(
+            "SELECT json_extract_string(labels, ?), count(*)
+             FROM spans
+             WHERE {CONNECTOR_CREDENTIAL} = ? AND start_time_ns >= ? AND start_time_ns < ?
+             GROUP BY 1"
+        ))?;
+        let rows = stmt.query_map(
             params![
                 format!("$.\"{trace_attribute}\""),
                 credential_id,
                 start_gte.unwrap_or(i64::MIN),
                 start_lt.unwrap_or(i64::MAX)
             ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
         )?;
-        Ok(counts)
+        let (mut spans, mut traces) = (0, Vec::new());
+        for row in rows {
+            let (trace, count) = row?;
+            spans += count;
+            traces.extend(trace);
+        }
+        Ok((spans, traces))
     }
 
     /// Returns how many spans changed capability.

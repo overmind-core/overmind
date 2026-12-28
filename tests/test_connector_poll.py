@@ -461,7 +461,12 @@ def test_a_reset_reaches_spans_in_a_former_target_project(credential, langfuse):
     sync_until_live(credential)
     assert len(stored_spans(first)) == 2
     save_sync_config(credential, target_project=second)
-    assert reset_connector_import(credential) == 2
+    ConnectorCredential.objects.filter(pk=credential.pk).update(sync_cursor={})
+    sync_until_live(credential)
+    credential.refresh_from_db()
+    # Both projects hold the same two source traces.
+    assert (credential.total_spans_imported, credential.total_traces_imported) == (4, 2)
+    assert reset_connector_import(credential) == 4
     assert not stored_spans(first)
 
 

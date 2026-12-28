@@ -37,6 +37,8 @@ const KEEP_ADDRESS: Duration = Duration::from_secs(10);
 /// A deployment gives a slot its next owner within seconds.
 const FIND_OWNER: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_millis(250);
+/// For the whole answer. The load balancer in front gives up after 60 seconds without a byte.
+const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
 /// The projects of one collector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +152,7 @@ impl Forwarder {
     pub(crate) fn new(state: MultiProjectState) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(2))
+            .timeout(ANSWER_WITHIN)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()

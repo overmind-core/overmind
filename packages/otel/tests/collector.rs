@@ -1761,6 +1761,14 @@ async fn a_connector_counts_its_spans_and_source_traces() {
         (number("spans"), number("traces"))
     };
     assert_eq!(count(json!({})).await, (4, 2));
+    let request = json!({
+        "credentialId": "c", "traceAttribute": "langfuse.trace_id", "withTraceIds": true
+    });
+    let (_, answer) = rpc(&app, "CountConnectorSpans", request).await;
+    let mut ids: Vec<&str> =
+        answer["traceIds"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["s1", "s2"]);
     assert_eq!(count(json!({ "startTimeNsGte": "2000", "startTimeNsLt": "3000" })).await, (1, 1));
     assert_eq!(count(json!({ "credentialId": "none" })).await, (0, 0));
     let quoted = json!({ "credentialId": "c", "traceAttribute": "a\") FROM spans --" });

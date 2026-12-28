@@ -286,6 +286,14 @@ def claim(run_id, owner):
     except DatasetError as exc:
         _block(run, exc.code, str(exc))
         return None
+    limit = settings.DATASET_IMPORT_MAX_QUEUE_SECONDS
+    if limit and run.queued_at < now - timedelta(seconds=limit):
+        _block(
+            run,
+            "queue_timeout",
+            "The source waited too long for an import worker. Retry the import.",
+        )
+        return None
     if len(targets) != len(_target_ids(run)) or _has_source(run, targets):
         _block(run, "source_mismatch", "The import targets changed before the source could land.")
         return None

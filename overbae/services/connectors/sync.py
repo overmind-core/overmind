@@ -42,13 +42,19 @@ def import_projects(credential) -> set:
 
 def count_imported(credential, trace_attribute, **window) -> tuple[int, int]:
     """The spans and the source traces this connector imported (``count_connector_spans``)."""
+    projects = import_projects(credential)
+    # Two projects can hold the same source trace, after the connector changed its target.
+    shared = len(projects) > 1
     counts = [
         otel_collector.count_connector_spans(
-            project_id, str(credential.pk), trace_attribute, **window
+            project_id, str(credential.pk), trace_attribute, with_trace_ids=shared, **window
         )
-        for project_id in import_projects(credential)
+        for project_id in projects
     ]
-    return sum(spans for spans, _ in counts), sum(traces for _, traces in counts)
+    spans = sum(int(count.get("spans") or 0) for count in counts)
+    if shared:
+        return spans, len({trace for count in counts for trace in count.get("traceIds") or []})
+    return spans, int(counts[0].get("traces") or 0)
 
 
 def reset_connector_import(credential) -> int:

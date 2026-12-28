@@ -720,8 +720,9 @@ impl TraceService for TraceServer {
             ));
         }
         let store = self.store.clone();
+        let with_trace_ids = req.with_trace_ids;
         let (spans, traces) = blocking(move || {
-            store.count_connector_spans(
+            store.connector_source_traces(
                 &req.credential_id,
                 &req.trace_attribute,
                 req.start_time_ns_gte,
@@ -731,7 +732,8 @@ impl TraceService for TraceServer {
         .await?;
         Response::ok(CountConnectorSpansResponse {
             spans,
-            traces,
+            traces: traces.len() as i64,
+            trace_ids: if with_trace_ids { traces } else { Vec::new() },
             ..Default::default()
         })
     }

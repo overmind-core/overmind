@@ -179,7 +179,8 @@ def advance(credential_id, run_id):
                 unit, credential=credential, project=credential.project
             )
         ]
-        run.spans_created += upsert_spans(credential.project, spans)
+        for created in upsert_spans(credential.project, spans):
+            run.spans_created += created
         traces.update(str(span["trace_id"]) for span in spans)
         if len(traces) > 10000:
             raise InputValidationError(

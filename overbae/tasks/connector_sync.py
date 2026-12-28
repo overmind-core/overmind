@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import timedelta
 from itertools import batched
 from math import ceil
@@ -30,11 +30,13 @@ _MAX_SYNC_RETRIES = 12
 _CHUNK_DEADLINE = 60 * 18
 
 
-def upsert_spans(project, span_dicts: Iterable[dict[str, Any]]) -> int:
-    """Store imported spans; returns how many are new. The collector keeps the span it has unless
-    the incoming one has a higher ``connector.version`` or repairs an incomplete ancestry."""
+def upsert_spans(project, span_dicts: Iterable[dict[str, Any]]) -> Iterator[int]:
+    """Store imported spans; yields how many are new after each export, so that a failure keeps
+    the count of what is stored. The collector keeps the span it has unless the incoming one has
+    a higher ``connector.version`` or repairs an incomplete ancestry."""
     # Every export is one durable transaction in the collector, so a small one costs as much.
-    return sum(ingest_spans(project.id, batch) for batch in batched(span_dicts, 500, strict=False))
+    for batch in batched(span_dicts, 500, strict=False):
+        yield ingest_spans(project.id, batch)
 
 
 def _save_sync_state(credential, **fields) -> None:
@@ -142,21 +144,16 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
         window_to=page.window_to,
     )
 
-    imported = 0
-    traces_seen = len(page.units)
-    run.traces_seen = traces_seen
+    run.traces_seen = len(page.units)
     trace_attribute = f"{adapter.source}.trace_id"
+    page_spans = (
+        span
+        for unit in page.units
+        for span in adapter.to_span_dicts(unit, credential=credential, project=target_project)
+    )
     try:
-        imported = upsert_spans(
-            target_project,
-            (
-                span
-                for unit in page.units
-                for span in adapter.to_span_dicts(
-                    unit, credential=credential, project=target_project
-                )
-            ),
-        )
+        for created in upsert_spans(target_project, page_spans):
+            run.spans_created += created
         # Pages can repeat a tree and chunks can retry or die, so the stored spans are counted.
         spans, traces = count_imported(credential, trace_attribute)
     except Exception as exc:
@@ -168,7 +165,6 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
 
     run.status = ConnectorSyncRun.Status.COMPLETED
     run.finished_at = timezone.now()
-    run.spans_created = imported
     run.save()
 
     credential.refresh_from_db()
@@ -195,8 +191,8 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
         status = "live" if page.mode == "live" else "backfill_complete"
         return {
             "status": status,
-            "imported": imported if page.mode == "live" else new_traces,
-            "traces": traces_seen,
+            "imported": run.spans_created if page.mode == "live" else new_traces,
+            "traces": run.traces_seen,
         }
 
     _save_sync_state(
@@ -216,7 +212,7 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
     )
     return {
         "status": "live_continuing" if page.mode == "live" else "backfilling",
-        "imported": imported if page.mode == "live" else new_traces,
+        "imported": run.spans_created if page.mode == "live" else new_traces,
         "windows_remaining": page.next_state.get("windows_remaining"),
     }
 
