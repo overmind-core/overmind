@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import batched, chain
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +75,7 @@ class Landing:
             raise LandError(f"position must be one of {', '.join(SPLIT_POSITIONS)}.")
         try:
             train, evaluation, report = split_rows(
-                self.rows,
+                self.rows if hasattr(self.rows, "__len__") else list(self.rows),
                 eval_percent=eval_percent,
                 position=position,
                 group_by=group_by,
@@ -108,7 +109,7 @@ def prepare(
     dataset, landing, *, path, state=Dataset.State.IDLE, infer_capability=True, on_progress=None
 ):
     manifest = landing.manifest
-    # Traces stream with no count up front; the counter then has no total.
+    # Traces stream with no count up front; the writing counter then has no total.
     total = len(landing.rows) if hasattr(landing.rows, "__len__") else None
 
     def progress(detail):
@@ -125,6 +126,7 @@ def prepare(
     path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     store.write_rows(path, checked_rows(), manifest)
+    total = store.row_count(path)
     written = time.monotonic()
     operations.check_cancelled(dataset.id)
     sources = landing.spec.get("sources", [])
@@ -651,17 +653,6 @@ def trace_row(
     }
 
 
-def _chunks(items: Iterable[str], size: int) -> Iterator[list[str]]:
-    batch: list[str] = []
-    for item in items:
-        batch.append(item)
-        if len(batch) >= size:
-            yield batch
-            batch = []
-    if batch:
-        yield batch
-
-
 def _score(spans: list[Span]) -> float | None:
     # Scoped imports use their invocation root, never a sibling or enclosing trace score.
     attrs = _root(spans).eval_attributes or {}
@@ -702,13 +693,6 @@ def _preferred_spans(spans: list[Span], capability_id: str | None) -> list[Span]
     )
 
 
-def _spans_by_trace(project_id: Any, chunk: list[str]) -> dict[str, list[Span]]:
-    try:
-        return otel_collector.fetch_traces(project_id, chunk)
-    except otel_collector.CollectorError as exc:
-        raise LandError(str(exc)) from exc
-
-
 def iter_trace_rows(
     project_id: Any,
     trace_ids: Iterable[str],
@@ -716,46 +700,56 @@ def iter_trace_rows(
     on_progress: Any = None,
     preferred_capability_id: str | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """One query per chunk of traces, then pure assembly; a trace whose spans
+    """One row per trace, assembled as the collector hands the traces over; a trace whose spans
     are gone is skipped."""
     done = 0
-    for chunk in _chunks(trace_ids, TRACE_CHUNK):
-        by_trace = _spans_by_trace(project_id, chunk)
-        for trace_id in chunk:
-            trace_spans = by_trace.get(trace_id)
-            if not trace_spans:
-                continue
-            scoped = _preferred_spans(trace_spans, preferred_capability_id)
-            score = _score(scoped)
-            try:
-                row = trace_row(scoped, score=score, capability_id=preferred_capability_id)
-            except Exception:  # noqa: BLE001 — one unreadable trace must not sink the batch
-                logger.warning("trace %s did not land", trace_id, exc_info=True)
-                continue
-            yield bounded_row(row)
+    for chunk in batched(trace_ids, TRACE_CHUNK, strict=False):
+        try:
+            for trace_id, trace_spans in otel_collector.iter_traces(project_id, chunk):
+                scoped = _preferred_spans(trace_spans, preferred_capability_id)
+                try:
+                    row = trace_row(
+                        scoped, score=_score(scoped), capability_id=preferred_capability_id
+                    )
+                except Exception:  # noqa: BLE001 — one unreadable trace must not sink the batch
+                    logger.warning("trace %s did not land", trace_id, exc_info=True)
+                    continue
+                yield bounded_row(row)
+        except otel_collector.CollectorError as exc:
+            raise LandError(str(exc)) from exc
         done += len(chunk)
         if on_progress:
             on_progress(done)
 
 
 def read_traces(project_id: Any, spec: dict[str, Any], *, on_progress: Any = None) -> Landing:
-    """One row per trace, in selection order. ``spec`` is a ``TraceSource`` payload."""
+    """One row per trace, in selection order, read while the landing writes them. ``spec`` is a
+    ``TraceSource`` payload."""
     try:
         source = selection.TraceSource.parse(spec)
-        rows = list(
-            iter_trace_rows(
+    except selection.TraceSourceError as exc:
+        raise LandError(str(exc)) from exc
+
+    def stream():
+        try:
+            yield from iter_trace_rows(
                 project_id,
                 source.iter_trace_ids(project_id),
                 on_progress=on_progress,
                 preferred_capability_id=source.preferred_capability_id,
             )
-        )
-    except selection.TraceSourceError as exc:
-        raise LandError(str(exc)) from exc
-    if not rows:
+        except selection.TraceSourceError as exc:
+            raise LandError(str(exc)) from exc
+
+    rows = stream()
+    first = next(rows, None)
+    if first is None:
         raise LandError("No traces matched. Widen the selection or check the project.")
     return Landing(
-        rows, kind=Dataset.SourceKind.TRACES, spec=source.spec(), manifest=list(TRACE_MANIFEST)
+        chain([first], rows),
+        kind=Dataset.SourceKind.TRACES,
+        spec=source.spec(),
+        manifest=list(TRACE_MANIFEST),
     )
 
 

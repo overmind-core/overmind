@@ -172,17 +172,20 @@ def advance(credential_id, run_id):
         page = adapter.fetch_page(run.result["cursor"])
         require_owner(run)
         traces = set(run.result["trace_ids"])
-        with transaction.atomic():
-            for unit in page.units:
-                spans = adapter.to_span_dicts(
-                    unit, credential=credential, project=credential.project
-                )
-                run.spans_created += upsert_spans(credential.project, spans, credential=credential)
-                traces.update(str(span["trace_id"]) for span in spans)
-            if len(traces) > 10000:
-                raise InputValidationError(
-                    "The import exceeds the dataset trace limit; narrow the connector window"
-                )
+        spans = [
+            span
+            for unit in page.units
+            for span in adapter.to_span_dicts(
+                unit, credential=credential, project=credential.project
+            )
+        ]
+        for created in upsert_spans(credential.project, spans):
+            run.spans_created += created
+        traces.update(str(span["trace_id"]) for span in spans)
+        if len(traces) > 10000:
+            raise InputValidationError(
+                "The import exceeds the dataset trace limit; narrow the connector window"
+            )
         run.traces_seen = len(traces)
         pages = run.result["pages"] + 1
         run.result = {

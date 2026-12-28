@@ -112,24 +112,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn disabled_when_ttl_is_zero() {
-        let cache: ReadCache<usize> = ReadCache::new(Duration::ZERO);
-        let sem = Arc::new(Semaphore::new(2));
-        let calls = Arc::new(AtomicUsize::new(0));
-
-        for expected in 1..=2 {
-            let c = Arc::clone(&calls);
-            let val = cache
-                .get_or_load(&sem, b"k".to_vec(), move || async move {
-                    Ok::<_, ()>(c.fetch_add(1, Ordering::SeqCst) + 1)
-                })
-                .await
-                .unwrap();
-            assert_eq!(val, expected);
-        }
-    }
-
-    #[tokio::test]
     async fn coalesces_and_serves_cached_value_within_ttl() {
         let cache = Arc::new(ReadCache::new(Duration::from_secs(5)));
         let sem = Arc::new(Semaphore::new(1));

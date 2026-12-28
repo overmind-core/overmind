@@ -17,6 +17,7 @@ from overbae.services.datasets import (
     land,
     paths,
     pipeline_packages,
+    pipeline_run,
     pipeline_runner,
     store,
     workbench,
@@ -131,7 +132,9 @@ def test_three_hundred_thousand_orders_land_and_publish_a_batched_script_within_
         request_key="decide",
         pipeline=pipeline.pk,
     )
-    _timed(180, lambda: workbench.execute(run.pk, script_executor=pipeline_runner.execute_script))
+    _timed(
+        180, lambda: pipeline_run.execute(run.pk, script_executor=pipeline_runner.execute_script)
+    )
     run.refresh_from_db()
     dataset.refresh_from_db()
     assert run.state == "completed", run.error

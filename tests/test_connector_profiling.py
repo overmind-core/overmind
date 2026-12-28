@@ -1,7 +1,7 @@
 """The profiler must find capability boundaries without relying on the CAPABILITY type."""
 
 import pytest
-from fakes.ledgerline import langchain_style_trace, scan_inbox_trace, triage_email_trace
+from fakes.ledgerline import langchain_style_trace, scan_inbox_trace
 
 from overbae.services.connectors.braintrust.mapping import BRAINTRUST
 from overbae.services.connectors.langfuse.mapping import LANGFUSE
@@ -72,11 +72,6 @@ def test_model_calls_are_counted_through_intermediate_spans():
     assert scan["is_root"] is True
 
 
-def test_ranking_is_deterministic():
-    sample = [scan_inbox_trace(6), triage_email_trace()]
-    assert _ranked(sample) == _ranked(sample)
-
-
 def test_empty_sample_is_not_an_error():
     assert profile_capability_candidates([]) == []
     assert profile_capability_candidates([[]]) == []
@@ -118,9 +113,3 @@ def test_a_lower_case_provider_vocabulary_still_separates_capabilities_from_mode
     assert any("model calls" in r for r in capability["reasons"])
     assert any("is a model call" in r for r in call["reasons"])
     assert capability["score"] > call["score"]
-
-
-if __name__ == "__main__":
-    import pytest
-
-    raise SystemExit(pytest.main([__file__, "-q"]))

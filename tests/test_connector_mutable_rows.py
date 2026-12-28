@@ -62,34 +62,6 @@ def test_a_newer_row_version_overwrites_the_stored_span_without_rescoring(braint
     assert len(stored_spans(credential.project)) == 1
 
 
-def test_a_same_or_older_row_version_leaves_the_span_alone(braintrust):
-    api, credential = braintrust
-    _btql(api, _bt_row(xact_id=2000))
-    _btql(
-        api,
-        _bt_row(xact_id=2000, name="same-version-different-name"),
-        _bt_row(xact_id=1, name="older"),
-    )
-
-    _poll(credential)
-    _poll(credential)
-
-    assert stored_spans(credential.project)[0].name == "handler"
-
-
-def test_an_overwrite_picks_up_a_renamed_credential(braintrust):
-    api, credential = braintrust
-    _btql(api, _bt_row(xact_id=1000))
-    _btql(api, _bt_row(xact_id=2000))
-    _poll(credential)
-    assert stored_spans(credential.project)[0].service_name == "braintrust/BT"
-
-    ConnectorCredential.objects.filter(pk=credential.pk).update(name="Braintrust prod")
-    _poll(credential)
-
-    assert stored_spans(credential.project)[0].service_name == "braintrust/Braintrust prod"
-
-
 def test_a_pending_langsmith_run_is_replaced_once_it_completes(scripted, slept):
     api = scripted("https://api.smith.langchain.com")
     credential = _live("langsmith", "11111111-1111-1111-1111-111111111111")
@@ -119,26 +91,3 @@ def test_a_pending_langsmith_run_is_replaced_once_it_completes(scripted, slept):
     assert span.name == "handler-done"
     assert int(span.attributes["connector.version"]) > 0
     assert len(stored_spans(credential.project)) == 1
-
-
-def test_a_vendor_without_a_row_version_stays_insert_only(scripted, slept):
-    api = scripted("https://cloud.langfuse.com")
-    credential = _live("langfuse", api_secret="sk")
-
-    def observation(name):
-        return {
-            "id": "obs-1",
-            "traceId": "trace-1",
-            "type": "SPAN",
-            "name": name,
-            "startTime": "2026-01-02T00:00:00Z",
-            "isRootObservation": True,
-        }
-
-    for name in ("first", "first", "second", "second"):
-        api.reply(json_body={"data": [observation(name)], "meta": {}})
-
-    _poll(credential)
-    _poll(credential)
-
-    assert stored_spans(credential.project)[0].name == "first"

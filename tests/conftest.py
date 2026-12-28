@@ -403,7 +403,7 @@ def frozen_dataset(project, rows=None, *, capability=None, name="ds", contract=N
 def import_version(dataset, records, *, name="Native transformation"):
     from uuid import uuid4
 
-    from overbae.services.datasets import workbench
+    from overbae.services.datasets import pipeline_run, workbench
 
     source = dataset.active_cell
     imported = {"imported_rows": records}
@@ -427,7 +427,7 @@ def import_version(dataset, records, *, name="Native transformation"):
         **imported,
         provenance="Explicit transformation supplied by the test's native-agent fixture.",
     )
-    workbench.execute(run.pk)
+    pipeline_run.execute(run.pk)
     run.refresh_from_db()
     assert run.state == "completed", run.error
     dataset.refresh_from_db()

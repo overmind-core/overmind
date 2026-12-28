@@ -8,7 +8,6 @@ from typing import Any
 import httpx
 import pytest
 from django.utils import timezone
-from factories import make_span
 from fakes.vendors import (
     BraintrustAPI,
     GalileoAPI,
@@ -17,7 +16,7 @@ from fakes.vendors import (
     support_desk_trace,
 )
 
-from collector import make_connector, store_spans
+from collector import make_connector
 from overbae.services.connectors import get_adapter
 from overbae.services.connectors.braintrust.client import (
     BraintrustAuthError,
@@ -38,7 +37,6 @@ from overbae.services.connectors.langsmith.client import (
     LangSmithError,
     LangSmithTimeoutError,
 )
-from overbae.tasks.connector_sync import sync_connector_chunk
 
 pytestmark = pytest.mark.covers("vendor-connectors")
 
@@ -241,21 +239,6 @@ def test_a_live_poll_imports_each_trace_whole_as_one_unit(vendor, connected, sle
     assert len(units[0].records) == len(steps)
 
 
-@pytest.mark.parametrize("vendor", VENDORS)
-def test_a_backfill_walks_its_windows_then_turns_to_live_polling(
-    vendor, connected, slept, trace_collector
-):
-    _api, _steps, adapter = connected(vendor, lookback_days=2)
-    state: dict = {}
-    for _ in range(50):
-        page = adapter.fetch_page(state)
-        state = page.next_state
-        if page.done:
-            break
-    assert page.done is True
-    assert state["mode"] == "live"
-
-
 @pytest.mark.parametrize("vendor", ["langsmith", "braintrust", "galileo"])
 def test_a_fetch_without_a_source_project_is_refused(vendor, connected, slept):
     _api, _steps, adapter = connected(vendor, source="")
@@ -274,7 +257,7 @@ def test_discovery_reads_the_project_the_wizard_offers_not_the_saved_one(vendor,
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-def test_a_backfill_reaches_back_only_as_far_as_the_configured_lookback(
+def test_a_backfill_walks_the_configured_lookback_then_turns_to_live_polling(
     vendor, connected, slept, trace_collector
 ):
     _api, _steps, adapter = connected(vendor, lookback_days=2)
@@ -285,6 +268,8 @@ def test_a_backfill_reaches_back_only_as_far_as_the_configured_lookback(
         state = page.next_state
         if page.done:
             break
+    assert page.done is True
+    assert state["mode"] == "live"
     assert earliest >= timezone.now() - timedelta(days=2, minutes=1)
 
 
@@ -308,42 +293,3 @@ def test_galileo_honors_saved_history_bounds_and_unbounded_history(connected, sl
     _api, _steps, adapter = connected("galileo", lookback_days=None)
     page = adapter.fetch_page({})
     assert page.window_from.year == 1
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("vendor", ["langsmith", "langfuse"])
-def test_complete_tree_repairs_a_partial_span_at_an_equal_or_absent_version(
-    vendor, connected, slept, trace_collector
-):
-    _api, _steps, adapter = connected(vendor)
-    credential = adapter.credential
-    page = adapter.fetch_page({"mode": "live"})
-    spans = adapter.to_span_dicts(page.units[0], credential=credential)
-    expected = next(span for span in spans if span["parent_span_id"])
-    stored = make_span(
-        credential.project,
-        **{
-            **expected,
-            "parent_span_id": None,
-            "span_type": "entry_point",
-            "attributes": {**expected["attributes"], "connector.incomplete_ancestry": True},
-            "eval_attributes": {"score": 0.1},
-        },
-    )
-    store_spans(credential.project, stored)
-    credential.sync_cursor = {"mode": "live"}
-    credential.save(update_fields=["sync_cursor"])
-    sync_connector_chunk(str(credential.pk))
-    from overbae.services.otel_collector import fetch_traces
-
-    stored = next(
-        span
-        for span in fetch_traces(credential.project_id, [expected["trace_id"]])[
-            expected["trace_id"]
-        ]
-        if span.span_id == stored.span_id
-    )
-    assert stored.parent_span_id == expected["parent_span_id"]
-    assert stored.span_type == expected["span_type"]
-    assert not stored.attributes.get("connector.incomplete_ancestry")
-    assert "score" not in stored.eval_attributes

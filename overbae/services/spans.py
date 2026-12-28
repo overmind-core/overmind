@@ -155,42 +155,6 @@ def coalesce_genai_attrs(attrs: dict[str, Any]) -> dict[str, Any]:
     return attrs
 
 
-# Last-resort hints for classify_span_type, when neither an explicit tag nor a
-# GenAI ``execute_tool`` marker is present.
-_TOOL_NAME_HINTS = ("tool", "function_call", "function.call", "execute_tool")
-# Third-party instrumentors (openinference: langchain, llama-index, ...) stamp
-# their own kind taxonomy.
-_OPENINFERENCE_SPAN_TYPES = {
-    "llm": SpanType.LLM_CALL,
-    "embedding": SpanType.LLM_CALL,
-    "tool": SpanType.TOOL_CALL,
-    "retriever": SpanType.RETRIEVAL,
-    "reranker": SpanType.RETRIEVAL,
-    "chain": SpanType.WORKFLOW,
-    "agent": SpanType.WORKFLOW,
-    "guardrail": SpanType.WORKFLOW,
-    "evaluator": SpanType.WORKFLOW,
-}
-
-
-def classify_span_type(span_name: str, attrs: dict[str, Any]) -> str:
-    """The type an eval matrix row names, as the collector's ``classify_span_type`` decides it.
-    Everything unmatched is an ``llm_call``, so that type is not evidence of one."""
-    explicit = attrs.get(oc_attrs.SPAN_TYPE) or attrs.get("overmind.span_type") or attrs.get("type")
-    if isinstance(explicit, str) and explicit:
-        return {"llm": SpanType.LLM_CALL, "tool": SpanType.TOOL_CALL}.get(explicit, explicit)
-    oi_kind = str(attrs.get("openinference.span.kind") or "").strip().lower()
-    if oi_kind in _OPENINFERENCE_SPAN_TYPES:
-        return _OPENINFERENCE_SPAN_TYPES[oi_kind]
-    op = str(attrs.get("gen_ai.operation.name") or "").strip().lower()
-    if op == "execute_tool" or attrs.get(oc_attrs.TOOL_NAME):
-        return SpanType.TOOL_CALL
-    name = (span_name or "").lower()
-    if any(hint in name for hint in _TOOL_NAME_HINTS):
-        return SpanType.TOOL_CALL
-    return SpanType.LLM_CALL
-
-
 def span_from_record(project_id, record: dict[str, Any]) -> Span:
     """A ``Span`` from a collector ``SpanRecord``."""
     attrs = coalesce_genai_attrs(dict(record.get("attributes") or {}))
@@ -210,7 +174,7 @@ def span_from_record(project_id, record: dict[str, Any]) -> Span:
         trace_id=str(record["trace_id"]),
         parent_span_id=record.get("parent_span_id") or None,
         project_id=project_id,
-        span_type=classify_span_type(name, attrs),
+        span_type=str(record.get("span_type") or ""),
         operation=str(operation),
         name=name,
         kind=int(record.get("kind") or 0),

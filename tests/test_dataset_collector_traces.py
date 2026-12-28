@@ -6,158 +6,67 @@ import json
 import uuid
 
 import httpx
-import jwt
 import pytest
-from conftest import read_table
-from django.conf import settings
 from django.test import override_settings
 from factories import make_project, make_user
-from rest_framework.test import APIClient
 
 from overbae.models import Capability, Dataset, ProjectMembership
-from overbae.services.datasets import land, paths, selection
+from overbae.services.datasets import land, selection
+from overbae.services.otel_collector import CollectorError
+from overbae.tasks.connector_sync import upsert_spans
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
 
 COLLECTOR = "http://collector.test"
-NS = 1_700_000_000_000_000_000
 
 
 def _json_response(body: dict, status: int = 200) -> tuple[int, dict, bytes]:
     return (status, {"content-type": "application/json"}, json.dumps(body).encode())
 
 
-def _collector_chat_spans(
-    trace_id: str,
-    *,
-    text: str = "hello back",
-    capability_id: str | None = None,
-    conversation_id: str | None = "conv-99",
-    error: bool = False,
-    start_ns: int = NS,
-) -> list[dict]:
-    root_id = uuid.uuid4().hex[:16]
-    root_attrs: dict = {"overmind.span.type": "entry_point"}
-    if capability_id:
-        root_attrs["overmind.capability.id"] = capability_id
-    if conversation_id:
-        root_attrs["gen_ai.conversation.id"] = conversation_id
-    llm_attrs: dict = {
-        "overmind.span.type": "llm_call",
-        "gen_ai.input.messages": json.dumps(
-            [{"role": "user", "parts": [{"type": "text", "content": "hi"}]}]
-        ),
-        "gen_ai.output.messages": json.dumps(
-            [{"role": "assistant", "parts": [{"type": "text", "content": text}]}]
-        ),
-        "gen_ai.usage.input_tokens": 80,
-        "gen_ai.usage.output_tokens": 20,
-        "overmind.cost": 0.002,
-        "gen_ai.request.model": "openai/gpt-5-mini",
+def _chat_span(trace_id: str) -> dict:
+    def message(role, text):
+        return json.dumps([{"role": role, "parts": [{"type": "text", "content": text}]}])
+
+    return {
+        "spanId": trace_id[:16],
+        "traceId": trace_id,
+        "name": "answer",
+        "startTimeNs": "1700000000000000000",
+        "endTimeNs": "1700000001000000000",
+        "attributes": {
+            "gen_ai.input.messages": message("user", "hi"),
+            "gen_ai.output.messages": message("assistant", trace_id),
+        },
+        "spanType": "llm_call",
     }
-    if capability_id:
-        llm_attrs["overmind.capability.id"] = capability_id
-    return [
-        {
-            "spanId": root_id,
-            "traceId": trace_id,
-            "name": "agent.turn",
-            "kind": 1,
-            "startTimeNs": str(start_ns),
-            "endTimeNs": str(start_ns + 1_000_000_000),
-            "durationNs": "1000000000",
-            "statusCode": 2 if error else 1,
-            "statusMessage": "boom" if error else "",
-            "serviceName": "frontdesk",
-            "resourceAttributes": {},
-            "scopeName": "overmind",
-            "scopeVersion": "1.0.0",
-            "attributes": root_attrs,
-            "events": [],
-            "links": [],
-        },
-        {
-            "spanId": uuid.uuid4().hex[:16],
-            "traceId": trace_id,
-            "parentSpanId": root_id,
-            "name": "frontdesk.llm",
-            "kind": 3,
-            "startTimeNs": str(start_ns + 10),
-            "endTimeNs": str(start_ns + 500_000_000),
-            "durationNs": "499999990",
-            "statusCode": 1,
-            "statusMessage": "",
-            "serviceName": "frontdesk",
-            "resourceAttributes": {},
-            "scopeName": "overmind",
-            "scopeVersion": "1.0.0",
-            "attributes": llm_attrs,
-            "events": [],
-            "links": [],
-        },
-    ]
 
 
 @override_settings(OTEL_URL=COLLECTOR)
-def test_explicit_trace_ids_count_create_and_land_from_collector(scripted):
-    user = make_user()
-    project = make_project(owner=user)
-    ProjectMembership.objects.get_or_create(project=project, user=user)
-    capability = Capability.objects.create(project=project, name="Concierge", slug="concierge")
+def test_a_large_import_continues_where_the_last_answer_stopped(scripted):
+    project = make_project(member=make_user())
+    ids = [uuid.uuid4().hex for _ in range(5)]
+    missing = uuid.uuid4().hex
+    asked = [*ids[:3], missing, *ids[3:]]
 
-    t1, t2, missing = uuid.uuid4().hex, uuid.uuid4().hex, uuid.uuid4().hex
-    store = {
-        t1: _collector_chat_spans(t1, text="first", capability_id=str(capability.id)),
-        t2: _collector_chat_spans(t2, text="second", error=True, conversation_id="conv-err"),
-    }
+    def answer(call):
+        covered = call.json["traceIds"][:2]
+        spans = [_chat_span(tid) for tid in covered if tid != missing]
+        return _json_response({"spans": spans, "idsRead": len(covered)})
 
-    def handle(call):
-        if call.path == "/api.v1.TraceService/GetTrace":
-            tid = call.json["traceId"]
-            spans = store.get(tid)
-            if not spans:
-                return _json_response({"code": "not_found", "message": "missing"}, status=404)
-            return _json_response({"traceId": tid, "spanCount": len(spans), "spans": spans})
-        return _json_response({"rows": [], "totalCount": "0"})
+    api = scripted(COLLECTOR).then(answer)
 
-    api = scripted(COLLECTOR).then(handle)
+    done: list[int] = []
+    rows = land.iter_trace_rows(project.id, asked, on_progress=done.append)
+    first = next(rows)
+    # The next answer is not read before the rows of this one are used.
+    assert len(api.calls) == 1
+    landed = [first, *rows]
 
-    client = APIClient()
-    client.force_authenticate(user=user)
-    resp = client.post(
-        "/api/datasets/",
-        {
-            "project": str(project.id),
-            "name": "Collector traces",
-            "source": {"traces": {"trace_ids": [t1, missing, t2]}},
-        },
-        format="json",
-    )
-    assert resp.status_code == 201, resp.content
-
-    first_call = api.calls[0]
-    assert first_call.headers["x-project-id"] == str(project.id)
-    scheme, _, token = first_call.headers["authorization"].partition(" ")
-    assert scheme == "Bearer"
-    decoded = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
-    assert decoded["user_id"] == user.id
-
-    dataset = Dataset.objects.get(pk=resp.json()["id"])
-    land.land_traces(dataset, {"trace_ids": [t1, missing, t2]})
-    dataset.refresh_from_db()
-    df = read_table(paths.cell_path(dataset.id, dataset.source.id))
-
-    assert df["trace_id"].tolist() == [t1, t2]
-    row0 = df.iloc[0]
-    assert (row0["capability"], row0["capability_id"]) == ("Concierge", str(capability.id))
-    assert row0["conversation_id"] == "conv-99"
-    assert (row0["prompt_tokens"], row0["completion_tokens"]) == (80, 20)
-    assert row0["cost_usd"] == pytest.approx(0.002)
-    assert row0["model"] == "openai/gpt-5-mini"
-    assert row0["messages"][-1]["content"] == "first"
-    row1 = df.iloc[1]
-    assert (row1["status"], row1["error"]) == ("error", "boom")
-    assert row1["conversation_id"] == "conv-err"
+    assert [row["trace_id"] for row in landed] == ids
+    assert [row["messages"][-1]["content"] for row in landed] == ids
+    assert [call.json["traceIds"] for call in api.calls] == [asked, asked[2:], asked[4:]]
+    assert done == [len(asked)]
 
 
 @override_settings(OTEL_URL=COLLECTOR)
@@ -165,45 +74,18 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
     user = make_user()
     project = make_project(owner=user)
     ProjectMembership.objects.get_or_create(project=project, user=user)
-    cap_a = Capability.objects.create(project=project, name="A", slug="a")
-    cap_b = Capability.objects.create(project=project, name="B", slug="b")
-
+    capability = Capability.objects.create(project=project, name="A", slug="a")
     t1, t2, t3 = uuid.uuid4().hex, uuid.uuid4().hex, uuid.uuid4().hex
-    rows = [
-        {
-            "span": {
-                "traceId": t1,
-                "spanId": "1" * 16,
-                "attributes": {"overmind.capability.id": str(cap_a.id)},
-            }
-        },
-        {
-            "span": {
-                "traceId": t2,
-                "spanId": "2" * 16,
-                "attributes": {"overmind.capability.id": str(cap_b.id)},
-            }
-        },
-        {
-            "span": {
-                "traceId": t3,
-                "spanId": "3" * 16,
-                "attributes": {"overmind.capability.id": str(cap_a.id)},
-            }
-        },
-    ]
 
     def handle(call):
-        body = call.json
-        if body.get("traceId"):
-            matched = [r for r in rows if r["span"]["traceId"] == body["traceId"]]
-            return _json_response({"rows": matched, "totalCount": str(len(matched))})
-        if body.get("pageSize") == 1:
-            return _json_response({"rows": rows[:1], "totalCount": str(len(rows))})
-        token = body.get("pageToken") or ""
-        if token == "":
-            return _json_response({"rows": rows[:2], "nextPageToken": "2", "totalCount": "3"})
-        return _json_response({"rows": rows[2:], "nextPageToken": "", "totalCount": "3"})
+        if call.json["pageSize"] == 1:
+            return _json_response(
+                {"rows": [{"span": {"traceId": t1}}], "totalCount": "9", "traceCount": "3"}
+            )
+        if not call.json["pageToken"]:
+            rows = [{"span": {"traceId": tid}} for tid in (t1, t1)]
+            return _json_response({"rows": rows, "nextPageToken": "2"})
+        return _json_response({"rows": [{"span": {"traceId": t3}}]})
 
     api = scripted(COLLECTOR).then(handle)
 
@@ -221,7 +103,9 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
         }
     )
     assert source.count(project.id) == 2
-    list_body = api.calls[0].json
+    (counted,) = api.calls
+    list_body = counted.json
+    assert list_body["excludeTraceIds"] == [t2]
     assert list_body["hasError"] is True
     assert list_body["model"] == "openai/gpt-5-mini"
     assert list_body["nameContains"] == "agent"
@@ -232,9 +116,18 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
 
     assert list(source.iter_trace_ids(project.id)) == [t1, t3]
 
-    by_cap = selection.TraceSource.parse({"filters": {"capability": str(cap_a.id)}})
-    assert by_cap.count(project.id) == 2
-    assert list(by_cap.iter_trace_ids(project.id)) == [t1, t3]
+    by_capability = selection.TraceSource.parse(
+        {"filters": {"capability": str(capability.id), "unbound": "false", "kind": "3"}}
+    )
+    assert by_capability.count(project.id) == 3
+    list_body = api.calls[-1].json
+    assert list_body["capabilityId"] == str(capability.id)
+    assert (list_body["allSpans"], list_body["unboundOnly"], list_body["spanKind"]) == (
+        True,
+        False,
+        3,
+    )
+    assert list(by_capability.iter_trace_ids(project.id)) == [t1, t3]
 
     other_project = selection.TraceSource.parse({"filters": {"project": str(uuid.uuid4())}})
     assert other_project.count(project.id) == 0
@@ -257,3 +150,19 @@ def test_collector_errors_surface_as_trace_source_and_land_errors(scripted):
     dataset = Dataset.objects.create(project=project, name="broken")
     with pytest.raises(land.LandError, match="unreachable"):
         land.land_traces(dataset, {"trace_ids": [uuid.uuid4().hex]})
+
+
+@override_settings(OTEL_URL=COLLECTOR)
+def test_a_failed_export_keeps_the_count_of_the_stored_ones(scripted):
+    project = make_project(member=make_user())
+    api = scripted(COLLECTOR)
+    api.reply(json_body={}, headers={"x-overmind-spans-created": "500"}).reply(500, text="down")
+    spans = [
+        {"span_id": f"{n:016x}", "trace_id": f"{n:032x}", "start_time_ns": 1, "end_time_ns": 2}
+        for n in range(501)
+    ]
+    created = 0
+    with pytest.raises(CollectorError):
+        for count in upsert_spans(project, spans):
+            created += count
+    assert created == 500

@@ -72,6 +72,16 @@ mod tests {
                 "tool_call",
             ),
             ("run", json!({ "gen_ai.tool.name": "search" }), "tool_call"),
+            ("run", json!({ "overmind.span_type": "tool_call" }), "tool_call"),
+            ("run", json!({ "type": "tool_call" }), "tool_call"),
+            ("run", json!({ "openinference.span.kind": "RETRIEVER" }), "retrieval"),
+            ("run", json!({ "openinference.span.kind": "TOOL" }), "tool_call"),
+            ("a_tool", json!({ "openinference.span.kind": "LLM" }), "llm_call"),
+            (
+                "run",
+                json!({ "overmind.span.type": "retrieval", "openinference.span.kind": "LLM" }),
+                "retrieval",
+            ),
             ("call_tool", json!({}), "tool_call"),
             ("anything", json!({}), "llm_call"),
         ] {

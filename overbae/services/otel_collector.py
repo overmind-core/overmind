@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 import warnings
 from collections.abc import Iterable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
+from itertools import batched
 from typing import Any
 from uuid import UUID
 
 import httpx
 import jwt
+import orjson
 from django.conf import settings
 from django.db import connections
 from django.utils.dateparse import parse_datetime
@@ -27,14 +29,17 @@ from overbae.services.spans import Span, span_from_record
 logger = logging.getLogger(__name__)
 
 _RPC_LIST_TRACES = "/api.v1.TraceService/ListTraces"
-_RPC_GET_TRACE = "/api.v1.TraceService/GetTrace"
+_RPC_READ_SPANS = "/api.v1.TraceService/ReadSpans"
 _TIMEOUT_SECONDS = 15.0
 # A collector deployment and a slow judge both fit.
 _SCORE_SECONDS = 900
 _SCORE_RETRY_SECONDS = 2
-_LIST_PAGE_SIZE = 500
-_FETCH_WORKERS = 8
-_EXACT_EXCLUDE_CAP = 50
+# An answer holds up to 16 MB of text, and the load balancer waits 60 seconds.
+_READ_SECONDS = 55
+# The most rows or IDs in one request.
+_PAGE_SIZE = 500
+# The collector refuses an export over 32 MB.
+_EXPORT_BYTES = 24 * 1024 * 1024
 _ORDER_FIELDS = {
     "duration_ns": "ORDER_FIELD_DURATION",
     "model": "ORDER_FIELD_MODEL",
@@ -94,16 +99,21 @@ def _headers(project_id: Any, token: str | None) -> dict[str, str]:
     return headers
 
 
-def _client(
-    project_id: Any, token_type: str = "access", timeout: float = _TIMEOUT_SECONDS
-) -> httpx.Client:
-    token = _token_for_project(project_id, token_type)
-    return httpx.Client(
-        base_url=_base_url(),
-        headers=_headers(project_id, token),
-        timeout=timeout,
-        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
-    )
+@cache
+def _http() -> httpx.Client:
+    """One connection pool for each process."""
+    return httpx.Client(limits=httpx.Limits(max_connections=None, max_keepalive_connections=32))
+
+
+os.register_at_fork(after_in_child=_http.cache_clear)
+
+
+def _json_bytes(value: Any) -> bytes:
+    try:
+        return orjson.dumps(value)
+    except orjson.JSONEncodeError:
+        # A prompt can hold half of a surrogate pair, which orjson refuses.
+        return json.dumps(value).encode()
 
 
 def _refusal_level(response: httpx.Response) -> int:
@@ -112,23 +122,25 @@ def _refusal_level(response: httpx.Response) -> int:
     return logging.ERROR if ours else logging.WARNING
 
 
-def _rpc(
-    client: httpx.Client,
-    path: str,
-    body: dict[str, Any],
-    *,
+def _call(
     project_id: Any,
-    allow_not_found: bool = False,
-) -> dict[str, Any] | None:
+    path: str,
+    body: dict[str, Any] | None = None,
+    token_type: str = "access",
+    timeout: float = _TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    if not enabled():
+        raise CollectorError("Trace collector is not configured.")
+    headers = _headers(project_id, _token_for_project(project_id, token_type))
     try:
-        response = client.post(path, json=body)
+        response = _http().post(
+            _base_url() + path, headers=headers, content=_json_bytes(body or {}), timeout=timeout
+        )
     except httpx.HTTPError as exc:
         logger.warning(
             "Collector request %s failed for project %s: %s", path, project_id, type(exc).__name__
         )
         raise CollectorError("Trace collector is unreachable.") from exc
-    if allow_not_found and response.status_code == 404:
-        return None
     if response.status_code >= 400:
         logger.log(
             _refusal_level(response),
@@ -141,8 +153,8 @@ def _rpc(
         )
         raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
     try:
-        data = response.json()
-    except ValueError as exc:
+        data = orjson.loads(response.content)
+    except orjson.JSONDecodeError as exc:
         logger.warning("Collector request %s returned non-JSON for project %s", path, project_id)
         raise CollectorError("Trace collector returned an invalid response.") from exc
     return data if isinstance(data, dict) else {}
@@ -170,6 +182,7 @@ def _span_from_collector(
         "attributes": dict(raw.get("attributes") or {}),
         "events": list(raw.get("events") or []),
         "links": list(raw.get("links") or []),
+        "span_type": str(raw.get("spanType") or ""),
     }
     if raw.get("durationNs") is not None:
         record["duration_ns"] = int(raw["durationNs"])
@@ -186,88 +199,75 @@ def _span_from_collector(
 
 def existing_trace_ids(project_id: Any, trace_ids: Iterable[str]) -> set[str]:
     ids = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
-    if not ids:
-        return set()
-    with _client(project_id) as client:
+    found: set[str] = set()
+    for chunk in batched(ids, _PAGE_SIZE, strict=False):
+        data = _call(
+            project_id, _RPC_LIST_TRACES, {"traceIds": list(chunk), "pageSize": _PAGE_SIZE}
+        )
+        found.update(row["span"]["traceId"] for row in data.get("rows") or [])
+    return found
 
-        def probe(tid: str) -> str | None:
-            data = _rpc(
-                client,
-                _RPC_GET_TRACE,
-                {"traceId": tid},
-                project_id=project_id,
-                allow_not_found=True,
-            )
-            return tid if data and data.get("spans") else None
 
-        if len(ids) == 1:
-            hit = probe(ids[0])
-            return {hit} if hit else set()
-        with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(ids))) as pool:
-            return {hit for hit in pool.map(probe, ids) if hit}
+def _read_answers(
+    project_id: Any, kind: str, ids: Iterable[str]
+) -> Iterator[tuple[list[str], dict[str, Any]]]:
+    """Each ``ReadSpans`` answer with the IDs it covers. ``kind`` is traceIds or spanIds."""
+    wanted = dict.fromkeys(str(value) for value in ids if value)
+    for chunk in batched(wanted, _PAGE_SIZE, strict=False):
+        waiting = list(chunk)
+        while waiting:
+            answer = _call(project_id, _RPC_READ_SPANS, {kind: waiting}, timeout=_READ_SECONDS)
+            covered = int(answer.get("idsRead") or 0)
+            if covered < 1:
+                raise CollectorError("Trace collector returned an invalid response.")
+            yield waiting[:covered], answer
+            waiting = waiting[covered:]
+
+
+def _attach_score(span: Span, score: Mapping[str, Any]) -> None:
+    source = score.get("sourceType")
+    evaluation = {"metrics": json.loads(score.get("metricsJson") or "{}")}
+    if score.get("score") is not None:
+        evaluation["score"] = score["score"]
+    attrs = span.eval_attributes or {}
+    if source == "trajectory":
+        if score.get("spanCount") is not None:
+            evaluation["span_count"] = score["spanCount"]
+        attrs["trajectory"] = evaluation
+    elif source == "span":
+        attrs.update(evaluation)
+    span.eval_attributes = attrs
+
+
+def iter_traces(project_id: Any, trace_ids: Iterable[str]) -> Iterator[tuple[str, list[Span]]]:
+    """Each trace that exists, in the order asked for, with its spans in start order and their
+    scores. Only one answer of the collector is in memory at a time."""
+    capabilities = None
+    for covered, answer in _read_answers(project_id, "traceIds", trace_ids):
+        if capabilities is None:
+            capabilities = {
+                str(cap.id): cap
+                for cap in Capability.objects.filter(project_id=project_id).current()
+            }
+        by_trace: dict[str, list[Span]] = {}
+        # What a score names: its span, or for a trajectory the trace, which the root carries.
+        scored: dict[tuple[str, str], Span] = {}
+        for raw in answer.pop("spans", None) or []:
+            span = _span_from_collector(project_id, raw, capabilities)
+            by_trace.setdefault(span.trace_id, []).append(span)
+            scored[(span.trace_id, span.span_id)] = span
+            if span.parent_span_id is None:
+                scored.setdefault((span.trace_id, span.trace_id), span)
+        for score in answer.pop("scores", None) or []:
+            if span := scored.get((score.get("traceId"), score.get("sourceId"))):
+                _attach_score(span, score)
+        for trace_id in covered:
+            if spans := by_trace.pop(trace_id, None):
+                yield trace_id, sorted(spans, key=lambda span: span.start_time_ns)
 
 
 def fetch_traces(project_id: Any, trace_ids: Iterable[str]) -> dict[str, list[Span]]:
-    ids = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
-    if not ids:
-        return {}
-    capabilities = {
-        str(cap.id): cap for cap in Capability.objects.filter(project_id=project_id).current()
-    }
-    with _client(project_id) as client:
-
-        def load(tid: str) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
-            data = _rpc(
-                client,
-                _RPC_GET_TRACE,
-                {"traceId": tid},
-                project_id=project_id,
-                allow_not_found=True,
-            )
-            raw_spans = list((data or {}).get("spans") or [])
-            scores = (
-                _rpc(client, _RPC_LIST_SCORES, {"traceId": tid}, project_id=project_id)
-                if raw_spans
-                else {}
-            ) or {}
-            return tid, raw_spans, list(scores.get("scores") or [])
-
-        if len(ids) == 1:
-            raw_by_trace = [load(ids[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(ids))) as pool:
-                raw_by_trace = list(pool.map(load, ids))
-
-    by_trace: dict[str, list[Span]] = {}
-    for tid, raw_spans, scores in raw_by_trace:
-        if not raw_spans:
-            continue
-        spans = [_span_from_collector(project_id, item, capabilities) for item in raw_spans]
-        by_id = {span.span_id: span for span in spans}
-        for score in scores:
-            span = by_id.get(score.get("sourceId"))
-            if (
-                span is None
-                and score.get("sourceType") == "trajectory"
-                and score.get("sourceId") == tid
-            ):
-                span = next((item for item in spans if item.parent_span_id is None), None)
-            if span is None:
-                continue
-            evaluation = {"metrics": json.loads(score.get("metricsJson") or "{}")}
-            if score.get("score") is not None:
-                evaluation["score"] = score["score"]
-            attrs = span.eval_attributes or {}
-            if score.get("sourceType") == "trajectory":
-                if score.get("spanCount") is not None:
-                    evaluation["span_count"] = score["spanCount"]
-                attrs["trajectory"] = evaluation
-            elif score.get("sourceType") == "span":
-                attrs.update(evaluation)
-            span.eval_attributes = attrs
-        spans.sort(key=lambda s: s.start_time_ns or 0)
-        by_trace[tid] = spans
-    return by_trace
+    return dict(iter_traces(project_id, trace_ids))
 
 
 def _parse_bool(value: Any, name: str) -> bool:
@@ -311,27 +311,6 @@ def _parse_iso_ns(value: Any, name: str) -> int:
     return int(parsed.timestamp() * 1_000_000_000)
 
 
-@dataclass(frozen=True)
-class _TranslatedQuery:
-    request: dict[str, Any]
-    empty: bool = False
-    capability_id: str | None = None
-    unbound: bool | None = None
-    signal_trace_ids: tuple[str, ...] | None = None
-    kind: int | None = None
-
-    @property
-    def needs_row_filter(self) -> bool:
-        return any(
-            v is not None
-            for v in (
-                self.capability_id,
-                self.unbound,
-                self.kind,
-            )
-        )
-
-
 # What ``_translate_selection`` reads.
 SELECTION_FILTERS = (
     "project",
@@ -371,7 +350,8 @@ def _translate_selection(
     filters: Mapping[str, Any],
     search: str = "",
     ordering: str = "",
-) -> _TranslatedQuery:
+) -> dict[str, Any] | None:
+    """The ``ListTraces`` request, or None when nothing can match."""
     clean = {str(k): v for k, v in (filters or {}).items() if v not in (None, "")}
     order = (ordering or "-start_time_ns").strip()
     ascending = not order.startswith("-")
@@ -385,7 +365,7 @@ def _translate_selection(
     if "project" in clean:
         wanted_project = _parse_uuid(clean["project"], "project")
         if wanted_project != str(project_id):
-            return _TranslatedQuery(request=req, empty=True)
+            return None
 
     if "trace_id" in clean:
         req["traceId"] = str(clean["trace_id"]).strip()
@@ -458,18 +438,13 @@ def _translate_selection(
     if "total_cost__lte" in clean:
         req["totalCostLte"] = _parse_float(clean["total_cost__lte"], "total_cost__lte")
 
-    capability_id = (
-        _parse_uuid(clean["capability"], "capability") if "capability" in clean else None
-    )
-    if capability_id:
-        req["capabilityId"] = capability_id
+    if "capability" in clean:
+        req["capabilityId"] = _parse_uuid(clean["capability"], "capability")
         req["allSpans"] = True
-    unbound = _parse_bool(clean["unbound"], "unbound") if "unbound" in clean else None
-    if unbound:
-        req["unboundOnly"] = True
-    kind = _parse_int(clean["kind"], "kind") if "kind" in clean else None
-    if kind is not None:
-        req["spanKind"] = kind
+    if "unbound" in clean:
+        req["unboundOnly"] = _parse_bool(clean["unbound"], "unbound")
+    if "kind" in clean:
+        req["spanKind"] = _parse_int(clean["kind"], "kind")
     if "signal_type" in clean:
         req["signalType"] = str(clean["signal_type"])
     if "has_failure" in clean:
@@ -478,42 +453,36 @@ def _translate_selection(
     if session := clean.get("session") or clean.get("conversation"):
         req["conversationId"] = str(session)
 
-    signal_trace_ids: tuple[str, ...] | None = None
     if "signal_event" in clean:
         event_id = str(clean["signal_event"]).strip()
         if not event_id or len(event_id) > 128:
             raise ValueError("Invalid signal_event ID.")
         events = list_signal_events(project_id, eventId=event_id, pageSize=1).get("events") or []
         if not events:
-            return _TranslatedQuery(request=req, empty=True)
+            return None
         event = events[0]
         raw_ids = (event.get("details") or {}).get("traceIds") or (
             [event["traceId"]] if event.get("traceId") else []
         )
-        signal_trace_ids = tuple(str(tid) for tid in raw_ids if tid)
-        if not signal_trace_ids:
-            return _TranslatedQuery(request=req, empty=True)
-        req["traceIds"] = list(signal_trace_ids)
+        req["traceIds"] = [str(tid) for tid in raw_ids if tid]
+        if not req["traceIds"]:
+            return None
 
-    return _TranslatedQuery(
-        request=req,
-        capability_id=capability_id,
-        unbound=unbound,
-        signal_trace_ids=signal_trace_ids,
-        kind=kind,
-    )
+    return req
 
 
-def _row_matches(row: Mapping[str, Any], query: _TranslatedQuery) -> bool:
-    span = row.get("span") or {}
-    attrs = span.get("attributes") or {}
-    res_attrs = span.get("resourceAttributes") or {}
-    cap = attrs.get(oc_attrs.CAPABILITY_ID) or res_attrs.get(oc_attrs.CAPABILITY_ID)
-    if query.capability_id is not None and str(cap or "") != query.capability_id:
-        return False
-    if query.unbound is not None and bool(cap) == query.unbound:
-        return False
-    return query.kind is None or int(span.get("kind") or 0) == query.kind
+def _selection_request(
+    project_id: Any,
+    filters: Mapping[str, Any],
+    search: str,
+    ordering: str,
+    exclude_trace_ids: Iterable[str],
+) -> dict[str, Any] | None:
+    request = _translate_selection(project_id, filters, search, ordering)
+    excluded = list(dict.fromkeys(str(tid) for tid in exclude_trace_ids if tid))
+    if request is not None and excluded:
+        request["excludeTraceIds"] = excluded
+    return request
 
 
 def count_selection(
@@ -525,58 +494,12 @@ def count_selection(
     exclude_trace_ids: Iterable[str] = (),
     limit: int | None = None,
 ) -> int:
-    query = _translate_selection(project_id, filters, search, ordering)
-    if query.empty:
+    request = _selection_request(project_id, filters, search, ordering, exclude_trace_ids)
+    if request is None:
         return 0
-    excluded = {str(t) for t in exclude_trace_ids if t}
-
-    if query.signal_trace_ids is not None:
-        candidates = [tid for tid in query.signal_trace_ids if tid not in excluded]
-        matched = len(existing_trace_ids(project_id, candidates))
-        return min(matched, limit) if limit else matched
-
-    if not query.needs_row_filter and len(excluded) <= _EXACT_EXCLUDE_CAP:
-        with _client(project_id) as client:
-            data = (
-                _rpc(
-                    client,
-                    _RPC_LIST_TRACES,
-                    {**query.request, "pageSize": 1},
-                    project_id=project_id,
-                )
-                or {}
-            )
-            total = int(data.get("totalCount") or 0)
-            if total == 0:
-                return 0
-            if excluded:
-                excluded_hits = 0
-                for tid in excluded:
-                    probe = (
-                        _rpc(
-                            client,
-                            _RPC_LIST_TRACES,
-                            {**query.request, "traceId": tid, "pageSize": 1},
-                            project_id=project_id,
-                        )
-                        or {}
-                    )
-                    if int(probe.get("totalCount") or 0) > 0:
-                        excluded_hits += 1
-                total = max(0, total - excluded_hits)
-            return min(total, limit) if limit else total
-
-    count = 0
-    for _ in iter_selection_trace_ids(
-        project_id,
-        filters=filters,
-        search=search,
-        ordering=ordering,
-        exclude_trace_ids=excluded,
-        limit=limit,
-    ):
-        count += 1
-    return count
+    data = _call(project_id, _RPC_LIST_TRACES, {**request, "pageSize": 1})
+    total = int(data.get("traceCount") or 0)
+    return min(total, limit) if limit else total
 
 
 def iter_selection_trace_ids(
@@ -588,50 +511,26 @@ def iter_selection_trace_ids(
     exclude_trace_ids: Iterable[str] = (),
     limit: int | None = None,
 ) -> Iterator[str]:
-    query = _translate_selection(project_id, filters, search, ordering)
-    if query.empty:
+    request = _selection_request(project_id, filters, search, ordering, exclude_trace_ids)
+    if request is None:
         return
-    seen: set[str] = {str(t) for t in exclude_trace_ids if t}
-    yielded = 0
-
-    if query.signal_trace_ids is not None:
-        found = existing_trace_ids(project_id, query.signal_trace_ids)
-        for tid in query.signal_trace_ids:
-            if tid in seen or tid not in found:
+    seen: set[str] = set()
+    token = ""
+    while True:
+        data = _call(
+            project_id, _RPC_LIST_TRACES, {**request, "pageSize": _PAGE_SIZE, "pageToken": token}
+        )
+        for row in data.get("rows") or []:
+            trace_id = row["span"]["traceId"]
+            if trace_id in seen:
                 continue
-            seen.add(tid)
-            yield tid
-            yielded += 1
-            if limit and yielded >= limit:
+            seen.add(trace_id)
+            yield trace_id
+            if limit and len(seen) >= limit:
                 return
-        return
-
-    with _client(project_id) as client:
-        page_token = ""
-        while True:
-            body: dict[str, Any] = {
-                **query.request,
-                "pageSize": _LIST_PAGE_SIZE,
-            }
-            if page_token:
-                body["pageToken"] = page_token
-            data = _rpc(client, _RPC_LIST_TRACES, body, project_id=project_id) or {}
-            rows = data.get("rows") or []
-            for row in rows:
-                if query.needs_row_filter and not _row_matches(row, query):
-                    continue
-                tid = str((row.get("span") or {}).get("traceId") or "")
-                if not tid or tid in seen:
-                    continue
-                seen.add(tid)
-                yield tid
-                yielded += 1
-                if limit and yielded >= limit:
-                    return
-            next_token = str(data.get("nextPageToken") or "")
-            if not next_token or not rows:
-                return
-            page_token = next_token
+        token = data.get("nextPageToken") or ""
+        if not token:
+            return
 
 
 _RPC_LIST_SCORES = "/api.v1.TraceService/ListTraceScores"
@@ -642,6 +541,7 @@ _RPC_CAPABILITY_ACTIVITY = "/api.v1.TraceService/ListCapabilityActivity"
 _RPC_CAPABILITY_USAGE = "/api.v1.TraceService/GetCapabilityUsage"
 _RPC_ROOT_OUTCOMES = "/api.v1.TraceService/ListRootOutcomes"
 _RPC_CONNECTOR_GROUPS = "/api.v1.TraceService/ListConnectorSpanGroups"
+_RPC_COUNT_CONNECTOR = "/api.v1.TraceService/CountConnectorSpans"
 _RPC_RELABEL_CONNECTOR = "/api.v1.TraceService/RelabelConnectorSpans"
 _RPC_SCORE_OUTPUT = "/api.v1.EvalService/ScoreOutput"
 _RPC_DELETE_CONNECTOR = "/api.v1.TraceService/DeleteConnectorSpans"
@@ -655,19 +555,6 @@ _RPC_LIST_MODELS = "/api.v1.TraceService/ListModels"
 _RPC_LIST_SERVICES = "/api.v1.TraceService/ListServices"
 
 
-def _call(
-    project_id: Any,
-    path: str,
-    body: dict[str, Any] | None = None,
-    token_type: str = "access",
-    timeout: float = _TIMEOUT_SECONDS,
-) -> dict[str, Any]:
-    if not enabled():
-        raise CollectorError("Trace collector is not configured.")
-    with _client(project_id, token_type, timeout) as client:
-        return _rpc(client, path, body or {}, project_id=project_id) or {}
-
-
 def list_trace_page(
     project_id: Any,
     *,
@@ -677,42 +564,28 @@ def list_trace_page(
     page_token: str = "",
     all_spans: bool = False,
 ) -> dict[str, Any]:
-    query = _translate_selection(project_id, filters, ordering=ordering)
-    if query.empty:
+    request = _translate_selection(project_id, filters, ordering=ordering)
+    if request is None:
         return {"rows": [], "totalCount": 0, "nextPageToken": ""}
-    body = {**query.request, "pageSize": page_size, "allSpans": all_spans}
+    body = {**request, "pageSize": page_size, "allSpans": all_spans}
     if page_token:
         body["pageToken"] = page_token
     return _call(project_id, _RPC_LIST_TRACES, body)
 
 
-def iter_spans(project_id: Any) -> Iterator[Span]:
-    token = ""
-    with _client(project_id) as client:
-        while True:
-            data = (
-                _rpc(
-                    client,
-                    _RPC_LIST_TRACES,
-                    {"allSpans": True, "pageSize": _LIST_PAGE_SIZE, "pageToken": token},
-                    project_id=project_id,
-                )
-                or {}
-            )
-            for row in data.get("rows", []):
-                yield _span_from_collector(project_id, row["span"], {})
-            token = data.get("nextPageToken") or ""
-            if not token:
-                return
+def read_spans(project_id: Any, span_ids: Iterable[str]) -> Iterator[dict[str, Any]]:
+    """The collector's whole spans, in the order asked for. One that is gone is left out."""
+    for _, answer in _read_answers(project_id, "spanIds", span_ids):
+        yield from answer.get("spans") or []
 
 
-def list_trace_scores(project_id: Any, trace_id: str, span_id: str = "") -> list[dict[str, Any]]:
-    data = _call(
-        project_id,
-        _RPC_LIST_SCORES,
-        {"traceId": trace_id, "spanId": span_id},
-    )
-    return list(data.get("scores") or [])
+def list_trace_scores(project_id: Any, trace_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """The scores of these traces, oldest first."""
+    ids = list(dict.fromkeys(trace_ids))
+    # The collector answers a request without IDs with every score.
+    if not ids:
+        return []
+    return list(_call(project_id, _RPC_LIST_SCORES, {"traceIds": ids}).get("scores") or [])
 
 
 def capability_health(project_id: Any, capability_id: str = "", days: int = 7) -> dict[str, Any]:
@@ -780,6 +653,29 @@ def connector_span_groups(project_id: Any, credential_id: str) -> list[dict[str,
     return list(data.get("groups") or [])
 
 
+def count_connector_spans(
+    project_id: Any,
+    credential_id: str,
+    trace_attribute: str,
+    *,
+    start_ns: int | None = None,
+    end_ns: int | None = None,
+    with_trace_ids: bool = False,
+) -> dict[str, Any]:
+    """How many ``spans`` a connector imported that start in the window, and how many source
+    ``traces`` (and which ``traceIds``) ``trace_attribute`` names on them."""
+    body = {
+        "credentialId": credential_id,
+        "traceAttribute": trace_attribute,
+        "withTraceIds": with_trace_ids,
+    }
+    if start_ns is not None:
+        body["startTimeNsGte"] = str(start_ns)
+    if end_ns is not None:
+        body["startTimeNsLt"] = str(end_ns)
+    return _call(project_id, _RPC_COUNT_CONNECTOR, body)
+
+
 def relabel_connector_spans(
     project_id: Any, credential_id: str, groups: list[dict[str, Any]]
 ) -> int:
@@ -804,8 +700,11 @@ def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
         headers = _headers(project_id, _token_for_project(project_id, "service"))
         connections.close_all()
         try:
-            response = httpx.post(
-                _base_url() + _RPC_SCORE_OUTPUT, headers=headers, json=request, timeout=60
+            response = _http().post(
+                _base_url() + _RPC_SCORE_OUTPUT,
+                headers=headers,
+                content=_json_bytes(request),
+                timeout=60,
             )
         except httpx.HTTPError:
             reason = "Trace collector is unreachable."
@@ -873,27 +772,6 @@ def import_history(
         {"evaluations": evaluations},
         token_type="service",
     )
-
-
-def ingest_otlp_json(project_id: Any, body: dict[str, Any]) -> None:
-    """Push an OTLP/JSON export to the collector. The collector is the trace store."""
-    if not enabled():
-        raise CollectorError("Trace collector is not configured.")
-    token = _token_for_project(project_id)
-    headers = _headers(project_id, token)
-    headers["Content-Type"] = "application/json"
-    headers["X-Overmind-Ingest-Sync"] = "true"
-    try:
-        response = httpx.post(
-            f"{_base_url()}/v1/traces",
-            headers=headers,
-            content=json.dumps(body),
-            timeout=_TIMEOUT_SECONDS,
-        )
-    except httpx.HTTPError as exc:
-        raise CollectorError("Trace collector is unreachable.") from exc
-    if response.status_code >= 400:
-        raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
 
 
 def _otlp_value(value: Any) -> dict[str, Any]:
@@ -973,7 +851,27 @@ def spans_to_otlp(spans: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def ingest_spans(project_id: Any, spans: Iterable[Mapping[str, Any]]) -> None:
+def ingest_spans(project_id: Any, spans: Iterable[Mapping[str, Any]]) -> int:
+    """Store spans in the collector, the trace store, as one or more OTLP exports. Returns how many
+    it did not have."""
     payload = list(spans)
-    if payload:
-        ingest_otlp_json(project_id, spans_to_otlp(payload))
+    if not payload:
+        return 0
+    if not enabled():
+        raise CollectorError("Trace collector is not configured.")
+    body = _json_bytes(spans_to_otlp(payload))
+    if len(body) > _EXPORT_BYTES and len(payload) > 1:
+        half = len(payload) // 2
+        return ingest_spans(project_id, payload[:half]) + ingest_spans(project_id, payload[half:])
+    headers = _headers(project_id, _token_for_project(project_id))
+    headers["X-Overmind-Ingest-Sync"] = "true"
+    try:
+        response = _http().post(
+            f"{_base_url()}/v1/traces", headers=headers, content=body, timeout=_READ_SECONDS
+        )
+    except httpx.HTTPError as exc:
+        raise CollectorError("Trace collector is unreachable.") from exc
+    if response.status_code >= 400:
+        raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
+    # The collector of the release before this one sends no count while a deploy replaces it.
+    return int(response.headers.get("x-overmind-spans-created") or 0)

@@ -7,9 +7,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError
-from overbae.models import Capability, Dataset, DatasetImport, DatasetTransfer
+from overbae.models import Capability, Dataset, DatasetTransfer
 from overbae.services.activity import asset, record
-from overbae.services.datasets import admission, dispatch, files, imports
+from overbae.services.datasets import dispatch, files, imports
 
 logger = logging.getLogger(__name__)
 PROTOCOL_VERSION = 1
@@ -231,10 +231,7 @@ def complete(transfer):
         "attachment_request": attachment_request,
         "split": split,
     }
-    if not attachment_request or (
-        not dataset.cells.exists() and not DatasetImport.objects.filter(dataset=dataset).exists()
-    ):
-        imports.queue_landing_receipt(dataset, transfer.pk, transfer.task)
+    imports.enqueue(dataset, transfer.task, run_id=transfer.pk)
     transfer.state = "published"
     transfer.received = sum(item["size"] for item in members)
     transfer.published_at = transfer.dispatched_at = timezone.now()
@@ -260,5 +257,4 @@ def complete(transfer):
         actor_name="Overmind CLI",
         assets=[asset("dataset", dataset.pk, dataset.name)],
     )
-    admission.enqueue(transfer.task, transfer.pk)
     return transfer

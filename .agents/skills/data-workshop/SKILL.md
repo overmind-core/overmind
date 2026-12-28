@@ -27,18 +27,20 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 
 ## Map
 
-| Path                                                                                                               | Owns                                                                                                               |
-| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `services/datasets/dispatch.py`                                                                                    | Create, split and attach sources                                                                                   |
-| `services/datasets/land.py`, `imports.py`, `admission.py`                                                          | Landing, `DatasetImport` receipts, `DatasetLandingWork` admission                                                  |
-| `services/datasets/transfers.py`                                                                                   | CLI `DatasetTransfer` receipts                                                                                     |
-| `services/datasets/workbench.py`                                                                                   | Shared REST/MCP pipeline, import and publication lifecycle (`api/workbench.py`, `mcp/tools_workbench.py` adapt it) |
-| `models/dataset_pipeline.py`                                                                                       | Immutable `DatasetPipeline` revisions and `DatasetPipelineRun` receipts                                            |
-| `pipeline_packages.py`, `pipeline_runner.py`, `pipeline_execution.py`, `pipeline_graph.py`, `pipeline_bindings.py` | Retained packages, sandbox execution, row batching, the `flow` graph, explicitly enabled bindings                  |
-| `services/datasets/versions.py`, `use.py`                                                                          | Version resolution; consumer checks and pinning                                                                    |
-| `services/datasets/preparation.py`                                                                                 | The source-to-output graph shared by the Console and MCP                                                           |
-| `sandbox/documents/`                                                                                               | Document parsing and OCR in the isolated `sandbox` service                                                         |
-| `tasks/datasets.py`                                                                                                | Landing and pipeline execution; each run's job hands it back when its worker is lost                               |
+| Path                                                                                      | Owns                                                                                                               |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `services/datasets/dispatch.py`                                                           | Create, split and attach sources                                                                                   |
+| `services/datasets/land.py`, `imports.py`, `admission.py`                                 | Reading and publishing rows; the states of a `DatasetImport`; which one starts next                                |
+| `services/datasets/transfers.py`                                                          | CLI `DatasetTransfer` receipts                                                                                     |
+| `services/datasets/workbench.py`                                                          | Shared REST/MCP pipeline, import and publication lifecycle (`api/workbench.py`, `mcp/tools_workbench.py` adapt it) |
+| `models/dataset_pipeline.py`                                                              | Immutable `DatasetPipeline` revisions and `DatasetPipelineRun` receipts                                            |
+| `services/datasets/pipeline_run.py`                                                       | One run from claim to publication (`execute`); `Attempt` holds its lease, stages, receipts and scratch             |
+| `pipeline_execution.py`                                                                   | Row rules of a step: input merge and contract, lineage carry, count and consumer checks                            |
+| `pipeline_packages.py`, `pipeline_runner.py`, `pipeline_graph.py`, `pipeline_bindings.py` | Retained packages, sandbox requests, row batching, the `flow` graph, explicitly enabled bindings                   |
+| `services/datasets/versions.py`, `use.py`                                                 | Version resolution; consumer checks and pinning                                                                    |
+| `services/datasets/preparation.py`                                                        | The source-to-output graph shared by the Console and MCP                                                           |
+| `sandbox/documents/`                                                                      | Document parsing and OCR in the isolated `sandbox` service                                                         |
+| `tasks/datasets.py`                                                                       | Landing and pipeline execution; each run's job hands it back when its worker is lost                               |
 
 ## Sources and landing
 
@@ -49,7 +51,7 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 - XLSX (`spreadsheets.py`, openpyxl read-only) lands one dataset per sheet. The first nonempty row is the header; formulas stay source text, dates become ISO text, durations seconds; `_overmind_evidence` names the sheet, row and typed cells. 100 MiB per workbook and 512 MiB expanded; `.xlsx.gz` is refused. Repeat the identical command after an interruption. `get_job(kind=dataset_transfer)` reads byte and publication state; `dataset_run` reports landing. An explicit `--json-rows-field` selects a top-level JSON row array and is recorded.
 - Local upload, export and checkpoint download authenticate separately from MCP. Without an explicit or repository key they use the address-bound account connection at `$XDG_CONFIG_HOME/overmind/connection.toml` (mode `0600`); repository keys are endpoint-bound too. `overmind connection check --project-id PROJECT --json` verifies MCP and transfer access from the invoking environment; MCP connectivity alone is not readiness. Verify the installed CLI from the workspace and from a repository-free directory.
 - Confirmed permission denial uses the host's scoped approval. Missing credentials and transfer errors never authorize a browser fallback or an automatic sandbox-policy change.
-- Landing admission is one import per project, least-recent-project first, up to the number of landing processes (backend-architecture `references/jobs.md`). A started import whose worker or document parser stopped is retried by `admission.reconcile` under a new owner, up to `imports.MAX_ATTEMPTS` in total; other failures need explicit `resume_dataset_import`.
+- Landing admission is one import per project, least-recent-project first, up to the number of landing processes (backend-architecture `references/jobs.md`). `DatasetImport` is one row per source, from request to rows. Its state goes queued, admitted, running, then complete, blocked or cancelled, and `admission.dispatch` gives it the one owner that every later write names. `imports.recover` puts a first import whose worker or document parser stopped back in line under a new owner, up to `imports.MAX_ATTEMPTS` in total; other failures need explicit `resume_dataset_import`. Every later source is an `attachment` row, which is never retried: the user attaches the source again. Locks go datasets first, then the import; a publication locks only the datasets, so its heartbeat continues.
 - Trace sources pin `preferred_capability_id`. A unique matching invocation scopes I/O, transcript, usage and score; repeated invocations fail before publication; unmatched traces keep whole-trace evidence. Missing wrapper I/O stays missing and never borrows tool arguments.
 
 ## Documents and OCR
@@ -78,7 +80,7 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 
 ## External imports
 
-External results arrive inline (at most 2,000 rows or 4 MiB) or as a project-scoped artifact cell. Every row keeps `source_row` or declares all parents in `_overmind_parent_rows`; publication validates every parent (`review.py`, `workbench.py`). External runs are recorded as `external_attributed`, and their cells' `transformation.execution` is `external_import`. Never promote source references or supplied review flags into proof of semantic correctness.
+External results arrive inline (at most 2,000 rows or 4 MiB) or as a project-scoped artifact cell. Every row keeps `source_row` or declares all parents in `_overmind_parent_rows`; publication validates every parent (`pipeline_execution.carry`). External runs are recorded as `external_attributed`, and their cells' `transformation.execution` is `external_import`. Never promote source references or supplied review flags into proof of semantic correctness.
 
 ## Storage and queries
 

@@ -12,7 +12,6 @@ from overbae.models import (
     APIToken,
     Dataset,
     DatasetImport,
-    DatasetLandingWork,
     DatasetTransfer,
     Project,
     ProjectMembership,
@@ -320,33 +319,31 @@ def test_transfer_project_isolation_and_expired_bytes(transfer_client):
     assert not Dataset.objects.exists()
 
 
-def test_repeated_attachment_does_not_append_another_cell(transfer_client):
+@pytest.mark.parametrize("destination", ["new", "draft", "split"])
+def test_a_repeated_completion_returns_the_same_datasets_and_one_landing(
+    transfer_client, destination
+):
     client, project = transfer_client
-    draft = Dataset.objects.create(
-        project=project, name="Draft", brief="Keep this brief", state="idle"
-    )
-    receipt, data = reserve(client, project, dataset=str(draft.pk))
+    changes = {"split": 50} if destination == "split" else {}
+    if destination == "draft":
+        draft = Dataset.objects.create(
+            project=project, name="Draft", brief="Keep this brief", state="idle"
+        )
+        changes = {"dataset": str(draft.pk)}
+    receipt, data = reserve(client, project, **changes)
     assert chunk(client, receipt, data).status_code == 200
-    result = complete(client, receipt)
-    assert result.status_code == 200, result.data
-    assert complete(client, receipt).status_code == 200
-    draft.refresh_from_db()
-    assert draft.brief == "Keep this brief"
-    assert draft.cells.count() == 1
-    assert Dataset.objects.count() == 1
-    assert DatasetImport.objects.get(pk=receipt["id"]).state == "complete"
-
-
-def test_split_publication_returns_same_pair(transfer_client):
-    client, project = transfer_client
-    receipt, data = reserve(client, project, split=50)
-    assert chunk(client, receipt, data).status_code == 200
-    first = complete(client, receipt)
-    assert first.status_code == 200, first.data
-    second = complete(client, receipt)
-    assert first.data["result"] == second.data["result"]
-    assert Dataset.objects.count() == 2
-    assert sorted(d.source.rows for d in Dataset.objects.all()) == [1, 1]
+    first, again = complete(client, receipt), complete(client, receipt)
+    assert first.status_code == again.status_code == 200, first.data
+    assert first.data["dispatch"] == again.data["dispatch"] == "acknowledged"
+    assert first.data["result"] == again.data["result"]
+    run = DatasetImport.objects.get()
+    assert str(run.pk) == receipt["id"]
+    assert run.state == "complete" and run.source_manifest
+    landed = list(Dataset.objects.all())
+    assert [dataset.state for dataset in landed] == ["idle"] * len(landed)
+    assert [dataset.source.rows for dataset in landed] == ([1, 1] if changes.get("split") else [2])
+    if destination == "draft":
+        assert landed[0].brief == "Keep this brief"
 
 
 def test_foreign_targets_and_oversized_input_rejected_before_reservation(transfer_client):
@@ -383,19 +380,6 @@ def test_document_limit_explains_rejection_without_reserving_bytes(transfer_clie
     assert response.status_code == 400
     assert response.data["code"] == ["file_too_large"]
     assert not project.datasettransfer_set.exists()
-
-
-def test_a_repeated_completion_returns_the_same_dataset_and_one_landing(transfer_client):
-    client, project = transfer_client
-    receipt, data = reserve(client, project)
-    assert chunk(client, receipt, data).status_code == 200
-    first, again = complete(client, receipt), complete(client, receipt)
-    assert first.data["dispatch"] == again.data["dispatch"] == "acknowledged"
-    assert first.data["result"] == again.data["result"]
-    saved_import = DatasetImport.objects.get(pk=receipt["id"])
-    assert saved_import.state == "complete" and saved_import.source_manifest
-    assert DatasetLandingWork.objects.count() == 1
-    assert Dataset.objects.get().state == "idle"
 
 
 def test_managed_transfer_cannot_be_modified_or_published_through_unscoped_staging(transfer_client):

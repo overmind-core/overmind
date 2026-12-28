@@ -7,87 +7,62 @@ from overbae.models import Dataset, DatasetImport
 from overbae.services.activity import update_task
 
 
-@transaction.atomic
-def started(dataset_id, task_id, *, attachment_request=""):
-    dataset = Dataset.objects.select_for_update().get(pk=dataset_id)
-    if dataset.source_spec.get("attachment_request", "") != attachment_request:
-        return None
-    old = dataset.operation
-    if old.get("state") == "cancelled" or dataset.state != Dataset.State.LANDING:
-        return None
-    if old.get("state") == "running" or (
-        task_id and old.get("task_id") == task_id and old.get("state") == "completed"
-    ):
-        return None
-    operation = {
-        "task_id": task_id,
-        "state": "running",
-        "started_at": timezone.now().isoformat(),
-        **({"queued_at": old["queued_at"]} if old.get("queued_at") else {}),
-    }
-    Dataset.objects.filter(pk=dataset_id).update(operation=operation)
-    return operation
-
-
 def cancellation_requested(dataset_id):
     return Dataset.objects.filter(pk=dataset_id, operation__state="cancelled").exists()
 
 
 def check_cancelled(dataset_id):
-    from overbae.services.datasets import admission
+    from overbae.services.datasets import imports  # Imports record their end here.
 
-    admission.check_current()
+    imports.check_current()
     if cancellation_requested(dataset_id):
         raise DatasetError("Source import was cancelled.", code="cancelled")
 
 
 @transaction.atomic
 def cancel(dataset_id, *, only_landing=False):
-    receipts = list(
-        DatasetImport.objects.select_for_update().filter(
-            Q(dataset_id=dataset_id) | Q(evaluation_id=dataset_id), state__in=["queued", "running"]
-        )
-    )
-    dataset = Dataset.objects.select_for_update().get(pk=dataset_id)
+    imports = DatasetImport.objects.filter(Q(dataset_id=dataset_id) | Q(evaluation_id=dataset_id))
+    members = {pk for pair in imports.values_list("dataset_id", "evaluation_id") for pk in pair}
+    locked = {
+        dataset.pk: dataset
+        for dataset in Dataset.objects.select_for_update()
+        .filter(pk__in=(members - {None}) | {dataset_id})
+        .order_by("pk")
+    }
+    dataset = locked[dataset_id]
     if only_landing and dataset.state != Dataset.State.LANDING:
         return None
-    if receipts:
-        DatasetImport.objects.filter(pk__in=[run.pk for run in receipts]).update(
-            state="cancelled", owner=None, lease_until=None, updated_at=timezone.now()
-        )
-        sibling_ids = {
-            pk
-            for run in receipts
-            for pk in (run.dataset_id, run.evaluation_id)
-            if pk is not None and pk != dataset.pk
+    now = timezone.now()
+    running = imports.filter(state__in=DatasetImport.OPEN)
+    siblings = {pk for pair in running.values_list("dataset_id", "evaluation_id") for pk in pair}
+    running.update(
+        state=DatasetImport.State.CANCELLED,
+        owner=None,
+        lease_until=None,
+        finished_at=now,
+        updated_at=now,
+    )
+    for sibling in (locked[pk] for pk in siblings - {None, dataset_id}):
+        sibling.state = Dataset.State.ERROR
+        sibling.error = "The paired source import was cancelled. Attach a source to retry."
+        sibling.operation = {
+            **sibling.operation,
+            "state": "cancelled",
+            "finished_at": now.isoformat(),
         }
-        for sibling in Dataset.objects.select_for_update().filter(pk__in=sibling_ids):
-            sibling.state = Dataset.State.ERROR
-            sibling.error = "The paired source import was cancelled. Attach a source to retry."
-            sibling.operation = {
-                **sibling.operation,
-                "state": "cancelled",
-                "finished_at": timezone.now().isoformat(),
-            }
-            sibling.save(update_fields=["state", "error", "operation", "updated_at"])
-    operation = {
-        **dataset.operation,
-        "state": "cancelled",
-        "cancelled_at": timezone.now().isoformat(),
-    }
-    fields = {"operation": operation}
-    if receipts or dataset.operation.get("state") != "running":
-        fields.update(state=Dataset.State.IDLE, error="")
-    Dataset.objects.filter(pk=dataset_id).update(**fields)
-
+        sibling.save(update_fields=["state", "error", "operation", "updated_at"])
+    operation = {**dataset.operation, "state": "cancelled", "cancelled_at": now.isoformat()}
+    Dataset.objects.filter(pk=dataset_id).update(
+        operation=operation, state=Dataset.State.IDLE, error=""
+    )
     update_task(dataset.project_id, "dataset_run", dataset_id, operation["state"])
     return operation
 
 
 @transaction.atomic
-def finished(dataset_id, *, task_id=None):
+def finished(dataset_id, *, task_id):
     dataset = Dataset.objects.select_for_update().get(pk=dataset_id)
-    if task_id is not None and dataset.operation.get("task_id") != task_id:
+    if dataset.operation.get("task_id") != task_id:
         return dataset.operation
     cancelled = dataset.operation.get("state") == "cancelled"
     operation = {

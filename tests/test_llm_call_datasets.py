@@ -151,12 +151,18 @@ def test_call_record_keeps_text_and_a_final_tool_call():
 
 
 def test_hash_split_is_stable_and_refuses_an_empty_side():
-    records = [{"span_id": f"s{i}"} for i in range(40)]
+    records = [
+        {"span_id": f"{trace}-{call}", "origin_trace_id": f"trace-{trace}"}
+        for trace in range(40)
+        for call in range(2)
+    ]
     train, evaluation = hash_split(records, 20)
     assert [row["span_id"] for row in train] == [
         row["span_id"] for row in hash_split(records, 20)[0]
     ]
     assert train and evaluation
+    # Calls of one trace stay on one side.
+    assert not {r["origin_trace_id"] for r in train} & {r["origin_trace_id"] for r in evaluation}
     one_side = []
     index = 0
     while len(one_side) < 3:
@@ -328,14 +334,3 @@ def test_hash_split_lands_train_and_eval():
     assert train.active_cell.fits("train")[0]
     assert evaluation.active_cell.fits("eval")[0]
     assert {train.source.rows, evaluation.source.rows} == {2}
-
-
-def test_split_keeps_sibling_calls_on_the_same_side():
-    records = [
-        {"span_id": f"{trace}-{call}", "origin_trace_id": f"trace-{trace}"}
-        for trace in range(40)
-        for call in range(4)
-    ]
-    training, evaluation = hash_split(records, 20)
-    assert training and evaluation
-    assert not {r["origin_trace_id"] for r in training} & {r["origin_trace_id"] for r in evaluation}

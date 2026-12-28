@@ -163,4 +163,16 @@ def make_connector(*args, **kwargs):
 
 
 def stored_spans(project):
-    return list(otel_collector.iter_spans(project.pk))
+    """Every span of the project's trace store."""
+    ids, token = [], ""
+    while True:
+        page = otel_collector.list_trace_page(
+            project.pk, filters={}, page_size=500, page_token=token, all_spans=True
+        )
+        ids += [row["span"]["traceId"] for row in page.get("rows") or []]
+        token = page.get("nextPageToken") or ""
+        if not token:
+            break
+    return [
+        span for spans in otel_collector.fetch_traces(project.pk, ids).values() for span in spans
+    ]

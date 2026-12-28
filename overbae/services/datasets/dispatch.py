@@ -5,8 +5,8 @@ import uuid
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.models import Dataset, DatasetImport
-from overbae.services.datasets import admission, files, imports, selection
+from overbae.models import Dataset
+from overbae.services.datasets import files, imports, selection
 from overbae.services.datasets.land import SPLIT_POSITIONS
 from overbae.services.datasets.lifecycle import (
     DatasetError,
@@ -134,25 +134,10 @@ def attach_source(dataset, user, source: dict) -> Dataset:
     source = _trace_preference(source, dataset.capability_id)
     with transaction.atomic():
         request_id = stage_attachment(dataset, source)
-        dataset.refresh_from_db(fields=["ocr_languages"])
-        if dataset.ocr_languages:
-            source = {**source, "ocr_languages": dataset.ocr_languages}
-        landed = dataset.cells.exists()
-        first = DatasetImport.objects.filter(dataset=dataset).first()
-        if not landed and first is None:
-            imports.enqueue(
-                dataset,
-                {
-                    "dataset_id": str(dataset.pk),
-                    "source": source,
-                    "user_id": _user_id(user),
-                    "infer_capability": False,
-                    "attachment_request": request_id,
-                },
-            )
-            dataset.refresh_from_db()
-            return dataset
-        admission.enqueue(
+        first = dataset.imports.filter(attachment=False).first()
+        replaces = first is not None and not dataset.cells.exists()
+        imports.enqueue(
+            dataset,
             {
                 "dataset_id": str(dataset.pk),
                 "source": source,
@@ -160,9 +145,8 @@ def attach_source(dataset, user, source: dict) -> Dataset:
                 "infer_capability": False,
                 "attachment_request": request_id,
                 # A source that replaces one that failed to land keeps its creator's request.
-                **({"prepare": True} if not landed and first.inputs.get("prepare") else {}),
+                **({"prepare": True} if replaces and first.inputs.get("prepare") else {}),
             },
-            uuid.uuid4(),
         )
     dataset.refresh_from_db()
     return dataset

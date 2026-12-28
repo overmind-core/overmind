@@ -36,7 +36,7 @@ from overbae.services import (
 )
 from overbae.services import experiment_assets as assets
 from overbae.services import experiment_predictions as predictions
-from overbae.services.datasets import pipeline_runner, workbench
+from overbae.services.datasets import pipeline_run, pipeline_runner, workbench
 from overbae.services.experiment_asset_contract import ComponentRequest
 from overbae.services.isolated_execution import RuntimeUnavailableError, execute_jsonl
 from overbae.services.workshop_agent import lifecycle
@@ -125,7 +125,9 @@ class ScriptEffect:
         if self.kind == "component":
             return component_execution.execute(self.record.pk)
         if self.kind == "pipeline":
-            return workbench.execute(self.record.pk, script_executor=pipeline_runner.execute_script)
+            return pipeline_run.execute(
+                self.record.pk, script_executor=pipeline_runner.execute_script
+            )
         return predictions.execute(self.record.pk)
 
     def cancel(self):

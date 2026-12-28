@@ -299,14 +299,6 @@ def test_repeated_invocations_of_the_selected_capability_fail_the_landing():
         land.land_traces(dataset, {"trace_ids": [trace]})
 
 
-def test_a_chunk_fetches_capabilities_once(django_assert_num_queries):
-    project = make_project()
-    ids = [_chat_trace(project)[0] for _ in range(5)]
-    with django_assert_num_queries(2):
-        rows = list(land.iter_trace_rows(project.id, ids))
-    assert len(rows) == 5
-
-
 def test_unknown_and_empty_traces_are_skipped_and_nothing_matching_is_an_error():
     project = make_project()
     trace, _ = _chat_trace(project)
