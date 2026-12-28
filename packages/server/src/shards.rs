@@ -1,4 +1,4 @@
-//! Shares the projects between several collectors. Every project belongs to one of 64 slots, and
+//! Shares the projects between several collectors. Every project belongs to one of 16 slots, and
 //! collector `index` of `count` owns the slots whose number leaves `index` when divided by
 //! `count`. Who owns a slot is who holds its lock in Postgres (see [`crate::lease`]).
 
@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// Fixed, so that a file never has two writers while `COLLECTOR_COUNT` changes.
-pub const SLOTS: u32 = 64;
+pub const SLOTS: u32 = 16;
 /// A request that a collector passed on. A client that sends it can only get a 503.
 const PASSED_ON: HeaderName = HeaderName::from_static("x-overmind-passed-on");
 /// The lease session is named so, and `pg_stat_activity` shows the first 63 bytes of the name.

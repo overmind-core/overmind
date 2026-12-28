@@ -16,7 +16,6 @@ from collector import store_spans
 from overbae.models import (
     Capability,
     Dataset,
-    DatasetLandingWork,
     EvalRun,
     Project,
     ProjectMembership,
@@ -95,8 +94,8 @@ def test_create_from_traces_validates_the_selection_before_creating():
     assert Dataset.objects.filter(project=project).count() == 0
     created = post({"trace_ids": [trace, trace], "grain": "turn"})
     assert created.status_code == 201, created.content
-    work = DatasetLandingWork.objects.get(dataset=created.data["id"])
-    assert work.inputs["source"] == {"traces": {"trace_ids": [trace]}}
+    run = Dataset.objects.get(pk=created.data["id"]).imports.get()
+    assert run.inputs["source"] == {"traces": {"trace_ids": [trace]}}
 
 
 @pytest.mark.covers("tenancy")

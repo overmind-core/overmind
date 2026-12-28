@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from django.db.models import Count, Exists, Min, OuterRef, Q
+from django.db.models import Count, Min, Q
 from django.utils import timezone
 
 from overbae.models import (
     DatasetImport,
-    DatasetLandingWork,
     DatasetPipelineRun,
     EvalRunRow,
 )
@@ -23,34 +22,15 @@ def read_workloads():
     newly_blocked = Q(
         state="blocked",
         failure_code__in=SYSTEM_BLOCKS,
-        updated_at__gte=timezone.now() - timedelta(seconds=NEWLY_BLOCKED_SECONDS),
-    )
-    legacy_imports = DatasetImport.objects.annotate(
-        has_admission=Exists(DatasetLandingWork.objects.filter(pk=OuterRef("pk")))
-    ).filter(has_admission=False)
-    imports = legacy_imports.filter(Q(state__in=["queued", "running"]) | newly_blocked).aggregate(
-        waiting=Count("pk", filter=Q(state="queued")),
-        running=Count("pk", filter=Q(state="running")),
-        blocked=Count("pk", filter=newly_blocked),
-        oldest=Min("queued_at", filter=Q(state="queued")),
-    )
-    landing_blocked = Q(
-        state="failed",
-        failure_code__in=SYSTEM_BLOCKS,
         finished_at__gte=timezone.now() - timedelta(seconds=NEWLY_BLOCKED_SECONDS),
     )
-    landing = DatasetLandingWork.objects.filter(
-        Q(state__in=["waiting", "admitted", "running"]) | landing_blocked
-    ).aggregate(
-        waiting=Count("pk", filter=Q(state__in=["waiting", "admitted"])),
+    waiting = Q(state__in=["queued", "admitted"])
+    imports = DatasetImport.objects.filter(waiting | Q(state="running") | newly_blocked).aggregate(
+        waiting=Count("pk", filter=waiting),
         running=Count("pk", filter=Q(state="running")),
-        blocked=Count("pk", filter=landing_blocked),
-        oldest=Min("queued_at", filter=Q(state__in=["waiting", "admitted"])),
+        blocked=Count("pk", filter=newly_blocked),
+        oldest=Min("queued_at", filter=waiting),
     )
-    for key in ("waiting", "running", "blocked"):
-        imports[key] += landing[key]
-    ages = [imports["oldest"], landing["oldest"]]
-    imports["oldest"] = min((stamp for stamp in ages if stamp is not None), default=None)
     evaluation = EvalRunRow.objects.filter(run__status="running").aggregate(
         waiting=Count("pk", filter=Q(state__in=["waiting", "queued"])),
         running=Count("pk", filter=Q(state="running")),

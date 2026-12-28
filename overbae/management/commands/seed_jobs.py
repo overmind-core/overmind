@@ -2,7 +2,7 @@ from django.core.management.base import BaseCommand
 from django.db.models import Q
 
 from overbae import models
-from overbae.jobs import enqueue
+from overbae.jobs import enqueue, pending
 from overbae.models.slack import SlackDelivery
 from overbae.services import (
     deployment,
@@ -11,7 +11,6 @@ from overbae.services import (
     research_qualification,
     training_experiments,
 )
-from overbae.services.datasets import admission
 from overbae.tasks import (
     connector_sync,
     data_exploration,
@@ -124,7 +123,7 @@ def unfinished():
     )
     yield (
         datasets.follow_landing,
-        models.DatasetLandingWork.objects.filter(state__in=["waiting", *admission.ACTIVE]),
+        models.DatasetImport.objects.filter(state__in=models.DatasetImport.OPEN),
     )
     yield (
         datasets.execute_pipeline,
@@ -162,5 +161,8 @@ class Command(BaseCommand):
             scoring_task_id=""
         ):
             enqueue(innermind.score_eval_run, run.pk, run.scoring_task_id)
+        for run in models.DatasetImport.objects.filter(state="admitted"):
+            if not pending(datasets.land, task_id=run.pk, owner=run.owner):
+                enqueue(datasets.land, run.pk, run.owner)
         for run in models.ConnectorSyncRun.objects.filter(mode="manual", status="queued"):
             enqueue(connector_sync.import_connector_run, run.credential_id, run.pk)

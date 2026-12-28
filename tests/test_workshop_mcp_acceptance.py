@@ -6,15 +6,15 @@ from unittest.mock import patch
 import pytest
 from asgiref.sync import async_to_sync
 from django.utils import timezone
-from job_queue import land_sources
+from job_queue import land_sources, queued
 from mcp_fixtures import call_tool
 from test_workshop_redesign import call, workspace
 
-from overbae.models import Dataset, DatasetLandingWork, DatasetPipelineRun
-from overbae.services.datasets import dispatch, paths, pipeline_run, store, workbench
+from overbae.models import Dataset, DatasetPipelineRun
+from overbae.services.datasets import admission, dispatch, paths, pipeline_run, store, workbench
 from overbae.services.mcp.context import bind_context
 from overbae.services.mcp.resources import read_resource
-from overbae.tasks.datasets import execute_landing
+from overbae.tasks.datasets import land
 from tests.workshop_script_fixtures import (
     execute_fixture,
     filter_script,
@@ -311,7 +311,8 @@ def test_cancelled_initial_landing_cannot_replace_a_new_attachment():
         format="json",
     )
     dataset = Dataset.objects.get(pk=response.data["id"])
-    original = DatasetLandingWork.objects.get(dataset=dataset)
+    admission.dispatch()
+    [original] = queued(land)
     assert client.post(f"/api/datasets/{dataset.pk}/cancel/", {}, format="json").status_code == 202
     attached = client.post(
         f"/api/datasets/{dataset.pk}/source/",
@@ -319,8 +320,8 @@ def test_cancelled_initial_landing_cannot_replace_a_new_attachment():
         format="json",
     )
     assert attached.status_code == 202
-    # The worker that read the cancelled source is still at work.
-    execute_landing(original.pk, **original.inputs)
+    # A worker takes the cancelled source only now.
+    land(**original)
     dataset.refresh_from_db()
     assert dataset.state == "landing" and dataset.active_cell is None
     land_sources()

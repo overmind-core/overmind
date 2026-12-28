@@ -28,7 +28,7 @@ A database from before the current layout (`layout` table) gets new tables when 
 
 DuckDB stops a database for good when a checkpoint fails after a commit. `close_failed` closes such a database, and the next use opens it again with what it had committed.
 
-Each project file has one writer. A project belongs to one of 64 slots (`packages/server/src/shards.rs`), and collector `i` of `COLLECTOR_COUNT` (default 1) holds the Postgres locks of the slots it owns, all in one session, before it opens a file; a request for another collector's project is passed on to its owner. `WriterLease` takes over from a holder that has been silent for 30 seconds, because RDS Proxy can keep a dead task's session, and its lock, for minutes.
+Each project file has one writer. A project belongs to one of 16 slots (`packages/server/src/shards.rs`), and collector `i` of `COLLECTOR_COUNT` (default 1) holds the Postgres locks of the slots it owns, all in one session, before it opens a file; a request for another collector's project is passed on to its owner. `WriterLease` takes over from a holder that has been silent for 30 seconds, because RDS Proxy can keep a dead task's session, and its lock, for minutes.
 
 ## Read surface
 

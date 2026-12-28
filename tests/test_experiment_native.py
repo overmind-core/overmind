@@ -14,6 +14,7 @@ from django.db import close_old_connections, connection, connections
 from django.utils import timezone
 from factories import make_connector, make_project, make_user
 from fakes.vendors import LangfuseAPI, support_desk_trace
+from job_queue import land_sources, queued
 from test_experiment_engine import investigating
 
 from collector import stored_spans
@@ -45,10 +46,11 @@ from overbae.services import (
     research_tools,
 )
 from overbae.services.connectors import imports as connector_imports
-from overbae.services.datasets import dispatch, imports, land, partition_plans
+from overbae.services.datasets import admission, dispatch, land, partition_plans
 from overbae.services.workshop_agent import agent as workshop_agent
 from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.contracts import StartTask
+from overbae.tasks import datasets
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -234,8 +236,7 @@ def test_provider_import_to_native_dataset_survives_duplicate_delivery(fake_llm,
     for _ in range(3):
         experiment_engine.advance(run.pk)
     imported = Dataset.objects.get(project=experiment.project, name="Imported observations")
-    landing = DatasetImport.objects.get(dataset=imported)
-    imports.execute(str(landing.pk), landing.inputs)
+    land_sources()
     for _ in range(3):
         experiment_engine.advance(run.pk)
     run.refresh_from_db()
@@ -430,7 +431,7 @@ def imported_investigation(fake_llm):
     for _ in range(3):
         experiment_engine.advance(run.pk)
     landing = DatasetImport.objects.get(dataset__name="Admitted observations")
-    imports.execute(str(landing.pk), landing.inputs)
+    land_sources()
     for _ in range(3):
         experiment_engine.advance(run.pk)
     receipt = run.execution.nodes.get(node="investigation")
@@ -778,14 +779,17 @@ def test_native_landing_rechecks_owner_before_read_and_publication(fake_llm, rea
     owner, parent, landing, vendor = queued_trace_landing(fake_llm, controlled=True)
     calls = len(vendor.requests)
 
+    admission.dispatch()
+    [message] = queued(datasets.land)
+
     def execute():
-        return imports.execute(str(landing.pk), landing.inputs)
+        return datasets.land(**message)
 
     if boundary == "queued":
         revoke_native_owner(owner, parent, reason)
         execute()
     else:
-        with native_publication_barrier(execute, DatasetImport._meta.db_table):
+        with native_publication_barrier(execute, f'FROM "{Dataset._meta.db_table}"'):
             revoke_native_owner(owner, parent, reason)
     landing.refresh_from_db()
     assert landing.state == "blocked" and landing.failure_code == "permission_denied"
@@ -841,7 +845,7 @@ def test_native_landing_rejects_changed_retained_source(fake_llm, corruption):
             source for source in owner.execution_mandate["sources"] if source["kind"] != "connector"
         ]
         owner.save(update_fields=["execution_mandate"])
-    imports.execute(str(landing.pk), landing.inputs)
+    land_sources()
     landing.refresh_from_db()
     assert landing.state == "blocked" and landing.failure_code == "permission_denied"
     assert not landing.dataset.cells.exists()
@@ -872,9 +876,9 @@ def test_ordinary_landing_and_partition_keep_their_existing_execution_path():
         source={"rows": [{"input": "one"}, {"input": "two"}]},
         infer_capability=False,
     )
-    landing = dataset.import_run
+    landing = dataset.imports.get()
     assert "research_action" not in landing.inputs
-    imports.execute(str(landing.pk), landing.inputs)
+    land_sources()
     landing.refresh_from_db()
     dataset.refresh_from_db()
     assert landing.state == "complete"

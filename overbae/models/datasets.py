@@ -324,24 +324,36 @@ class DatasetHistory(models.Model):
 
 
 class DatasetImport(models.Model):
+    """One source on its way into a dataset, from the request to its rows."""
+
     class State(models.TextChoices):
         QUEUED = "queued"
+        ADMITTED = "admitted"
         RUNNING = "running"
         BLOCKED = "blocked"
         COMPLETE = "complete"
         CANCELLED = "cancelled"
 
+    ACTIVE = (State.ADMITTED, State.RUNNING)
+    OPEN = (State.QUEUED, *ACTIVE)
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    dataset = models.OneToOneField(Dataset, on_delete=models.CASCADE, related_name="import_run")
+    project = models.ForeignKey("Project", on_delete=models.CASCADE, related_name="imports")
+    dataset = models.ForeignKey(Dataset, on_delete=models.CASCADE, related_name="imports")
     evaluation = models.ForeignKey(
         Dataset, null=True, blank=True, on_delete=models.SET_NULL, related_name="split_imports"
     )
+    # Every source after the dataset's first. It keeps no manifest, so it is never retried.
+    attachment = models.BooleanField(default=False, db_default=False)
     state = models.CharField(max_length=16, choices=State.choices, default=State.QUEUED)
     inputs = models.JSONField(default=dict)
     source_manifest = models.JSONField(default=list)
     queued_at = models.DateTimeField()
+    admitted_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
     lease_until = models.DateTimeField(null=True, blank=True)
+    # Admission sets it, and every write of the attempt it admitted names it.
     owner = models.UUIDField(null=True, blank=True)
     attempts = models.PositiveIntegerField(default=0)
     failure_code = models.CharField(max_length=64, blank=True, default="")
@@ -351,8 +363,23 @@ class DatasetImport(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["dataset"],
+                condition=models.Q(attachment=False),
+                name="dataset_import_first",
+            )
+        ]
         indexes = [
             models.Index(fields=["state", "queued_at"], name="dataset_import_queue"),
             models.Index(fields=["state", "lease_until"], name="dataset_import_lease"),
+            models.Index(fields=["state", "finished_at"], name="dataset_import_finished"),
+            models.Index(fields=["project", "state", "queued_at"], name="dataset_import_project"),
+            models.Index(fields=["project", "-admitted_at"], name="dataset_import_fairness"),
             GinIndex(fields=["source_manifest"], name="dataset_import_sources"),
         ]
+
+    @property
+    def progress_state(self):
+        """What a caller follows: an import that waits for a process still waits."""
+        return self.State.QUEUED if self.state == self.State.ADMITTED else self.state

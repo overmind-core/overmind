@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 from asgiref.sync import async_to_sync
+from django.utils import timezone
 from factories import make_span
 from mcp import types
 from mcp_fixtures import asgi_db, call_tool
@@ -582,10 +583,10 @@ def test_get_job_dataset_run_tracks_state_and_emits_job_resource_link():
         state=Dataset.State.LANDING,
     )
     Cell.objects.create(dataset=dataset, position=0, title="Source", state=Cell.State.QUEUED)
-    from overbae.models import DatasetLandingWork
+    from overbae.models import DatasetImport
 
-    admission = DatasetLandingWork.objects.create(
-        project=project, dataset=dataset, owner=uuid.uuid4()
+    admission = DatasetImport.objects.create(
+        project=project, dataset=dataset, owner=uuid.uuid4(), queued_at=timezone.now()
     )
     dataset.operation = {"task_id": str(admission.pk)}
     dataset.save(update_fields=["operation"])
