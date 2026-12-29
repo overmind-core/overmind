@@ -22,7 +22,7 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 
 ## Traps you can't guess from the code
 
-- Traces, sessions, signals and live scores live only in the Rust collector's per-project DuckDB; Django reads them through `services/otel_collector.py`. A trace is the spans sharing `trace_id`. SDKs post OTLP to `POST /v1/traces` on the collector. The collector is also the one scoring engine: evaluation runs send each row to its `ScoreOutput`.
+- Traces, sessions and live scores live only in the collector's telemetry store: files that never change, listed in the Postgres schema `telemetry`. Django reads them through `services/otel_collector.py`. A trace is the spans sharing `trace_id`, and is readable about a second after it arrives (`wait_until_stored`). SDKs post OTLP to `POST /v1/traces` on the collector. The collector is also the one scoring engine: evaluation runs send each row to its `ScoreOutput`.
 - Most status transitions use `.filter().update()`, so no Django signals fire and the in-memory object goes stale. Wire each side effect at the call site on a freshly reloaded row.
 - MCP (`/api/mcp/`, `services/mcp/`) is the first-class agent surface. REST, MCP and the Console share domain services; MCP is not a proxy of either. Every change gets an MCP-impact decision (mcp skill).
 - The frontend uses only the generated OpenAPI client in `frontend/src/openapi/`; never hand-edit it.

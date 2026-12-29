@@ -46,8 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # Without `bundled`, libduckdb-sys copies its pregenerated bindings and skips about
-      # 11 minutes of C++. Nothing links here, so the directory does not have to exist.
+      # Nothing links here, so the directory does not have to exist.
       DUCKDB_LIB_DIR: /opt/duckdb
       # CodeQL enables every feature unless it is given a list.
       CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: client
@@ -62,7 +61,7 @@ jobs:
       - name: Key the Rust sources
         id: key
         run: |
-          sources=$(git ls-files -s -- '*.rs' '*Cargo.toml' Cargo.lock api buf.yaml buf.lock .github/workflows/codeql.yml | sha256sum | cut -c1-40)
+          sources=$(git ls-files -s -- '*.rs' '*Cargo.toml' Cargo.lock api buf.yaml .github/workflows/codeql.yml | sha256sum | cut -c1-40)
           echo "key=codeql-rust-$(date -u +%G-%V)-$sources" >> "$GITHUB_OUTPUT"
 
       - name: Look for a saved result
@@ -72,7 +71,7 @@ jobs:
           path: sarif
           key: ${{ steps.key.outputs.key }}
 
-      # The build scripts generate the Connect stubs with buf.
+      # A build script reads the protos with buf.
       - uses: bufbuild/buf-action@v1
         if: steps.saved.outputs.cache-hit != 'true'
         with:

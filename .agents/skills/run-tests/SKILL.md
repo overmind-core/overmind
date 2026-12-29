@@ -86,7 +86,7 @@ A known product defect gets a `pytest.mark.xfail(strict=True, reason=...)` contr
 
 ## Collector and sandbox images
 
-Collector-backed tests run the real Rust service with an isolated DuckDB directory and the test Postgres database. Build it from this checkout before running them:
+Collector-backed tests run the real Rust service with a folder of its own and the test Postgres database. Build it from this checkout before running them:
 
 ```bash
 docker build -f collector/Dockerfile -t overmind-collector-test .

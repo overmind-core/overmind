@@ -183,6 +183,7 @@ services:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-production}
       OTEL_LISTEN_ADDR: 0.0.0.0:4318
       DATA_DIR: /data
+      TELEMETRY_LOCATION: ${TELEMETRY_LOCATION:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       JEV_REQUESTS_PER_MINUTE: ${JEV_REQUESTS_PER_MINUTE:-1200}
       JEV_TOKENS_PER_SECOND: ${JEV_TOKENS_PER_SECOND:-250000}
@@ -198,7 +199,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
-      start_period: 10s
+      # It answers once the API has migrated the database.
+      start_period: 120s
     depends_on:
       postgres:
         condition: service_healthy
