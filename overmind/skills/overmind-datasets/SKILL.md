@@ -270,13 +270,21 @@ different: task suitability stays unmeasured, not implicitly ready.
 Reuse does not require copying the recipe into another dataset. Source and
 destination must be in the same project. Save a paused source-to-revision binding
 with `save_dataset_pipeline_binding`; enable only when requested, using
-`set_dataset_pipeline_binding_state` and its inspected version. Bindings rebuild
-whole snapshots when source datasets or selected traces change, retaining late
-updates/removals. They are not arbitrary-script incremental processing. Pin explicit
+`set_dataset_pipeline_binding_state` and its inspected version. A binding runs the
+revision on the source dataset's active version, or on a trace selection that grows:
+a trace is added a minute after its last span, and one that changes later replaces
+its earlier row or leaves. Scripts still read the whole source, except a step with
+`batch_rows`, which computes only new or changed parts. Pin explicit
 parameters, run/row limits and intervals. Inspect errors and the exact run before
 re-enabling failed work; do not repeatedly authorize retries. Adopting a revision
-requires an explicit binding update and full rebuild. `run_dataset_pipeline_binding`
-performs one saved batch without changing automatic enablement.
+requires an explicit binding update. `run_dataset_pipeline_binding`
+looks once without changing automatic enablement.
+
+To keep a dataset that was created from trace filters or a search up to date (without
+`trace_ids`, a limit or a split), save a binding with that `dataset`, `trigger="scheduled"` and no `pipeline` or source, then enable it
+when the user asks for it. Each look that finds new traces publishes a version, so set
+`interval_seconds` to how often a version is useful. When the dataset was prepared by a
+pipeline, bind the same trace selection to that pipeline instead.
 
 Use `derive_dataset` to copy the complete selected source into an independent
 chain. `explore_dataset` can measure sampling feasibility and per-stratum

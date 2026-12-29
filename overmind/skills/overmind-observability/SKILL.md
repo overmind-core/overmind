@@ -61,10 +61,9 @@ creating datasets, changing eval matrix rows or starting provider runs.
 ## Signals
 
 `list_signals` reports defaults, effective enabled state and explicit overrides.
-Deterministic checks run automatically every five minutes over spans received in the
-last day. `set_signal_subscription` disables, enables or configures a check; a
-capability setting overrides its project setting. `plan_drift` stays off until
-explicitly enabled because it makes additional model calls. Read saved findings from
+Deterministic checks look at a conversation, or a trace without one, within about a
+minute after its spans arrive. `set_signal_subscription` disables, enables or
+configures a check; a capability setting overrides its project setting. Read saved findings from
 `overmind://signal-events`: events include conversation identity and their source
 trace inventory, and `query_traces(signal_event=EVENT_ID)` inspects the retained
 evidence in the same project. The Console shows Sessions, Signals and Traces inside
