@@ -62,6 +62,8 @@ export interface SpanRow {
     span_count?: number;
     passed?: boolean | null;
     metrics?: unknown;
+    /** Why there is no score. */
+    reason?: string;
   };
   evalIntent?: string;
 }

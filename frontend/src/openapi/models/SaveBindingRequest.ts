@@ -44,7 +44,7 @@ export interface SaveBindingRequest {
      * @type {string}
      * @memberof SaveBindingRequest
      */
-    pipeline: string;
+    pipeline?: string;
     /**
      *
      * @type {string}
@@ -115,7 +115,6 @@ export interface SaveBindingRequest {
 export function instanceOfSaveBindingRequest(value: object): value is SaveBindingRequest {
     if (!('project' in value) || value['project'] === undefined) return false;
     if (!('dataset' in value) || value['dataset'] === undefined) return false;
-    if (!('pipeline' in value) || value['pipeline'] === undefined) return false;
     if (!('requestKey' in value) || value['requestKey'] === undefined) return false;
     return true;
 }
@@ -132,7 +131,7 @@ export function SaveBindingRequestFromJSONTyped(json: any, ignoreDiscriminator: 
 
         'project': json['project'],
         'dataset': json['dataset'],
-        'pipeline': json['pipeline'],
+        'pipeline': json['pipeline'] == null ? undefined : json['pipeline'],
         'requestKey': json['request_key'],
         'sourceDataset': json['source_dataset'] == null ? undefined : json['source_dataset'],
         'traceSource': json['trace_source'] == null ? undefined : json['trace_source'],

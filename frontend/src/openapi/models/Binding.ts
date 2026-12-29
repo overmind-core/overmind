@@ -36,7 +36,7 @@ export interface Binding {
      * @type {string}
      * @memberof Binding
      */
-    pipeline: string;
+    pipeline: string | null;
     /**
      *
      * @type {string}
@@ -49,6 +49,12 @@ export interface Binding {
      * @memberof Binding
      */
     traceSource: { [key: string]: any; };
+    /**
+     *
+     * @type {Date}
+     * @memberof Binding
+     */
+    takenUntil: Date | null;
     /**
      *
      * @type {{ [key: string]: any; }}
@@ -144,6 +150,7 @@ export function instanceOfBinding(value: object): value is Binding {
     if (!('pipeline' in value) || value['pipeline'] === undefined) return false;
     if (!('sourceDataset' in value) || value['sourceDataset'] === undefined) return false;
     if (!('traceSource' in value) || value['traceSource'] === undefined) return false;
+    if (!('takenUntil' in value) || value['takenUntil'] === undefined) return false;
     if (!('parameters' in value) || value['parameters'] === undefined) return false;
     if (!('trigger' in value) || value['trigger'] === undefined) return false;
     if (!('intervalSeconds' in value) || value['intervalSeconds'] === undefined) return false;
@@ -176,6 +183,7 @@ export function BindingFromJSONTyped(json: any, ignoreDiscriminator: boolean): B
         'pipeline': json['pipeline'],
         'sourceDataset': json['source_dataset'],
         'traceSource': json['trace_source'],
+        'takenUntil': (json['taken_until'] == null ? null : new Date(json['taken_until'])),
         'parameters': json['parameters'],
         'trigger': json['trigger'],
         'intervalSeconds': json['interval_seconds'],
@@ -209,6 +217,7 @@ export function BindingToJSONTyped(value?: Binding | null, ignoreDiscriminator: 
         'pipeline': value['pipeline'],
         'source_dataset': value['sourceDataset'],
         'trace_source': value['traceSource'],
+        'taken_until': value['takenUntil'] == null ? value['takenUntil'] : value['takenUntil'].toISOString(),
         'parameters': value['parameters'],
         'trigger': value['trigger'],
         'interval_seconds': value['intervalSeconds'],
