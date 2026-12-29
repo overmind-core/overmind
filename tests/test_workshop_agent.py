@@ -9,6 +9,7 @@ from threading import Barrier, Event
 from types import SimpleNamespace
 
 import modal
+import pyarrow.parquet as pq
 import pytest
 import time_machine
 from django.db import close_old_connections
@@ -27,7 +28,6 @@ from overbae.services import research, research_tools, research_workshop
 from overbae.services.datasets import (
     land,
     partition_plans,
-    store,
 )
 from overbae.services.workshop_agent import agent, conversation, lifecycle, model_stream, sandbox
 from overbae.services.workshop_agent.contracts import SendMessage, StartTask
@@ -244,7 +244,7 @@ def test_project_source_read_pins_full_bytes_for_later_workshop_calls(local_sand
     restored = agent.Turn(task, task.dataset.active_cell, {"turn": 1}, action)
     restored.workspace()
     staged = directory / result["path"].removeprefix("/workspace/")
-    assert [row["value"] for row in store.head(staged, 75)] == list(range(75))
+    assert pq.read_table(staged).column("value").to_pylist() == list(range(75))
     assert str(cell.pk) in conversation.source_cells(task)
     task.desired_state = "cancelled"
     task.save(update_fields=["desired_state"])
@@ -825,9 +825,7 @@ def test_followup_during_provider_cleanup_remains_unanswered(local_sandbox):
 
 @pytest.mark.covers("lineage")
 def test_what_a_delegated_task_publishes_is_its_assignments_own_work():
-    experiment, user, dataset = setup_experiment()
-    land.land_rows(dataset, PASSENGERS, user=user)
-    dataset.refresh_from_db()
+    experiment, user, dataset = setup_experiment(PASSENGERS)
     assignment = start(experiment, user)
     lead = assignment.agents.get(parent__isnull=True)
     action = research.claim(

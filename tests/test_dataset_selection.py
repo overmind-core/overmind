@@ -9,7 +9,7 @@ import pytest
 from factories import make_member, make_project, make_user
 
 from overbae.services.datasets.selection import TraceSource, TraceSourceError
-from overbae.services.otel_collector import SELECTION_FILTERS, ingest_spans
+from overbae.services.otel_collector import SELECTION_FILTERS, ingest_spans, wait_until_stored
 
 pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("data-logic")]
 
@@ -23,7 +23,7 @@ def _root(project, *, start=NS, error=False) -> str:
         project.save(update_fields=["owner"])
     if not project.memberships.filter(user=project.owner).exists():
         make_member(project.owner, project)
-    ingest_spans(
+    receipt = ingest_spans(
         project.id,
         [
             dict(
@@ -38,6 +38,7 @@ def _root(project, *, start=NS, error=False) -> str:
             )
         ],
     )
+    wait_until_stored(project.id, receipt)
     return trace
 
 

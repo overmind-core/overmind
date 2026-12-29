@@ -5,13 +5,21 @@ from unittest.mock import patch
 
 import pytest
 from asgiref.sync import async_to_sync
+from conftest import stored_file
 from django.utils import timezone
 from job_queue import land_sources, queued
 from mcp_fixtures import call_tool
 from test_workshop_redesign import call, workspace
 
 from overbae.models import Dataset, DatasetPipelineRun
-from overbae.services.datasets import admission, dispatch, paths, pipeline_run, store, workbench
+from overbae.services.datasets import (
+    admission,
+    dispatch,
+    frames,
+    pipeline_run,
+    store,
+    workbench,
+)
 from overbae.services.mcp.context import bind_context
 from overbae.services.mcp.resources import read_resource
 from overbae.tasks.datasets import land
@@ -327,10 +335,7 @@ def test_cancelled_initial_landing_cannot_replace_a_new_attachment():
     land_sources()
     dataset.refresh_from_db()
     assert dataset.state == "idle"
-    assert (
-        list(store.iter_rows(paths.cell_path(dataset.pk, dataset.active_cell.pk)))[0]["text"]
-        == "replacement"
-    )
+    assert list(store.iter_rows(frames.of(dataset.active_cell)))[0]["text"] == "replacement"
 
 
 def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
@@ -343,7 +348,7 @@ def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
     land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
-    original = paths.cell_path(dataset.pk, source.pk).read_bytes()
+    original = stored_file(source).read_bytes()
     recipe = call(
         context,
         "save_dataset_pipeline",
@@ -385,7 +390,7 @@ def test_cancelled_worker_cannot_publish_over_a_newer_queued_run():
     pipeline_run.execute(replacement[0]["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
     assert dataset.state == "idle" and dataset.cells.count() == 2
-    assert paths.cell_path(dataset.pk, source.pk).read_bytes() == original
+    assert stored_file(source).read_bytes() == original
     states = dict(dataset.pipeline_runs.values_list("request_key", "state"))
     assert states == {
         "interrupted": "cancelled",
@@ -581,11 +586,11 @@ def test_landing_and_pipeline_preserve_scalar_values_without_lossy_coercion(valu
     assert dataset.state == "idle", dataset.error
     assert dataset.active_cell.pk != source.pk
     for cell in (source, dataset.active_cell):
-        actual = [r["value"] for r in store.iter_rows(paths.cell_path(dataset.pk, cell.pk))]
+        actual = [r["value"] for r in store.iter_rows(frames.of(cell))]
         assert json.dumps(actual) == json.dumps(values)
-        frame_values = store.read_frame(paths.cell_path(dataset.pk, cell.pk))["value"].tolist()
+        frame_values = store.read_frame(frames.of(cell))["value"].tolist()
         assert json.dumps(frame_values) == json.dumps(values)
-        batches = store.iter_frames(paths.cell_path(dataset.pk, cell.pk))
+        batches = store.iter_frames(frames.of(cell))
         assert json.dumps(
             [value for frame in batches for value in frame["value"].tolist()]
         ) == json.dumps(values)
@@ -627,7 +632,7 @@ def test_wide_query_fails_with_actionable_size_error_without_clipping_values():
         {"dataset": str(dataset.pk), "sql": "SELECT length(text) AS characters FROM t"},
     )
     assert projected["rows"] == [{"characters": len(text)}]
-    assert store.read_row(paths.cell_path(dataset.pk, dataset.active_cell.pk), 0)["text"] == text
+    assert store.read_row(frames.of(dataset.active_cell), 0)["text"] == text
 
 
 def test_wide_schema_query_does_not_omit_column_metadata():
@@ -718,7 +723,7 @@ def test_mcp_query_round_trips_native_json_without_decoding_text_columns():
     )
     pipeline_run.execute(receipt["run"]["id"], script_executor=execute_fixture)
     dataset.refresh_from_db()
-    imported = list(store.iter_rows(paths.cell_path(dataset.pk, dataset.active_cell.pk)))
+    imported = list(store.iter_rows(frames.of(dataset.active_cell)))
     assert [row["decision"] for row in imported] == [decision, decision]
     assert [row["literal"] for row in imported] == ['{"not":"a typed object"}', "null"]
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 import pytest
+from conftest import stored_file
 from django.utils import timezone
 from job_queue import land_sources, queued
 from PIL import Image
@@ -14,7 +15,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import admission, documents, events, paths, store
+from overbae.services.datasets import admission, documents, events, frames, store
 from overbae.tasks.datasets import land
 from sandbox.documents import ocr
 from sandbox.documents.extract import DocumentError as ParserError
@@ -90,7 +91,7 @@ def test_intent_first_then_source_keeps_the_original_request(workshop):
     assert attached.status_code == 202, attached.data
     dataset.refresh_from_db()
     assert dataset.source.ran and dataset.brief == brief
-    source = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    source = store.read_frame(frames.of(dataset.source))
     assert any("three days" in value for value in source["text"])
     assert all(source["_overmind_document_id"])
     assert all(source["_overmind_evidence"].map(lambda value: bool(value["evidence"])))
@@ -138,7 +139,7 @@ def test_document_rows_remain_evidence_not_fabricated_training_answers(workshop)
     land_sources()
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert "messages" not in frame and "expected_output" not in frame
     assert dataset.source_spec["sources"][0]["sha256"] == frame.iloc[0]["_overmind_document_id"]
     assert not dataset.source.fits("train")[0]
@@ -190,14 +191,14 @@ def test_document_formats_preserve_text_or_fail_without_publication(
         assert dataset.source is None
     else:
         assert dataset.state == Dataset.State.IDLE, dataset.error
-        rows = store.iter_rows(paths.cell_path(dataset.id, dataset.source.id))
+        rows = store.iter_rows(frames.of(dataset.source))
         assert any(expected in row["text"] for row in rows)
 
 
 def test_type3_native_text_survives_landing_without_ocr_replacement(workshop):
     dataset, content = land_pdf(workshop, "type3")
     assert dataset.source is not None, dataset.error
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert set(frame["page"]) == {1, 2, 3, 4}
     for page in range(1, 5):
         rows = frame[frame["page"] == page].to_dict("records")
@@ -226,7 +227,7 @@ def test_type3_native_text_survives_landing_without_ocr_replacement(workshop):
 def test_scanned_pdf_upload_lands_with_page_evidence_and_original_bytes(workshop, name, ocr_pages):
     dataset, content = land_pdf(workshop, name)
     assert dataset.source is not None, dataset.error
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert "messages" not in frame and "expected_output" not in frame
     artifact = dataset.source_spec["sources"][0]
     assert artifact["extraction"]["ocr"]["pages"] == ocr_pages
@@ -327,7 +328,7 @@ def test_image_upload_extracts_text_with_upright_evidence_and_original_download(
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.source is not None, dataset.error
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert "Returns are accepted for thirty days." in " ".join(frame["text"])
     assert "messages" not in frame
     artifact = dataset.source_spec["sources"][0]
@@ -368,7 +369,7 @@ def test_invalid_image_does_not_partially_append_a_batch(
     )
     land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
-    original = paths.cell_path(dataset.id, dataset.source.id).read_bytes()
+    original = stored_file(dataset.source).read_bytes()
     if failure == "oversized":
         monkeypatch.setattr(ocr, "MAX_INPUT_PIXELS", 1000)
     content = (
@@ -393,7 +394,7 @@ def test_invalid_image_does_not_partially_append_a_batch(
     dataset.refresh_from_db()
     assert dataset.state == "error"
     assert dataset.cells.count() == 1
-    assert paths.cell_path(dataset.id, dataset.source.id).read_bytes() == original
+    assert stored_file(dataset.source).read_bytes() == original
     assert not dataset.source_spec.get("sources")
     expected = {
         "corrupt": "image could not be read",
@@ -417,7 +418,7 @@ def test_image_without_text_lands_as_an_empty_recorded_part_of_a_batch(workshop)
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.source is not None, dataset.error
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert "Returns are accepted for thirty days." in " ".join(frame["text"])
     assert {p["evidence"][0]["filename"] for p in frame["_overmind_evidence"]} == {"policy.png"}
     by_name = {source["filename"]: source for source in dataset.source_spec["sources"]}
@@ -448,7 +449,7 @@ def test_photographed_page_falls_back_to_single_block_ocr(workshop, monkeypatch,
     land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.source is not None, dataset.error
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert "Returns are accepted for thirty days." in " ".join(frame["text"])
     assert {p["extraction"]["psm"] for p in frame["_overmind_evidence"]} == {6}
 
@@ -462,7 +463,7 @@ def test_image_can_be_added_to_an_existing_workshop(workshop):
     )
     land_sources()
     dataset = Dataset.objects.get(pk=created.data["id"])
-    original = paths.cell_path(dataset.id, dataset.source.id).read_bytes()
+    original = stored_file(dataset.source).read_bytes()
     upload_id, _ = upload(client, "policy.png", image_bytes("PNG"))
     response = client.post(
         f"/api/datasets/{dataset.id}/source/",
@@ -473,12 +474,12 @@ def test_image_can_be_added_to_an_existing_workshop(workshop):
     assert response.status_code == 202
     dataset.refresh_from_db()
     added = dataset.chain[-1]
-    frame = store.read_frame(paths.cell_path(dataset.id, added.id))
+    frame = store.read_frame(frames.of(added))
     assert added.review["kind"] == "attachment"
     assert frame.iloc[0]["text"] == "existing"
     assert "Returns are accepted for thirty days." in " ".join(frame["text"])
     assert frame["source_row"].is_unique
-    assert paths.cell_path(dataset.id, dataset.source.id).read_bytes() == original
+    assert stored_file(dataset.source).read_bytes() == original
     assert "landing_progress" not in dataset.source_spec
 
 
@@ -489,7 +490,7 @@ def test_native_pdf_does_not_require_ocr(workshop, monkeypatch, in_process_parse
     monkeypatch.setattr(subprocess, "run", unavailable)
     dataset, _ = land_pdf(workshop, "native")
     assert dataset.source is not None, dataset.error
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert list(frame["text"]) == ["Invoice total: 1234.56 USD"]
     assert dataset.source_spec["sources"][0]["extraction"]["method"] == "docling-native-pdf"
 
@@ -537,8 +538,8 @@ def test_source_upload_merges_after_existing_cells_and_preserves_frozen_versions
     transformed.refresh_from_db()
     transformed.used_at = timezone.now()
     transformed.save(update_fields=["used_at"])
-    original_bytes = paths.cell_path(dataset.id, dataset.source.id).read_bytes()
-    frozen_bytes = paths.cell_path(dataset.id, transformed.id).read_bytes()
+    original_bytes = stored_file(dataset.source).read_bytes()
+    frozen_bytes = stored_file(transformed).read_bytes()
     dataset.cells.create(
         position=transformed.position + 1, title="Unpublished history", state="failed"
     )
@@ -557,12 +558,12 @@ def test_source_upload_merges_after_existing_cells_and_preserves_frozen_versions
     assert merged.review["kind"] == "attachment"
     assert merged.position == transformed.position + 2
     assert merged.rows == 2 and dataset.active_cell.id == merged.id
-    frame = store.read_frame(paths.cell_path(dataset.id, merged.id))
+    frame = store.read_frame(frames.of(merged))
     assert frame["text"].tolist() == ["cleaned", "new"]
     assert frame["source_row"].is_unique
     assert frame.iloc[1]["category"] == "example"
-    assert paths.cell_path(dataset.id, dataset.source.id).read_bytes() == original_bytes
-    assert paths.cell_path(dataset.id, transformed.id).read_bytes() == frozen_bytes
+    assert stored_file(dataset.source).read_bytes() == original_bytes
+    assert stored_file(transformed).read_bytes() == frozen_bytes
     artifact = dataset.source_spec["sources"][0]
     downloaded = client.get(f"/api/datasets/{dataset.id}/sources/{artifact['id']}/")
     assert b"".join(downloaded.streaming_content) == b"text,category\nnew,example\n"
@@ -606,7 +607,7 @@ def test_source_attachment_batch_is_atomic_and_can_be_retried(workshop):
     assert retried.status_code == 202, retried.data
     dataset.refresh_from_db()
     assert dataset.active_cell.rows == 2
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.active_cell.id))
+    frame = store.read_frame(frames.of(dataset.active_cell))
     assert frame.iloc[1]["_overmind_evidence"]["evidence"]
 
 

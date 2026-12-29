@@ -4,10 +4,8 @@ An agent chooses a target, inputs and group keys from these facts instead of wri
 find them. Every count is of the stored rows, or says how many rows it was taken from.
 """
 
-from pathlib import Path
-
 from overbae.models import Cell
-from overbae.services.datasets import paths, store
+from overbae.services.datasets import frames, store
 
 VERSION = 1
 # Beyond this the facts come from a fixed sample, and say so.
@@ -25,32 +23,31 @@ def text(value):
     return str(value)[:VALUE_CHARS].replace("\x00", "\\u0000")
 
 
-def measure(path: Path, manifest: list[dict]) -> dict:
-    """The profile of the frame at ``path``."""
+def measure(frame: store.Frame, manifest: list[dict]) -> dict:
+    """Values are counted by their hashes: a column of long texts does not fit in memory."""
     quote = store.quote_identifier
     columns = [
         column
         for column in manifest
         if column["name"] != store.SOURCE_ROW and not column["name"].startswith("_overmind_")
     ]
-    literal = str(Path(path).resolve()).replace("'", "''")
-    with store.connect() as connection:
-        total = connection.execute(f"SELECT count(*) FROM read_parquet('{literal}')").fetchone()[0]
-        sample = (
-            f" USING SAMPLE reservoir({MEASURED_ROWS} ROWS) REPEATABLE (73491)"
-            if total > MEASURED_ROWS
-            else ""
-        )
-        connection.execute(
-            f"CREATE TEMP TABLE measured AS SELECT * FROM read_parquet('{literal}'){sample}"
-        )
-        rows = min(total, MEASURED_ROWS)
+    total = frame.rows
+    rows = min(total, MEASURED_ROWS)
+    with store.connect(stored=frame) as connection:
+        if total > MEASURED_ROWS:
+            connection.execute(
+                "CREATE TEMP TABLE measured AS SELECT * FROM stored "
+                f"USING SAMPLE reservoir({MEASURED_ROWS} ROWS) REPEATABLE (73491)"
+            )
+        else:
+            connection.execute("CREATE VIEW measured AS SELECT * FROM stored")
         described = {}
         for column in columns:
             name, kind = quote(column["name"]), column["type"]
             as_text = f"CAST({name} AS VARCHAR)"
             nulls, distinct = connection.execute(
-                f"SELECT count(*) FILTER (WHERE {name} IS NULL), count(DISTINCT {name}) FROM measured"
+                f"SELECT count(*) FILTER (WHERE {name} IS NULL), "
+                f"count(DISTINCT hash({name})) FILTER (WHERE {name} IS NOT NULL) FROM measured"
             ).fetchone()
             entry = {"type": kind, "null": nulls, "distinct": distinct}
             if kind in {"string", "json"}:
@@ -71,8 +68,9 @@ def measure(path: Path, manifest: list[dict]) -> dict:
                 entry.update(min=low, max=high, mean=mean)
             if kind != "json" and distinct:
                 top = connection.execute(
-                    f"SELECT {as_text}, count(*) AS n FROM measured WHERE {name} IS NOT NULL "
-                    "GROUP BY 1 ORDER BY n DESC, 1 LIMIT ?",
+                    f"SELECT min(left({as_text}, {VALUE_CHARS})) AS value, count(*) AS n "
+                    f"FROM measured WHERE {name} IS NOT NULL GROUP BY hash({name}) "
+                    "ORDER BY n DESC, value LIMIT ?",
                     [LISTED_VALUES if distinct <= LISTED_VALUES else TOP_VALUES],
                 ).fetchall()
                 found = [{"value": text(value), "rows": count} for value, count in top]
@@ -84,7 +82,7 @@ def measure(path: Path, manifest: list[dict]) -> dict:
                     # tell which rows belong together.
                     entry["rows_sharing_a_value"] = connection.execute(
                         f"SELECT coalesce(sum(n), 0) FROM (SELECT count(*) AS n FROM measured "
-                        f"WHERE {name} IS NOT NULL GROUP BY {name} HAVING count(*) > 1)"
+                        f"WHERE {name} IS NOT NULL GROUP BY hash({name}) HAVING count(*) > 1)"
                     ).fetchone()[0]
             entry["unique"] = bool(rows) and nulls == 0 and distinct == rows
             described[column["name"]] = entry
@@ -110,8 +108,8 @@ def of(cell: Cell) -> dict:
     stored = (cell.stats or {}).get("profile")
     if stored and stored.get("version") == VERSION:
         return stored
-    path = paths.cell_path(cell.dataset_id, cell.pk)
-    measured = measure(path, store.read_manifest(path))
+    frame = frames.of(cell)
+    measured = measure(frame, store.read_manifest(frame))
     cell.stats = {**(cell.stats or {}), "profile": measured}
     Cell.objects.filter(pk=cell.pk).update(stats=cell.stats)
     return measured

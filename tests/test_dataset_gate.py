@@ -21,7 +21,7 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.services.datasets import use
+from overbae.services.datasets import frames, use
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
 
@@ -90,11 +90,9 @@ def test_a_training_job_pins_and_freezes_the_versions_it_was_checked_on():
     pinned = evaluation.active_cell
     from conftest import import_version
 
-    from overbae.services.datasets import paths, store
+    from overbae.services.datasets import store
 
-    later = import_version(
-        evaluation, store.head(paths.cell_path(evaluation.pk, evaluation.source.pk), 1)
-    )
+    later = import_version(evaluation, store.head(frames.of(evaluation.source), 1))
     evaluation.refresh_from_db()
     assert evaluation.active_cell == later
     serializer = _job(project, capability, user, train, evaluation, eval_cell=str(pinned.id))

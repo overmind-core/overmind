@@ -13,7 +13,7 @@ from factories import make_project, make_span
 
 from collector import store_spans
 from overbae.models import Capability, Dataset
-from overbae.services.datasets import land, paths, selection
+from overbae.services.datasets import land, selection
 
 pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("data-logic")]
 
@@ -84,7 +84,7 @@ def _land(project, spec):
     dataset = Dataset.objects.create(project=project, name="t")
     land.land_traces(dataset, spec)
     dataset.refresh_from_db()
-    return dataset, read_table(paths.cell_path(dataset.id, dataset.source.id))
+    return dataset, read_table(dataset.source)
 
 
 def test_one_row_per_trace_in_selection_order_with_the_fixed_columns():
@@ -284,7 +284,7 @@ def test_a_selected_capability_absent_from_a_trace_lands_the_whole_trace():
     trace, _ = _chat_trace(project, text="kept", capability=matched)
     dataset = Dataset.objects.create(project=project, name="t", capability=selected)
     land.land_traces(dataset, {"trace_ids": [trace]})
-    df = read_table(paths.cell_path(dataset.id, dataset.source.id))
+    df = read_table(dataset.source)
     assert df["trace_id"].tolist() == [trace]
     assert df.iloc[0]["messages"][-1]["content"] == "kept"
 

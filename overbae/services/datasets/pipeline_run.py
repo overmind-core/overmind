@@ -2,10 +2,10 @@ import json
 import logging
 import shutil
 import time
-import uuid
 from contextlib import ExitStack
+from dataclasses import replace
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from django.conf import settings
 from django.db import transaction
@@ -26,19 +26,20 @@ from overbae.models import (
 from overbae.services import activity, execution_mandates, operational_progress, research_wakes
 from overbae.services.datasets import (
     events,
+    frames,
     heartbeat,
     lineage,
     measure,
-    paths,
+    partition,
     pipeline_execution,
     pipeline_graph,
     pipeline_packages,
+    pipeline_runner,
     rows,
     store,
     transform_checks,
     workbench,
 )
-from overbae.services.datasets.pipeline_runner import SandboxLostError, scratch
 from overbae.services.workshop_agent import lifecycle as workshop_lifecycle
 
 logger = logging.getLogger(__name__)
@@ -53,8 +54,7 @@ class RunStoppedError(Exception):
 
 
 class Attempt:
-    """One worker's hold on a run: the lease it renews, what it measured so far, and the
-    files it leaves behind only if its publication commits."""
+    """One worker's hold on a run: the lease it renews and what it measured so far."""
 
     def __init__(self, run):
         self.run = run
@@ -68,8 +68,8 @@ class Attempt:
         self.receipts = []
         self.files = None
         self.pinned = (run.dataset.intent, run.dataset.capability_id)
+        self.group_by = run.dataset.source_spec.get("split", {}).get("group_by", [])
         self.scratch = None
-        self.placed = []
         self.resources = ExitStack()
         beat = heartbeat.hold(self.held(), owner=f"pipeline lease {run.pk}")
         self.resources.callback(beat.set)
@@ -84,11 +84,6 @@ class Attempt:
         if self.run.pipeline_id:
             return self.run.pipeline.steps
         return [{"name": self.run.specification["name"] or "External transformation"}]
-
-    def close(self):
-        for path in self.placed:
-            path.unlink(missing_ok=True)
-        self.resources.close()
 
     def advance(self, stage, *, beat=False):
         if not self.report(stage, beat=beat):
@@ -198,7 +193,7 @@ def execute(run_id, *, script_executor=None):
     attempt = Attempt(run)
     try:
         _verify(attempt)
-        source = _copy_source(attempt)
+        source = _open_source(attempt)
         outputs = _run_steps(attempt, source, script_executor)
         if run.mode == "preview":
             _finish_preview(attempt)
@@ -206,7 +201,7 @@ def execute(run_id, *, script_executor=None):
             _publish(attempt, outputs)
     except RunStoppedError:
         pass
-    except SandboxLostError:
+    except pipeline_runner.SandboxLostError:
         workbench.hand_off(run_id, attempt=run.attempt)
     except (ValueError, rows.RowStoreError, DatasetError) as exc:
         workbench.fail(run_id, str(exc)[:1000], attempt=run.attempt)
@@ -218,7 +213,7 @@ def execute(run_id, *, script_executor=None):
             attempt=run.attempt,
         )
     finally:
-        attempt.close()
+        attempt.resources.close()
         research_wakes.native_request(run.request_key)
 
 
@@ -361,70 +356,64 @@ def _verify(attempt):
         rows.verify(run.artifact)
 
 
-def _copy_source(attempt) -> Path:
-    """The source frame in scratch: its first rows only for a preview."""
+def _open_source(attempt) -> store.Frame:
+    """The source version's rows: its first ones only for a preview."""
     run = attempt.run
-    stored = paths.cell_path(run.source.dataset_id, run.source_id)
-    attempt.scratch = attempt.resources.enter_context(scratch())
-    copied = attempt.scratch / f"{run.source_id}.parquet"
-    if shutil.disk_usage(attempt.scratch).free - stored.stat().st_size < SCRATCH_FREE_BYTES:
-        raise ValueError("Workshop scratch capacity reached; no version was published.")
-    shutil.copyfile(stored, copied)
-    if store.file_sha256(copied) != run.source_fingerprint:
-        raise ValueError("The copied source does not match its pinned fingerprint.")
+    attempt.scratch = attempt.resources.enter_context(pipeline_runner.scratch())
+    source = frames.of(run.source)
     if run.mode != "preview":
-        return copied
-    preview = attempt.scratch / "preview.parquet"
-    store.write_rows(
-        preview,
-        islice(store.iter_rows(copied), run.specification["preview_rows"]),
-        store.read_manifest(copied),
+        return source
+    count = min(run.specification["preview_rows"], source.rows)
+    held = _intact(source.holding(range(count)) if count else source)
+    preview = store.write_rows(
+        attempt.scratch,
+        islice(store.iter_rows(held, to_write=True), count),
+        store.read_manifest(held),
     )
+    lineage.write(preview, islice(lineage.read(held), count))
     return preview
 
 
-def _run_steps(attempt, source, script_executor) -> list[tuple[Path, dict]]:
+def _intact(frame) -> store.Frame:
+    """``frame``, once its files are found to be the ones its version lists."""
+    if any(part.kept for part in frame.parts) and store.stored(frame) != frame:
+        raise rows.RowStoreError("The source's files have changed since it was published.")
+    return frame
+
+
+def _run_steps(attempt, source, script_executor) -> list[tuple[store.Frame, dict]]:
     """Each step's output frame and its measurements, in step order."""
     run, steps = attempt.run, attempt.steps
     flow = pipeline_graph.describe(steps, files=attempt.files)
     # Outputs are measured for the intent publication gives the dataset.
     for field, value in declared_intent(run.dataset, steps[-1].get("consumer")).items():
         setattr(run.dataset, field, value)
-    # A preview reads only the key rows of its sample.
-    frames = {"source": (source, lineage.head(run.source, store.row_count(source)))}
+    written = {"source": source}
     outputs = []
     for step, node in zip(steps, flow["nodes"], strict=True):
         condition = next(e["condition"] for e in flow["edges"] if e["target"] == node["id"])
-        output, measured = _run_step(attempt, step, node, condition, frames, script_executor)
+        inputs = [written[identity] for identity in node["inputs"]]
+        output, measured = _run_step(attempt, step, node, condition, inputs, script_executor)
         outputs.append((output, measured))
-        frames[node["id"]] = (output, lineage.load(output))
+        written[node["id"]] = output
     return outputs
 
 
-def _run_step(attempt, step, node, condition, frames, script_executor):
+def _run_step(attempt, step, node, condition, inputs, script_executor):
     run, stage = attempt.run, f"step_{node['step'] + 1}"
-    inputs = [frames[identity] for identity in node["inputs"]]
-    source = pipeline_execution.merge_inputs(node, [path for path, _ in inputs], attempt.scratch)
-    parents = pipeline_execution.Parents(
-        inputs, run.dataset.source_spec.get("split", {}).get("group_by", [])
-    )
-    output = attempt.scratch / f"{uuid.uuid4()}.parquet"
-    receipt = _open_receipt(step, node, condition, source, [path for path, _ in inputs])
+    source = pipeline_execution.merge_inputs(node, inputs, attempt.scratch)
+    receipt = _open_receipt(step, node, condition, source, inputs)
     attempt.receipts.append(receipt)
     attempt.advance(f"{stage}_executing")
     started = time.monotonic()
-    records = _step_rows(attempt, step, node, source, script_executor)
-    inherited = []
-    receipt["output_rows"] = pipeline_execution.write_output(
-        output,
-        pipeline_execution.carry(_counted(attempt, stage, records), parents, inherited),
-        step,
-    )
+    output, inherited = _step_output(attempt, step, node, source, script_executor)
+    receipt["output_rows"] = output.rows
     _check_output(attempt, step, receipt, source, output)
     attempt.advance(f"{stage}_measuring")
     measured = measure.describe_frame(
         run.dataset,
         output,
+        source=source,
         inherited=inherited,
         on_progress=lambda done: attempt.count(f"{stage}_measuring", done),
     )
@@ -442,6 +431,98 @@ def _run_step(attempt, step, node, condition, frames, script_executor):
     if run.mode == "preview":
         receipt["sample"] = pipeline_execution.bounded_sample(output)
     return output, measured
+
+
+def _step_output(attempt, step, node, source, script_executor):
+    """The step's output, and the lineage keys that the rows of its new parts inherit.
+
+    A step that declares ``batch_rows`` treats each row alone, so it reads its source one part
+    at a time. A part that it has read for an earlier version of the dataset gives the parts
+    which that version holds."""
+    units = {"": source}
+    if attempt.files and step.get("batch_rows") and source.rows:
+        units = _units(attempt, step, source)
+    for earlier in (frames.computed(attempt.run.dataset, units), {}):
+        output, inherited = _compute(attempt, step, node, units, earlier, script_executor)
+        # Everything is computed again when a column has another type now, since a stored value
+        # does not tell which one the script gave, or when two rows have one number, which two
+        # versions can give to the rows that the step adds.
+        kept = sum(part.rows for part in output.parts if part.kept)
+        if kept == sum(frame.rows for frame in earlier.values()) and (
+            len(units) == 1 or not store.repeats_source_row(output)
+        ):
+            return output, inherited
+    raise ValueError("The source has ambiguous row identities. Select an earlier intact version.")
+
+
+# The code that makes rows of a script's reply: a change to it computes every part again.
+_CODE = [
+    store.file_sha256(Path(module.__file__))
+    for module in (lineage, partition, pipeline_execution, pipeline_runner, store)
+]
+
+
+def _units(attempt, step, source) -> dict[str, store.Frame]:
+    """Each part of the source, by a name for all that the rows computed from it depend on."""
+    others = {other["entrypoint"] for other in attempt.steps} - {step["entrypoint"]}
+    files = {
+        name: text
+        for name, text in attempt.files.items()
+        if name not in others and name != "manifest.json"
+    }
+    # The script of another step counts once this step's code names it.
+    if any(PurePosixPath(name).stem in text for name in others for text in files.values()):
+        files = attempt.files
+    declared = ("entrypoint", "io", "batch_rows", "input_schema", "output_schema")
+    recipe = workbench.digest(
+        [
+            _CODE,
+            attempt.run.pipeline.package.manifest["runtime"],
+            files,
+            {name: step.get(name) for name in declared},
+            attempt.run.specification["parameters"],
+            sorted(attempt.group_by),
+        ]
+    )
+    return {
+        workbench.digest([recipe, frames.identity(part)]): store.Frame((part,))
+        for part in source.parts
+        if part.rows
+    }
+
+
+def _compute(attempt, step, node, units, earlier, script_executor):
+    """The output of every unit in their order: the one in ``earlier``, or the script's."""
+    receipt = attempt.receipts[-1]
+    missing = {origin: _intact(unit) for origin, unit in units.items() if origin not in earlier}
+    receipt["rows_computed"] = sum(unit.rows for unit in missing.values())
+    receipt["rows_reused"] = receipt["input_rows"] - receipt["rows_computed"]
+    size = step.get("batch_rows") or max(receipt["input_rows"], 1)
+    batches = sum(max(1, -(-unit.rows // size)) for unit in missing.values())
+    receipt["batches"] = {"completed": 0, "total": batches}
+    taken = [*units.values(), *earlier.values()]
+    identities = pipeline_execution.Identities(node["step"], taken)
+    inherited = []
+
+    def pieces():
+        for origin in units:
+            if origin in earlier:
+                yield earlier[origin]
+                continue
+            parents = pipeline_execution.Parents(missing[origin], attempt.group_by)
+            records = _step_rows(attempt, step, node, missing[origin], script_executor)
+            counted = _counted(attempt, step, records)
+            yield pipeline_execution.carry(counted, parents, inherited, identities)
+
+    written = store.write_pieces(
+        attempt.scratch, pieces(), empty=pipeline_execution.declared_columns(step)
+    )
+    parts = [
+        replace(part, origin=origin)
+        for origin, frame in zip(units, written, strict=True)
+        for part in frame.parts
+    ]
+    return store.Frame(tuple(parts)), inherited
 
 
 def _check_output(attempt, step, receipt, source, output):
@@ -464,21 +545,20 @@ def _check_output(attempt, step, receipt, source, output):
             raise ValueError(" ".join(item["detail"] for item in failed))
 
 
-def _open_receipt(step, node, condition, source, frames) -> dict:
-    fingerprints = {path: store.file_sha256(path) for path in {source, *frames}}
+def _open_receipt(step, node, condition, source, inputs) -> dict:
     return {
         "index": node["step"],
         "name": step.get("name", step.get("operation", "Transformation")),
         "state": "running",
-        "input_fingerprint": fingerprints[source],
-        "input_rows": store.row_count(source),
+        "input_fingerprint": source.fingerprint,
+        "input_rows": source.rows,
         "started_at": timezone.now().isoformat(),
         "step_id": node["id"],
         "input_step": node["input"],
         "input_steps": node["inputs"],
         "inputs": [
-            {"step": identity, "fingerprint": fingerprints[path], "rows": store.row_count(path)}
-            for identity, path in zip(node["inputs"], frames, strict=True)
+            {"step": identity, "fingerprint": frame.fingerprint, "rows": frame.rows}
+            for identity, frame in zip(node["inputs"], inputs, strict=True)
         ],
         **(
             {"condition": condition["expression"], "condition_evidence": condition}
@@ -493,7 +573,7 @@ def _step_rows(attempt, step, node, source, script_executor):
     run = attempt.run
     if attempt.files is None:
         return pipeline_execution.external_rows(
-            store.iter_rows(paths.cell_path(run.artifact.dataset_id, run.artifact_id))
+            store.iter_rows(frames.of(run.artifact))
             if run.artifact_id
             else run.specification["rows"]
         )
@@ -513,11 +593,14 @@ def _step_rows(attempt, step, node, source, script_executor):
     )
 
 
-def _counted(attempt, stage, records):
-    # The script's rows arrive once its sandbox run ended: writing them is a stage.
+def _counted(attempt, step, records):
+    # The script's rows arrive once its sandbox run ended: writing them is a stage, unless
+    # the script runs again for the next part.
+    stage = "executing" if step.get("batch_rows") else "writing"
+    index = attempt.receipts[-1]["index"] + 1
     for done, row in enumerate(records):
         if done % measure.PROGRESS_ROWS == 0:
-            attempt.count(f"{stage}_writing", done)
+            attempt.count(f"step_{index}_{stage}", done)
         yield row
 
 
@@ -580,7 +663,6 @@ def _publish(attempt, outputs):
             binding.error = ""
             binding.save(update_fields=["checkpoint", "error", "updated_at"])
         transaction.on_commit(lambda: events.publish(dataset.pk, {"type": "dataset_changed"}))
-    attempt.placed.clear()
 
 
 def _create_cells(attempt, dataset, outputs) -> Cell:
@@ -595,7 +677,6 @@ def _create_cells(attempt, dataset, outputs) -> Cell:
         for parent in receipt["inputs"]:
             parent["cell"] = cells[parent["step"]]
         cell = Cell.objects.create(
-            id=output.stem,
             published_at=timezone.now(),
             dataset=dataset,
             position=position + receipt["index"],
@@ -605,11 +686,7 @@ def _create_cells(attempt, dataset, outputs) -> Cell:
             note=run.specification["provenance"][:512],
             created_by=run.created_by,
         )
-        destination = paths.cell_path(dataset.pk, cell.pk)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        attempt.placed.extend([destination, lineage.keys_path(destination)])
-        shutil.copyfile(output, destination)
-        shutil.copyfile(lineage.keys_path(output), lineage.keys_path(destination))
+        frames.save(cell, output)
         report = {
             "kind": "pipeline" if run.pipeline_id else "external",
             "status": "accepted",

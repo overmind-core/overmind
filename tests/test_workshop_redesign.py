@@ -5,7 +5,7 @@ from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
 from overbae.models import APIToken, Dataset, Project, ProjectMembership
-from overbae.services.datasets import paths, store, use
+from overbae.services.datasets import frames, store, use
 from overbae.services.datasets.pipeline_run import execute
 from overbae.services.mcp.context import MCPContext
 from tests.workshop_script_fixtures import execute_fixture
@@ -118,7 +118,7 @@ def test_external_output_records_attribution_and_preserves_frozen_inputs():
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
     use.use(dataset, "eval", cell=source)
-    identity = next(store.iter_rows(paths.cell_path(dataset.pk, source.pk)))["source_row"]
+    identity = next(store.iter_rows(frames.of(source)))["source_row"]
     args = {
         "dataset": str(dataset.pk),
         "source_cell": str(source.pk),
@@ -137,12 +137,9 @@ def test_external_output_records_attribution_and_preserves_frozen_inputs():
     dataset.refresh_from_db()
     output = dataset.active_cell
     assert output.review["execution"] == "external_attributed"
-    assert not next(store.iter_rows(paths.cell_path(dataset.pk, output.pk))).get("human_reviewed")
+    assert not next(store.iter_rows(frames.of(output))).get("human_reviewed")
     assert repeated["run"]["provenance"] == "Local script revision abc123"
-    assert (
-        next(store.iter_rows(paths.cell_path(dataset.pk, source.pk)))["expected_output"]
-        == "Source answer"
-    )
+    assert next(store.iter_rows(frames.of(source)))["expected_output"] == "Source answer"
     conflict = call_tool("import_dataset_version", {**args, "name": "Different request"}, context)
     assert conflict.isError
     selected = call(
@@ -168,7 +165,7 @@ def test_large_external_artifact_is_project_scoped_and_retained():
     land_sources()
     dataset = Dataset.objects.get(pk=response.data["id"])
     source = dataset.active_cell
-    identity = next(store.iter_rows(paths.cell_path(dataset.pk, source.pk)))["source_row"]
+    identity = next(store.iter_rows(frames.of(source)))["source_row"]
     artifact_response = client.post(
         "/api/datasets/",
         {

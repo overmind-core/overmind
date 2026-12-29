@@ -10,18 +10,19 @@ INHERITED = ("trace_id", "source_trace_id", "conversation_id", store.EVIDENCE)
 _INTEGER_JSON = ("'BIGINT'", "'UBIGINT'", "'HUGEINT'")
 
 
-def merge_inputs(node: dict, frames: list[Path], directory: Path) -> Path:
+def merge_inputs(node: dict, inputs: list[store.Frame], directory: Path) -> store.Frame:
     """The one frame a step reads: its inputs in declared order, when they are disjoint."""
-    if len(frames) == 1:
-        return frames[0]
+    if len(inputs) == 1:
+        return inputs[0]
+    filled = [frame for frame in inputs if frame.rows] or inputs[:1]
+    manifests = [store.read_manifest(frame) for frame in filled]
     schemas = [
         {
             column["name"]: column["type"]
-            for column in store.read_manifest(path)
+            for column in manifest
             if not column["name"].startswith("_overmind_")
         }
-        for path in frames
-        if store.row_count(path)
+        for manifest in manifests
     ]
     if any(schema != schemas[0] for schema in schemas):
         raise ValueError(
@@ -29,27 +30,26 @@ def merge_inputs(node: dict, frames: list[Path], directory: Path) -> Path:
             "Normalize each branch explicitly before merging; no values were coerced."
         )
     identities = [
-        {row[store.SOURCE_ROW] for row in store.iter_rows(path, columns=[store.SOURCE_ROW])}
-        for path in frames
+        {row[store.SOURCE_ROW] for row in store.iter_rows(frame, columns=[store.SOURCE_ROW])}
+        for frame in filled
     ]
     if len(set().union(*identities)) != sum(map(len, identities)):
         raise ValueError(
             f"Step {node['id']} has overlapping source_row identities across inputs. "
             "Use disjoint branches; no rows were deduplicated or published."
         )
-    merged = directory / f"{node['step']}-inputs.parquet"
-    store.write_rows(
-        merged,
-        (row for path in frames for row in store.iter_rows(path)),
-        None if schemas else store.read_manifest(frames[0]),
-    )
+    joined = store.Frame.joined(filled)
+    if all(manifest == manifests[0] for manifest in manifests):
+        return joined
+    merged = store.write_rows(directory, store.iter_rows(joined, to_write=True))
+    lineage.write(merged, lineage.read(joined))
     return merged
 
 
-def contract_violation(path: Path, contract: dict) -> str | None:
+def contract_violation(frame: store.Frame, contract: dict) -> str | None:
     """The first row whose value does not match the declared column type, read from the
     stored columns rather than decoded rows."""
-    kinds = {column["name"]: column["type"] for column in store.read_manifest(path)}
+    kinds = {column["name"]: column["type"] for column in store.read_manifest(frame)}
     missing = sorted(set(contract) - set(kinds))
     if missing:
         return f"Missing required input columns: {', '.join(missing)}."
@@ -57,13 +57,12 @@ def contract_violation(path: Path, contract: dict) -> str | None:
     checks = {name: check for name, check in checks.items() if check != "true"}
     if not checks:
         return None
-    literal = str(path).replace("'", "''")
     # Rows are named by source_row: DuckDB's file_row_number option refuses a frame that
     # has a column of that name.
     row = store.quote_identifier(store.SOURCE_ROW) if store.SOURCE_ROW in kinds else "NULL"
     failures = [
         f"(SELECT CASE WHEN count(*) > 0 THEN coalesce(min({row}), -1) END "
-        f"FROM read_parquet('{literal}') "
+        f"FROM {store.scan(frame)} "
         f"WHERE NOT coalesce({check}, false))"
         for check in checks.values()
     ]
@@ -106,29 +105,37 @@ class Parents:
     """The rows a step reads: each one's lineage keys, with the declared group keys, and
     the identity columns its outputs inherit."""
 
-    def __init__(self, inputs: list[tuple[Path, list[tuple[int, lineage.Keys]]]], group_by):
+    def __init__(self, frame: store.Frame, group_by):
         self.keys = {}
         self.values = {}
-        self.columns = set()
-        for frame, keyed in inputs:
-            names = {column["name"] for column in store.read_manifest(frame)}
-            columns = sorted(names & {*INHERITED, *group_by})
-            self.columns.update(columns)
-            values = store.iter_rows(frame, columns=columns) if columns else None
-            for source_row, keys in lineage.grouped(frame, keyed, group_by):
-                if source_row is None or source_row in self.keys:
-                    raise ValueError(
-                        "The source has ambiguous row identities. Select an earlier intact version."
-                    )
-                self.keys[source_row] = keys
-                if values is not None:
-                    self.values[source_row] = next(values)
+        names = {column["name"] for column in store.read_manifest(frame)}
+        self.columns = sorted(names & {*INHERITED, *group_by})
+        values = store.iter_rows(frame, columns=self.columns) if self.columns else None
+        for source_row, keys in lineage.with_groups(frame, group_by):
+            if source_row is None or source_row in self.keys:
+                raise ValueError(
+                    "The source has ambiguous row identities. Select an earlier intact version."
+                )
+            self.keys[source_row] = keys
+            if values is not None:
+                self.values[source_row] = next(values)
 
 
-def carry(records, parents: Parents, inherited: list[lineage.Keys]):
+class Identities:
+    """The numbers of the rows that a step adds, above every row of ``taken``."""
+
+    def __init__(self, step: int, taken: list[store.Frame]):
+        last = store.last_source_row(part.path for part in store.Frame.joined(taken).parts)
+        self.next = max((step + 1) * store.ADDED_ROWS, (last or 0) + 1)
+
+    def new(self) -> int:
+        self.next += 1
+        return self.next - 1
+
+
+def carry(records, parents: Parents, inherited: list[lineage.Keys], identities: Identities):
     """Output rows with their identity resolved against ``parents``. Appends each row's
     inherited lineage keys to ``inherited`` in output order."""
-    next_id = max(parents.keys, default=0) + 1
     assigned = set()
     for row in records:
         explicit = row.pop(PARENT_ROWS, None)
@@ -152,10 +159,10 @@ def carry(records, parents: Parents, inherited: list[lineage.Keys]):
             keys |= parents.keys[parent]
             values.append(parents.values.get(parent, {}))
         if explicit is not None or identity in assigned:
-            identity, next_id = next_id, next_id + 1
+            identity = identities.new()
         assigned.add(identity)
         row[store.SOURCE_ROW] = identity
-        for column in sorted(parents.columns):
+        for column in parents.columns:
             found = [value.get(column) for value in values]
             if all(value == found[0] for value in found):
                 if found[0] is not None:
@@ -168,9 +175,9 @@ def carry(records, parents: Parents, inherited: list[lineage.Keys]):
         yield row
 
 
-def bounded_sample(path):
+def bounded_sample(frame):
     sample, size = [], 0
-    for row in islice(store.iter_rows(path), 5):
+    for row in islice(store.iter_rows(frame), 5):
         encoded = json.dumps(row, default=str)
         size += len(encoded.encode())
         if size > 16000:
@@ -189,22 +196,13 @@ def external_rows(records):
         }
 
 
-def write_output(output: Path, records, step: dict) -> int:
-    """The rows written. A frame with none keeps the columns its step declares."""
-    store.write_rows(output, records)
-    count = store.row_count(output)
-    if not count:
-        declared = {**step.get("output_schema", {}), store.SOURCE_ROW: "integer"}
-        scalars = {"string", "integer", "number", "boolean"}
-        store.write_rows(
-            output,
-            [],
-            [
-                {"name": name, "type": kind if kind in scalars else "json"}
-                for name, kind in declared.items()
-            ],
-        )
-    return count
+def declared_columns(step: dict) -> list[dict[str, str]]:
+    """The manifest of an output without a row."""
+    scalars = {"string", "integer", "number", "boolean"}
+    return [
+        {"name": name, "type": kind if kind in scalars else "json"}
+        for name, kind in {**step.get("output_schema", {}), store.SOURCE_ROW: "integer"}.items()
+    ]
 
 
 def check_counts(checks: dict, count: int, input_rows: int, *, preview: bool) -> dict:

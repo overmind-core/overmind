@@ -31,6 +31,7 @@ from overbae.services.datasets import (
     contract,
     documents,
     files,
+    frames,
     lineage,
     measure,
     operations,
@@ -99,16 +100,21 @@ def _stamp_source_rows(rows):
 class PreparedLanding:
     dataset_id: Any
     cell_id: uuid.UUID
-    path: Path
+    frame: store.Frame
     dataset_fields: dict[str, Any]
     cell_fields: dict[str, Any]
     sources: list[dict]
 
 
 def prepare(
-    dataset, landing, *, path, state=Dataset.State.IDLE, infer_capability=True, on_progress=None
+    dataset,
+    landing,
+    *,
+    directory,
+    state=Dataset.State.IDLE,
+    infer_capability=True,
+    on_progress=None,
 ):
-    manifest = landing.manifest
     # Traces stream with no count up front; the writing counter then has no total.
     total = len(landing.rows) if hasattr(landing.rows, "__len__") else None
 
@@ -123,10 +129,9 @@ def prepare(
                 progress({"stage": "writing", "rows_done": index, "rows_total": total})
             yield row
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    store.write_rows(path, checked_rows(), manifest)
-    total = store.row_count(path)
+    frame = store.write_rows(directory, checked_rows(), landing.manifest)
+    total = frame.rows
     written = time.monotonic()
     operations.check_cancelled(dataset.id)
     sources = landing.spec.get("sources", [])
@@ -143,7 +148,7 @@ def prepare(
         "state": state,
         "error": "",
         "capability_rank": alignment.rank(
-            dataset.project_id, pd.DataFrame.from_records(store.head(path, 500))
+            dataset.project_id, pd.DataFrame.from_records(store.head(frame, 500))
         ),
     }
     # A dataset a landing splits off by columns is saved only when it publishes.
@@ -153,16 +158,15 @@ def prepare(
         if best["score"] > 0:
             fields["capability_id"] = best["capability_id"]
             measured.capability_id = best["capability_id"]
-    source = dataset.cells.filter(position=0).first()
     prepared = PreparedLanding(
         dataset.pk,
-        source.pk if source else uuid.uuid4(),
-        path,
+        uuid.uuid4(),
+        frame,
         fields,
         {
             **measure.describe_frame(
                 measured,
-                path,
+                frame,
                 inherited=landing.inherited,
                 on_progress=lambda done: progress(
                     {"stage": "measuring", "rows_done": done, "rows_total": total}
@@ -191,29 +195,22 @@ def publish(dataset, prepared, *, user=None):
         raise LandError("The prepared source belongs to another dataset.")
     locked = Dataset.objects.select_for_update().get(pk=dataset.pk)
     operations.check_cancelled(locked.pk)
-    source = locked.cells.filter(position=0).first()
-    if source is not None and source.pk != prepared.cell_id:
-        raise LandError("The source changed before publication.")
+    if locked.source is not None:
+        raise LandError("The dataset has a source already.")
     for artifact in prepared.sources:
         if artifact.get("staged_path"):
             destination = paths.source_path(locked.pk, artifact["id"])
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(artifact["staged_path"], destination)
-    destination = paths.cell_path(locked.pk, prepared.cell_id)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    prepared.path.replace(destination)
-    lineage.keys_path(prepared.path).replace(lineage.keys_path(destination))
-    if source is None:
-        Cell.objects.create(
-            id=prepared.cell_id,
-            dataset=locked,
-            position=0,
-            title="Source",
-            created_by=user if getattr(user, "pk", None) else None,
-            **prepared.cell_fields,
-        )
-    else:
-        Cell.objects.filter(pk=source.pk).update(**prepared.cell_fields)
+    source = Cell.objects.create(
+        id=prepared.cell_id,
+        dataset=locked,
+        position=0,
+        title="Source",
+        created_by=user if getattr(user, "pk", None) else None,
+        **prepared.cell_fields,
+    )
+    frames.save(source, prepared.frame)
     Dataset.objects.filter(pk=locked.pk).update(
         **prepared.dataset_fields, updated_at=timezone.now()
     )
@@ -222,13 +219,11 @@ def publish(dataset, prepared, *, user=None):
 
 
 def commit(dataset, landing, *, user=None, state=Dataset.State.IDLE, infer_capability=True):
-    parent = paths.dataset_dir(dataset.pk)
-    parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="source-", dir=parent) as directory:
+    with frames.staging(dataset.pk) as directory:
         prepared = prepare(
             dataset,
             landing,
-            path=Path(directory) / "source.parquet",
+            directory=directory,
             state=state,
             infer_capability=infer_capability,
         )
@@ -491,6 +486,9 @@ def land_rows(
 
 TRACE_CHUNK = 200
 
+# An export takes some time from its arrival until it can be read, and a trace some time from one
+# span to the next.
+SETTLE_MS = 60_000
 TRACE_MANIFEST = [
     {"name": "source_row", "type": "integer"},
     {"name": "trace_id", "type": "string"},
@@ -699,14 +697,21 @@ def iter_trace_rows(
     *,
     on_progress: Any = None,
     preferred_capability_id: str | None = None,
+    skip_ambiguous: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """One row per trace, assembled as the collector hands the traces over; a trace whose spans
-    are gone is skipped."""
+    are gone is skipped, and with ``skip_ambiguous`` one with several invocations of the
+    preferred capability too."""
     done = 0
     for chunk in batched(trace_ids, TRACE_CHUNK, strict=False):
         try:
             for trace_id, trace_spans in otel_collector.iter_traces(project_id, chunk):
-                scoped = _preferred_spans(trace_spans, preferred_capability_id)
+                try:
+                    scoped = _preferred_spans(trace_spans, preferred_capability_id)
+                except LandError:
+                    if skip_ambiguous:
+                        continue
+                    raise
                 try:
                     row = trace_row(
                         scoped, score=_score(scoped), capability_id=preferred_capability_id
@@ -729,6 +734,8 @@ def read_traces(project_id: Any, spec: dict[str, Any], *, on_progress: Any = Non
         source = selection.TraceSource.parse(spec)
     except selection.TraceSourceError as exc:
         raise LandError(str(exc)) from exc
+    # What new traces are added to later has everything that arrived before this.
+    taken_until = otel_collector.stored_until(project_id) - SETTLE_MS
 
     def stream():
         try:
@@ -748,7 +755,7 @@ def read_traces(project_id: Any, spec: dict[str, Any], *, on_progress: Any = Non
     return Landing(
         chain([first], rows),
         kind=Dataset.SourceKind.TRACES,
-        spec=source.spec(),
+        spec={**source.spec(), "taken_until": taken_until},
         manifest=list(TRACE_MANIFEST),
     )
 

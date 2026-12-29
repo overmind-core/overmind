@@ -8,10 +8,19 @@ from factories import make_matrix_row
 
 from overbae.innermind import generation, runs
 from overbae.models import Capability, Dataset, EvalRun, Project
-from overbae.services.datasets import alignment, contract, land, lineage, paths, rows, store, use
+from overbae.services.datasets import (
+    alignment,
+    contract,
+    frames,
+    land,
+    lineage,
+    rows,
+    store,
+    use,
+)
 from overbae.services.datasets.examples import prepare_examples
 from overbae.services.datasets.partition import contamination_keys
-from overbae.services.datasets.pipeline_execution import Parents, carry
+from overbae.services.datasets.pipeline_execution import Identities, Parents, carry
 from overbae.services.datasets.sampling import select_rows
 from overbae.services.finetuning_split import split_datapoint_ids
 
@@ -146,15 +155,15 @@ def test_prepared_request_keeps_prior_assistant_context_on_repeat_preparation():
 
 def test_lineage_survives_projection_and_keeps_related_rows_in_one_split(tmp_path):
     original_rows = [{**example(i), "source_row": i} for i in range(6)]
-    before, after = tmp_path / "before.parquet", tmp_path / "after.parquet"
-    store.write_rows(before, original_rows)
+    before = store.write_rows(tmp_path, original_rows)
     lineage.write(before, ((row["source_row"], lineage.own_keys(row)) for row in original_rows))
     shaped = [
         {"source_row": i, "input": f"rephrased {i}", "expected_output": "yes"} for i in range(6)
     ]
     inherited = []
-    parents = Parents([(before, lineage.load(before))], ())
-    store.write_rows(after, carry(shaped, parents, inherited))
+    after = store.write_rows(
+        tmp_path, carry(shaped, Parents(before, ()), inherited, Identities(0, [before]))
+    )
     shaped_keys = [
         lineage.own_keys(row) | parent
         for row, parent in zip(store.iter_rows(after), inherited, strict=True)
@@ -205,17 +214,15 @@ def test_mechanical_preparation_and_context_loss_record_impact_and_keep_source()
     dataset = Dataset.objects.create(project=project, name="Cases", intent="eval")
     land.land_rows(dataset, [example()])
     dataset.refresh_from_db()
-    prepared = prepare_examples(
-        store.read_frame(paths.cell_path(dataset.pk, dataset.source.pk)), "eval"
-    )
+    prepared = prepare_examples(store.read_frame(frames.of(dataset.source)), "eval")
     active = import_version(dataset, prepared.to_dict(orient="records"))
-    assert contract.measure(store.read_frame(paths.cell_path(dataset.id, active.id)))["eval"]["ok"]
-    lost_rows = list(store.iter_rows(paths.cell_path(dataset.pk, active.pk)))
+    assert contract.measure(store.read_frame(frames.of(active)))["eval"]["ok"]
+    lost_rows = list(store.iter_rows(frames.of(active)))
     for row in lost_rows:
         row["input"] = {"onboarding_packet_id": "case-1"}
     import_version(dataset, lost_rows, name="Identifier projection")
     assert use.use(dataset, "eval", cell=active).id == active.id
-    assert store.head(paths.cell_path(dataset.id, active.id), 1)[0]["input"]["messages"]
+    assert store.head(frames.of(active), 1)[0]["input"]["messages"]
 
 
 @pytest.mark.django_db

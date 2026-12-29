@@ -7,8 +7,8 @@ from mcp_fixtures import call_tool, mcp_context
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetPipelinePackage, User
 from overbae.services.datasets import (
+    frames,
     land,
-    paths,
     pipeline_run,
     pipeline_runner,
     prepare,
@@ -84,14 +84,8 @@ def test_a_spec_publishes_decisions_whose_labels_and_inputs_come_from_the_source
     dataset, user = source()
     completed = run(dataset, user, SPEC)
     assert completed.state == "completed", completed.error
-    produced = {
-        row["source_row"]: row
-        for row in store.iter_rows(paths.cell_path(dataset.pk, completed.output_id))
-    }
-    original = {
-        row["source_row"]: row
-        for row in store.iter_rows(paths.cell_path(dataset.pk, dataset.source.pk))
-    }
+    produced = {row["source_row"]: row for row in store.iter_rows(frames.of(completed.output))}
+    original = {row["source_row"]: row for row in store.iter_rows(frames.of(dataset.source))}
     assert produced.keys() == original.keys()
     for identity, row in produced.items():
         stored, decision = original[identity], row["decision"]
@@ -249,7 +243,7 @@ def test_a_filter_and_a_seeded_sample_keep_the_same_rows_every_time():
     second = run(dataset, user, spec, key="two")
     assert first.state == second.state == "completed", (first.error, second.error)
     kept = [
-        [row["source_row"] for row in store.iter_rows(paths.cell_path(dataset.pk, item.output_id))]
+        [row["source_row"] for row in store.iter_rows(frames.of(item.output))]
         for item in (first, second)
     ]
     assert kept[0] == kept[1] and 0 < len(kept[0]) < 27

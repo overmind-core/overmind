@@ -5,9 +5,12 @@ import sys
 import time
 import uuid
 import zipfile
+from datetime import timedelta
 
 import pytest
+import time_machine
 from asgiref.sync import async_to_sync
+from django.utils import timezone
 from factories import make_span
 from job_queue import land_sources, run_jobs
 from mcp_fixtures import call_tool
@@ -17,8 +20,8 @@ from collector import store_spans
 from overbae.core.errors import DatasetError
 from overbae.models import APIToken, Dataset, Project, ProjectMembership, User
 from overbae.services.datasets import (
+    frames,
     lineage,
-    paths,
     pipeline_bindings,
     pipeline_packages,
     pipeline_run,
@@ -72,12 +75,12 @@ def test_branch_fan_in_retains_every_observation_and_exact_parents(eligible):
     dataset.refresh_from_db()
     cells = list(dataset.cells.exclude(pk=original.pk).order_by("position"))
     assert cells[-1].review["input_cells"] == [str(cell.pk) for cell in cells[:2]]
-    output = list(store.iter_rows(paths.cell_path(dataset.pk, cells[-1].pk)))
+    output = list(store.iter_rows(frames.of(cells[-1])))
     assert sorted(row["source_row"] for row in output) == list(range(len(eligible)))
     assert sorted(row["eligible"] for row in output) == sorted(eligible)
-    merged = dict(lineage.read(cells[-1]))
+    merged = dict(lineage.read(frames.of(cells[-1])))
     for parent in cells[:2]:
-        for source_row, keys in lineage.read(parent):
+        for source_row, keys in lineage.read(frames.of(parent)):
             assert keys <= merged[source_row]
     assert [item["rows"] for item in cells[-1].review["inputs"]] == [
         eligible.count(True),
@@ -299,7 +302,7 @@ def test_project_recipe_reuse_derivation_preview_and_atomic_cells():
         chain = list(dataset.cells.order_by("position"))
         assert chain[1].review["input_cells"] == [str(chain[0].pk)]
         assert chain[2].review["input_cells"] == [str(chain[1].pk)]
-        output = list(store.iter_rows(paths.cell_path(dataset.pk, dataset.active_cell.pk)))
+        output = list(store.iter_rows(frames.of(dataset.active_cell)))
         assert len(output) == 3
         assert [row["weight"] for row in output] == [0.5] * 3
         assert output[0]["messages"][-1]["content"] == "Yes"
@@ -527,7 +530,7 @@ def test_empty_script_output_has_one_queryable_identity_column(settings, output_
     rest = client.get(f"/api/datasets/{dataset.pk}/").data
     cell = next(cell for cell in rest["cells"] if cell["id"] == str(dataset.active_cell.pk))
     assert [column["name"] for column in cell["columns"]] == result["columns"]
-    assert store.file_sha256(paths.cell_path(dataset.pk, original.pk)) == original.fingerprint
+    assert store.stored(frames.of(original)).fingerprint == original.fingerprint
 
 
 def test_package_registration_never_executes_and_rejects_unsafe_archives(settings):
@@ -790,7 +793,7 @@ def test_revisions_conflicts_tenancy_and_resources():
 
 
 @pytest.mark.usefixtures("trace_collector")
-def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
+def test_trace_binding_follows_late_changes_and_removed_matches():
     project, client, context = workspace()
     destination = source(client, project, "Trace output", [{"trace_id": "seed"}])
     span = make_span(
@@ -822,27 +825,26 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
         trace_source={"filters": {"service_name": "incoming"}},
         request_key="traces",
     )["binding"]
+
+    def look():
+        # A trace counts once no span of it has arrived for a minute.
+        with time_machine.travel(timezone.now() + timedelta(minutes=1)):
+            run = pipeline_bindings.advance(project, binding["id"], manual=True)
+        pipeline_run.execute(run.pk, script_executor=execute_fixture)
+        run.refresh_from_db()
+        assert run.state == "completed", run.error
+        return run
+
     store_spans(project, span)
-    first = pipeline_bindings.advance(project, binding["id"], manual=True)
-    pipeline_run.execute(first.pk, script_executor=execute_fixture)
-    first.refresh_from_db()
-    assert first.state == "completed", first.error
+    first = look()
     span.end_time_ns = 9_000_001
     store_spans(project, span)
-    second = pipeline_bindings.advance(project, binding["id"], manual=True)
-    pipeline_run.execute(second.pk, script_executor=execute_fixture)
-    second.refresh_from_db()
-    assert second.state == "completed", second.error
+    second = look()
     assert second.pk != first.pk
-    assert (
-        next(store.iter_rows(paths.cell_path(destination.pk, second.output_id)))["duration_ms"] == 9
-    )
+    assert next(store.iter_rows(frames.of(second.output)))["duration_ms"] == 9
     span.service_name = "removed"
     store_spans(project, span)
-    third = pipeline_bindings.advance(project, binding["id"], manual=True)
-    pipeline_run.execute(third.pk, script_executor=execute_fixture)
-    third.refresh_from_db()
-    assert third.state == "completed", third.error
+    third = look()
     assert third.output.rows == 0
     assert first.output.rows == 1
 
@@ -877,7 +879,7 @@ def test_large_nested_data_and_repeated_runs_keep_exact_inputs():
     assert job["status"] == "completed", job
     assert first_cell.fingerprint == dataset.cells.get(pk=job["details"]["output_cell"]).fingerprint
     assert original.fingerprint == original_hash
-    output = list(store.iter_rows(paths.cell_path(dataset.pk, first_cell.pk)))
+    output = list(store.iter_rows(frames.of(first_cell)))
     assert [{key: row[key] for key in records[0]} for row in output] == records
 
 
@@ -965,12 +967,8 @@ with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
     preparation = client.get(f"/api/datasets/{dataset.pk}/preparation/")
     assert preparation.status_code == 200, preparation.data
     assert len(preparation.data["nodes"]) == 3 and len(preparation.data["edges"]) == 2
-    assert all(
-        row["value"] % 2 == 0 for row in store.iter_rows(paths.cell_path(dataset.pk, outputs[0].pk))
-    )
-    assert all(
-        row["value"] % 2 == 1 for row in store.iter_rows(paths.cell_path(dataset.pk, outputs[1].pk))
-    )
+    assert all(row["value"] % 2 == 0 for row in store.iter_rows(frames.of(outputs[0])))
+    assert all(row["value"] % 2 == 1 for row in store.iter_rows(frames.of(outputs[1])))
 
 
 @pytest.mark.parametrize("row_count", [10000, 100000])

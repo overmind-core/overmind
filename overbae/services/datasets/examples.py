@@ -103,6 +103,14 @@ def identifier_only(value) -> bool:
     return bool(keys) and all(key == "id" or key.endswith("_id") for key in keys)
 
 
+# All that ``native_decision`` reads.
+DECISION_COLUMNS = [
+    *("decision", "input", "expected_output"),
+    *("state", "question", "kind", "options", "target"),
+    *("weight", "target_semantics", "target_provenance", "target_mean", "option_values"),
+]
+
+
 def native_decision(record):
     decision = decode(record.get("decision"))
     if isinstance(decision, dict):

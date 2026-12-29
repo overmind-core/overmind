@@ -12,6 +12,7 @@ from overbae.jobs import enqueue
 from overbae.models import Cell, DataExploration, Dataset, Project
 from overbae.services.datasets import (
     events,
+    frames,
     heartbeat,
     land,
     lineage,
@@ -101,7 +102,7 @@ def advance(identifier):
         rows.verify(op.source_cell)
         if op.source_cell.fingerprint != op.source_fingerprint:
             raise InputValidationError("The selected source fingerprint changed")
-        path = rows.frame_path(op.source_cell)
+        frame = frames.of(op.source_cell)
         report = {"source": use.describe(op.source_cell)}
         if op.kind == "profile":
             cached = (
@@ -122,10 +123,10 @@ def advance(identifier):
                     "reused_from": str(cached.pk),
                 }
             else:
-                report["profile"] = profile.profile_records(store.iter_rows(path))
+                report["profile"] = profile.profile_records(store.iter_rows(frame))
                 if op.config["sampling"]:
                     counts = sampling.census(
-                        lambda: store.iter_frames(path), native_decision, op.config["sampling"]
+                        lambda: store.iter_frames(frame), native_decision, op.config["sampling"]
                     )
                     report["sampling"] = sampling.feasibility(counts, op.config["sampling"])
                     quotas = sampling.allocation(counts, op.config["sampling"])
@@ -179,9 +180,9 @@ def advance(identifier):
                     land.commit(
                         derived,
                         land.Landing(
-                            store.iter_rows(path),
+                            store.iter_rows(frame),
                             spec={"derived_from": report["source"]},
-                            inherited=lineage.stream(op.source_cell),
+                            inherited=lineage.stream(frame),
                         ),
                         infer_capability=False,
                     )

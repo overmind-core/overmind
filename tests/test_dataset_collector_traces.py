@@ -11,8 +11,8 @@ from django.test import override_settings
 from factories import make_project, make_user
 
 from overbae.models import Capability, Dataset, ProjectMembership
+from overbae.services import otel_collector
 from overbae.services.datasets import land, selection
-from overbae.services.otel_collector import CollectorError
 from overbae.tasks.connector_sync import upsert_spans
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
@@ -78,14 +78,13 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
     t1, t2, t3 = uuid.uuid4().hex, uuid.uuid4().hex, uuid.uuid4().hex
 
     def handle(call):
-        if call.json["pageSize"] == 1:
+        if call.url.endswith("/ListTraces"):
             return _json_response(
                 {"rows": [{"span": {"traceId": t1}}], "totalCount": "9", "traceCount": "3"}
             )
         if not call.json["pageToken"]:
-            rows = [{"span": {"traceId": tid}} for tid in (t1, t1)]
-            return _json_response({"rows": rows, "nextPageToken": "2"})
-        return _json_response({"rows": [{"span": {"traceId": t3}}]})
+            return _json_response({"traceIds": [t1], "nextPageToken": "2"})
+        return _json_response({"traceIds": [t3]})
 
     api = scripted(COLLECTOR).then(handle)
 
@@ -115,6 +114,7 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
     assert "startTimeNsGte" not in list_body
 
     assert list(source.iter_trace_ids(project.id)) == [t1, t3]
+    assert [call.json["pageSize"] for call in api.calls[1:]] == [2, 1]
 
     by_capability = selection.TraceSource.parse(
         {"filters": {"capability": str(capability.id), "unbound": "false", "kind": "3"}}
@@ -153,16 +153,47 @@ def test_collector_errors_surface_as_trace_source_and_land_errors(scripted):
 
 
 @override_settings(OTEL_URL=COLLECTOR)
-def test_a_failed_export_keeps_the_count_of_the_stored_ones(scripted):
+def test_a_collector_that_asks_for_another_try_is_no_incident(scripted, caplog):
+    project = make_project(member=make_user())
+    wait = "The earlier traces of this project are being moved. Try again later."
+    api = scripted(COLLECTOR).reply(503, json_body={"code": "unavailable", "message": wait})
+    api.reply(500, text="broken")
+    source = selection.TraceSource.parse({"filters": {"has_error": "true"}})
+    with pytest.raises(selection.TraceSourceError, match=wait):
+        source.count(project.id)
+    with pytest.raises(selection.TraceSourceError, match="HTTP 500"):
+        source.count(project.id)
+    collector = [r.levelname for r in caplog.records if r.name.endswith("otel_collector")]
+    assert collector == ["WARNING", "ERROR"]
+
+
+@override_settings(OTEL_URL=COLLECTOR)
+def test_a_trace_without_a_root_says_why_it_has_no_score(scripted):
+    project = make_project(member=make_user())
+    spans = [
+        {"spanId": name, "traceId": "t", "parentSpanId": parent, "startTimeNs": str(start)}
+        for name, parent, start in (("child", "top", 1), ("top", "gone", 2), ("late", "gone", 3))
+    ]
+    reason = {"traceId": "t", "sourceId": "t", "sourceType": "trajectory", "reason": "No root."}
+    api = scripted(COLLECTOR)
+    api.reply(json_body={"spans": spans, "scores": [reason], "idsRead": 1})
+    found = otel_collector.fetch_traces(project.id, ["t"])["t"]
+    said = {span.span_id: (span.eval_attributes or {}).get("trajectory") for span in found}
+    assert said["top"]["reason"] == "No root." and not (said["child"] or said["late"])
+
+
+@override_settings(OTEL_URL=COLLECTOR)
+def test_an_import_waits_until_its_last_export_is_stored(scripted, slept):
     project = make_project(member=make_user())
     api = scripted(COLLECTOR)
-    api.reply(json_body={}, headers={"x-overmind-spans-created": "500"}).reply(500, text="down")
-    spans = [
-        {"span_id": f"{n:016x}", "trace_id": f"{n:032x}", "start_time_ns": 1, "end_time_ns": 2}
-        for n in range(501)
-    ]
-    created = 0
-    with pytest.raises(CollectorError):
-        for count in upsert_spans(project, spans):
-            created += count
-    assert created == 500
+    for receipt in ("7", "8"):
+        api.reply(json_body={}, headers={"x-overmind-receipt": receipt})
+    api.reply(503).reply(json_body={})
+    upsert_spans(
+        project,
+        [
+            {"span_id": f"{n:016x}", "trace_id": f"{n:032x}", "start_time_ns": 1, "end_time_ns": 2}
+            for n in range(501)
+        ],
+    )
+    assert [call.headers.get("x-overmind-after") for call in api.calls] == [None, None, "8", "8"]

@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import pathlib
 
+import pyarrow.parquet as pq
 import pytest
 
 from overbae.services.datasets import files, store
@@ -26,10 +27,13 @@ ROWS = [
 
 
 @pytest.fixture
-def table(tmp_path: pathlib.Path) -> pathlib.Path:
-    path = tmp_path / "s.parquet"
-    store.write_rows(path, ROWS)
-    return path
+def table(tmp_path: pathlib.Path) -> store.Frame:
+    return store.write_rows(tmp_path, ROWS)
+
+
+def parted(tmp_path, *pieces) -> store.Frame:
+    """A frame with one part for each list of rows."""
+    return store.Frame.joined(store.write_pieces(tmp_path, pieces))
 
 
 def test_manifest_infers_column_kinds(table):
@@ -53,29 +57,126 @@ def test_values_a_typed_column_cannot_hold_are_kept_as_json(tmp_path):
         "near": [2**53, 0.5, 1],
     }
     rows = [{name: values[i] for name, values in columns.items()} for i in range(3)]
-    path = tmp_path / "wide.parquet"
-    store.write_rows(path, rows)
-    kinds = {column["name"]: column["type"] for column in store.read_manifest(path)}
+    frame = store.write_rows(tmp_path, rows)
+    kinds = {column["name"]: column["type"] for column in store.read_manifest(frame)}
     assert kinds == {"huge": "json", "mixed": "json", "wide": "json", "near": "number"}
-    retained = list(store.iter_rows(path))
+    retained = list(store.iter_rows(frame))
     for name, values in columns.items():
         assert [row[name] for row in retained] == values
 
 
-def test_interrupted_known_schema_write_preserves_previous_file(tmp_path):
-    path = tmp_path / "stable.parquet"
-    manifest = [{"name": "value", "type": "integer"}]
-    store.write_rows(path, [{"value": 7}], manifest)
-    fingerprint = store.file_sha256(path)
+def test_a_dropped_or_changed_row_alters_its_own_part_and_no_other(tmp_path):
+    rows = [{"source_row": i, "text": f"case {i}"} for i in range(3 * store.PART_ROWS + 7)]
+    whole = store.write_rows(tmp_path, rows)
+    assert [part.rows for part in whole.parts] == [store.PART_ROWS] * 3 + [7]
+    assert whole.rows == len(rows) and whole.fingerprint != whole.parts[0].digest
 
-    def interrupted():
-        yield from ({"value": index} for index in range(store.ROW_GROUP_SIZE + 1))
-        raise ValueError("interrupted source")
+    dropped = store.write_rows(tmp_path, [row for row in rows if row["source_row"] != 5])
+    changed = dict(rows[store.PART_ROWS + 1], text="other")
+    edited = store.write_rows(
+        tmp_path, [changed if row["source_row"] == changed["source_row"] else row for row in rows]
+    )
+    for frame, altered in ((dropped, 0), (edited, 1)):
+        assert [
+            position
+            for position, (a, b) in enumerate(zip(whole.parts, frame.parts, strict=True))
+            if a.digest != b.digest
+        ] == [altered]
 
-    with pytest.raises(ValueError, match="interrupted source"):
-        store.write_rows(path, interrupted(), manifest)
-    assert store.file_sha256(path) == fingerprint
-    assert not path.with_suffix(".parquet.tmp").exists()
+
+def test_a_long_row_that_is_dropped_leaves_the_later_parts(tmp_path):
+    long = "x" * (store.PART_BYTES // 1000)
+    rows = [{"source_row": i, "text": long} for i in range(4000)]
+    whole, fewer = (store.write_rows(tmp_path, kept) for kept in (rows, rows[:500] + rows[501:]))
+    assert len(whole.parts) > 3 and max(part.bytes for part in whole.parts) < 1.2 * store.PART_BYTES
+    assert [part.digest for part in fewer.parts[1:]] == [part.digest for part in whole.parts[1:]]
+
+
+def test_rows_added_between_the_rows_of_a_source_start_no_part(tmp_path):
+    rows = [
+        {"source_row": number}
+        for i in range(store.PART_ROWS // 2 + 1)
+        for number in (i, store.ADDED_ROWS + i)
+    ]
+    frame = store.write_rows(tmp_path, rows)
+    assert [part.rows for part in frame.parts] == [store.PART_ROWS, 2]
+
+
+def test_rows_out_of_order_are_cut_by_count_and_long_rows_by_size(tmp_path):
+    count = 2 * store.PART_ROWS + 1
+    frame = store.write_rows(tmp_path, ({"source_row": count - i, "n": i} for i in range(count)))
+    assert [part.rows for part in frame.parts] == [store.PART_ROWS, store.PART_ROWS, 1]
+    assert [row["n"] for row in store.iter_rows(frame, columns=["n"])] == list(range(count))
+
+    long = "x" * (store.PART_BYTES // 4)
+    frame = store.write_rows(tmp_path, ({"source_row": i, "text": long} for i in range(6)))
+    assert [part.rows for part in frame.parts] == [4, 2]
+
+
+def test_a_frame_of_one_part_has_the_fingerprint_of_its_file(table, tmp_path):
+    assert table.fingerprint == store.file_sha256(table.parts[0].path)
+    again = store.write_rows(tmp_path, ROWS)
+    assert again.fingerprint == table.fingerprint
+
+
+def test_a_page_opens_only_the_part_that_holds_its_rows(tmp_path):
+    frame = parted(
+        tmp_path, *([{"source_row": 3 * p + i, "n": i} for i in range(3)] for p in (0, 1, 2))
+    )
+    for part in (frame.parts[0], frame.parts[2]):
+        part.path.unlink()
+    page = store.page(frame, offset=3, limit=3)
+    assert [row["source_row"] for row in page["rows"]] == [3, 4, 5]
+    assert page["total"] == 9 and [c["name"] for c in page["columns"]] == ["source_row", "n"]
+    assert store.read_row(frame, 5)["source_row"] == 5
+
+
+def test_every_read_sees_the_parts_as_one_table(tmp_path):
+    frame = parted(
+        tmp_path,
+        [{"source_row": 0, "n": 5, "text": "a"}, {"source_row": 1, "n": 1, "text": "match"}],
+        [{"source_row": 2, "n": 4, "text": "match"}],
+        [{"source_row": 3, "n": 2, "text": "b"}, {"source_row": 4, "n": 3, "text": "match"}],
+    )
+    assert len(frame.parts) == 3
+    page = store.page(frame, sort="n", direction="desc", search="match", limit=2)
+    assert [(row["_index"], row["n"]) for row in page["rows"]] == [(2, 4), (4, 3)]
+    assert page["total"] == 3
+    assert [r["n"] for r in store.read_rows(frame, [4, 0, 2])] == [3, 5, 4]
+    assert [r["_index"] for r in store.page(frame, sort="_index", direction="desc")["rows"]] == [
+        4,
+        3,
+        2,
+        1,
+        0,
+    ]
+    assert store.query("SELECT sum(n) AS n, count(*) AS rows FROM t", t=frame)["rows"] == [
+        {"n": 15, "rows": 5}
+    ]
+    assert {c["name"]: c["total_rows"] for c in store.column_stats(frame)} == {
+        "source_row": 5,
+        "n": 5,
+        "text": 5,
+    }
+    with store.as_file(frame) as path:
+        assert pq.read_table(path).column("n").to_pylist() == [5, 1, 4, 2, 3]
+
+
+def test_a_kept_frame_is_written_again_only_when_new_rows_change_a_column(tmp_path):
+    kept = store.write_rows(tmp_path, [{"source_row": 0, "n": 1, "late": None}])
+    same, added = store.write_pieces(tmp_path, [kept, [{"source_row": 1, "n": 2}]])
+    assert same == kept and store.read_manifest(added) == store.read_manifest(kept)
+
+    widened, _ = store.write_pieces(tmp_path, [kept, [{"source_row": 1, "n": 0.5, "late": 7}]])
+    assert widened != kept
+    # The version is what it would be had every row been written at once.
+    whole = store.write_rows(
+        tmp_path, [{"source_row": 0, "n": 1, "late": None}, {"source_row": 1, "n": 0.5, "late": 7}]
+    )
+    assert store.read_manifest(widened) == store.read_manifest(whole)
+    # A type returns to what the rows need once the row that widened it is gone.
+    narrowed, _ = store.write_pieces(tmp_path, [widened, [{"source_row": 1, "n": 2}]])
+    assert narrowed.fingerprint == kept.fingerprint
 
 
 def test_frames_decode_json_columns(table):
@@ -111,20 +212,19 @@ def test_page_sorts_filters_and_indexes(table):
 
 
 def test_a_searched_page_keeps_file_positions_and_the_whole_total(tmp_path):
-    path = tmp_path / "many.parquet"
-    store.write_rows(
-        path, [{"text": "match" if i % 3 == 0 else "other", "n": i} for i in range(10)]
+    frame = store.write_rows(
+        tmp_path, [{"text": "match" if i % 3 == 0 else "other", "n": i} for i in range(10)]
     )
-    pages = [store.page(path, search="MATCH", limit=2, offset=offset) for offset in (0, 2, 9)]
+    pages = [store.page(frame, search="MATCH", limit=2, offset=offset) for offset in (0, 2, 9)]
     assert [page["total"] for page in pages] == [4, 4, 4]
     assert [[row["_index"] for row in page["rows"]] for page in pages] == [[0, 3], [6, 9], []]
     assert (
-        store.page(path, search="MATCH", sort="n", direction="desc", limit=1)["rows"][0]["n"] == 9
+        store.page(frame, search="MATCH", sort="n", direction="desc", limit=1)["rows"][0]["n"] == 9
     )
 
-    named = tmp_path / "named.parquet"
-    store.write_rows(named, [{"File_Row_Number": i, "text": "match"} for i in range(3)])
-    assert [row["_index"] for row in store.page(named, search="match")["rows"]] == [0, 1, 2]
+    for name in ("File_Row_Number", "file_index"):
+        named = store.write_rows(tmp_path, [{name: i, "text": "match"} for i in range(3)])
+        assert [row["_index"] for row in store.page(named, search="match")["rows"]] == [0, 1, 2]
 
 
 def test_column_stats_and_rows_by_index(table):
@@ -191,9 +291,8 @@ def test_stream_rows_rejects_unknown_extension():
 
 
 def test_query_exposes_declared_nested_columns_as_json(tmp_path):
-    path = tmp_path / "nested.parquet"
-    store.write_rows(
-        path,
+    frame = store.write_rows(
+        tmp_path,
         [
             {
                 "source_row": 0,
@@ -211,7 +310,7 @@ def test_query_exposes_declared_nested_columns_as_json(tmp_path):
         "SELECT json_extract_string(decision.kind, '$') AS kind, "
         "CAST(decision.target AS DOUBLE[]) AS probabilities, typeof(literal) AS literal_type "
         "FROM t ORDER BY source_row",
-        t=path,
+        t=frame,
     )
     assert result["rows"] == [
         {"kind": "choice", "probabilities": [0.25, 0.75], "literal_type": "VARCHAR"},
