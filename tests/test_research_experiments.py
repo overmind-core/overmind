@@ -73,11 +73,11 @@ def case(index, answer="yes"):
     }
 
 
-def setup_experiment():
+def setup_experiment(rows=None):
     user = make_user()
     project = make_project(member=user)
     dataset = Dataset.objects.create(project=project, name="Experiment input", intent="train")
-    land.land_rows(dataset, [case(i) for i in range(40)])
+    land.land_rows(dataset, rows or [case(i) for i in range(40)])
     dataset.refresh_from_db()
     experiment = research_experiments.create(
         project,

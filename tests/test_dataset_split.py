@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from conftest import read_table
 from factories import make_span
 from job_queue import land_sources
 from mcp_fixtures import call_tool
@@ -15,7 +16,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from collector import store_spans
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import dispatch, land, paths, store
+from overbae.services.datasets import dispatch, land, store
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("data-logic")]
 
@@ -105,9 +106,9 @@ def test_create_split_lands_disjoint_readable_sources_without_diagnosis():
         "sibling": str(evaluation.id),
     }
     assert evaluation.source_spec["split"]["sibling"] == str(train.id)
-    frames = [store.read_frame(paths.cell_path(ds.id, ds.source.id)) for ds in (train, evaluation)]
-    assert list(frames[0][store.SOURCE_ROW]) == list(range(8))
-    assert list(frames[1][store.SOURCE_ROW]) == [0, 1]
+    tables = [read_table(ds.source) for ds in (train, evaluation)]
+    assert list(tables[0][store.SOURCE_ROW]) == list(range(8))
+    assert list(tables[1][store.SOURCE_ROW]) == [0, 1]
 
 
 def test_create_split_refuses_a_bad_cut_or_a_short_source_before_creating():
@@ -154,11 +155,11 @@ def test_raw_decisions_split_by_evidence_and_options_without_splitting_target_va
     train.refresh_from_db()
     evaluation.refresh_from_db()
     assert train.state == evaluation.state == "idle"
-    frames = [store.read_frame(paths.cell_path(ds.id, ds.source.id)) for ds in (train, evaluation)]
-    assert [len(frame) for frame in frames] == [6, 6]
+    tables = [read_table(ds.source) for ds in (train, evaluation)]
+    assert [len(table) for table in tables] == [6, 6]
     clusters = [
         {(row["state"], tuple(row["options"])) for row in frame.to_dict("records")}
-        for frame in frames
+        for frame in tables
     ]
     assert len(clusters[0]) == len(clusters[1]) == 3
     assert not clusters[0] & clusters[1]

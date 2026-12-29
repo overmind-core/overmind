@@ -7,7 +7,7 @@ from conftest import EVAL_ROWS, TRAIN_ROWS, frozen_dataset, import_version
 
 from overbae.core.errors import DatasetError
 from overbae.models import Capability, Cell, Dataset, EvalRun, Project
-from overbae.services.datasets import diff, land, lifecycle, paths, store, use
+from overbae.services.datasets import diff, frames, land, lifecycle, store, use
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
 
@@ -32,14 +32,6 @@ KEEP = "df = df[df['tag'] == 'keep']\n"
 SHAPE = "df = df.rename(columns={'question': 'input', 'answer': 'expected_output'})\n"
 
 
-def _source(tmp_path, rows=ROWS):
-    path = tmp_path / "source.parquet"
-    for i, row in enumerate(rows):
-        row.setdefault("source_row", i)
-    store.write_rows(path, rows)
-    return path
-
-
 def test_landing_writes_cell_zero_and_keeps_unspecified_intent_pending():
     dataset = _landed(_project(), [dict(r) for r in TRAIN_ROWS])
     source = dataset.source
@@ -48,7 +40,7 @@ def test_landing_writes_cell_zero_and_keeps_unspecified_intent_pending():
     assert dataset.intent == "pending"
     assert dataset.state == "idle"
     assert dataset.versions()[source.id] == "1.0"
-    assert paths.cell_path(dataset.id, source.id).exists()
+    assert frames.of(source).rows == source.rows
 
 
 def test_landing_keeps_a_chosen_intent_and_ranks_capabilities():
@@ -73,7 +65,7 @@ def test_run_executes_queued_cells_in_order_and_numbers_versions():
         dataset,
         [
             dict(r, input=r["question"], expected_output=r["answer"])
-            for r in store.iter_rows(paths.cell_path(dataset.pk, keep.pk))
+            for r in store.iter_rows(frames.of(keep))
         ],
         name="Shape",
     )
@@ -111,7 +103,7 @@ def test_use_marks_the_cell_and_starts_a_new_major(django_assert_num_queries):
         dataset,
         [
             dict(r, input=r["question"], expected_output=r["answer"])
-            for r in store.iter_rows(paths.cell_path(dataset.pk, keep.pk))
+            for r in store.iter_rows(frames.of(keep))
         ],
         name="Shape",
     )
@@ -120,7 +112,7 @@ def test_use_marks_the_cell_and_starts_a_new_major(django_assert_num_queries):
     assert cell == shape and cell.used_at is not None
     assert dataset.versions()[shape.id] == "2.0"
 
-    later = import_version(dataset, list(store.iter_rows(paths.cell_path(dataset.pk, shape.pk))))
+    later = import_version(dataset, list(store.iter_rows(frames.of(shape))))
     assert dataset.versions()[later.id] == "2.1"
     # Everything the used cell reads is frozen with it.
     keep.refresh_from_db()
@@ -162,29 +154,28 @@ def test_a_used_cell_is_protected_and_blocks_deletion():
 
 
 def test_diff_marks_added_and_changed_values_and_lists_removed_rows(tmp_path):
-    before = tmp_path / "a.parquet"
-    after = tmp_path / "b.parquet"
-    store.write_rows(
-        before,
+    before = store.write_rows(
+        tmp_path,
         [
             {"source_row": 0, "x": "a", "y": 1},
             {"source_row": 1, "x": "b", "y": 2},
             {"source_row": 2, "x": "c", "y": 3},
         ],
     )
-    store.write_rows(
-        after,
+    after = store.write_rows(
+        tmp_path,
         [
             {"source_row": 0, "x": "a", "y": 1},
             {"source_row": 2, "x": "C", "y": 3},
+            {"source_row": 3, "x": "d", "y": 4},
             {"source_row": None, "x": "new", "y": 9},
         ],
     )
     summary = diff.summary(before, after)
-    assert summary["rows_removed"] == 1 and summary["rows_added"] == 1
+    assert summary["rows_removed"] == 1 and summary["rows_added"] == 2
     assert summary["cells_changed"] == 1 and summary["changed_columns"] == {"x": 1}
-    marks = diff.marks(before, after, [0, 2])
-    assert marks == {2: {"before": {"x": "c"}}}
+    marks = diff.marks(before, after, [0, 2, 3])
+    assert marks == {2: {"before": {"x": "c"}}, 3: {"added": True}}
     removed = diff.removed_rows(before, after)
     assert [r["source_row"] for r in removed] == [1]
     detail = diff.between(before, after)
@@ -192,10 +183,9 @@ def test_diff_marks_added_and_changed_values_and_lists_removed_rows(tmp_path):
 
 
 def test_diff_accepts_quoted_column_names(tmp_path):
-    before, after = tmp_path / "before.parquet", tmp_path / "after.parquet"
     name = 'say"hello'
-    store.write_rows(before, [{"source_row": 0, name: "before"}])
-    store.write_rows(after, [{"source_row": 0, name: "after"}])
+    before = store.write_rows(tmp_path, [{"source_row": 0, name: "before"}])
+    after = store.write_rows(tmp_path, [{"source_row": 0, name: "after"}])
     assert diff.marks(before, after, [0]) == {0: {"before": {name: "before"}}}
     detail = diff.between(before, after)
     assert detail["changed_columns"] == {name: 1}

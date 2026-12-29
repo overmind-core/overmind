@@ -21,7 +21,7 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.services.datasets import paths, store, use
+from overbae.services.datasets import frames, store, use
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("lineage")]
 
@@ -161,7 +161,7 @@ def test_export_streams_a_version_raw_without_using_it():
         dataset,
         [
             dict(r, input=r["question"], expected_output=r["answer"])
-            for r in store.iter_rows(paths.cell_path(dataset.pk, keep.pk))
+            for r in store.iter_rows(frames.of(keep))
         ],
         name="Shape",
     )

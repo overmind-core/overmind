@@ -745,7 +745,7 @@ def _land(run, stage):
             landing.prepare(
                 target,
                 part,
-                path=stage / f"{target.pk}.parquet",
+                directory=stage / str(target.pk),
                 state=Dataset.State.IDLE,
                 infer_capability=run.inputs.get("infer_capability", True),
                 # Each half of a split counts its own rows.

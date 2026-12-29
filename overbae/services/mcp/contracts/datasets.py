@@ -639,13 +639,10 @@ def _sample_cell(value: Any) -> Any:
 def _sample(dataset, cell: Cell | None, versions: dict) -> DatasetSample | None:
     if cell is None or not cell.ran:
         return None
-    from overbae.services.datasets import paths, store
+    from overbae.services.datasets import frames, store
 
-    path = paths.cell_path(dataset.id, cell.id)
-    if not path.exists():
-        return None
     try:
-        rows = store.head(path, _SAMPLE_ROWS)
+        rows = store.head(frames.of(cell), _SAMPLE_ROWS)
     except Exception:  # noqa: BLE001 — sample is optional; never leak store errors
         return None
     return DatasetSample(

@@ -308,6 +308,37 @@ class Cell(models.Model):
         }
 
 
+class CellPart(models.Model):
+    """One immutable file of a version's rows. Versions of a dataset list the same file for
+    the rows they share."""
+
+    # No constraint: the release before deletes a version without the parts it does not know.
+    cell = models.ForeignKey(
+        Cell, on_delete=models.CASCADE, related_name="parts", db_constraint=False
+    )
+    position = models.PositiveIntegerField()
+    # Relative to MEDIA_ROOT.
+    path = models.CharField(max_length=255)
+    rows = models.PositiveIntegerField()
+    # The size of its values as text; null for a file from before parts were counted.
+    bytes = models.PositiveBigIntegerField(null=True)
+    # SHA-256 of the file.
+    digest = models.CharField(max_length=64)
+    # [[column, [the kinds its values have]]]; null when only the rows can tell.
+    kinds = models.JSONField(null=True)
+    # The pipeline step and input part that gave these rows, so a later run can take them again.
+    origin = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["cell", "position"], name="unique_cell_part")
+        ]
+        indexes = [
+            models.Index(fields=["origin"], name="cell_part_origin", condition=~models.Q(origin=""))
+        ]
+        ordering = ["position"]
+
+
 class DatasetHistory(models.Model):
     dataset = models.ForeignKey(Dataset, on_delete=models.CASCADE, related_name="history")
     kind = models.CharField(max_length=32)

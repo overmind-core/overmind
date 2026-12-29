@@ -16,7 +16,7 @@ from overbae.services import (
     research_experiments,
     research_tools,
 )
-from overbae.services.datasets import land, measure, paths, store
+from overbae.services.datasets import land, measure, store
 from overbae.services.workshop_agent import agent as workshop_agent
 from overbae.services.workshop_agent import conversation, lifecycle
 from overbae.services.workshop_agent.contracts import StartTask
@@ -131,7 +131,7 @@ def test_parent_cancellation_blocks_workshop_effects_after_delegation():
     assert not DatasetPipelineRun.objects.filter(dataset=task.dataset).exists()
 
 
-def test_workshop_reads_new_published_versions_but_rejects_changed_pinned_content():
+def test_workshop_reads_new_published_versions_but_rejects_changed_pinned_content(tmp_path):
     experiment, user, dataset = setup_experiment()
     pinned = dataset.active_cell
     assignment = admitted(experiment, user, pinned)
@@ -145,9 +145,8 @@ def test_workshop_reads_new_published_versions_but_rejects_changed_pinned_conten
         StartTask(dataset=dataset.pk, objective="Prepare", request_key="delegated"),
     )
     unadmitted = Cell.objects.create(dataset=dataset, position=1, title="New version")
-    path = paths.cell_path(dataset.pk, unadmitted.pk)
-    store.write_rows(path, [{"input": "unadmitted", "expected_output": "new"}])
-    measure.frame(dataset, unadmitted, path)
+    frame = store.write_rows(tmp_path, [{"input": "unadmitted", "expected_output": "new"}])
+    measure.publish(dataset, unadmitted, frame)
     lifecycle.source(task, unadmitted)
     pinned.fingerprint = "f" * 64
     with pytest.raises(InputValidationError, match="fingerprint"):

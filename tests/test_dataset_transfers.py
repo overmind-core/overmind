@@ -17,7 +17,7 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.services.datasets import files, paths, store
+from overbae.services.datasets import files, frames, paths, store
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("lineage")]
 
@@ -79,7 +79,7 @@ def test_interrupted_upload_and_lost_publication_ack_recover_exact_source(transf
     assert dataset.state == "idle", dataset.error
     assert dataset.cells.count() == 1
     assert dataset.source.rows == 2
-    assert store.read_frame(paths.cell_path(dataset.id, dataset.source.id))["input"].tolist() == [
+    assert store.read_frame(frames.of(dataset.source))["input"].tolist() == [
         "one",
         "two",
     ]
@@ -178,9 +178,7 @@ def test_batch_resumes_each_file_and_publishes_one_source_atomically(transfer_cl
     assert dataset.state == "idle", dataset.error
     assert dataset.cells.count() == 1 + int(existing)
     assert Dataset.objects.count() == 1
-    rows = list(
-        store.iter_rows(paths.cell_path(dataset.pk, dataset.cells.order_by("position").last().pk))
-    )
+    rows = list(store.iter_rows(frames.of(dataset.cells.order_by("position").last())))
     assert [row["input"] for row in rows] == (["one", "two"] if existing else []) + [
         "one",
         "two",
@@ -462,7 +460,7 @@ def test_explicit_json_row_selection_preserves_wrapper_bytes_and_nested_values(t
     artifact = dataset.source_spec["sources"][0]
     assert artifact["extraction"]["json_rows_field"] == "pairs"
     assert paths.source_path(dataset.pk, artifact["id"]).read_bytes() == data
-    exported = list(store.iter_rows(paths.cell_path(dataset.pk, dataset.source.pk)))
+    exported = list(store.iter_rows(frames.of(dataset.source)))
     assert [
         {key: row[key] for key in ("left", "right", "judgement")} for row in exported
     ] == original["pairs"]

@@ -66,7 +66,7 @@ def test_landing_reports_rows_written_then_measuring(tmp_path):
     land.prepare(
         dataset,
         land.single(land.read_file(source, filename="rows.jsonl")),
-        path=tmp_path / "out.parquet",
+        directory=tmp_path / "out",
         on_progress=reported.append,
     )
     assert [r.get("rows_done") for r in reported if r["stage"] == "writing"] == [0, 1000, 2000]

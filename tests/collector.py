@@ -1,3 +1,5 @@
+import gzip
+import json
 import os
 import re
 import secrets
@@ -13,7 +15,7 @@ from factories import make_connector as create_connector
 from factories import make_project as create_project
 from factories import make_user
 
-from overbae.models import ProjectMembership
+from overbae.models import ProjectMembership, TelemetryInbox
 from overbae.services import otel_collector
 
 
@@ -40,11 +42,13 @@ def collector_server(*, llm_url=None, clerk_url=None):
         "DJANGO_SECRET_KEY": settings.SECRET_KEY,
         "OPENROUTER_BASE_URL": (llm_url or "").replace("127.0.0.1", host),
         "OPENROUTER_API_KEY": "sk-test" if llm_url else "",
-        "EVALS_ENABLED": "true" if llm_url else "false",
         "CLERK_API_SECRET_KEY": "sk_test_clerk" if clerk_url else "",
         "CLERK_API_URL": (clerk_url or "").replace("127.0.0.1", host),
         "CLERK_AUTHORIZED_PARTIES": "http://localhost:5173",
     }
+    # The list of the files that an earlier collector had in its own /data.
+    with connection.cursor() as cursor:
+        cursor.execute("DROP SCHEMA IF EXISTS telemetry CASCADE")
     subprocess.run(
         [
             "docker",
@@ -56,6 +60,11 @@ def collector_server(*, llm_url=None, clerk_url=None):
             *network,
             "--tmpfs",
             "/data",
+            # As in the deployment: the home is an empty volume.
+            "--tmpfs",
+            "/tmp",
+            "-e",
+            "HOME=/tmp",
             "-e",
             "DATABASE_URL",
             "-e",
@@ -71,8 +80,6 @@ def collector_server(*, llm_url=None, clerk_url=None):
             "-e",
             "NO_COLOR=1",
             "-e",
-            "EVALS_ENABLED",
-            "-e",
             "OPENROUTER_BASE_URL",
             "-e",
             "OPENROUTER_API_KEY",
@@ -83,11 +90,7 @@ def collector_server(*, llm_url=None, clerk_url=None):
             "-e",
             "CLERK_AUTHORIZED_PARTIES",
             "-e",
-            "EVALS_INTERVAL_SECS=5",
-            "-e",
             "AUTH_REQUIRED=true",
-            "-e",
-            "OTEL_INGEST_BUFFERED=false",
             os.environ.get("COLLECTOR_TEST_IMAGE", "overmind-collector-test"),
         ],
         env=env,
@@ -133,21 +136,46 @@ def store_spans(project, *spans, scored_at=None):
         project.owner = make_user()
         project.save(update_fields=["owner"])
     ProjectMembership.objects.get_or_create(project=project, user=project.owner)
-    otel_collector.ingest_spans(
+    receipt = otel_collector.ingest_spans(
         project.id, [{**vars(span), "capability_id": span.capability_id} for span in spans]
     )
-    scored = [
-        {
-            "spanId": span.span_id,
-            "traceId": span.trace_id,
-            "evaluation": span.eval_attributes,
-            "scoredAtMs": str(int((scored_at or time.time()) * 1000)),
-        }
-        for span in spans
-        if span.eval_attributes
-    ]
+    at_ms = int((scored_at or time.time()) * 1000)
+    if scores := [score for span in spans for score in _score_records(span, at_ms)]:
+        body = json.dumps(scores).encode()
+        receipt = TelemetryInbox.objects.create(
+            project_id=project.id,
+            kind=TelemetryInbox.Kind.SCORES,
+            payload=gzip.compress(body),
+            bytes=len(body),
+            received_at_ms=at_ms,
+        ).pk
+    otel_collector.wait_until_stored(project.id, str(receipt))
+
+
+def _score_records(span, at_ms):
+    """The rows that the collector writes once it has scored the span, and for a root its trace."""
+    scored = dict(span.eval_attributes or {})
+    trajectory = scored.pop("trajectory", None)
+    row = {
+        "trace_id": span.trace_id,
+        "span_id": span.span_id,
+        "start_ns": span.start_time_ns,
+        "is_root": span.parent_span_id is None,
+        "capability_id": span.capability_id and str(span.capability_id),
+        "score": None,
+        "passed": None,
+        "metrics": {},
+        "reason": "",
+        "fingerprint": "",
+        "span_count": None,
+        "created_at_ms": at_ms,
+    }
     if scored:
-        otel_collector.import_history(project.id, evaluations=scored)
+        yield {**row, "score": scored.get("score"), "metrics": scored.get("metrics") or {}}
+    if trajectory is not None:
+        shown = {key: trajectory.get(key) for key in ("score", "passed", "span_count")}
+        reason, metrics = trajectory.get("reason", ""), trajectory.get("metrics") or {}
+        yield {**row, **shown, "span_id": None, "metrics": metrics, "reason": reason}
 
 
 def make_project(**kwargs):
@@ -163,7 +191,12 @@ def make_connector(*args, **kwargs):
 
 
 def stored_spans(project):
-    """Every span of the project's trace store."""
+    """Every span of the project's trace store, once nothing that was received waits for it."""
+    waiting = TelemetryInbox.objects.filter(project_id=project.pk, error="")
+    deadline = time.monotonic() + 30
+    while waiting.exists():
+        assert time.monotonic() < deadline, "The test collector does not store what it received."
+        time.sleep(0.05)
     ids, token = [], ""
     while True:
         page = otel_collector.list_trace_page(

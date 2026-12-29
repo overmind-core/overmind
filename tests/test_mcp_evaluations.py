@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 from asgiref.sync import async_to_sync
+from conftest import frozen_dataset
 from factories import make_matrix_row
 from mcp.shared.exceptions import McpError
 from mcp_fixtures import call_tool, mcp_context
@@ -12,14 +13,13 @@ from mcp_fixtures import call_tool, mcp_context
 from overbae.innermind import runs
 from overbae.models import (
     Capability,
-    Cell,
     Dataset,
     EvalMatrix,
     EvalRun,
     EvalRunRow,
     EvalScore,
 )
-from overbae.services.datasets import paths, store
+from overbae.services.datasets import frames, store
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
@@ -47,26 +47,11 @@ def _read(context: MCPContext, uri: str) -> dict:
 
 
 def _dataset(context: MCPContext, rows: int = 2) -> Dataset:
-    dataset = Dataset.objects.create(project=context.project, name="Eval", intent="eval")
-    cell = Cell.objects.create(
-        dataset=dataset,
-        position=0,
-        title="source",
-        state=Cell.State.OK,
-        rows=rows,
-        intent_report={"eval": {"ok": True, "reason": ""}},
-        capability_report={"ok": True, "reason": ""},
+    return frozen_dataset(
+        context.project,
+        [{"input": f"q{i}", "expected_output": f"a{i}"} for i in range(rows)],
+        name="Eval",
     )
-    path = paths.cell_path(dataset.id, cell.id)
-    store.write_rows(
-        path,
-        [{"source_row": i, "input": f"q{i}", "expected_output": f"a{i}"} for i in range(rows)],
-    )
-    cell.fingerprint = store.file_sha256(path)
-    cell.save(update_fields=["fingerprint"])
-    dataset.active = cell
-    dataset.save(update_fields=["active"])
-    return dataset
 
 
 def _writer() -> MCPContext:
@@ -229,9 +214,7 @@ def test_native_workshop_dataset_rejects_chat_generation_in_rest_and_mcp():
         dataset,
         [{"state": "", "question": "Choose", "kind": "noul", "options": [], "target": [0.7]}],
     )
-    prepared = prepare_examples(
-        store.read_frame(paths.cell_path(dataset.pk, dataset.source.pk)), "eval"
-    )
+    prepared = prepare_examples(store.read_frame(frames.of(dataset.source)), "eval")
     import_version(dataset, prepared.to_dict(orient="records"))
     dataset.refresh_from_db()
     cell = dataset.active_cell

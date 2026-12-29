@@ -57,6 +57,8 @@ def compile_package(spec, cell, *, profile=None):
                     **{item.name: "any" for item in spec.group_keys},
                 },
                 "consumer": spec.consumer,
+                # Every expression of a spec reads one row.
+                "batch_rows": store.PART_ROWS,
             }
         ],
     }

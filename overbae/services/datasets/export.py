@@ -1,4 +1,4 @@
-"""Stream a Parquet table out as JSONL or CSV."""
+"""Stream a version's rows out as JSONL or CSV."""
 
 from __future__ import annotations
 
@@ -7,25 +7,24 @@ import io
 import json
 from collections.abc import AsyncIterator, Iterator
 from itertools import islice
-from pathlib import Path
 
 from asgiref.sync import sync_to_async
 
 from overbae.services.datasets import store
 
 
-def iter_jsonl(path: Path) -> Iterator[str]:
-    for row in store.iter_rows(path):
+def iter_jsonl(frame: store.Frame) -> Iterator[str]:
+    for row in store.iter_rows(frame):
         yield json.dumps(row, ensure_ascii=False, default=str) + "\n"
 
 
-def iter_csv(path: Path) -> Iterator[str]:
-    names = [c["name"] for c in store.read_manifest(path)]
+def iter_csv(frame: store.Frame) -> Iterator[str]:
+    names = [c["name"] for c in store.read_manifest(frame)]
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(names)
     yield buf.getvalue()
-    for row in store.iter_rows(path):
+    for row in store.iter_rows(frame):
         buf.seek(0)
         buf.truncate(0)
         writer.writerow(
@@ -49,8 +48,8 @@ async def _batched(lines: Iterator[str]) -> AsyncIterator[str]:
         yield chunk
 
 
-def stream(path: Path, fmt: str) -> tuple[AsyncIterator[str], str, str]:
+def stream(frame: store.Frame, fmt: str) -> tuple[AsyncIterator[str], str, str]:
     """``(chunks, content_type, extension)``."""
     if fmt == "csv":
-        return _batched(iter_csv(path)), "text/csv", "csv"
-    return _batched(iter_jsonl(path)), "application/x-ndjson", "jsonl"
+        return _batched(iter_csv(frame)), "text/csv", "csv"
+    return _batched(iter_jsonl(frame)), "application/x-ndjson", "jsonl"

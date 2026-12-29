@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 import pytest
-from conftest import frozen_dataset
+from conftest import frozen_dataset, stored_file
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from job_queue import queued
@@ -124,7 +124,7 @@ def test_experiment_preparation_rejects_changed_shared_sources(changed_role):
             for seed in (1, 2)
         ],
     )
-    with rows.frame_path(sources[changed_role].active_cell).open("ab") as source:
+    with stored_file(sources[changed_role].active_cell).open("ab") as source:
         source.write(b"changed after pinning")
     experiment = training_experiments.prepare(experiment)
     assert experiment.state == "preparation_failed"

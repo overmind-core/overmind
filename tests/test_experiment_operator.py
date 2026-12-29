@@ -2,6 +2,7 @@ import json
 from copy import deepcopy
 
 import pytest
+from conftest import stored_file
 from job_queue import run_jobs
 from rest_framework.test import APIClient
 from test_experiment_engine import checkpoint_schema as checkpoint_schema
@@ -21,7 +22,7 @@ from overbae.services import (
     research_sdk,
     research_tools,
 )
-from overbae.services.datasets import partition_plans, rows
+from overbae.services.datasets import partition_plans
 from overbae.services.mcp import tools_experiments
 from overbae.services.mcp.context import MCPContext, PlatformCredential
 from overbae.services.mcp.contracts.experiments import InspectExperiment, StartExperimentRun
@@ -80,7 +81,7 @@ def plan_of(run, node):
 
 def fail(run, node):
     """Build the stage's partition from an unreadable source, then restore the source."""
-    frame = rows.frame_path(Dataset.objects.get(name="Cases").active_cell)
+    frame = stored_file(Dataset.objects.get(name="Cases").active_cell)
     retained = frame.read_bytes()
     frame.write_bytes(b"corrupted retained input")
     partition_plans.build(plan_of(run, node).pk)

@@ -9,7 +9,7 @@ from test_mcp_research_journey import call
 
 from overbae.models import APIToken, Cell, Dataset
 from overbae.services import native_evaluation
-from overbae.services.datasets import land, paths, store
+from overbae.services.datasets import frames, land, store
 from overbae.services.datasets.partition_plans import build, prepared_member_rows, request_plan
 from overbae.services.mcp.server import create_mcp_application
 from overbae.services.training_forecast import forecast
@@ -96,7 +96,7 @@ def test_native_partition_members_are_ready_for_comparison_without_workshop_repa
     for role, cell in members.items():
         assert cell.dataset.intent == ("eval" if role in ("calibration", "final") else "train")
         if cell.dataset.intent == "eval":
-            for row in store.iter_rows(paths.cell_path(cell.dataset_id, cell.id)):
+            for row in store.iter_rows(frames.of(cell)):
                 assert row["expected_output"] == {"probabilities": [0.35, 0.65]}
                 assert set(row["input"]["decision"]) == {"state", "question", "kind", "options"}
     with patch.object(

@@ -18,7 +18,16 @@ from job_queue import land_sources, queued
 
 from overbae.core.errors import DatasetError
 from overbae.models import Cell, Dataset, DatasetImport, DatasetPipelineRun, Project
-from overbae.services.datasets import admission, dispatch, files, imports, paths, store, workbench
+from overbae.services.datasets import (
+    admission,
+    dispatch,
+    files,
+    frames,
+    imports,
+    paths,
+    store,
+    workbench,
+)
 from overbae.tasks.cleanup_tmp import cleanup_uploads
 from overbae.tasks.datasets import follow_landing, land
 
@@ -81,7 +90,7 @@ def test_a_source_commits_with_its_import_and_lands_once_with_its_original(proje
     assert (dataset.state, run.state, run.owner) == ("idle", "complete", None)
     assert run.result == {"rows": 2, "cells": {str(dataset.pk): str(dataset.source.pk)}}
     assert dataset.operation["state"] == "completed"
-    frame = store.read_frame(paths.cell_path(dataset.pk, dataset.source.pk))
+    frame = store.read_frame(frames.of(dataset.source))
     assert frame["passenger_id"].tolist() == [1, 2] and frame["survived"].tolist() == [0, 1]
     assert not files.upload_data_path(upload_id).exists()
     [retained] = dataset.source_spec["sources"]

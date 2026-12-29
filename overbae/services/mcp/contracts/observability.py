@@ -162,6 +162,8 @@ class TraceRow(MCPModel):
     trace_status: str
     eval_score: float | None = None
     trajectory_score: float | None = None
+    # Why the trace has no trajectory score.
+    unscored_reason: str = ""
     resource: ResourceLinkContract
 
 

@@ -2,8 +2,6 @@
 version: v2
 modules:
   - path: api
-deps:
-  - buf.build/protocolbuffers/wellknowntypes
 lint:
   use:
     - STANDARD

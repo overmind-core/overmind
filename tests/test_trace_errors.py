@@ -10,6 +10,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 
 from collector import store_spans
 from overbae.models import APIToken
+from overbae.services import otel_collector
 
 pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("otlp-ingest")]
 
@@ -83,9 +84,10 @@ def test_captured_errors_survive_ingest_and_reach_the_trace(wire_format, trace_c
     response = httpx.post(
         f"{trace_collector}/v1/traces",
         content=body,
-        headers={"Content-Type": content_type, "X-Api-Key": key, "X-Overmind-Ingest-Sync": "true"},
+        headers={"Content-Type": content_type, "X-Api-Key": key},
     )
     assert response.status_code == 200, response.text
+    otel_collector.wait_until_stored(project.pk, response.headers["x-overmind-receipt"])
     detail = client.get(f"/api/traces/{trace_id}/", {"project": str(project.pk)}).json()
     [span] = detail["spans"]
     assert span["status_message"] == "Provider request failed"

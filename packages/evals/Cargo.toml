@@ -3,14 +3,8 @@ name = "evals"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-default = ["bundled"]
-bundled = ["duckdb/bundled", "duckdb/json"]
-
 [dependencies]
 anyhow = "1.0.104"
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-duckdb = "1.20000.2"
 futures = "0.3"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

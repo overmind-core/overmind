@@ -85,7 +85,7 @@ class CancelRunInput(MCPModel):
 
 
 class SaveBindingInput(DatasetInput):
-    pipeline: UUID
+    pipeline: UUID | None = None
     request_key: str = Field(min_length=1, max_length=128)
     source_dataset: UUID | None = None
     trace_source: dict[str, Any] | None = None

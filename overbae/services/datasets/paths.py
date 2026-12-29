@@ -14,16 +14,20 @@ def dataset_dir(dataset_id: Any) -> Path:
     return media_root() / "datasets" / str(dataset_id)
 
 
-def cell_path(dataset_id: Any, cell_id: Any) -> Path:
-    return dataset_dir(dataset_id) / "cells" / f"{cell_id}.parquet"
+def parts_dir(dataset_id: Any) -> Path:
+    return dataset_dir(dataset_id) / "parts"
+
+
+def keys_path(part: Path) -> Path:
+    return part.with_suffix(".keys.parquet")
+
+
+def numbers_path(part: Path) -> Path:
+    return part.with_suffix(".numbers.json")
 
 
 def source_path(dataset_id: Any, artifact_id: str) -> Path:
     return dataset_dir(dataset_id) / "sources" / artifact_id
-
-
-def attachment_path(dataset_id: Any, cell_id: Any) -> Path:
-    return dataset_dir(dataset_id) / "attachments" / f"{cell_id}.parquet"
 
 
 def training_dir(job_id: Any) -> Path:

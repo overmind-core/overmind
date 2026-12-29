@@ -39,13 +39,10 @@ lint-frontend:
 psql:
 	docker compose exec postgres psql -U overbae -d overbae
 
-# Collector on the host, 0.0.0.0:4318. Compose Postgres must already be up.
-collector:
-	DATABASE_URL=$${DATABASE_URL:-postgresql://overbae:overbae@127.0.0.1:5432/overbae} \
-	DJANGO_SECRET_KEY=$${DJANGO_SECRET_KEY:-change-me-in-production} \
-	OTEL_LISTEN_ADDR=$${OTEL_LISTEN_ADDR:-0.0.0.0:4318} \
-	cargo run -p server
-
+# DATABASE_URL names a migrated database, and DuckDB comes from scripts/install_duckdb.sh.
+collector-test: export DUCKDB_LIB_DIR = /opt/duckdb
+collector-test: export DUCKDB_INCLUDE_DIR = /opt/duckdb
+collector-test: export LD_LIBRARY_PATH = /opt/duckdb
 collector-test:
 	cargo test --workspace
 

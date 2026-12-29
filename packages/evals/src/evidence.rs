@@ -489,6 +489,12 @@ fn parse_semconv_payload(value: &Value) -> Option<Vec<ChatMessage>> {
             continue;
         };
         let Some(parts) = obj.get("parts").and_then(Value::as_array) else {
+            // The collector joins indexed attributes into messages that keep the rest of each key.
+            let indexed = obj
+                .iter()
+                .map(|(key, value)| (format!("0.{key}"), value.clone()))
+                .collect();
+            out.extend(parse_indexed_messages(&indexed, "").unwrap_or_default());
             continue;
         };
         let role = obj
@@ -571,7 +577,8 @@ fn parse_indexed_messages(attrs: &Map<String, Value>, prefix: &str) -> Option<Ve
             && let Ok(tc_idx) = parts[2].parse::<usize>()
         {
             let entry = calls.entry(index).or_default().entry(tc_idx).or_default();
-            let leaf = parts[3];
+            // `name`, or OpenInference's `tool_call.function.name`.
+            let leaf = parts[parts.len() - 1];
             if leaf == "id" || leaf == "name" || leaf == "arguments" {
                 entry.insert(leaf.to_string(), value.clone());
             }
@@ -737,6 +744,17 @@ pub fn read_output(span: &SpanRecord) -> String {
         return msgs[0].content.trim().to_string();
     }
     messages_to_json(&msgs)
+}
+
+/// The last message a model call received, the one the calls before it did not have. Empty when no
+/// user or tool sent it, and `None` when the input is not a conversation.
+pub fn newest_message(span: &SpanRecord) -> Option<String> {
+    let (messages, _) = parse_genai_messages(attrs_map(span)?);
+    let last = messages?.pop()?;
+    if matches!(last.role.as_str(), "assistant" | "system") {
+        return Some(String::new());
+    }
+    Some(last.content.trim().to_string())
 }
 
 pub fn read_expected(span: &SpanRecord) -> String {
@@ -986,7 +1004,7 @@ pub fn read_reference(span: &SpanRecord) -> Vec<String> {
 /// arrived, else `fallback` (the capability description).
 pub fn read_intent(
     span: &SpanRecord,
-    trace: &HashMap<String, SpanRecord>,
+    trace: &HashMap<&str, &SpanRecord>,
     fallback: &str,
 ) -> String {
     let mut node = span;
@@ -1079,6 +1097,41 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_messages_the_collector_joins_from_indexed_attributes() {
+        let openllmetry = json!({
+            "gen_ai.prompt.0.role": "system",
+            "gen_ai.prompt.0.content": "Be brief.",
+            "gen_ai.prompt.1.role": "user",
+            "gen_ai.prompt.1.content": "Refund order 42",
+            "gen_ai.completion.0.role": "assistant",
+            "gen_ai.completion.0.tool_calls.0.name": "refund",
+            "gen_ai.completion.0.tool_calls.0.arguments": r#"{"id": 42}"#,
+        });
+        let openinference = json!({
+            "llm.input_messages.0.message.role": "system",
+            "llm.input_messages.0.message.content": "Be brief.",
+            "llm.input_messages.1.message.role": "user",
+            "llm.input_messages.1.message.content": "Refund order 42",
+            "llm.output_messages.0.message.role": "assistant",
+            "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "refund",
+            "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": r#"{"id": 42}"#,
+        });
+        for sent in [openllmetry, openinference] {
+            let stored = trace_types::semconv::normalize_attributes(sent.as_object().unwrap());
+            let span = make_span("s1", None, "chat", Value::Object(stored));
+            assert_eq!(
+                read_input(&span),
+                "system: Be brief.\nuser: Refund order 42"
+            );
+            assert_eq!(newest_message(&span).as_deref(), Some("Refund order 42"));
+            let output: Value = serde_json::from_str(&read_output(&span)).unwrap();
+            let call = &output[0]["tool_calls"][0];
+            assert_eq!(call["name"], "refund");
+            assert_eq!(call["arguments"], json!({ "id": 42 }));
+        }
+    }
+
+    #[test]
     fn intent_walks_ancestry_to_root() {
         let root = make_span(
             "r",
@@ -1087,9 +1140,7 @@ mod tests {
             json!({ "overmind.input": "book a flight to Lisbon" }),
         );
         let child = make_span("c", Some("r"), "llm", json!({}));
-        let mut trace = HashMap::new();
-        trace.insert(root.span_id.clone(), root);
-        trace.insert(child.span_id.clone(), child.clone());
+        let trace = HashMap::from([("r", &root), ("c", &child)]);
         assert_eq!(
             read_intent(&child, &trace, "fallback"),
             "book a flight to Lisbon"

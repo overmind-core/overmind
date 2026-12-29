@@ -200,7 +200,7 @@ jobs:
       - name: Detect Rust or schema changes
         id: changed
         run: |
-          inputs=(Cargo.toml Cargo.lock buf.yaml buf.lock api packages scripts/connect_rust.rs
+          inputs=(Cargo.toml Cargo.lock buf.yaml api packages scripts/install_duckdb.sh
             overbae/innermind/checks overbae/migrations .github/workflows/ci.yml)
           if [[ $GITHUB_EVENT_NAME == pull_request ]] && git diff --quiet HEAD^1 HEAD -- "${inputs[@]}"; then
             echo "relevant=false" >> "$GITHUB_OUTPUT"
@@ -246,13 +246,11 @@ jobs:
         with:
           setup_only: true
 
-      - name: Install protoc and DuckDB
+      - name: Install DuckDB
         if: steps.changed.outputs.relevant == 'true'
         run: |
-          bash .github/scripts/ci_apt_install.sh ~/apt-protoc protobuf-compiler
-          sudo mkdir -p /opt/duckdb
-          curl -fsSL https://install.duckdb.org/v2.0.0/duckdb-shared-libs-linux-amd64.tar.gz \
-            | sudo tar -xzf - -C /opt/duckdb
+          sudo install -d -o "$USER" /opt/duckdb
+          bash scripts/install_duckdb.sh amd64
 
       - uses: Swatinem/rust-cache@v2
         if: steps.changed.outputs.relevant == 'true'
@@ -263,17 +261,15 @@ jobs:
           bash .github/scripts/ci_backend_setup.sh wait postgres ${{ steps.venv.outputs.cache-hit != 'true' && 'environment' || '' }}
           bash .github/scripts/ci_backend_setup.sh start schema
 
-      # Without default features the crates link the prebuilt DuckDB, as the image does,
-      # in place of compiling it from source.
       - name: Compile the tests
         if: steps.changed.outputs.relevant == 'true'
-        run: cargo test --workspace --locked --no-default-features --no-run
+        run: cargo test --workspace --locked --no-run
 
       - name: Run the tests
         if: steps.changed.outputs.relevant == 'true'
         run: |
           bash .github/scripts/ci_backend_setup.sh wait schema
-          cargo test --workspace --locked --no-default-features
+          cargo test --workspace --locked
 
   test:
     name: test (${{ matrix.shard }})

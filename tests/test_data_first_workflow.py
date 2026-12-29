@@ -19,10 +19,10 @@ from overbae.services import (
     native_evaluation,
 )
 from overbae.services.datasets import (
+    frames,
     land,
     lifecycle,
     partition_assignment,
-    paths,
     pipeline_run,
     rows,
     store,
@@ -287,7 +287,7 @@ def test_native_agent_imports_declared_mean_without_inventing_probabilities(sett
     client = APIClient()
     client.force_authenticate(user)
     source = dataset.active_cell
-    original = next(store.iter_rows(paths.cell_path(dataset.id, source.id)))
+    original = next(store.iter_rows(frames.of(source)))
     request = {
         "state": original["evidence"],
         "question": original["prompt"],
@@ -326,7 +326,7 @@ def test_native_agent_imports_declared_mean_without_inventing_probabilities(sett
     assert "target_probabilities" not in row.extra["decision"]
     assert row.extra["rating"] == 3.4
     assert dataset.active_cell.review["execution"] == "external_attributed"
-    assert next(store.iter_rows(paths.cell_path(dataset.pk, source.pk))) == original
+    assert next(store.iter_rows(frames.of(source))) == original
 
 
 def test_changing_an_existing_mean_publishes_a_version_and_preserves_source():

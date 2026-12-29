@@ -1,6 +1,6 @@
 //! Scores one generated or recorded output of an evaluation run.
 
-use std::{collections::HashMap, time::Duration};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 use trace_types::{SpanRecord, SpanUsage};
@@ -8,7 +8,7 @@ use trace_types::{SpanRecord, SpanUsage};
 use crate::{
     jev::{DecisionBackend, DecisionError},
     model::{EvalMatrixRow, MAX_ATTEMPTS, SpanEvalState},
-    processor::{SpanEvalOptions, evaluate_span},
+    span::{Metrics, SpanEvalOptions, Trace, evaluate_span},
 };
 
 pub const RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -70,20 +70,19 @@ pub async fn score_output(
     retry_delay: Duration,
 ) -> Result<SpanEvalState, DecisionError> {
     let span = output.span();
-    let trace = HashMap::from([(span.span_id.clone(), span.clone())]);
-    let mut state = None;
+    let trace = Trace::new(std::slice::from_ref(&span));
+    let mut answered = Metrics::new();
     let mut attempt = 1;
     loop {
         let options = SpanEvalOptions {
             project_id: output.project_id,
             fallback_intent: output.intent,
-            judge: true,
             last_attempt: false,
         };
-        match evaluate_span(backend, &span, criteria, &trace, state, options).await {
+        match evaluate_span(backend, &span, criteria, &trace, answered, options).await {
             Ok(done) => return Ok(done),
             Err((_, error)) if attempt == MAX_ATTEMPTS => return Err(error),
-            Err((partial, _)) => state = Some(partial),
+            Err((partial, _)) => answered = partial,
         }
         tokio::time::sleep(retry_delay * 2u32.pow(attempt - 1)).await;
         attempt += 1;
@@ -145,7 +144,7 @@ mod tests {
             failures,
             calls: AtomicU32::new(0),
         };
-        let mut scaled = EvalMatrixRow::llm("p1", "depth", "Explains the answer.");
+        let mut scaled = EvalMatrixRow::llm("depth", "Explains the answer.");
         scaled.judge_options = Some(vec![
             crate::JudgeOption {
                 label: "shallow".into(),
@@ -156,7 +155,7 @@ mod tests {
                 score: 1.0,
             },
         ]);
-        let mut named = EvalMatrixRow::deterministic("p1", "expected matches");
+        let mut named = EvalMatrixRow::deterministic("expected matches");
         named.source =
             "def evaluate(span):\n    return span.output == span.expected, span.name".into();
         let output = Output {

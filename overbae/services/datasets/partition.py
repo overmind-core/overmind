@@ -7,7 +7,7 @@ import random
 from collections import Counter, defaultdict
 from contextlib import suppress
 
-from overbae.services.datasets.examples import field_value, input_objects, native_decision
+from overbae.services.datasets.examples import decode, field_value, input_objects, native_decision
 
 GROUP_ALIASES = {
     "source_trace_id": "trace_id",
@@ -31,10 +31,8 @@ _IDENTITY = {
 
 def _canonical(value) -> str:
     if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            value = " ".join(value.split())
+        decoded = decode(value)
+        value = " ".join(value.split()) if decoded is value else decoded
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
 
 

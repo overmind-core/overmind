@@ -8,7 +8,7 @@ from fakes.vendors import LangfuseAPI, support_desk_trace
 from overbae.models import ConnectorCredential
 
 from .conftest import GOOD_REPLY
-from .otlp import EXPECTATION, Trace, score_history, trace_spans
+from .otlp import EXPECTATION, Trace, trace_scores, trace_spans
 from .stack import drain, drain_scoring, settle
 
 pytestmark = pytest.mark.covers("observe")
@@ -271,19 +271,20 @@ def score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker)
     assert expectation["score"] == 1.0
     assert root["eval_attributes"]["score"] == roots[good.hex]["eval_score"]
 
-    first = score_history(rest, project, good)
+    first = trace_scores(rest, project, good)
     assert {row["source_type"] for row in first} == {"span", "trajectory"}
     judged = len(fake_llm.decisions)
     good.send(live_api.url, key)
     drain_scoring(worker)
-    assert score_history(rest, project, good) == first
+    assert trace_scores(rest, project, good) == first
     assert len(fake_llm.decisions) == judged
 
     good.reply = "Your refund is on its way."
     good.send(live_api.url, key)
-    settle(worker, lambda: len(score_history(rest, project, good)) > len(first), timeout=120)
     drain_scoring(worker)
-    assert len(score_history(rest, project, good)) > len(first)
+    later = trace_scores(rest, project, good)
+    judged = {row["source_id"] for row in later if row not in first}
+    assert judged == {good.root_id.hex(), good.hex}
 
     health = mcp.call("inspect_capability_health", {"capability": "answer"})
     assert health["scoring"]["scored"] >= 2
@@ -346,9 +347,12 @@ def score_spans_before_their_root(mcp, rest, project, key, live_api, worker):
         for span_id, span in trace_spans(rest, project, trace).items()
     }
     assert set(before) == set(tool_ids)
+    # Until the root comes, another span says why the trace has no score.
+    said = [value.pop("trajectory") for value in before.values() if "trajectory" in value]
+    assert [trajectory["reason"] for trajectory in said] == ["Waiting to be scored."]
     assert "score" in before[tool_ids[0]]
     assert all(attributes["metrics"] for attributes in before.values())
-    assert score_history(rest, project, trace)
+    assert trace_scores(rest, project, trace)
 
     trace.send(live_api.url, key, tools=False)
     drain_scoring(worker)
@@ -356,7 +360,7 @@ def score_spans_before_their_root(mcp, rest, project, key, live_api, worker):
     assert {span_id: spans[span_id]["eval_attributes"] for span_id in tool_ids} == before
     assert spans[trace.root_id.hex()]["eval_attributes"]["trajectory"]["span_count"] == 3
     trajectories = [
-        row for row in score_history(rest, project, trace) if row["source_type"] == "trajectory"
+        row for row in trace_scores(rest, project, trace) if row["source_type"] == "trajectory"
     ]
     assert len(trajectories) == 1
 

@@ -540,6 +540,8 @@ fn map_operation_to_span_type(operation: &str) -> Option<&'static str> {
     }
 }
 
+const MOST_COUNTED: f64 = 1e12;
+
 fn resolve_first(raw: &Map<String, Value>, aliases: &[&str], kind: ValueKind) -> Option<Value> {
     for key in aliases {
         let Some(value) = raw.get(*key) else {
@@ -551,7 +553,8 @@ fn resolve_first(raw: &Map<String, Value>, aliases: &[&str], kind: ValueKind) ->
         match kind {
             ValueKind::Any => return Some(value.clone()),
             ValueKind::Int => {
-                if let Some(n) = parse_f64(value) {
+                // A count that no call can have, like -1 sent as an unsigned number, says nothing.
+                if let Some(n) = parse_f64(value).filter(|n| n.abs() <= MOST_COUNTED) {
                     return Some(Value::from(n.round() as i64));
                 }
             }

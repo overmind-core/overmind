@@ -48,9 +48,17 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
             trace_id="b" * 32,
             capability=capability,
             name="support request",
+            start_ns=2,
+            end_time_ns=3,
+            eval_attributes={"score": 0.5, "trajectory": {"score": 0.8}},
+        ),
+        make_span(
+            context.project,
+            trace_id="c" * 32,
+            capability=capability,
             start_ns=1,
             end_time_ns=2,
-            eval_attributes={"score": 0.5, "trajectory": {"score": 0.8}},
+            eval_attributes={"trajectory": {"reason": "No enabled check applies."}},
         ),
     )
     eval_run = EvalRun.objects.create(project=context.project, name="Eval", dataset=dataset)
@@ -86,9 +94,11 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
     }
     eval_job, finetune_job, dataset_job = (r.structuredContent for r in results[-3:])
 
-    assert body["query_traces"]["traces"][0]["trace_id"] == "b" * 32
-    assert body["query_traces"]["traces"][0]["eval_score"] == 0.5
-    assert body["query_traces"]["traces"][0]["trajectory_score"] == 0.8
+    scored, unscored = body["query_traces"]["traces"]
+    assert scored["trace_id"] == "b" * 32
+    assert (scored["eval_score"], scored["trajectory_score"]) == (0.5, 0.8)
+    assert (scored["unscored_reason"], unscored["trajectory_score"]) == ("", None)
+    assert unscored["unscored_reason"] == "No enabled check applies."
     assert body["inspect_capability_health"]["scoring"]["scored"] == 1
     assert eval_job["resource"]["uri"] == f"overmind://eval-runs/{eval_run.id}"
     assert finetune_job["resource"]["uri"] == f"overmind://finetunes/{finetune.id}"

@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from rest_framework.test import APIClient
 
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import files, paths, store
+from overbae.services.datasets import files, frames, store
 
 pytestmark = pytest.mark.covers("data-logic")
 
@@ -80,7 +80,7 @@ def test_each_set_of_columns_and_each_sheet_lands_as_its_own_dataset(client_proj
     ]
     assert listed[3]["files"][0]["sheet"] == "refunds"
     # One column per name, spelled as the first file spells it.
-    rows = list(store.iter_rows(paths.cell_path(primary.pk, primary.source.pk)))
+    rows = list(store.iter_rows(frames.of(primary.source)))
     assert [(row["input"], row["output"]) for row in rows] == [("q1", "a1"), ("q2", 2)]
     assert "Output" not in rows[1]
     assert all(d.source_spec["column_groups"] == listed for d in landed)

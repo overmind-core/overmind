@@ -108,11 +108,14 @@ class DatasetPipelineBinding(models.Model):
     dataset = models.ForeignKey(
         "overbae.Dataset", on_delete=models.CASCADE, related_name="pipeline_bindings"
     )
-    pipeline = models.ForeignKey(DatasetPipeline, on_delete=models.RESTRICT)
+    # Without one, the traces themselves are the dataset's next version.
+    pipeline = models.ForeignKey(DatasetPipeline, null=True, on_delete=models.RESTRICT)
     source_dataset = models.ForeignKey(
         "overbae.Dataset", null=True, on_delete=models.RESTRICT, related_name="downstream_bindings"
     )
     trace_source = models.JSONField(default=dict)
+    # Unix ms. The traces whose last span arrived before it have been looked at.
+    taken_until = models.BigIntegerField(default=0, db_default=0)
     parameters = models.JSONField(default=dict)
     trigger = models.CharField(max_length=16, default="manual")
     interval_seconds = models.PositiveIntegerField(default=60)

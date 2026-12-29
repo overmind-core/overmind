@@ -12,7 +12,7 @@ from openpyxl import Workbook
 from rest_framework.test import APIClient
 
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import files, paths
+from overbae.services.datasets import files
 
 pytestmark = pytest.mark.covers("data-logic")
 
@@ -170,7 +170,7 @@ def test_multiple_files_land_in_order_and_split_across_the_combined_rows(client_
             {"filename": "first.csv", "bytes": len(first), "rows": 7},
             {"filename": "second.json", "bytes": len(second), "rows": 8},
         ]
-        landed.extend(read_table(paths.cell_path(dataset.id, dataset.source.id))["input"].tolist())
+        landed.extend(read_table(dataset.source)["input"].tolist())
     assert landed == [f"q{i}" for i in range(15)]
     assert all(not files.upload_data_path(upload_id).exists() for upload_id in ids)
 
@@ -241,7 +241,7 @@ def test_reading_options_set_how_a_delimited_file_previews_and_lands(client_proj
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.state == Dataset.State.IDLE, dataset.error
-    landed = read_table(paths.cell_path(dataset.id, dataset.source.id))
+    landed = read_table(dataset.source)
     assert landed["column_1"].tolist() == ["Café", "Thé"]
     assert landed["column_2"].tolist() == [3, 4]
 
@@ -272,4 +272,4 @@ def test_a_chosen_sheet_is_the_only_one_that_lands(client_project, tmp_path):
     assert created.status_code == 201, created.data
     dataset = Dataset.objects.get(pk=created.data["id"])
     assert dataset.state == Dataset.State.IDLE, dataset.error
-    assert read_table(paths.cell_path(dataset.id, dataset.source.id))["note"].tolist() == ["first"]
+    assert read_table(dataset.source)["note"].tolist() == ["first"]

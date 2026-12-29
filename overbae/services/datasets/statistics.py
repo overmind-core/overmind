@@ -18,20 +18,13 @@ class StatisticsUnavailableError(ValueError):
     pass
 
 
-def profile(path, manifest, *, fingerprint="", top=5, duplicates=False):
-    """The frame's column statistics from a fixed sample, and its exact duplicate rows."""
-    path = Path(path).resolve()
-    stat = path.stat()
+def columns(frame, manifest, *, top=5):
+    """The frame's column statistics from a fixed sample."""
     identity = hashlib.sha256(
         json.dumps(
             {
-                "path": str(path),
-                "fingerprint": fingerprint,
-                "size": stat.st_size,
-                "mtime": stat.st_mtime_ns,
-                "inode": stat.st_ino,
+                "fingerprint": frame.fingerprint,
                 "top": top,
-                "duplicates": duplicates,
                 "sample": SAMPLE_ROWS,
                 "implementation": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "method": "deterministic_reservoir",
@@ -39,7 +32,7 @@ def profile(path, manifest, *, fingerprint="", top=5, duplicates=False):
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    directory = path.parent / ".statistics"
+    directory = frame.parts[0].path.parent / ".statistics"
     directory.mkdir(exist_ok=True)
     cache = directory / f"{identity}.json"
     if cache.exists():
@@ -62,29 +55,20 @@ def profile(path, manifest, *, fingerprint="", top=5, duplicates=False):
             if cache.exists():
                 return json.loads(cache.read_text())
             result = subprocess.run(  # noqa: S603
-                [
-                    sys.executable,
-                    str(Path(__file__).resolve()),
-                    str(path),
-                    json.dumps(manifest),
-                    str(top),
-                    "duplicates" if duplicates else "",
-                ],
+                [sys.executable, str(Path(__file__).resolve())],
+                input=json.dumps(
+                    {
+                        "files": [str(part.path) for part in frame.parts],
+                        "manifest": manifest,
+                        "top": top,
+                    }
+                ),
                 capture_output=True,
                 text=True,
                 timeout=120,
                 check=True,
             )
             values = json.loads(result.stdout)
-            current = path.stat()
-            if (current.st_size, current.st_mtime_ns, current.st_ino) != (
-                stat.st_size,
-                stat.st_mtime_ns,
-                stat.st_ino,
-            ):
-                raise StatisticsUnavailableError(
-                    "Dataset changed while computing statistics. Retry."
-                )
             atomic_json(cache, values)
             return values
         except (subprocess.SubprocessError, TimeoutError, ValueError) as exc:
@@ -95,28 +79,15 @@ def profile(path, manifest, *, fingerprint="", top=5, duplicates=False):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def compute(path, manifest, top, duplicates=False):
+def compute(files, manifest, top):
     with duckdb.connect(config={"memory_limit": "256MB", "threads": 1}) as con:
-        literal = str(path).replace("'", "''")
-        con.execute(f"CREATE VIEW source AS SELECT * FROM read_parquet('{literal}')")
+        listed = ", ".join("'" + file.replace("'", "''") + "'" for file in files)
+        con.execute(f"CREATE VIEW source AS SELECT * FROM read_parquet([{listed}])")
         total = con.execute("SELECT count(*) FROM source").fetchone()[0]
         con.execute(
             f"CREATE TEMP TABLE sample AS SELECT * FROM source USING SAMPLE reservoir({SAMPLE_ROWS} ROWS) REPEATABLE (73491)"
         )
         n = con.execute("SELECT count(*) FROM sample").fetchone()[0]
-        compared = [
-            '"' + spec["name"].replace('"', '""') + '"'
-            for spec in manifest
-            if spec["name"] != "source_row" and not spec["name"].startswith("_overmind_")
-        ]
-        # Exact over every row, and only on request: the column card does not read it.
-        duplicate_rows = (
-            con.execute(
-                f"SELECT count(*) - count(DISTINCT hash({', '.join(compared)})) FROM source"
-            ).fetchone()[0]
-            if duplicates and compared
-            else None
-        )
         result = []
         for spec in manifest:
             name, kind = spec["name"], spec["type"]
@@ -152,17 +123,8 @@ def compute(path, manifest, top, duplicates=False):
                 ).fetchall()
                 entry["top"] = [{"value": v, "count": int(c)} for v, c in values]
             result.append(entry)
-        return {"columns": result, "duplicate_rows": duplicate_rows, "rows": int(total)}
+        return result
 
 
 if __name__ == "__main__":
-    print(
-        json.dumps(
-            compute(
-                Path(sys.argv[1]),
-                json.loads(sys.argv[2]),
-                int(sys.argv[3]),
-                duplicates=sys.argv[4] == "duplicates",
-            )
-        )
-    )
+    print(json.dumps(compute(**json.load(sys.stdin))))

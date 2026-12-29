@@ -90,7 +90,8 @@ MAX_LINE = 4 * 1024 * 1024
 
 
 def execute_script(run, index, source, directory, step, files, progress):
-    """Runs the step's entrypoint on ``source`` in the sandbox and yields its output rows."""
+    """Runs the step's entrypoint on the frame ``source`` in the sandbox and yields its
+    output rows."""
     if not settings.SANDBOX_URL or not settings.SANDBOX_TOKEN:
         raise RuntimeUnavailableError("The isolated sandbox is not configured.")
     manifest = run.pipeline.package.manifest
@@ -101,7 +102,9 @@ def execute_script(run, index, source, directory, step, files, progress):
     io = step.get("io", "jsonl")
     receipt = run.result["steps"][index]
     started, checkpoint, stage = time.monotonic(), time.monotonic(), None
-    timings = {}
+    # A step that reads its source in parts runs here once for each: its receipt adds them up.
+    before = receipt.get("runtime") or {}
+    timings = dict(before.get("stage_seconds") or {})
 
     def phase(next_stage):
         nonlocal stage, checkpoint
@@ -115,7 +118,7 @@ def execute_script(run, index, source, directory, step, files, progress):
             "identity": manifest["runtime"],
             "stage": stage,
             "stage_seconds": dict(timings),
-            "seconds": round(now - started, 4),
+            "seconds": round(before.get("seconds", 0) + now - started, 4),
         }
         if not progress():
             raise RuntimeUnavailableError(
@@ -130,17 +133,7 @@ def execute_script(run, index, source, directory, step, files, progress):
             raise RuntimeUnavailableError("The encoded package exceeds 20 MiB.")
         phase("input_transfer")
         incoming = root / "input.parquet"
-        parquet = pq.ParquetFile(source)
-        columns = [name for name in parquet.schema_arrow.names if name not in HIDDEN]
-        schema = pa.schema(
-            [parquet.schema_arrow.field(name) for name in columns],
-            metadata=parquet.schema_arrow.metadata,
-        )
-        # One stored row group at a time: those are bounded by bytes, so the worker never
-        # holds more than one.
-        with pq.ParquetWriter(incoming, schema, compression="zstd") as writer:
-            for group in range(parquet.num_row_groups):
-                writer.write_table(parquet.read_row_group(group, columns=columns))
+        store.write_file(incoming, source, without=HIDDEN)
         metadata = pq.read_metadata(incoming)
         header = {
             "mode": "package",
@@ -159,13 +152,13 @@ def execute_script(run, index, source, directory, step, files, progress):
             "io": io,
         }
         output = root / f"output.{io}"
-        receipt["submission_started_at"] = timezone.now().isoformat()
+        receipt |= {"submission_started_at": timezone.now().isoformat(), "exit_code": None}
         result = _submit(header, (payload, incoming), output, phase, receipt)
         receipt["exit_code"] = result.get("exit_code")
         receipt["runtime"].update(result.get("runtime") or {})
-        receipt["runtime"]["execution_seconds"] = result.get("seconds")
-        (directory / f"{index}-stdout.log").write_text(result.get("stdout", ""))
-        (directory / f"{index}-stderr.log").write_text(result.get("error", ""))
+        receipt["runtime"]["execution_seconds"] = round(
+            before.get("execution_seconds", 0) + (result.get("seconds") or 0), 3
+        )
         if not result.get("ok"):
             progress()
             raise RuntimeUnavailableError(result.get("error") or "The sandbox package failed.")
@@ -189,6 +182,7 @@ def _submit(header, parts, output, phase, receipt) -> dict:
                     yield chunk
 
     waited_until = time.monotonic() + BUSY_LIMIT_SECONDS
+    done = receipt["batches"]["completed"]
     while True:
         reader = HeaderReader()
         try:
@@ -216,8 +210,8 @@ def _submit(header, parts, output, phase, receipt) -> dict:
                 for chunk in response.iter_bytes():
                     pending = reader.feed(chunk)
                     while reader.header is not None and "progress" in reader.header:
-                        if "batches" in reader.header["progress"]:
-                            receipt["batches"] = reader.header["progress"]["batches"]
+                        if batches := reader.header["progress"].get("batches"):
+                            receipt["batches"]["completed"] = done + batches["completed"]
                         phase("script_execution")
                         reader = HeaderReader()
                         pending = reader.feed(pending)

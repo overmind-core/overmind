@@ -26,6 +26,7 @@ from .dataset_preparation import DatasetPreparation
 from .dataset_transfer import DatasetTransfer
 from .datasets import (
     Cell,
+    CellPart,
     DataExploration,
     DataPartitionMember,
     DataPartitionPlan,
@@ -105,6 +106,14 @@ from .research import (
     ResearchTriggerMutation,
     ResearchTriggerScan,
     ResearchTriggerScanPage,
+)
+from .telemetry import (
+    SignalSetting,
+    TelemetryInbox,
+    TelemetryTurn,
+    TraceMove,
+    TraceSignal,
+    TraceWork,
 )
 from .trace_days import TraceDay
 from .training_monitoring import (
@@ -187,8 +196,15 @@ __all__ = [
     "DecisionProviderRequest",
     "DecisionJob",
     "Cell",
+    "CellPart",
     "DatasetContext",
+    "SignalSetting",
+    "TelemetryInbox",
+    "TelemetryTurn",
     "TraceDay",
+    "TraceMove",
+    "TraceSignal",
+    "TraceWork",
     "Prompt",
     "Feedback",
     "FinetuningJob",

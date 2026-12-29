@@ -12,9 +12,7 @@ use opentelemetry_proto::tonic::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::semconv;
-use crate::store::{LogEntry, MetricPoint, SpanRecord};
-use crate::usage::SpanUsage;
+use trace_types::{LogEntry, MetricPoint, SpanRecord, SpanUsage, semconv};
 
 pub fn span_records(request: ExportTraceServiceRequest, received_at_ms: i64) -> Vec<SpanRecord> {
     let mut out = Vec::new();

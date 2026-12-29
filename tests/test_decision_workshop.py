@@ -5,7 +5,7 @@ import pytest
 from conftest import import_version
 
 from overbae.models import Dataset, Project
-from overbae.services.datasets import land, lineage, paths, store, use
+from overbae.services.datasets import frames, land, lineage, store, use
 from overbae.services.datasets.examples import prepare_examples
 from overbae.services.datasets.profile import profile_records
 
@@ -68,7 +68,7 @@ def test_identity_mapping_preserves_json_looking_decision_text(settings, tmp_pat
         ds, prepared.astype(object).where(pd.notna(prepared), None).to_dict(orient="records")
     )
     ds.refresh_from_db()
-    prepared = list(store.iter_rows(paths.cell_path(ds.id, ds.active_cell.id)))
+    prepared = list(store.iter_rows(frames.of(ds.active_cell)))
     assert [row["decision"] for row in prepared] == decisions
     assert ds.active_cell.intent_report[intent]["ok"]
     if intent == "eval":
@@ -106,14 +106,14 @@ def test_native_preparation_keeps_empty_evidence_soft_targets_and_multiplicity(
     ds.refresh_from_db()
     cell = ds.active_cell
     assert cell.rows == 3
-    prepared = list(store.iter_rows(paths.cell_path(ds.id, cell.id)))
+    prepared = list(store.iter_rows(frames.of(cell)))
     assert prepared[0]["decision"]["state"] == ""
     assert prepared[0]["decision"]["options"] == ["No", "Yes"]
     assert prepared[0]["decision"]["target_probabilities"] == [1 - 0.7, 0.7]
     assert prepared[0]["decision"] == prepared[1]["decision"]
     assert prepared[2]["decision"] == rows[2]["decision"]
-    for (_, result_keys), (_, source_keys) in zip(
-        lineage.read(cell), lineage.read(ds.source), strict=True
+    for result_keys, source_keys in zip(
+        lineage.stream(frames.of(cell)), lineage.stream(frames.of(ds.source)), strict=True
     ):
         assert source_keys <= result_keys
     assert cell.intent_report[intent]["ok"]
@@ -141,7 +141,7 @@ def test_late_invalid_native_reference_is_retained_and_blocks_technical_use(sett
     assert cell.rows == len(records)
     assert not cell.intent_report["eval"]["ok"]
     assert any(f.get("row") == 10_002 for f in cell.intent_report["eval"]["failures"])
-    last = list(store.iter_rows(paths.cell_path(ds.id, cell.id)))[-1]
+    last = list(store.iter_rows(frames.of(cell)))[-1]
     assert last["target"] == [1.2]
     with pytest.raises(ValueError):
         use.check(ds, "eval", cell=cell)
@@ -175,7 +175,7 @@ def test_native_repairs_record_impact_and_preserve_prior_decisions(settings, tmp
     original = import_version(
         ds, prepared.astype(object).where(pd.notna(prepared), None).to_dict(orient="records")
     )
-    changed = list(store.iter_rows(paths.cell_path(ds.pk, original.pk)))
+    changed = list(store.iter_rows(frames.of(original)))
     if change == "remove":
         changed = changed[:1]
     elif change == "decision":

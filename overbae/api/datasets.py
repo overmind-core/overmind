@@ -35,6 +35,7 @@ from overbae.services.datasets import (
     dispatch,
     events,
     files,
+    frames,
     imports,
     lifecycle,
     paths,
@@ -327,11 +328,11 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
             return _error(exc)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    def _frame(self, dataset: Dataset, cell: Cell):
-        path = paths.cell_path(dataset.id, cell.id)
-        if not cell.fingerprint or not path.exists():
-            raise NotFound("That cell has no frame. Run the chain.")
-        return path
+    def _frame(self, cell: Cell) -> store.Frame:
+        try:
+            return frames.of(cell)
+        except frames.RowStoreError as exc:
+            raise NotFound("That cell has no frame. Run the chain.") from exc
 
     def _table(self, dataset: Dataset, request) -> tuple:
         """``?cell=`` picks a frame by id or version; default = the active cell."""
@@ -339,7 +340,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
             cell = resolve_cell(dataset, request.query_params.get("cell"))
         except DatasetError as exc:
             raise NotFound(exc.detail) from exc
-        return self._frame(dataset, cell), cell
+        return self._frame(cell), cell
 
     @extend_schema(
         summary="A page of rows from a cell's frame, with diff marks against its recorded single input",
@@ -363,7 +364,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="rows")
     def rows(self, request, id=None):
         dataset = self.get_object()
-        path, cell = self._table(dataset, request)
+        frame, cell = self._table(dataset, request)
         params = request.query_params
         try:
             offset = max(0, int(params.get("offset", 0)))
@@ -380,7 +381,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                 raise ValidationError({"filters": "must be a JSON list."})
         try:
             page = store.page(
-                path,
+                frame,
                 offset=offset,
                 limit=limit,
                 sort=params.get("sort") or None,
@@ -398,7 +399,8 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                 source_rows = [
                     int(r["source_row"]) for r in page["rows"] if r.get("source_row") is not None
                 ]
-                marks = diff_svc.marks(self._frame(before.dataset, before), path, source_rows)
+                held = frame.holding(row["_index"] for row in page["rows"])
+                marks = diff_svc.marks(self._frame(before), held, source_rows)
         return Response(
             RowsPageSerializer({**page, "offset": offset, "limit": limit, "marks": marks}).data
         )
@@ -407,8 +409,8 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path=r"rows/(?P<index>\d+)")
     def row(self, request, id=None, index=None):
         dataset = self.get_object()
-        path, _cell = self._table(dataset, request)
-        row = store.read_row(path, int(index))
+        frame, _ = self._table(dataset, request)
+        row = store.read_row(frame, int(index))
         if row is None:
             raise NotFound("No row at that index.")
         return Response({"index": int(index), "row": row})
@@ -421,9 +423,9 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="columns", pagination_class=None)
     def columns(self, request, id=None):
         dataset = self.get_object()
-        path, _cell = self._table(dataset, request)
+        frame, _ = self._table(dataset, request)
         try:
-            values = store.column_stats(path, fingerprint=_cell.fingerprint)
+            values = store.column_stats(frame)
         except store.StoreError as exc:
             raise ValidationError(
                 {"detail": "Dataset statistics are unavailable. Retry shortly."}
@@ -449,11 +451,11 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="export")
     def export(self, request, id=None):
         dataset = self.get_object()
-        path, cell = self._table(dataset, request)
+        frame, cell = self._table(dataset, request)
         fmt = "csv" if request.query_params.get("fmt") == "csv" else "jsonl"
         version = dataset.versions().get(cell.id, "")
         label = f"{dataset.name or 'dataset'}-{version or 'source'}"
-        chunks, content_type, ext = export_svc.stream(path, fmt)
+        chunks, content_type, ext = export_svc.stream(frame, fmt)
         response = StreamingHttpResponse(chunks, content_type=content_type)
         safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in label)
         response["Content-Disposition"] = f'attachment; filename="{safe}.{ext}"'

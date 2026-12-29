@@ -147,4 +147,4 @@ def delete_dataset(dataset: Dataset) -> None:
         raise DatasetError(reason, code="dataset_referenced")
     directory = paths.dataset_dir(dataset.id)
     dataset.delete()
-    shutil.rmtree(directory, ignore_errors=True)
+    transaction.on_commit(lambda: shutil.rmtree(directory, ignore_errors=True))

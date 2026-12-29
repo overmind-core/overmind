@@ -4,7 +4,7 @@ import weakref
 import pytest
 
 from overbae.models import Dataset, Project
-from overbae.services.datasets import files, land, lineage, paths, store
+from overbae.services.datasets import files, frames, land, lineage, store
 
 pytestmark = pytest.mark.covers("data-logic")
 
@@ -25,9 +25,8 @@ def test_stream_writer_checks_late_types_without_retaining_rows(tmp_path):
             refs.append(weakref.ref(row))
             yield row
 
-    target = tmp_path / "rows.parquet"
-    store.write_rows(target, source())
-    assert store.row_count(target) == 25_003
+    target = store.write_rows(tmp_path, source())
+    assert target.rows == 25_003
     assert store.read_manifest(target) == [
         {"name": "index", "type": "integer"},
         {"name": "payload", "type": "json"},
@@ -81,10 +80,10 @@ def test_landing_measures_every_row_without_full_frame_reads(tmp_path, settings,
     assert source.rows == 20_003
     assert not source.intent_report["train"]["ok"]
     assert source.stats["num_examples"] == 20_003
-    rows = store.iter_rows(paths.cell_path(dataset.id, source.id))
+    rows = store.iter_rows(frames.of(source))
     first = next(rows)
     assert first["source_row"] == 0
-    assert lineage.read(source)[0][1]
+    assert next(lineage.stream(frames.of(source)))
     last = None
     for last in rows:  # noqa: B007 — inspect the final streamed row
         pass
@@ -120,14 +119,14 @@ def test_batch_cell_and_export_are_file_backed(tmp_path, settings, monkeypatch):
                 "target_probabilities": r["target"],
             },
         }
-        for r in store.iter_rows(paths.cell_path(dataset.pk, source.pk))
+        for r in store.iter_rows(frames.of(source))
         if r["source_row"] % 3 != 1
     ]
     cell = import_version(dataset, selected, name="Native")
     assert dataset.state == "idle", dataset.error
     assert cell.rows == 13_335 and cell.intent_report["train"]["ok"]
-    first = store.head(paths.cell_path(dataset.id, cell.id), 1)[0]
-    assert lineage.read(source)[0][1] <= lineage.read(cell)[0][1]
+    first = store.head(frames.of(cell), 1)[0]
+    assert next(lineage.stream(frames.of(source))) <= next(lineage.stream(frames.of(cell)))
     assert first["decision"]["target_probabilities"] == [0.25, 0.75]
     assert use.check(dataset, "train", cell=cell).id == cell.id
 
@@ -135,10 +134,11 @@ def test_batch_cell_and_export_are_file_backed(tmp_path, settings, monkeypatch):
 def test_row_lookup_reads_only_requested_parquet_groups(tmp_path, monkeypatch):
     import pyarrow.parquet as pq
 
-    path = tmp_path / "lookup.parquet"
-    store.write_rows(path, ({"source_row": i, "nested": {"value": i}} for i in range(25_003)))
+    frame = store.write_rows(
+        tmp_path, ({"source_row": i, "nested": {"value": i}} for i in range(25_003))
+    )
     monkeypatch.setattr(pq, "read_table", lambda *a, **k: pytest.fail("Whole-table lookup"))
-    assert [row["nested"] for row in store.read_rows(path, [25_002, 0, 25_002, -1, 99_999])] == [
+    assert [row["nested"] for row in store.read_rows(frame, [25_002, 0, 25_002, -1, 99_999])] == [
         {"value": 25_002},
         {"value": 0},
         {"value": 25_002},
@@ -148,10 +148,8 @@ def test_row_lookup_reads_only_requested_parquet_groups(tmp_path, monkeypatch):
 def test_sandboxed_queries_stream_only_the_registered_file(tmp_path, monkeypatch):
     import pyarrow.parquet as pq
 
-    source = tmp_path / "allowed.parquet"
-    outside = tmp_path / "outside.parquet"
-    store.write_rows(source, ({"n": i} for i in range(25_003)))
-    store.write_rows(outside, [{"secret": "never return"}])
+    source = store.write_rows(tmp_path, ({"n": i} for i in range(25_003)))
+    outside = store.write_rows(tmp_path, [{"secret": "never return"}]).parts[0].path
     monkeypatch.setattr(
         pq, "read_table", lambda *a, **k: pytest.fail("Whole-table SQL registration")
     )
@@ -217,7 +215,7 @@ def test_attached_files_and_replay_never_materialize_existing_frame(
     tmp_path, settings, monkeypatch
 ):
     from overbae.models import Dataset, Project
-    from overbae.services.datasets import attachments, land, paths, store
+    from overbae.services.datasets import attachments, land, store
 
     settings.MEDIA_ROOT = tmp_path
     project = Project.objects.create(name="Attachment streaming", slug="attachment-streaming")
@@ -234,7 +232,7 @@ def test_attached_files_and_replay_never_materialize_existing_frame(
         dataset, land.Landing({"text": f"attached {i}", "group_id": "attachment"} for i in range(5))
     )
     assert added.rows == 3005
-    output = paths.cell_path(dataset.id, added.id)
+    output = frames.of(added)
     assert store.page(output, offset=3000)["rows"][0]["text"] == "attached 0"
-    assert store.file_sha256(paths.cell_path(dataset.id, source.id)) == source.fingerprint
+    assert store.stored(frames.of(source)).fingerprint == source.fingerprint
     assert added.state == "ok" and added.rows == 3005

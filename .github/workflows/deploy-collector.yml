@@ -15,7 +15,7 @@ on:
       - "api/**"
       - "packages/**"
       - "collector/**"
-      - "scripts/connect_rust.rs"
+      - "scripts/install_duckdb.sh"
       - "overbae/innermind/checks/**"
       - "scripts/deploy_ecs.py"
       - ".github/workflows/deploy-collector.yml"

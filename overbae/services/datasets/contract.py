@@ -155,7 +155,7 @@ def _train_check(df: pd.DataFrame, decision_problems=None) -> dict[str, Any]:
                 valid=not errors, format="decision", num_examples=len(df), errors=errors
             )
         semantics = Counter(
-            value.get("target_semantics") or "unspecified_distribution"
+            str(value.get("target_semantics") or "unspecified_distribution")
             for value in df["decision"]
             if isinstance(value, dict)
         )
@@ -193,7 +193,8 @@ def _train_check(df: pd.DataFrame, decision_problems=None) -> dict[str, Any]:
         "ok": result.valid,
         "reason": "" if result.valid else (result.errors[0] if result.errors else "invalid"),
         "failures": [{"reason": e} for e in result.errors[:_FAILURE_SAMPLES]],
-        "warnings": result.warnings,
+        # ``merged`` judges the size of all rows together.
+        "long_examples": result.stats.get("long_examples", 0),
         "format": result.format,
     }
 
@@ -307,17 +308,21 @@ def measure(df: pd.DataFrame, decision_problems=None) -> dict[str, Any]:
     return report
 
 
-def measure_frames(frames, columns):
-    """``measure`` over consecutive ``(frame, decision_problems)`` pairs, merged as one
-    report."""
+def merged(reports, columns):
+    """One report from those of ``measure`` over consecutive frames, which it changes."""
+    # The validator also imports training_line for the shared export contract.
+    from overbae.services.finetuning_validator import size_warnings
+
     result = None
+    long_examples = []
     offset = 0
     types = Counter()
     semantics = Counter()
     references = 0
     unreferenced = 0
-    for df, decision_problems in frames:
-        part = measure(df, decision_problems)
+    for part in reports:
+        rows = part["rows"]
+        long_examples.append(part["train"].pop("long_examples", None))
         unreferenced += part["eval"].get("unreferenced_decisions", 0)
         semantics.update(part["train"].get("target_semantics", {}))
         evaluation = part["eval"]
@@ -345,10 +350,12 @@ def measure_frames(frames, columns):
                 )[:20]
                 if incoming.get("fixable") is not False:
                     target.pop("fixable", None)
-        offset += len(df)
+        offset += rows
     if result is None:
         return measure(pd.DataFrame(columns=columns))
     evaluation = result["eval"]
+    if None not in long_examples:
+        result["train"]["warnings"] = size_warnings(result["rows"], sum(long_examples))
     if semantics:
         result["train"].update(
             target_semantics=dict(semantics),
@@ -414,6 +421,17 @@ class RowStatistics:
         self.total_out += len(out_str)
         self.max_tokens = max(self.max_tokens, approx_tokens(in_str + out_str))
         self.tool_calling |= _tool_call_turns(inp) > 0
+
+    def counts(self):
+        return [self.n, self.total_in, self.total_out, self.max_tokens, self.tool_calling]
+
+    def add(self, counts):
+        n, total_in, total_out, max_tokens, tool_calling = counts
+        self.n += n
+        self.total_in += total_in
+        self.total_out += total_out
+        self.max_tokens = max(self.max_tokens, max_tokens)
+        self.tool_calling |= tool_calling
 
     def result(self):
         return {

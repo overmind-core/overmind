@@ -141,8 +141,8 @@ answer span.
 Every ingested span is scored against the rows that match it and the `expectations`
 declared on it. Once a trace's spans are scored, its trajectory is scored: outcome,
 weakest step, efficiency, path quality and, when `reference_trajectory` is declared,
-the match against it. Scores land on each span's `eval_attributes` and in the score
-history; low scores carry a reason. A metric below 0.5 fails.
+the match against it. Scores land on each span's `eval_attributes`, and a later score
+replaces the earlier one; low scores carry a reason. A metric below 0.5 fails.
 `overmind.expect("constraint", "...")` adds an expectation for the current trace
 only.
 

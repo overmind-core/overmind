@@ -24,7 +24,7 @@ from overbae.models import (
     WorkshopTask,
 )
 from overbae.services import research_wakes
-from overbae.services.datasets import heartbeat, land, lineage, paths, rows, store, use
+from overbae.services.datasets import frames, heartbeat, land, lineage, paths, rows, store, use
 from overbae.services.datasets.examples import field_value, native_decision, prepare_native_record
 from overbae.services.datasets.partition import GROUP_ALIASES
 
@@ -171,7 +171,7 @@ def held_out_keys(plan):
         if member.cell.dataset.project_id != plan.project_id:
             raise InputValidationError("A retained final member belongs to another project")
         rows.verify(member.cell)
-        for row in lineage.stream(member.cell):
+        for row in lineage.stream(frames.of(member.cell)):
             keys |= row
     return keys
 
@@ -184,6 +184,7 @@ def assign(cell, recipe, destination, *, progress=None, held=frozenset()):
             "An earlier partition of this data holds rows out for final evaluation. "
             "Give this partition a final role."
         )
+    frame = frames.of(cell)
     inherited_final = 0
     parents = []
     unresolved_groups = set(recipe["group_by"])
@@ -201,8 +202,8 @@ def assign(cell, recipe, destination, *, progress=None, held=frozenset()):
         db.execute("CREATE TABLE observations (row INTEGER PRIMARY KEY, stratum TEXT, forced TEXT)")
         for index, (record, (_, keys)) in enumerate(
             zip(
-                store.iter_rows(rows.frame_path(cell)),
-                lineage.with_groups(cell, recipe["group_by"]),
+                store.iter_rows(frame),
+                lineage.with_groups(frame, recipe["group_by"]),
                 strict=True,
             )
         ):
@@ -432,6 +433,7 @@ def build(plan_id):
                 plan.source_cell, plan.recipe, work, progress=progress, held=held_out_keys(plan)
             )
             progress("writing", 0, plan.source_cell.rows)
+            frame = frames.of(plan.source_cell)
             streams = {
                 role: (work / f"{role}.jsonl").open("w") for role in plan.recipe["fractions"]
             }
@@ -440,8 +442,8 @@ def build(plan_id):
                 with (work / "assignments.jsonl").open() as assignments:
                     for index, (record, (_, keys), line) in enumerate(
                         zip(
-                            store.iter_rows(rows.frame_path(plan.source_cell)),
-                            lineage.with_groups(plan.source_cell, plan.recipe["group_by"]),
+                            store.iter_rows(frame),
+                            lineage.with_groups(frame, plan.recipe["group_by"]),
                             assignments,
                             strict=True,
                         )
@@ -485,7 +487,7 @@ def build(plan_id):
                     )
                     if existing:
                         rows.verify(existing.cell)
-                        existing_keys = list(lineage.stream(existing.cell))
+                        existing_keys = list(lineage.stream(frames.of(existing.cell)))
                         if len(existing_keys) != len(inherited[role]) or any(
                             not expected <= actual
                             or (role != "final" and not actual.isdisjoint(held))

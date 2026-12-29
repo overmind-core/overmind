@@ -7,10 +7,12 @@ what OpenRouter charged us, not the provider's list price.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Any
 
 from genai_prices import Usage, calc_price
 from genai_prices.data import providers
+from genai_prices.data_snapshot import get_snapshot
 
 from overbae.api import overmind_attrs as oc_attrs
 from overbae.core.utils import safe_int
@@ -102,15 +104,30 @@ def price_llm_call(
         output_tokens=completion_tokens or None,
         cache_read_tokens=cache_read_tokens or None,
     )
+    listed = _listed_as(model, _provider_id(provider))
+    if listed is None:
+        return None
+    ref, provider_id = listed
+    try:
+        price = calc_price(usage, ref, provider_id=provider_id, genai_request_timestamp=at)
+    except (LookupError, ValueError):
+        return None
+    return float(price.total_price)
+
+
+@lru_cache(maxsize=4096)
+def _listed_as(model: str, provider_id: str | None) -> tuple[str, str | None] | None:
+    """The name and provider under which genai-prices lists the model. It searches its whole list
+    again each time that it is asked for a name it does not have."""
     # Routed refs (``openai/gpt-4o``, ``models/gemini-2.5-flash``) fall back to the bare model.
     refs = (model, model.rsplit("/", 1)[1]) if "/" in model else (model,)
     for ref in refs:
-        for provider_id in dict.fromkeys((_provider_id(provider), None)):
+        for provider in dict.fromkeys((provider_id, None)):
             try:
-                price = calc_price(usage, ref, provider_id=provider_id, genai_request_timestamp=at)
-            except (LookupError, ValueError):
+                get_snapshot().find_provider_model(ref, None, provider, None)
+            except LookupError:
                 continue
-            return float(price.total_price)
+            return ref, provider
     return None
 
 

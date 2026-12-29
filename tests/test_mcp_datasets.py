@@ -19,8 +19,7 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.services.datasets import paths, store
-from overbae.services.mcp import tools_datasets
+from overbae.services.datasets import frames, land, store
 from overbae.services.mcp.context import MCPContext
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("mcp-surface")]
@@ -142,19 +141,13 @@ def test_inspect_is_bounded_ordered_and_refuses_an_ambiguous_name(monkeypatch):
     assert "use the dataset id" in twice.structuredContent["error"]["message"]
 
 
-def test_query_is_project_and_cell_scoped_read_only_and_capped(monkeypatch):
+def test_query_is_project_and_cell_scoped_read_only_and_capped():
     context = _context()
     dataset = _dataset(context)
-    cell = _ran_cell(dataset)
+    land.land_rows(dataset, [{"input": str(n)} for n in range(101)])
+    cell = dataset.source
     foreign_dataset = _dataset(context, "Foreign dataset")
     foreign_cell = _ran_cell(foreign_dataset)
-    calls = []
-
-    def query(sql, *, limit, **tables):
-        calls.append((sql, limit, tables))
-        return {"columns": ["input"], "rows": [{"input": str(n)} for n in range(limit)]}
-
-    monkeypatch.setattr(tools_datasets.store, "query", query)
     ok = _call(
         "query_dataset",
         {"dataset": str(dataset.id), "cell": str(cell.id), "sql": "select input from t"},
@@ -175,7 +168,6 @@ def test_query_is_project_and_cell_scoped_read_only_and_capped(monkeypatch):
     assert len(ok.structuredContent["rows"]) == 100
     assert ok.structuredContent["columns"] == ["input"]
     assert ok.structuredContent["truncated"] is True
-    assert calls[0][1] == 101
     assert foreign.structuredContent["error"]["code"] == "cell_not_found"
     assert write.structuredContent["error"]["code"] == "query_invalid"
 
@@ -290,7 +282,7 @@ def test_llm_call_creation_lands_one_row_per_call():
     assert dataset.state == Dataset.State.IDLE, dataset.error
     assert dataset.intent == Dataset.Intent.EVAL
     assert dataset.source_kind == Dataset.SourceKind.LLM_CALLS
-    frame = store.read_frame(paths.cell_path(dataset.id, dataset.source.id))
+    frame = store.read_frame(frames.of(dataset.source))
     assert "trace_id" not in set(frame.columns)
     assert "span_id" in set(frame.columns)
     row = frame.iloc[0].to_dict()

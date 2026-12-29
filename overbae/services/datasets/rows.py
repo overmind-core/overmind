@@ -9,15 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
-from overbae.services.datasets import lineage, paths, store
+from overbae.services.datasets import frames, lineage, store
 from overbae.services.datasets.examples import missing, normalize_record
-
-
-class RowStoreError(RuntimeError):
-    """The frame is missing or no longer matches the cell's fingerprint."""
+from overbae.services.datasets.frames import RowStoreError
 
 
 @dataclass
@@ -59,18 +55,10 @@ def row_from_record(index: int, record: dict[str, Any]) -> DatasetRow:
     )
 
 
-def frame_path(cell: Any) -> Path:
-    path = paths.cell_path(cell.dataset_id, cell.id)
-    if not cell.fingerprint or not path.exists():
-        raise RowStoreError(f"{cell.title} has no frame on disk.")
-    return path
-
-
 def verify(cell: Any) -> None:
-    """Hash the file once and compare; called at run start so a run never
+    """Hash the files once and compare; called at run start so a run never
     grades rows that are not the ones it pinned."""
-    path = frame_path(cell)
-    actual = store.file_sha256(path)
+    actual = store.stored(frames.of(cell)).fingerprint
     if actual != cell.fingerprint:
         raise RowStoreError(
             f"{cell.title}'s frame has changed (expected {cell.fingerprint[:12]}, "
@@ -79,17 +67,13 @@ def verify(cell: Any) -> None:
 
 
 def iter_rows(cell: Any) -> Iterator[DatasetRow]:
-    path = frame_path(cell)
-    for index, record in enumerate(store.iter_rows(path)):
+    for index, record in enumerate(store.iter_rows(frames.of(cell))):
         yield row_from_record(index, record)
 
 
 def rows(cell: Any, indices: list[int]) -> list[DatasetRow]:
-    path = frame_path(cell)
-    return [
-        row_from_record(i, rec)
-        for i, rec in zip(indices, store.read_rows(path, indices), strict=False)
-    ]
+    found = store.read_rows(frames.of(cell), indices)
+    return [row_from_record(i, rec) for i, rec in zip(indices, found, strict=False)]
 
 
 def row(cell: Any, index: int) -> DatasetRow | None:
@@ -104,8 +88,8 @@ def count(cell: Any) -> int:
 def trace_ids(cell: Any) -> set[str]:
     if not cell.fingerprint:
         return set()
-    path = frame_path(cell)
-    manifest = {c["name"] for c in store.read_manifest(path)}
+    frame = frames.of(cell)
+    manifest = {c["name"] for c in store.read_manifest(frame)}
     column = (
         "source_trace_id"
         if "source_trace_id" in manifest
@@ -116,7 +100,7 @@ def trace_ids(cell: Any) -> set[str]:
     if column is None:
         return set()
     result = store.query(
-        f'SELECT DISTINCT "{column}" AS t FROM t WHERE "{column}" IS NOT NULL', limit=None, t=path
+        f'SELECT DISTINCT "{column}" AS t FROM t WHERE "{column}" IS NOT NULL', limit=None, t=frame
     )
     return {str(r["t"]) for r in result["rows"] if r["t"]}
 
@@ -125,11 +109,12 @@ def contamination(train, evaluation) -> dict:
     group_by = set(train.dataset.source_spec.get("split", {}).get("group_by", []))
     group_by.update(evaluation.dataset.source_spec.get("split", {}).get("group_by", []))
     keys = set()
-    for _, row_keys in lineage.with_groups(evaluation, group_by):
+    for _, row_keys in lineage.with_groups(frames.of(evaluation), group_by):
         keys.update(row_keys)
     count = 0
     examples = []
-    for index, (source_row, row_keys) in enumerate(lineage.with_groups(train, group_by)):
+    keyed = lineage.with_groups(frames.of(train), group_by)
+    for index, (source_row, row_keys) in enumerate(keyed):
         shared = row_keys & keys
         if shared:
             count += 1
@@ -155,7 +140,7 @@ def sample_records(dataset: Any, limit: int) -> list[dict[str, Any]]:
     if cell is None:
         return []
     try:
-        return store.head(frame_path(cell), limit)
+        return store.head(frames.of(cell), limit)
     except (RowStoreError, OSError):
         return []
 

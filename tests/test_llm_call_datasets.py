@@ -16,7 +16,7 @@ from job_queue import land_sources
 
 from collector import store_spans
 from overbae.models import Capability, Dataset, Project
-from overbae.services.datasets import dispatch, paths, use
+from overbae.services.datasets import dispatch, use
 from overbae.services.datasets.land import LandError
 from overbae.services.datasets.llm_calls import call_record, hash_split, shape
 from overbae.services.finetuning_validator import validate_rows
@@ -240,7 +240,7 @@ def test_landing_settles_idle_without_a_workshop_turn(monkeypatch):
     dataset.refresh_from_db()
     assert dataset.state == Dataset.State.IDLE, dataset.error
     assert dataset.active_cell.fits("eval")[0]
-    frame = read_table(paths.cell_path(dataset.id, dataset.source.id))
+    frame = read_table(dataset.source)
     assert "trace_id" not in set(frame.columns)
     assert frame.iloc[0]["origin_trace_id"]
 
@@ -276,7 +276,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
 
     used.refresh_from_db()
     assert (used.fingerprint, used.rows) == pinned
-    assert len(read_table(paths.cell_path(dataset.id, used.id))) == pinned[1]
+    assert len(read_table(used)) == pinned[1]
     assert dataset.cells.count() == 2
 
 

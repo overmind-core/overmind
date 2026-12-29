@@ -1032,7 +1032,9 @@ function TraceScoresSection({ span }: { span: SpanRow }) {
                 </Section>
               ))
             ) : (
-              <p className="text-xs text-muted-foreground">No component results recorded</p>
+              <p className="text-xs text-muted-foreground">
+                {span.trajectory.reason || "No component results recorded"}
+              </p>
             )}
             <Section defaultOpen={false} label="Trace spans">
               <div className="divide-y divide-border/70">

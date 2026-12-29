@@ -3,7 +3,7 @@ import json
 import pytest
 
 from .conftest import GOOD_REPLY
-from .otlp import Trace, score_history, trace_spans
+from .otlp import Trace, trace_scores, trace_spans
 from .stack import drain, drain_scoring
 
 pytestmark = pytest.mark.covers("work-once")
@@ -34,19 +34,22 @@ def test_scored_spans_trajectories_and_signal_events_are_not_duplicated(project,
     trace = Trace(mcp.capability("answer")["id"], GOOD_REPLY, tools=[True, False])
     trace.send(live_api.url, key)
     drain_scoring(worker)
-    history = score_history(rest, project_id, trace)
+    first = trace_scores(rest, project_id, trace)
     [event] = signals()
     assert event["traceId"] == trace.hex
 
     trace.send(live_api.url, key)
+    drain_scoring(worker)
+    assert trace_scores(rest, project_id, trace) == first
+
     trace.add_tool(True)
     trace.send(live_api.url, key)
     drain_scoring(worker)
-    later = score_history(rest, project_id, trace)
-    assert [row for row in later if row["source_id"] != trace.tools[-1][0].hex()] == history
-    assert any(row["source_id"] == trace.tools[-1][0].hex() for row in later)
+    later = trace_scores(rest, project_id, trace)
+    judged = {row["source_id"] for row in later if row not in first}
+    assert judged == {trace.tools[-1][0].hex(), trace.hex}
     spans = trace_spans(rest, project_id, trace)
-    assert spans[trace.root_id.hex()]["eval_attributes"]["trajectory"]["span_count"] == 3
+    assert spans[trace.root_id.hex()]["eval_attributes"]["trajectory"]["span_count"] == 4
     assert [row["id"] for row in signals()] == [event["id"]]
     assert [row["id"] for row in signals()] == [event["id"]]
 

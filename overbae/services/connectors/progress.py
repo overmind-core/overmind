@@ -36,7 +36,7 @@ def _scoped_imported(credential, snapshot):
         else None
     )
     end = int(datetime.fromisoformat(snapshot["window_to"]).timestamp() * 1_000_000_000)
-    _, traces = count_imported(credential, "langfuse.trace_id", start_ns=start, end_ns=end)
+    _, traces = count_imported(credential, start_ns=start, end_ns=end)
     return traces
 
 

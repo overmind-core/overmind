@@ -8,6 +8,7 @@ import os
 import time
 import warnings
 from collections.abc import Iterable, Iterator, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from functools import cache
 from itertools import batched
@@ -19,10 +20,11 @@ import jwt
 import orjson
 from django.conf import settings
 from django.db import connections
+from django.db.models import Min
 from django.utils.dateparse import parse_datetime
 
 from overbae.api import overmind_attrs as oc_attrs
-from overbae.models import Capability, Project, ProjectMembership
+from overbae.models import Capability, Project, ProjectMembership, TelemetryInbox
 from overbae.services.span_pricing import stamp_span_cost
 from overbae.services.spans import Span, span_from_record
 
@@ -30,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 _RPC_LIST_TRACES = "/api.v1.TraceService/ListTraces"
 _RPC_READ_SPANS = "/api.v1.TraceService/ReadSpans"
+_RPC_LIST_TRACE_IDS = "/api.v1.TraceService/ListTraceIds"
 _TIMEOUT_SECONDS = 15.0
 # A collector deployment and a slow judge both fit.
 _SCORE_SECONDS = 900
@@ -40,6 +43,10 @@ _READ_SECONDS = 55
 _PAGE_SIZE = 500
 # The collector refuses an export over 32 MB.
 _EXPORT_BYTES = 24 * 1024 * 1024
+# Trace IDs in one answer.
+_ID_PAGE = 100_000
+# The collector waits up to 30 seconds for an export to be stored, and is asked this often.
+_STORED_TRIES = 6
 _ORDER_FIELDS = {
     "duration_ns": "ORDER_FIELD_DURATION",
     "model": "ORDER_FIELD_MODEL",
@@ -117,21 +124,33 @@ def _json_bytes(value: Any) -> bytes:
 
 
 def _refusal_level(response: httpx.Response) -> int:
-    """Our own token refused is the platform's fault, like a 5xx; the rest is the caller's."""
+    """Our own token refused is the platform's fault, like a 5xx; the rest is the caller's. With a
+    503 the collector asks to be tried again."""
     ours = response.status_code >= 500 or response.status_code in (401, 403)
-    return logging.ERROR if ours else logging.WARNING
+    return logging.ERROR if ours and response.status_code != 503 else logging.WARNING
+
+
+def _refusal(response: httpx.Response) -> str:
+    if response.status_code == 503:
+        with suppress(orjson.JSONDecodeError, KeyError, TypeError):
+            return str(orjson.loads(response.content)["message"])
+    return f"Trace collector returned HTTP {response.status_code}."
 
 
 def _call(
     project_id: Any,
     path: str,
     body: dict[str, Any] | None = None,
-    token_type: str = "access",
     timeout: float = _TIMEOUT_SECONDS,
+    after: str = "",
 ) -> dict[str, Any]:
+    """The answer of one RPC. With the receipt of an export in ``after``, the collector answers
+    once it has stored that export."""
     if not enabled():
         raise CollectorError("Trace collector is not configured.")
-    headers = _headers(project_id, _token_for_project(project_id, token_type))
+    headers = _headers(project_id, _token_for_project(project_id))
+    if after:
+        headers["X-Overmind-After"] = after
     try:
         response = _http().post(
             _base_url() + path, headers=headers, content=_json_bytes(body or {}), timeout=timeout
@@ -151,7 +170,7 @@ def _call(
             response.text[:200],
             extra={"project_id": project_id},
         )
-        raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
+        raise CollectorError(_refusal(response))
     try:
         data = orjson.loads(response.content)
     except orjson.JSONDecodeError as exc:
@@ -229,6 +248,8 @@ def _attach_score(span: Span, score: Mapping[str, Any]) -> None:
     evaluation = {"metrics": json.loads(score.get("metricsJson") or "{}")}
     if score.get("score") is not None:
         evaluation["score"] = score["score"]
+    if score.get("reason"):
+        evaluation["reason"] = score["reason"]
     attrs = span.eval_attributes or {}
     if source == "trajectory":
         if score.get("spanCount") is not None:
@@ -250,14 +271,20 @@ def iter_traces(project_id: Any, trace_ids: Iterable[str]) -> Iterator[tuple[str
                 for cap in Capability.objects.filter(project_id=project_id).current()
             }
         by_trace: dict[str, list[Span]] = {}
-        # What a score names: its span, or for a trajectory the trace, which the root carries.
         scored: dict[tuple[str, str], Span] = {}
         for raw in answer.pop("spans", None) or []:
             span = _span_from_collector(project_id, raw, capabilities)
             by_trace.setdefault(span.trace_id, []).append(span)
             scored[(span.trace_id, span.span_id)] = span
-            if span.parent_span_id is None:
-                scored.setdefault((span.trace_id, span.trace_id), span)
+        # The score of a trace is on its root. Without one, the first span whose parent is missing
+        # stands for it.
+        for trace_id, spans in by_trace.items():
+            sent = {span.span_id for span in spans}
+            tops = [span for span in spans if span.parent_span_id not in sent]
+            if tops:
+                scored[(trace_id, trace_id)] = min(
+                    tops, key=lambda span: (span.parent_span_id is not None, span.start_time_ns)
+                )
         for score in answer.pop("scores", None) or []:
             if span := scored.get((score.get("traceId"), score.get("sourceId"))):
                 _attach_score(span, score)
@@ -333,6 +360,8 @@ SELECTION_FILTERS = (
     "start_time_ns__lte",
     "received_at__gte",
     "received_at__lte",
+    "last_received_ms__gte",
+    "last_received_ms__lt",
     "has_error",
     "total_tokens__gte",
     "total_tokens__lte",
@@ -419,6 +448,13 @@ def _translate_selection(
         )
     if start_lte is not None:
         req["startTimeNsLte"] = str(start_lte)
+    # When the latest span of a trace arrived.
+    if "last_received_ms__gte" in clean:
+        value = _parse_int(clean["last_received_ms__gte"], "last_received_ms__gte")
+        req["lastReceivedMsGte"] = str(value)
+    if "last_received_ms__lt" in clean:
+        value = _parse_int(clean["last_received_ms__lt"], "last_received_ms__lt")
+        req["lastReceivedMsLt"] = str(value)
 
     if "model" in clean:
         req["model"] = str(clean["model"]).strip()
@@ -512,24 +548,15 @@ def iter_selection_trace_ids(
     limit: int | None = None,
 ) -> Iterator[str]:
     request = _selection_request(project_id, filters, search, ordering, exclude_trace_ids)
-    if request is None:
-        return
-    seen: set[str] = set()
-    token = ""
-    while True:
-        data = _call(
-            project_id, _RPC_LIST_TRACES, {**request, "pageSize": _PAGE_SIZE, "pageToken": token}
-        )
-        for row in data.get("rows") or []:
-            trace_id = row["span"]["traceId"]
-            if trace_id in seen:
-                continue
-            seen.add(trace_id)
-            yield trace_id
-            if limit and len(seen) >= limit:
-                return
+    left, token = limit, ""
+    while request is not None:
+        body = {**request, "pageSize": min(left or _ID_PAGE, _ID_PAGE), "pageToken": token}
+        data = _call(project_id, _RPC_LIST_TRACE_IDS, body, timeout=_READ_SECONDS)
+        ids = data.get("traceIds") or []
+        yield from ids
         token = data.get("nextPageToken") or ""
-        if not token:
+        left = left and left - len(ids)
+        if not token or left == 0:
             return
 
 
@@ -545,7 +572,6 @@ _RPC_COUNT_CONNECTOR = "/api.v1.TraceService/CountConnectorSpans"
 _RPC_RELABEL_CONNECTOR = "/api.v1.TraceService/RelabelConnectorSpans"
 _RPC_SCORE_OUTPUT = "/api.v1.EvalService/ScoreOutput"
 _RPC_DELETE_CONNECTOR = "/api.v1.TraceService/DeleteConnectorSpans"
-_RPC_IMPORT_HISTORY = "/api.v1.EvalService/ImportHistory"
 _RPC_SIGNALS_CATALOG = "/api.v1.SignalService/ListSignalCatalog"
 _RPC_SIGNALS_SET = "/api.v1.SignalService/SetSignalSubscription"
 _RPC_SIGNALS_EVENTS = "/api.v1.SignalService/ListSignalEvents"
@@ -582,7 +608,7 @@ def read_spans(project_id: Any, span_ids: Iterable[str]) -> Iterator[dict[str, A
 def list_trace_scores(project_id: Any, trace_ids: Iterable[str]) -> list[dict[str, Any]]:
     """The scores of these traces, oldest first."""
     ids = list(dict.fromkeys(trace_ids))
-    # The collector answers a request without IDs with every score.
+    # The collector refuses a request without IDs.
     if not ids:
         return []
     return list(_call(project_id, _RPC_LIST_SCORES, {"traceIds": ids}).get("scores") or [])
@@ -656,19 +682,14 @@ def connector_span_groups(project_id: Any, credential_id: str) -> list[dict[str,
 def count_connector_spans(
     project_id: Any,
     credential_id: str,
-    trace_attribute: str,
     *,
     start_ns: int | None = None,
     end_ns: int | None = None,
     with_trace_ids: bool = False,
 ) -> dict[str, Any]:
-    """How many ``spans`` a connector imported that start in the window, and how many source
-    ``traces`` (and which ``traceIds``) ``trace_attribute`` names on them."""
-    body = {
-        "credentialId": credential_id,
-        "traceAttribute": trace_attribute,
-        "withTraceIds": with_trace_ids,
-    }
+    """How many ``spans`` a connector imported that start in the window, and how many ``traces``
+    of its source they come from (and which, in ``traceIds``)."""
+    body = {"credentialId": credential_id, "withTraceIds": with_trace_ids}
     if start_ns is not None:
         body["startTimeNsGte"] = str(start_ns)
     if end_ns is not None:
@@ -684,7 +705,7 @@ def relabel_connector_spans(
         project_id,
         _RPC_RELABEL_CONNECTOR,
         {"credentialId": credential_id, "groups": groups},
-        timeout=55,
+        timeout=_READ_SECONDS,
     )
     return int(data.get("updated") or 0)
 
@@ -728,7 +749,8 @@ def score_output(project_id: Any, request: dict[str, Any]) -> dict[str, Any]:
 
 
 def delete_connector_spans(project_id: Any, credential_id: str) -> int:
-    data = _call(project_id, _RPC_DELETE_CONNECTOR, {"credentialId": credential_id})
+    body = {"credentialId": credential_id}
+    data = _call(project_id, _RPC_DELETE_CONNECTOR, body, timeout=_READ_SECONDS)
     return int(data.get("deleted") or 0)
 
 
@@ -758,20 +780,6 @@ def set_signal_subscription(
 
 def list_signal_events(project_id: Any, **body: Any) -> dict[str, Any]:
     return _call(project_id, _RPC_SIGNALS_EVENTS, body)
-
-
-def import_history(
-    project_id: Any,
-    *,
-    evaluations: list[dict[str, Any]],
-) -> None:
-    """Keep scores made elsewhere. A span scored before it arrives is final."""
-    _call(
-        project_id,
-        _RPC_IMPORT_HISTORY,
-        {"evaluations": evaluations},
-        token_type="service",
-    )
 
 
 def _otlp_value(value: Any) -> dict[str, Any]:
@@ -851,27 +859,49 @@ def spans_to_otlp(spans: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def ingest_spans(project_id: Any, spans: Iterable[Mapping[str, Any]]) -> int:
-    """Store spans in the collector, the trace store, as one or more OTLP exports. Returns how many
-    it did not have."""
+def ingest_spans(project_id: Any, spans: Iterable[Mapping[str, Any]]) -> str:
+    """Hand spans to the collector as one or more OTLP exports. It keeps them from the moment it
+    answers, and stores them a moment later: ``wait_until_stored`` takes the returned receipt."""
     payload = list(spans)
     if not payload:
-        return 0
+        return ""
     if not enabled():
         raise CollectorError("Trace collector is not configured.")
     body = _json_bytes(spans_to_otlp(payload))
     if len(body) > _EXPORT_BYTES and len(payload) > 1:
         half = len(payload) // 2
-        return ingest_spans(project_id, payload[:half]) + ingest_spans(project_id, payload[half:])
-    headers = _headers(project_id, _token_for_project(project_id))
-    headers["X-Overmind-Ingest-Sync"] = "true"
+        ingest_spans(project_id, payload[:half])
+        return ingest_spans(project_id, payload[half:])
     try:
         response = _http().post(
-            f"{_base_url()}/v1/traces", headers=headers, content=body, timeout=_READ_SECONDS
+            f"{_base_url()}/v1/traces",
+            headers=_headers(project_id, _token_for_project(project_id)),
+            content=body,
+            timeout=_READ_SECONDS,
         )
     except httpx.HTTPError as exc:
         raise CollectorError("Trace collector is unreachable.") from exc
     if response.status_code >= 400:
-        raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
-    # The collector of the release before this one sends no count while a deploy replaces it.
-    return int(response.headers.get("x-overmind-spans-created") or 0)
+        raise CollectorError(_refusal(response))
+    return response.headers.get("x-overmind-receipt", "")
+
+
+def wait_until_stored(project_id: Any, receipt: str) -> None:
+    """Return once every read sees the export with this receipt, and all before it."""
+    for attempt in range(_STORED_TRIES if receipt else 0):
+        try:
+            _call(project_id, _RPC_LIST_SERVICES, timeout=_READ_SECONDS, after=receipt)
+            return
+        except CollectorError:
+            if attempt == _STORED_TRIES - 1:
+                raise
+            time.sleep(1)
+
+
+def stored_until(project_id: Any) -> int:
+    """The Unix time in ms before which every span that arrived can be read."""
+    waiting = TelemetryInbox.objects.filter(
+        project_id=project_id, kind=TelemetryInbox.Kind.TRACES, error=""
+    )
+    oldest = waiting.aggregate(oldest=Min("received_at_ms"))["oldest"]
+    return int(time.time() * 1000) if oldest is None else oldest

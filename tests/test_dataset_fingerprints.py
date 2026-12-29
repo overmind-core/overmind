@@ -1,7 +1,7 @@
 import pytest
 
 from overbae.models import Dataset, Project
-from overbae.services.datasets import land, lineage, paths, store
+from overbae.services.datasets import frames, land, lineage, store
 from overbae.services.datasets.partition import contamination_keys, content_key
 
 pytestmark = pytest.mark.covers("data-logic")
@@ -167,20 +167,12 @@ def test_a_landed_cell_keys_every_row_as_it_is_stored():
     land.land_rows(
         dataset, [{k: v for k, v in row.items() if k != "source_row"} for row in GOLDEN_ROWS[:4]]
     )
-    frame = paths.cell_path(dataset.pk, dataset.source.pk)
-    assert [keys for _, keys in lineage.read(dataset.source)] == [
-        lineage.own_keys(row) for row in store.iter_rows(frame)
-    ]
+    frame = frames.of(dataset.source)
+    assert list(lineage.stream(frame)) == [lineage.own_keys(row) for row in store.iter_rows(frame)]
 
 
-@pytest.mark.django_db
-def test_a_frame_written_before_key_files_takes_its_keys_from_stored_provenance():
-    project = Project.objects.create(name="Old keys", slug="old-keys")
-    dataset = Dataset.objects.create(project=project, name="Old keys")
-    land.land_rows(dataset, [{"text": "x"}])
-    frame = paths.cell_path(dataset.pk, dataset.source.pk)
-    store.write_rows(frame, [{**GOLDEN_ROWS[4], "source_row": 0}])
-    lineage.keys_path(frame).unlink()
-    assert lineage.read(dataset.source) == [
+def test_a_frame_written_before_key_files_takes_its_keys_from_stored_provenance(tmp_path):
+    frame = store.write_rows(tmp_path, [{**GOLDEN_ROWS[4], "source_row": 0}])
+    assert list(lineage.read(frame)) == [
         (0, frozenset(map(tuple, GOLDEN_KEYS[4])) - {("customer", '"acme"')})
     ]

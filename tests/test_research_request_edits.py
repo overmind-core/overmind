@@ -4,6 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+from conftest import import_version
 from django.utils import timezone
 from test_experiment_preflight import training_document
 from test_research_experiments import case, setup_experiment, start
@@ -640,8 +641,7 @@ def test_an_unpartitioned_publication_says_whether_a_train_stage_reads_it(rows, 
     )
     research_tools.invoke(delegation)
     task = research_workshop.owned(run).get()
-    land.land_rows(dataset, rows)
-    dataset.refresh_from_db()
+    import_version(dataset, [{**row, "source_row": i} for i, row in enumerate(rows)])
     WorkshopAction.objects.create(
         task=task,
         sequence=9,
@@ -674,8 +674,7 @@ def test_a_publication_holding_rows_its_task_held_out_is_not_one_a_train_stage_r
     publish(run, dataset)
     task = research_workshop.owned(run).get()
     # The same task then publishes a "subset" it drew from every row it prepared.
-    land.land_rows(dataset, [case(i) for i in range(39)])
-    dataset.refresh_from_db()
+    import_version(dataset, [{**case(i), "source_row": i} for i in range(39)])
     WorkshopAction.objects.create(
         task=task,
         sequence=11,

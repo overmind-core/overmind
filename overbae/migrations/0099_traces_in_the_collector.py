@@ -11,8 +11,8 @@ MEASURED_COLUMNS = ("cli_version", "usage_stats", "last_activity_at")
 
 
 def retire(apps, schema_editor):
-    """Detach the old trace tables. A database that holds traces keeps them: the collector still
-    copies from them, and ``manage.py drop_postgres_traces`` drops them once it has every one."""
+    """Detach the old trace tables. A database that holds traces keeps them, because the collector
+    of that release copies from them. Drop them by hand once it has every one."""
     with schema_editor.connection.cursor() as cursor:
         # A project or capability can be deleted while its old rows are still here.
         cursor.execute(

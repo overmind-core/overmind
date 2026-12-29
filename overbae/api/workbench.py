@@ -357,9 +357,10 @@ class DatasetPipelineViewSet(ProjectPipelineViewSet):
 class BindingSerializer(serializers.Serializer):
     id = serializers.UUIDField()
     dataset = serializers.UUIDField()
-    pipeline = serializers.UUIDField()
+    pipeline = serializers.UUIDField(allow_null=True)
     source_dataset = serializers.UUIDField(allow_null=True)
     trace_source = serializers.DictField()
+    taken_until = serializers.DateTimeField(allow_null=True)
     parameters = serializers.DictField()
     trigger = serializers.CharField()
     interval_seconds = serializers.IntegerField()
@@ -379,7 +380,7 @@ class BindingSerializer(serializers.Serializer):
 class SaveBindingSerializer(serializers.Serializer):
     project = serializers.UUIDField()
     dataset = serializers.UUIDField()
-    pipeline = serializers.UUIDField()
+    pipeline = serializers.UUIDField(required=False)
     request_key = serializers.CharField(max_length=128)
     source_dataset = serializers.UUIDField(required=False)
     trace_source = serializers.DictField(required=False)

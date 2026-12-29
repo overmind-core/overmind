@@ -37,6 +37,7 @@ from overbae.services import (
     research_tools,
 )
 from overbae.services.datasets import (
+    frames,
     land,
     lineage,
     partition_plans,
@@ -129,7 +130,7 @@ def execute_reusing(run, revision):
 
 
 def keys(cell):
-    return set().union(*lineage.stream(cell))
+    return set().union(*lineage.stream(frames.of(cell)))
 
 
 def test_a_transform_spec_stage_prepares_and_its_partition_follows_the_spec():

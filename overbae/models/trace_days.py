@@ -3,7 +3,7 @@ from django.db import models
 
 class TraceDay(models.Model):
     """A project's spans received on one UTC day. The collector counts and writes them, so
-    reports over many projects need not open each project's trace database."""
+    reports over many projects need not read the traces."""
 
     project = models.ForeignKey(
         "overbae.Project", on_delete=models.CASCADE, related_name="trace_days"

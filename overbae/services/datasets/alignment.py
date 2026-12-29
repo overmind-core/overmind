@@ -36,6 +36,11 @@ def system_prompt(capability: Any) -> str:
     return str(_card(capability).get("system_prompt") or meta.get("system_prompt") or "").strip()
 
 
+def declared(capability: Any) -> list:
+    """All that ``capability_contract`` reads of a capability."""
+    return [_card(capability), system_prompt(capability), _schema(capability)]
+
+
 def _tools(capability: Any) -> set[str]:
     return {
         str(t.get("name") if isinstance(t, dict) else t)

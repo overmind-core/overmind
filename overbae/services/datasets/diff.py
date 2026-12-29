@@ -3,10 +3,10 @@ cell, marks for a page of the grid, samples for `diff_dataset_versions`."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from overbae.services.datasets import store
+from overbae.services.datasets.store import Frame
 
 _SAMPLE = 5
 _VALUE_CHARS = 300
@@ -21,22 +21,16 @@ def _short(value: Any) -> Any:
     return value
 
 
-def _names(path: Path) -> list[str]:
+def _names(frame: Frame) -> list[str]:
     return [
         c["name"]
-        for c in store.read_manifest(path)
+        for c in store.read_manifest(frame)
         if c["name"] not in ("_overmind_provenance", store.EVIDENCE)
     ]
 
 
-def _tracked(a: Path, b: Path) -> bool:
+def _tracked(a: Frame, b: Frame) -> bool:
     return store.SOURCE_ROW in _names(a) and store.SOURCE_ROW in _names(b)
-
-
-def _neq(columns: list[str]) -> str:
-    return " OR ".join(
-        f"(CAST(a.{_q(c)} AS VARCHAR) IS DISTINCT FROM CAST(b.{_q(c)} AS VARCHAR))" for c in columns
-    )
 
 
 def _hashed(columns: list[str]) -> str:
@@ -52,13 +46,13 @@ def _differs(i: int) -> str:
     return f"ha.h{i} IS DISTINCT FROM hb.h{i}"
 
 
-def summary(before: Path, after: Path) -> dict[str, Any]:
+def summary(before: Frame, after: Frame) -> dict[str, Any]:
     """The line under a cell: rows added and removed, table cells changed,
     columns added and removed."""
     names_a, names_b = _names(before), _names(after)
     out: dict[str, Any] = {
-        "rows_before": store.row_count(before),
-        "rows_after": store.row_count(after),
+        "rows_before": before.rows,
+        "rows_after": after.rows,
         "columns_added": [n for n in names_b if n not in names_a],
         "columns_removed": [n for n in names_a if n not in names_b],
         "tracked": _tracked(before, after),
@@ -96,57 +90,49 @@ def summary(before: Path, after: Path) -> dict[str, Any]:
     return out
 
 
-def marks(before: Path, after: Path, source_rows: list[int]) -> dict[int, dict[str, Any]]:
+def marks(before: Frame, after: Frame, source_rows: list[int]) -> dict[int, dict[str, Any]]:
     """For rows of ``after`` on one grid page: ``{source_row: {added: true} |
     {before: {column: old value}}}``. Rows absent from the map are unchanged."""
-    if not source_rows or not _tracked(before, after):
+    listed = {part.path for part in before.parts}
+    shared = all(part.path in listed for part in after.parts)
+    if shared or not source_rows or not _tracked(before, after):
         return {}
-    names_a, names_b = _names(before), _names(after)
-    shared = [n for n in names_b if n in names_a and n != store.SOURCE_ROW]
-    con = store.connect(a=before, b=after)
-    out: dict[int, dict[str, Any]] = {}
-    try:
-        ids = ", ".join(str(int(i)) for i in source_rows)
-        present = {
-            r[0]
-            for r in con.execute(f"SELECT source_row FROM a WHERE source_row IN ({ids})").fetchall()
-        }
-        for sr in source_rows:
-            if sr not in present:
-                out[int(sr)] = {"added": True}
-        if shared and present:
-            select = ", ".join(f"a.{_q(c)} AS {_q(c)}" for c in shared)
-            kinds = {c["name"]: c["type"] for c in store.read_manifest(before)}
-            cur = con.execute(
-                f"SELECT a.source_row, {select} FROM a JOIN b USING (source_row) "
-                f"WHERE a.source_row IN ({ids}) AND ({_neq(shared)})"
+    kinds = {c["name"]: c["type"] for c in store.read_manifest(before)}
+    shared = [n for n in _names(after) if n in kinds and n != store.SOURCE_ROW]
+    selected = [
+        "x.source_row",
+        *(f"x.{_q(c)}" for c in shared),
+        *(
+            f"CAST(x.{_q(c)} AS VARCHAR) IS DISTINCT FROM CAST(y.{_q(c)} AS VARCHAR)"
+            for c in shared
+        ),
+    ]
+    # Both versions are cut to the page before they are joined: neither is read whole.
+    page = f"WHERE source_row IN ({', '.join(str(int(i)) for i in source_rows)})"
+    with store.connect(a=before, b=after) as con:
+        found = con.execute(
+            f"WITH x AS MATERIALIZED (SELECT * FROM a {page}), "
+            f"y AS MATERIALIZED (SELECT * FROM b {page}) "
+            f"SELECT {', '.join(selected)} FROM x JOIN y USING (source_row)"
+        ).fetchall()
+    changed = {
+        source_row: {
+            name: store.decode(value, kinds[name])
+            for name, value, differs in zip(
+                shared, cells[: len(shared)], cells[len(shared) :], strict=True
             )
-            cols = [d[0] for d in cur.description]
-            # One connection, one live cursor: fetch before the next statement.
-            changed_rows = cur.fetchall()
-            after_rows = {
-                r[0]: r
-                for r in con.execute(
-                    f"SELECT b.source_row, {', '.join(f'b.{_q(c)}' for c in shared)} FROM b "
-                    f"WHERE b.source_row IN ({ids})"
-                ).fetchall()
-            }
-            for rec in changed_rows:
-                sr = rec[0]
-                b_rec = after_rows.get(sr)
-                changed: dict[str, Any] = {}
-                for i, c in enumerate(cols[1:], start=1):
-                    b_val = b_rec[i] if b_rec is not None else None
-                    if str(rec[i]) != str(b_val):
-                        changed[c] = store.decode(rec[i], kinds.get(c, "string"))
-                if changed:
-                    out[int(sr)] = {"before": changed}
-    finally:
-        con.close()
-    return out
+            if differs
+        }
+        for source_row, *cells in found
+    }
+    return {
+        i: {"before": changed[i]} if i in changed else {"added": True}
+        for i in map(int, source_rows)
+        if changed.get(i) != {}
+    }
 
 
-def removed_rows(before: Path, after: Path, *, limit: int = 50) -> list[dict[str, Any]]:
+def removed_rows(before: Frame, after: Frame, *, limit: int = 50) -> list[dict[str, Any]]:
     """Rows of ``before`` that ``after`` no longer has."""
     if not _tracked(before, after):
         return []
@@ -160,7 +146,7 @@ def removed_rows(before: Path, after: Path, *, limit: int = 50) -> list[dict[str
     return result["rows"]
 
 
-def between(before: Path, after: Path) -> dict[str, Any]:
+def between(before: Frame, after: Frame) -> dict[str, Any]:
     """The summary plus a few example rows."""
     out = summary(before, after)
     if not out.get("tracked"):

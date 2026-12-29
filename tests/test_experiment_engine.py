@@ -7,6 +7,7 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
+from conftest import stored_file
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 from factories import make_project, make_user, settle_stop
@@ -45,7 +46,7 @@ from overbae.services import (
     research_experiments,
     research_tools,
 )
-from overbae.services.datasets import land, partition_plans, rows
+from overbae.services.datasets import land, partition_plans
 from overbae.services.mcp import tools_experiments
 from overbae.services.mcp.context import MCPContext, PlatformCredential
 from overbae.services.mcp.contracts.experiments import StartExperimentRun
@@ -678,7 +679,7 @@ def test_failed_native_operation_keeps_failure_and_never_claims_success(failure_
     )
     if failure_when == "execution":
         experiment_engine.advance(run.pk)
-    rows.frame_path(Dataset.objects.get().active_cell).write_bytes(b"corrupted retained input")
+    stored_file(Dataset.objects.get().active_cell).write_bytes(b"corrupted retained input")
     if failure_when == "execution":
         partition_plans.build(DataPartitionPlan.objects.get().pk)
     experiment_engine.advance(run.pk)
@@ -1315,7 +1316,7 @@ def test_stale_settlement_waits_for_retry_commit_without_releasing_its_reservati
     research.complete(action, research_tools.invoke(action), cost=0)
     child = experiment_dispatch.owned(parent).get()
     source = Dataset.objects.get().active_cell
-    path = rows.frame_path(source)
+    path = stored_file(source)
     original = path.read_bytes()
     path.write_bytes(b"unreadable source")
     experiment_engine.advance(child.pk)
@@ -1588,7 +1589,7 @@ def test_failure_before_native_submission_releases_the_unused_flow_reservation()
     parent, action = agent_flow(experiment, user)
     research_tools.invoke(action)
     child = experiment_dispatch.owned(parent).get()
-    rows.frame_path(Dataset.objects.get().active_cell).write_bytes(b"corrupted retained input")
+    stored_file(Dataset.objects.get().active_cell).write_bytes(b"corrupted retained input")
     experiment_engine.advance(child.pk)
     experiment_dispatch.reconcile(parent)
     assert parent.agents.get(parent__isnull=True).actions.get(tool="flow_allocation").cost_usd == 0

@@ -1,6 +1,7 @@
 import uuid
 
 import pytest
+from conftest import import_version
 from fakes.responses_api import ResponsesAPI
 from test_research_experiments import setup_experiment, start
 from test_workshop_conversation import lose_stream
@@ -57,7 +58,7 @@ def test_home_delegation_pins_source_and_retains_downstream_context():
     assert assignment.specification["objective"] in task.objective
     assert research_workshop.pending(assignment)
     assert research_tools.work_evidence(assignment)["workshop"][0]["task"] == str(task.pk)
-    land.land_rows(dataset, [{"input": "new source", "expected_output": "no"}])
+    import_version(dataset, [{"source_row": 0, "input": "new version", "expected_output": "no"}])
     assert task.actions.get(sequence=0).receipt["source_cell"] == str(source.pk)
     retry = research_workshop.invoke(action, Workshop.model_validate(action.arguments))
     assert retry["task"] == str(task.pk)

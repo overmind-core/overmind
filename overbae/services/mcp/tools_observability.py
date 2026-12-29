@@ -251,9 +251,7 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
         if score.get("sourceType") == "span"
     }
     trajectories = {
-        score.get("traceId"): score.get("score")
-        for score in scores
-        if score.get("sourceType") == "trajectory"
+        score.get("traceId"): score for score in scores if score.get("sourceType") == "trajectory"
     }
     capabilities = {
         str(capability.id): capability.slug
@@ -263,6 +261,7 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
         span = item["span"]
         usage = item.get("usage") or {}
         trace_id = span["traceId"]
+        trajectory = trajectories.get(trace_id) or {}
         received = span.get("receivedAt")
         received_at = parse_datetime(received) if isinstance(received, str) else timezone.now()
         rows.append(
@@ -283,7 +282,8 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
                 model=usage.get("model"),
                 trace_status="error" if int(span.get("statusCode") or 0) == 2 else "ok",
                 eval_score=spans_scored.get((trace_id, span.get("spanId"))),
-                trajectory_score=trajectories.get(trace_id),
+                trajectory_score=trajectory.get("score"),
+                unscored_reason=trajectory.get("reason") or "",
                 resource=_link("traces", trace_id, f"Trace {trace_id}"),
             )
         )

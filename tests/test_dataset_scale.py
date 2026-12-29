@@ -14,8 +14,8 @@ import pytest
 from overbae.models import Dataset, Project
 from overbae.services.datasets import (
     diff,
+    frames,
     land,
-    paths,
     pipeline_packages,
     pipeline_run,
     pipeline_runner,
@@ -54,15 +54,13 @@ def test_twenty_thousand_transcripts_land_run_page_and_diff_within_budget():
 
     from conftest import import_version
 
-    selected = [
-        r for r in store.iter_rows(paths.cell_path(dataset.pk, dataset.source.pk)) if r["tag"] != 3
-    ]
+    selected = [r for r in store.iter_rows(frames.of(dataset.source)) if r["tag"] != 3]
     cell = _timed(30, lambda: import_version(dataset, selected, name="Drop a tag"))
     cell.refresh_from_db()
     assert cell.state == "ok" and cell.rows == ROWS - len(range(3, ROWS, 7))
 
-    before = paths.cell_path(dataset.id, dataset.source.id)
-    after = paths.cell_path(dataset.id, cell.id)
+    before = frames.of(dataset.source)
+    after = frames.of(cell)
     page = _timed(2, lambda: store.page(after, offset=cell.rows - 50, limit=50, sort="tag"))
     assert len(page["rows"]) == 50
     summary = _timed(2, lambda: diff.summary(before, after))

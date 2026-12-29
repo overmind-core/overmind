@@ -26,16 +26,39 @@ pub struct SpanRecord {
     pub received_at_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SpanEventRecord {
+/// A final result of scoring a span, or a whole trace.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScoreRecord {
     pub trace_id: String,
-    pub span_id: String,
-    pub span_name: String,
-    pub service_name: String,
-    pub name: String,
-    pub time_ns: i64,
-    pub attributes: Value,
-    pub received_at_ms: i64,
+    /// `None` for the score of the whole trace.
+    pub span_id: Option<String>,
+    /// The start of the trace's earliest span.
+    pub start_ns: i64,
+    /// Whether the span is the root of its trace.
+    pub is_root: bool,
+    pub capability_id: Option<String>,
+    pub score: Option<f64>,
+    pub passed: Option<bool>,
+    /// Each check's result by name, with its reason.
+    pub metrics: Value,
+    /// Why there is no score. Empty with one.
+    pub reason: String,
+    /// Names the evidence that was scored.
+    pub fingerprint: String,
+    /// How many spans the trace had, on the score of a whole trace.
+    pub span_count: Option<i32>,
+    pub created_at_ms: i64,
+}
+
+impl ScoreRecord {
+    /// The checks that gave a number.
+    pub fn checks(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.metrics
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, metric)| Some((name.as_str(), metric.get("score")?.as_f64()?)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

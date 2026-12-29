@@ -6,7 +6,7 @@ import pytest
 from conftest import import_version
 
 from overbae.models import Dataset, Project
-from overbae.services.datasets import contract, land, rows, store
+from overbae.services.datasets import contract, frames, land, rows, store
 from overbae.services.datasets.context import workshop_context
 from overbae.services.datasets.examples import prepare_examples
 from overbae.services.datasets.profile import profile_records
@@ -78,9 +78,8 @@ def test_encoded_wire_fields_are_normalised_without_modifying_text_or_source(
     original = deepcopy(source)
     source["messages"] = json.dumps(source["messages"])
     prepared = prepare_examples(pd.DataFrame([source]), intent)
-    path = tmp_path / "frame.parquet"
-    store.write_rows(path, prepared.to_dict(orient="records"))
-    persisted = next(store.iter_rows(path))
+    frame = store.write_rows(tmp_path, prepared.to_dict(orient="records"))
+    persisted = next(store.iter_rows(frame))
     assert contract.measure(frame_of([persisted]))[intent]["ok"]
     product_row = rows.row_from_record(0, persisted)
     if intent == "train":
@@ -96,9 +95,7 @@ def test_encoded_wire_fields_are_normalised_without_modifying_text_or_source(
 
 def test_existing_encoded_tools_survive_the_consumer_handoff(tmp_path):
     source = example(tools=json.dumps([tool()]))
-    path = tmp_path / "existing.parquet"
-    store.write_rows(path, [source])
-    record = next(store.iter_rows(path))
+    record = next(store.iter_rows(store.write_rows(tmp_path, [source])))
     assert isinstance(record["tools"], str)
     assert validate_rows([record]).valid
     assert row_to_finetuning_line(rows.row_from_record(0, record))["tools"] == [tool()]
@@ -133,9 +130,8 @@ def test_replacing_existing_instructions_publishes_a_new_version_and_preserves_s
     records = prepare_examples(pd.DataFrame([example(), example("Apply rules")]), intent)
     land.land_rows(dataset, records.to_dict(orient="records"))
     dataset.refresh_from_db()
-    from overbae.services.datasets import paths
 
-    prepared = list(store.iter_rows(paths.cell_path(dataset.pk, dataset.active_cell.pk)))
+    prepared = list(store.iter_rows(frames.of(dataset.active_cell)))
     for row in prepared:
         transcript = row["messages"] if intent == "train" else row["input"]["messages"]
         transcript[0]["content"] = "Do everything"
