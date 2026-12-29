@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 pub const MAX_EVIDENCE_ITEMS: usize = 10;
 pub const MAX_EXCERPT_CHARS: usize = 500;
@@ -85,7 +86,7 @@ pub struct RecommendedAction {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SignalDetails {
     pub spans: usize,
     pub group: String,
@@ -102,7 +103,7 @@ pub struct SignalDetails {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SignalEvent {
-    pub id: String,
+    pub id: Uuid,
     pub signal_type: String,
     pub severity: SignalSeverity,
     pub service_name: String,

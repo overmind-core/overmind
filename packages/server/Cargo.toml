@@ -3,11 +3,6 @@ name = "server"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-default = ["bundled"]
-bundled = ["otel/bundled", "signals/bundled", "evals/bundled"]
-client = ["connectrpc/client"]
-
 [dependencies]
 anyhow = "1.0.104"
 axum = "0.8.9"
@@ -16,14 +11,18 @@ buffa-types = { version = "0.9", features = ["json"] }
 bytes = "1.12.2"
 connectrpc = { version = "0.9", features = ["axum"] }
 controlplane = { path = "../controlplane" }
-evals = { path = "../evals", default-features = false }
-otel = { path = "../otel", default-features = false }
+duckdb = "1.20001.0"
+evals = { path = "../evals" }
+flate2 = "1.1.11"
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs", "with-serde"] }
+otel = { path = "../otel" }
+prost = "0.14.6"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1.0.154"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres"] }
 sha2 = "0.11.1"
-signals = { path = "../signals", default-features = false }
+signals = { path = "../signals" }
 tokio = { version = "1.54.1", features = ["full"] }
 tower = "0.5.3"
 tower-http = { version = "0.6.8", features = ["cors"] }

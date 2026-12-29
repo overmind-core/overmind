@@ -7,15 +7,13 @@ import "google/protobuf/timestamp.proto";
 
 service TraceService {
   rpc ListTraces(ListTracesRequest) returns (ListTracesResponse);
-  rpc GetTrace(GetTraceRequest) returns (GetTraceResponse);
+  rpc ListTraceIds(ListTracesRequest) returns (ListTraceIdsResponse);
   rpc ReadSpans(ReadSpansRequest) returns (ReadSpansResponse);
   rpc ListServices(ListServicesRequest) returns (ListServicesResponse);
   rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
   rpc ListMetrics(ListMetricsRequest) returns (ListMetricsResponse);
-  rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
   rpc ListLogs(ListLogsRequest) returns (ListLogsResponse);
   rpc GetTelemetryMetrics(GetTelemetryMetricsRequest) returns (GetTelemetryMetricsResponse);
-  rpc QueryMetrics(QueryMetricsRequest) returns (QueryMetricsResponse);
   rpc ListTraceScores(ListTraceScoresRequest) returns (ListTraceScoresResponse);
   rpc GetCapabilityHealth(GetCapabilityHealthRequest) returns (GetCapabilityHealthResponse);
   rpc ListFailures(ListFailuresRequest) returns (ListFailuresResponse);
@@ -104,7 +102,7 @@ enum OrderField {
 }
 
 message ListTracesRequest {
-  // Default 50, max 500.
+  // Default 50, max 500. For ListTraceIds the default and the most are 100,000.
   int32 page_size = 1;
   string page_token = 2;
   // One row per span instead of one head row per trace.
@@ -139,13 +137,16 @@ message ListTracesRequest {
   string conversation_id = 24;
   optional int32 span_kind = 25;
   string span_type = 26;
-  // Matches traces that have a signal_events row of this type.
+  // Matches traces in which a signal of this type was seen.
   string signal_type = 27;
   optional bool has_failure = 28;
   optional int64 received_at_ms_gte = 29;
   optional int64 received_at_ms_lte = 30;
   repeated string trace_ids = 31;
   repeated string exclude_trace_ids = 32;
+  // When the latest span of the trace arrived.
+  optional int64 last_received_ms_gte = 33;
+  optional int64 last_received_ms_lt = 34;
 }
 
 message ListTracesResponse {
@@ -154,6 +155,12 @@ message ListTracesResponse {
   int64 total_count = 3;
   // The traces that the matching rows belong to.
   int64 trace_count = 4;
+}
+
+// Each trace once, in the order of its first row in ListTraces.
+message ListTraceIdsResponse {
+  repeated string trace_ids = 1;
+  string next_page_token = 2;
 }
 
 // Whole spans, by trace or by span. Give one kind of ID, at most 500 of them.
@@ -170,18 +177,6 @@ message ReadSpansResponse {
   // How many of the IDs this answer covers. Ask again with the others: an answer stops growing
   // at 16 MB of text.
   int32 ids_read = 3;
-}
-
-message GetTraceRequest {
-  string trace_id = 1;
-}
-
-message GetTraceResponse {
-  string trace_id = 1;
-  Span root = 2;
-  int32 span_count = 3;
-  Usage usage = 4;
-  repeated Span spans = 5;
 }
 
 message ListServicesRequest {}
@@ -236,34 +231,6 @@ message ListMetricsRequest {
 
 message ListMetricsResponse {
   repeated MetricPoint points = 1;
-  string next_page_token = 2;
-  int64 total_count = 3;
-}
-
-message SpanEvent {
-  string trace_id = 1;
-  string span_id = 2;
-  string span_name = 3;
-  string service_name = 4;
-  string name = 5;
-  int64 time_ns = 6;
-  google.protobuf.Struct attributes = 7;
-  google.protobuf.Timestamp received_at = 8;
-}
-
-message ListEventsRequest {
-  int32 page_size = 1;
-  string page_token = 2;
-  string trace_id = 3;
-  string span_id = 4;
-  string name_contains = 5;
-  repeated string service_names = 6;
-  optional int64 start_time_ns_gte = 7;
-  optional int64 start_time_ns_lte = 8;
-}
-
-message ListEventsResponse {
-  repeated SpanEvent events = 1;
   string next_page_token = 2;
   int64 total_count = 3;
 }
@@ -365,82 +332,16 @@ message GetTelemetryMetricsResponse {
   repeated ModelMetricSummary by_model = 16;
 }
 
-message QueryMetricsRequest {
-  string metric_name = 1;
-  repeated string service_names = 2;
-  optional int64 start_time_ns = 3;
-  optional int64 end_time_ns = 4;
-  int64 bucket_seconds = 5;
-  string aggregation = 6;
-  string group_by = 7;
-}
-
-message MetricCatalogEntry {
-  string name = 1;
-  string kind = 2;
-  string unit = 3;
-  string description = 4;
-  repeated string services = 5;
-  int64 point_count = 6;
-  optional double latest_value = 7;
-  int64 latest_time_ns = 8;
-  repeated double sparkline = 9;
-  repeated string attribute_keys = 10;
-}
-
-message MetricSummaryStats {
-  optional double latest = 1;
-  optional double avg = 2;
-  optional double min = 3;
-  optional double max = 4;
-  optional double p50 = 5;
-  optional double p95 = 6;
-  optional double p99 = 7;
-  int64 total_points = 8;
-}
-
-message MetricSeriesPoint {
-  int64 bucket_start_ns = 1;
-  double value = 2;
-  int64 count = 3;
-}
-
-message MetricSeries {
-  string label = 1;
-  repeated MetricSeriesPoint points = 2;
-}
-
-message HistogramBucketSummary {
-  optional double upper_bound = 1;
-  string label = 2;
-  int64 count = 3;
-}
-
-message MetricExemplar {
-  int64 time_ns = 1;
-  double value = 2;
-  string trace_id = 3;
-  string span_id = 4;
-  string service_name = 5;
-}
-
-message QueryMetricsResponse {
-  repeated MetricCatalogEntry catalog = 1;
-  MetricCatalogEntry selected_metric = 2;
-  MetricSummaryStats summary = 3;
-  repeated MetricSeries series = 4;
-  repeated HistogramBucketSummary histogram_buckets = 5;
-  repeated MetricExemplar exemplars = 6;
-  int64 bucket_seconds = 7;
-}
-
 message ListTraceScoresRequest {
+  // At least one trace, here or in trace_ids.
   string trace_id = 1;
   string span_id = 2;
   repeated string trace_ids = 3;
 }
 
+// The latest result of scoring a span or a whole trace.
 message TraceScore {
+  // span or trajectory
   string source_type = 1;
   string source_id = 2;
   string trace_id = 3;
@@ -448,8 +349,11 @@ message TraceScore {
   string metrics_json = 5;
   int64 created_at_ms = 6;
   optional int32 span_count = 7;
+  // Why there is no score.
+  string reason = 8;
 }
 
+// Oldest first. A trace that has no score of its own has an item without a score that says why.
 message ListTraceScoresResponse {
   repeated TraceScore scores = 1;
 }
@@ -528,7 +432,7 @@ message ListSessionsRequest {
   bool ascending = 7;
 }
 
-// The spans that carry one conversation ID.
+// The traces that share one conversation ID.
 message Session {
   string conversation_id = 1;
   // The first capability seen. Empty when no span named one.
@@ -647,9 +551,9 @@ message RelabelConnectorSpansResponse {
 }
 
 message CountConnectorSpansRequest {
+  reserved 2;
+  reserved "trace_attribute";
   string credential_id = 1;
-  // The attribute that holds the source's own trace ID.
-  string trace_attribute = 2;
   optional int64 start_time_ns_gte = 3;
   optional int64 start_time_ns_lt = 4;
   // Answers with the source trace IDs too, for a connector that imported into several projects.

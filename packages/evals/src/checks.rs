@@ -12,7 +12,7 @@ use trace_types::SpanRecord;
 
 use crate::{
     evidence,
-    model::{EvalMatrixRow, EvalRowType, Metric},
+    model::{EvalMatrixRow, Metric},
     script,
 };
 
@@ -125,22 +125,14 @@ impl BuiltinCheck {
     ];
 }
 
-/// Default enabled deterministic catalog rows (mirrors `overbae/innermind/checks/__init__.py`).
-pub fn default_catalog_rows(project_id: &str) -> Vec<EvalMatrixRow> {
+/// The checks that are on by default, as `overbae/innermind/checks/__init__.py` seeds them.
+pub fn default_catalog_rows() -> Vec<EvalMatrixRow> {
     BuiltinCheck::ALL
         .iter()
         .filter(|check| check.default_enabled())
         .map(|check| EvalMatrixRow {
-            id: None,
-            project_id: project_id.to_string(),
-            capability_id: None,
-            name: check.name().to_string(),
-            row_type: EvalRowType::Deterministic,
-            source: String::new(),
             span_type: check.default_span_type().to_string(),
-            span_name: String::new(),
-            enabled: true,
-            judge_options: None,
+            ..EvalMatrixRow::deterministic(check.name())
         })
         .collect()
 }
@@ -1271,7 +1263,7 @@ mod tests {
         }
         EvalMatrixRow {
             source,
-            ..EvalMatrixRow::deterministic("p1", check.name())
+            ..EvalMatrixRow::deterministic(check.name())
         }
     }
 
@@ -1515,7 +1507,7 @@ mod tests {
                 "def evaluate(span):",
                 "def evaluate(span):\n    return 0.25, \"edited\"\n\n\ndef unused(span):",
             ),
-            ..EvalMatrixRow::deterministic("p1", "contains")
+            ..EvalMatrixRow::deterministic("contains")
         };
         let metric = evaluate_deterministic(&edited, &span, &[]).await;
         assert_eq!(
@@ -1527,7 +1519,7 @@ mod tests {
         assert!(native(&other_constant).is_none());
 
         // A row saved with no source takes the script that ships under its name.
-        let seeded = EvalMatrixRow::deterministic("p1", "output_is_valid_json");
+        let seeded = EvalMatrixRow::deterministic("output_is_valid_json");
         let metric = evaluate_deterministic(&seeded, &output("{"), &[]).await;
         assert_eq!(metric.score, Some(0.0));
     }

@@ -13,6 +13,7 @@ jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.1"
+signals = { path = "../signals" }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "chrono", "json"] }
 thiserror = "2"
 tokio = { version = "1.54.1", features = ["rt", "time"] }

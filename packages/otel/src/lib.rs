@@ -1,74 +1,19 @@
-use std::sync::Arc;
+//! The telemetry store and the RPCs that read it.
 
-use axum::{Router, extract::DefaultBodyLimit, routing::post};
-use tower_http::cors::CorsLayer;
-
-pub mod activity;
-pub mod cache;
 pub mod codec;
-pub mod ingest;
-mod old_rows;
+pub mod lake;
+pub mod load;
+mod maintain;
 pub mod otlp;
+pub mod read;
 pub mod service;
-pub mod store;
-pub mod stream;
 
-pub use cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
+pub use lake::{Catalog, Lake, LakeConfig, Reader};
+pub use load::{Batch, Changed, ConnectorGroup, Position};
+pub use maintain::FILES_TOGETHER;
 
-pub use ingest::{IngestBatch, IngestConfig, IngestFlusher, IngestQueue};
-pub use old_rows::Steps;
-pub use store::Store;
-pub use trace_types::{
-    LogEntry, MetricPoint, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
-    semconv, usage,
-};
-
+/// The messages and the services of `api/`.
 pub mod pb {
-    pub mod messages {
-        pub mod api {
-            pub mod v1 {
-                include!(concat!(env!("OUT_DIR"), "/buffa/api.v1.mod.rs"));
-            }
-        }
-    }
-    include!(concat!(env!("OUT_DIR"), "/connect/api.v1.mod.rs"));
-    pub use messages::api::v1::*;
-}
-
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
-
-pub fn router(store: Store) -> Router {
-    Router::new()
-        .route("/api/v1/traces", post(ingest::traces))
-        .route("/v1/traces", post(ingest::traces))
-        .route("/api/v1/metrics", post(ingest::metrics))
-        .route("/v1/metrics", post(ingest::metrics))
-        .route("/api/v1/logs", post(ingest::logs))
-        .route("/v1/logs", post(ingest::logs))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(store.clone())
-        .fallback_service(
-            connectrpc::Router::new()
-                .add_service(Arc::new(service::TraceServer::new(store)))
-                .into_axum_service(),
-        )
-        .layer(CorsLayer::permissive())
-}
-
-pub fn router_buffered(store: Store, queue: IngestQueue) -> Router {
-    Router::new()
-        .route("/api/v1/traces", post(ingest::traces_buffered))
-        .route("/v1/traces", post(ingest::traces_buffered))
-        .route("/api/v1/metrics", post(ingest::metrics_buffered))
-        .route("/v1/metrics", post(ingest::metrics_buffered))
-        .route("/api/v1/logs", post(ingest::logs_buffered))
-        .route("/v1/logs", post(ingest::logs_buffered))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(queue)
-        .fallback_service(
-            connectrpc::Router::new()
-                .add_service(Arc::new(service::TraceServer::new(store)))
-                .into_axum_service(),
-        )
-        .layer(CorsLayer::permissive())
+    include!(concat!(env!("OUT_DIR"), "/pb.rs"));
+    pub use api::v1::*;
 }

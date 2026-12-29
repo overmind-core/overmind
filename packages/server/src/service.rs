@@ -1,50 +1,54 @@
-use std::{collections::HashMap, sync::Arc};
+//! The RPCs of signals: their catalog, subscriptions, events and insights.
 
-use buffa::Message;
+use std::time::Duration;
+
 use buffa_types::google::protobuf::{ListValue, Struct, Timestamp, Value, value::Kind};
 use connectrpc::{
     ConnectError, ErrorCode, RequestContext, Response, ServiceRequest, ServiceResult,
 };
-use otel::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
-use serde_json::{Map as JsonMap, Value as JsonValue};
-use signals::{
-    DailyCount, ListEventsFilter, RecommendedAction, SignalCatalogItem, SignalDetails, SignalEvent,
-    SignalEvidence, SignalInsight, SignalRunner, SignalSeverity, SignalStore, SignalSubscription,
-    catalog, is_builtin,
-    runner::{now_ms, resolve_config},
+use controlplane::{EventFilter, SignalRows};
+use otel::{
+    Lake,
+    pb::{
+        DailyCount as PbDailyCount, GetSignalInsightsRequest, GetSignalInsightsResponse,
+        ListSignalCatalogRequest, ListSignalCatalogResponse, ListSignalEventsRequest,
+        ListSignalEventsResponse, MarkSignalsSeenRequest, MarkSignalsSeenResponse,
+        RecommendedAction as PbRecommendedAction, RunSignalsRequest, RunSignalsResponse,
+        SetSignalSubscriptionRequest, SetSignalSubscriptionResponse,
+        SignalCatalogItem as PbSignalCatalogItem, SignalDetails as PbSignalDetails,
+        SignalEvent as PbSignalEvent, SignalEvidence as PbSignalEvidence,
+        SignalInsight as PbSignalInsight, SignalService,
+        SignalSubscription as PbSignalSubscription,
+    },
+    service::project,
 };
-use tokio::sync::Semaphore;
+use serde_json::Value as JsonValue;
+use signals::{
+    DailyCount, RecommendedAction, SignalCatalogItem, SignalDetails, SignalEvent, SignalEvidence,
+    SignalInsight, SignalSeverity, SignalSubscription, Window, catalog, insights, is_builtin,
+    resolve_config,
+};
+use sqlx::PgPool;
+use uuid::Uuid;
 
-use crate::pb::{
-    DailyCount as PbDailyCount,
-    GetSignalInsightsRequest, GetSignalInsightsResponse, ListSignalCatalogRequest,
-    ListSignalCatalogResponse, ListSignalEventsRequest, ListSignalEventsResponse,
-    MarkSignalsSeenRequest, MarkSignalsSeenResponse, RecommendedAction as PbRecommendedAction,
-    RunSignalsRequest, RunSignalsResponse, SetSignalSubscriptionRequest,
-    SetSignalSubscriptionResponse, SignalCatalogItem as PbSignalCatalogItem,
-    SignalDetails as PbSignalDetails, SignalEvent as PbSignalEvent,
-    SignalEvidence as PbSignalEvidence, SignalInsight as PbSignalInsight, SignalService,
-    SignalSubscription as PbSignalSubscription,
+use crate::{
+    ingest::now_ms,
+    signaler::Signaler,
 };
 
 const DEFAULT_PAGE_SIZE: i64 = 50;
 const MAX_PAGE_SIZE: i64 = 500;
+/// A load balancer drops a request that is silent for 60 seconds.
+const RUN_WITHIN: Duration = Duration::from_secs(40);
 
 pub struct SignalServer {
-    pub store: SignalStore,
-    pub runner: Arc<SignalRunner>,
-    read_semaphore: Arc<Semaphore>,
-    insights_cache: ReadCache<GetSignalInsightsResponse>,
+    rows: SignalRows,
+    signaler: Signaler,
 }
 
 impl SignalServer {
-    pub fn new(store: SignalStore, runner: Arc<SignalRunner>) -> Self {
-        Self {
-            store,
-            runner,
-            read_semaphore: Arc::new(Semaphore::new(max_concurrent_reads_from_env())),
-            insights_cache: ReadCache::new(read_cache_ttl_from_env()),
-        }
+    pub fn new(lake: Lake, pool: PgPool) -> Self {
+        Self { rows: SignalRows::new(pool.clone()), signaler: Signaler::new(lake, pool) }
     }
 }
 
@@ -52,32 +56,29 @@ impl SignalServer {
 impl SignalService for SignalServer {
     async fn list_signal_events(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListSignalEventsRequest>,
     ) -> ServiceResult<ListSignalEventsResponse> {
+        let project = project(&ctx)?;
         let req = request.to_owned_message();
         let (offset, limit) = pagination(req.page_size, &req.page_token)?;
-        let severity = if req.severity.trim().is_empty() {
-            None
-        } else {
-            Some(SignalSeverity::parse(&req.severity).ok_or_else(|| {
-                ConnectError::new(
-                    ErrorCode::InvalidArgument,
-                    format!("invalid severity: {}", req.severity),
-                )
-            })?)
+        let severity = match req.severity.trim() {
+            "" => None,
+            name => Some(
+                SignalSeverity::parse(name)
+                    .ok_or_else(|| invalid(format!("invalid severity: {name}")))?,
+            ),
         };
-        let filter = ListEventsFilter {
-            event_id: non_empty(req.event_id),
-            service_name: non_empty(req.service_name),
-            signal_type: non_empty(req.signal_type),
+        let filter = EventFilter {
+            id: req.event_id.trim().into(),
+            service_name: req.service_name.trim().into(),
+            signal_type: req.signal_type.trim().into(),
             severity,
             unseen_only: req.unseen_only,
-            trace_id: non_empty(req.trace_id),
+            trace_id: req.trace_id.trim().into(),
             since_ms: req.since_ms,
         };
-        let store = self.store.clone();
-        let page = blocking(move || store.list_events(&filter, offset, limit)).await?;
+        let page = self.rows.list(project, &filter, offset, limit).await.map_err(internal)?;
         Response::ok(ListSignalEventsResponse {
             next_page_token: next_token(offset, page.events.len(), page.total_count),
             total_count: page.total_count,
@@ -89,187 +90,133 @@ impl SignalService for SignalServer {
 
     async fn get_signal_insights(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, GetSignalInsightsRequest>,
     ) -> ServiceResult<GetSignalInsightsResponse> {
+        let project = project(&ctx)?;
         let req = request.to_owned_message();
-        let key = req.encode_to_vec();
-        let days = i64::from(req.days);
-        let service_name = non_empty(req.service_name);
-        let store = self.store.clone();
-        let response = self
-            .insights_cache
-            .get_or_load(&self.read_semaphore, key, move || async move {
-                let summary =
-                    blocking(move || store.insights(days, service_name.as_deref())).await?;
-                Ok::<_, ConnectError>(GetSignalInsightsResponse {
-                    insights: summary.insights.into_iter().map(insight_to_pb).collect(),
-                    total_events: summary.total_events,
-                    total_unseen: summary.total_unseen,
-                    daily_counts: summary.daily_counts.into_iter().map(daily_to_pb).collect(),
-                    ..Default::default()
-                })
-            })
-            .await?;
-        Response::ok(response)
+        let window = Window::last(req.days);
+        let events = self
+            .rows
+            .facts(project, window.since_ms(), req.service_name.trim())
+            .await
+            .map_err(internal)?;
+        let summary = insights(window, &events);
+        Response::ok(GetSignalInsightsResponse {
+            insights: summary.insights.into_iter().map(insight_to_pb).collect(),
+            total_events: summary.total_events,
+            total_unseen: summary.total_unseen,
+            daily_counts: summary.daily_counts.into_iter().map(daily_to_pb).collect(),
+            ..Default::default()
+        })
     }
 
     async fn list_signal_catalog(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, ListSignalCatalogRequest>,
     ) -> ServiceResult<ListSignalCatalogResponse> {
+        let project = project(&ctx)?;
         let req = request.to_owned_message();
-        let service_name = req.service_name.trim().to_string();
-        let store = self.store.clone();
-        let subs = blocking(move || store.list_subscriptions(None)).await?;
-        let sub_map: HashMap<(String, String), SignalSubscription> = subs
-            .iter()
-            .map(|s| ((s.service_name.clone(), s.signal_type.clone()), s.clone()))
-            .collect();
-
+        let subscriptions = self.rows.subscriptions(project).await.map_err(internal)?;
         let items = catalog()
             .into_iter()
             .map(|item| {
-                let (enabled, effective_config) = resolve_config(&item, &service_name, &sub_map);
-                catalog_to_pb(item, enabled, effective_config)
+                let (enabled, config) =
+                    resolve_config(&item, req.service_name.trim(), &subscriptions);
+                catalog_to_pb(item, enabled, config)
             })
             .collect();
-        let subscriptions = subs.into_iter().map(subscription_to_pb).collect();
-
         Response::ok(ListSignalCatalogResponse {
             items,
-            subscriptions,
+            subscriptions: subscriptions.into_iter().map(subscription_to_pb).collect(),
             ..Default::default()
         })
     }
 
     async fn set_signal_subscription(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, SetSignalSubscriptionRequest>,
     ) -> ServiceResult<SetSignalSubscriptionResponse> {
+        let project = project(&ctx)?;
         let req = request.to_owned_message();
         let signal_type = req.signal_type.trim().to_string();
         if !is_builtin(&signal_type) {
-            return Err(ConnectError::new(
-                ErrorCode::InvalidArgument,
-                format!("unknown signal_type: {signal_type}"),
-            ));
+            return Err(invalid(format!("unknown signal_type: {signal_type}")));
         }
-        let config = req
-            .config
-            .into_option()
-            .map(from_struct)
-            .unwrap_or_else(|| JsonValue::Object(JsonMap::new()));
-        let sub = SignalSubscription {
+        let subscription = SignalSubscription {
             service_name: req.service_name.trim().to_string(),
             signal_type,
             enabled: req.enabled,
-            config,
+            config: from_struct(req.config.into_option().unwrap_or_default()),
             updated_at_ms: now_ms(),
         };
-        let store = self.store.clone();
-        let saved = blocking(move || store.upsert_subscription(&sub)).await?;
+        self.rows.subscribe(project, &subscription).await.map_err(internal)?;
+        self.signaler.judge_all_again(project).await.map_err(internal)?;
         Response::ok(SetSignalSubscriptionResponse {
-            subscription: Some(subscription_to_pb(saved)).into(),
+            subscription: Some(subscription_to_pb(subscription)).into(),
             ..Default::default()
         })
     }
 
     async fn mark_signals_seen(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, MarkSignalsSeenRequest>,
     ) -> ServiceResult<MarkSignalsSeenResponse> {
+        let project = project(&ctx)?;
         let req = request.to_owned_message();
-        let service_name = non_empty(req.service_name);
-        let signal_type = non_empty(req.signal_type);
-        let ids = req.ids;
-        let mark_all = req.mark_all;
-        let store = self.store.clone();
-        let updated_count = blocking(move || {
-            store.mark_seen(
-                &ids,
-                mark_all,
-                service_name.as_deref(),
-                signal_type.as_deref(),
-                now_ms(),
-            )
-        })
-        .await?;
-        self.insights_cache.clear();
+        let ids: Vec<Uuid> = req.ids.iter().filter_map(|id| id.trim().parse().ok()).collect();
+        let marked = self.rows.mark_seen(
+            project,
+            (!req.mark_all).then_some(&*ids),
+            req.service_name.trim(),
+            req.signal_type.trim(),
+            now_ms(),
+        );
         Response::ok(MarkSignalsSeenResponse {
-            updated_count,
+            updated_count: marked.await.map_err(internal)?,
             ..Default::default()
         })
     }
 
     async fn run_signals(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         _request: ServiceRequest<'_, RunSignalsRequest>,
     ) -> ServiceResult<RunSignalsResponse> {
-        let runner = Arc::clone(&self.runner);
-        let created = blocking(move || runner.run_once()).await?;
-        self.insights_cache.clear();
-        Response::ok(RunSignalsResponse {
-            created_count: created as i64,
-            ..Default::default()
-        })
+        let project = project(&ctx)?;
+        let created = self.signaler.judge_now(project, RUN_WITHIN).await.map_err(internal)?;
+        Response::ok(RunSignalsResponse { created_count: created as i64, ..Default::default() })
     }
 }
 
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+fn invalid(message: String) -> ConnectError {
+    ConnectError::new(ErrorCode::InvalidArgument, message)
+}
+
+fn internal(error: impl std::fmt::Debug) -> ConnectError {
+    tracing::error!(?error, "signals rpc failed");
+    ConnectError::new(ErrorCode::Internal, "internal error")
 }
 
 fn pagination(page_size: i32, page_token: &str) -> Result<(i64, i64), ConnectError> {
     let limit = match i64::from(page_size) {
         0 => DEFAULT_PAGE_SIZE,
         n if (1..=MAX_PAGE_SIZE).contains(&n) => n,
-        _ => {
-            return Err(ConnectError::new(
-                ErrorCode::InvalidArgument,
-                format!("page_size must be between 1 and {MAX_PAGE_SIZE}"),
-            ));
-        }
+        _ => return Err(invalid(format!("page_size must be between 1 and {MAX_PAGE_SIZE}"))),
     };
     let offset = match page_token {
-        "" => 0,
-        token => token
-            .parse::<i64>()
-            .ok()
-            .filter(|n| *n >= 0)
-            .ok_or_else(|| ConnectError::new(ErrorCode::InvalidArgument, "invalid page_token"))?,
+        "" => Some(0),
+        token => token.parse().ok().filter(|n| *n >= 0),
     };
-    Ok((offset, limit))
+    Ok((offset.ok_or_else(|| invalid("invalid page_token".into()))?, limit))
 }
 
 fn next_token(offset: i64, count: usize, total_count: i64) -> String {
     let next_offset = offset + count as i64;
-    if next_offset < total_count {
-        next_offset.to_string()
-    } else {
-        String::new()
-    }
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
-) -> Result<T, ConnectError> {
-    match tokio::task::spawn_blocking(work).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => {
-            tracing::error!(?error, "signals rpc failed");
-            Err(ConnectError::new(ErrorCode::Internal, "internal error"))
-        }
-        Err(error) => {
-            tracing::error!(?error, "signals rpc task panicked");
-            Err(ConnectError::new(ErrorCode::Internal, "internal error"))
-        }
-    }
+    if next_offset < total_count { next_offset.to_string() } else { String::new() }
 }
 
 fn timestamp_ms(ms: i64) -> Timestamp {
@@ -282,7 +229,7 @@ fn timestamp_ms(ms: i64) -> Timestamp {
 
 fn event_to_pb(e: SignalEvent) -> PbSignalEvent {
     PbSignalEvent {
-        id: e.id,
+        id: e.id.to_string(),
         signal_type: e.signal_type,
         severity: e.severity.as_str().to_string(),
         service_name: e.service_name,
@@ -440,7 +387,7 @@ fn to_value(value: JsonValue) -> Value {
     }
 }
 
-pub(crate) fn from_struct(s: Struct) -> JsonValue {
+fn from_struct(s: Struct) -> JsonValue {
     let map = s
         .fields
         .into_iter()

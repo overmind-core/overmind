@@ -1,30 +1,25 @@
-use std::{
-    collections::HashSet,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use axum::{Router, routing::get};
-use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
+use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore, WorkKind, WorkQueue};
 use evals::{JevClientConfig, OpenRouterJevClient};
+use otel::{Catalog, Lake, LakeConfig};
 use server::{
-    ProjectPoolConfig, ProjectStorePool,
-    backfill::Backfill,
-    eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
-    lease::WriterLease,
-    memory, shards, trace_days,
+    Collector,
+    loader::{Loader, blocking},
+    memory, scorer, signaler,
+    trace_days::TraceDays,
 };
+use tokio::sync::watch;
 
-/// How long one project may hold up the others in one round of signals work.
-const PROJECT_SLICE: Duration = Duration::from_secs(10);
-const MOVE_INTERVAL: Duration = Duration::from_secs(5);
-/// ECS kills the task 60 seconds after SIGTERM, and the project flush still has to fit.
-const WORKER_STOP: Duration = Duration::from_secs(20);
-const FILE_CLOSE: Duration = Duration::from_secs(10);
-/// A process that lost the lease has to be gone before another takes over from it, which happens
-/// 30 seconds after its last ping. It notices the loss within 15.
-const LOST_LEASE_STOP: Duration = Duration::from_secs(10);
+/// The schema that holds the list of telemetry files, beside Django's tables.
+const CATALOG_SCHEMA: &str = "telemetry";
+const CLEAN_UP_EVERY: Duration = Duration::from_secs(60);
+const TIDY_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const TIDY_FIRST: Duration = Duration::from_secs(10 * 60);
+/// ECS kills the task 60 seconds after SIGTERM.
+const WORKER_STOP: Duration = Duration::from_secs(40);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -33,84 +28,25 @@ async fn main() -> anyhow::Result<()> {
     if let Some(argument) = std::env::args().nth(1) {
         anyhow::bail!("unexpected argument `{argument}`: the server takes none");
     }
-
-    let memory_bytes = memory::process_limit().await?;
-    let mut pool_config = ProjectPoolConfig::from_env().within(memory_bytes);
-    let addr = std::env::var("OTEL_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:4318".into());
-    let collectors = shards::count_from_env()?;
-    let own_address = match collectors {
-        1 => None,
-        _ => Some(shards::own_address(&addr).await?),
-    };
+    let data_dir = PathBuf::from(env_trimmed("DATA_DIR").unwrap_or_else(|| ".".into()));
+    let location = env_trimmed("TELEMETRY_LOCATION")
+        .unwrap_or_else(|| data_dir.join("telemetry").to_string_lossy().into_owned());
     let database_url = database_url_from_env()?;
-    // /live is healthy while this process waits for the writer lease, so ECS can
-    // start the waiter before stopping the holder. The data port stays closed
-    // until the lease is held.
-    let live_addr = env_trimmed("OTEL_LIVE_ADDR").unwrap_or_else(|| "0.0.0.0:4317".into());
-    let live_listener = tokio::net::TcpListener::bind(&live_addr)
-        .await
-        .with_context(|| format!("binding {live_addr}"))?;
-    tokio::spawn(async move {
-        let live = Router::new().route("/live", get(|| async { "ok" }));
-        if let Err(err) = axum::serve(live_listener, live).await {
-            tracing::error!(?err, "liveness server stopped");
-        }
-    });
-    tracing::info!("waiting for the collector writer lease");
-    let mut lease = WriterLease::acquire(&database_url, collectors, own_address.as_deref()).await?;
-    pool_config.share = lease.share();
-    tracing::info!(
-        collector = pool_config.share.index(),
-        collectors,
-        address = own_address.as_deref(),
-        "collector writer lease acquired"
-    );
-
-    let auth_required = std::env::var("AUTH_REQUIRED")
-        .ok()
-        .map(|v| {
-            let low = v.trim().to_ascii_lowercase();
-            !matches!(low.as_str(), "0" | "false" | "no" | "off")
-        })
-        .unwrap_or(true);
-    let signals_interval_secs: u64 = std::env::var("SIGNALS_INTERVAL_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(15)
-        .max(1);
-    let controlplane = PgControlPlaneStore::connect(&database_url)
+    let pg = PgControlPlaneStore::connect(&database_url)
         .await
         .context("connecting to django postgres")?;
+    wait_for_migration(&pg).await?;
+    let memory_bytes = memory::process_limit().await?;
+    let config = LakeConfig {
+        catalog: Catalog::from_url(&database_url, CATALOG_SCHEMA)?,
+        location: location.clone(),
+        // The other half is for requests, for traces that are scored, and for what DuckDB does
+        // not count.
+        memory_bytes: Some(memory_bytes / 2),
+    };
+    let lake = blocking(move || Lake::open(&config)).await?;
 
-    let pool = Arc::new(ProjectStorePool::new(pool_config));
-
-    let judges = Arc::new(OpenRouterJevClient::new(JevClientConfig::from_env())?);
-
-    let (stop_worker, worker_stopped) = tokio::sync::oneshot::channel();
-    let mut worker_handle = spawn_unified_worker(
-        Arc::clone(&pool),
-        controlplane.clone(),
-        Arc::clone(&judges),
-        Duration::from_secs(signals_interval_secs),
-        worker_stopped,
-    );
-
-    let (stop_tasks, tasks_stopped) = tokio::sync::watch::channel(false);
-    let backfill = tokio::spawn(
-        Backfill {
-            pg: controlplane.clone(),
-            pool: Arc::clone(&pool),
-            stop: tasks_stopped.clone(),
-        }
-        .run(),
-    );
-    let days = tokio::spawn(trace_days::keep(
-        controlplane.clone(),
-        Arc::clone(&pool),
-        tasks_stopped.clone(),
-    ));
-    let moving = tokio::spawn(move_old_rows(Arc::clone(&pool), tasks_stopped));
-
+    let auth_required = env_trimmed("AUTH_REQUIRED").is_none_or(|raw| !is_off(&raw));
     let django_secret = std::env::var("DJANGO_SECRET_KEY")
         .ok()
         .map(|value| value.trim().to_string())
@@ -139,237 +75,119 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|| "https://api.clerk.com".into());
             tracing::info!("clerk session tokens are accepted");
             Some(
-                ClerkAuthExtension::new(controlplane.clone(), secret, &api_url, parties)
+                ClerkAuthExtension::new(pg.clone(), secret, &api_url, parties)
                     .context("building clerk auth")?,
             )
         }
         None => None,
     };
-    let auth = AuthRegistry::new(controlplane.clone(), django_secret.into_bytes(), clerk)
+    let auth = AuthRegistry::new(pg.clone(), django_secret.into_bytes(), clerk)
         .context("building auth registry")?;
+    let judges = Arc::new(OpenRouterJevClient::new(JevClientConfig::from_env())?);
 
-    let app =
-        server::multi_project_router(controlplane, auth, Arc::clone(&pool), judges, auth_required);
+    let collector = Collector::open(pg.clone(), lake.clone(), data_dir, auth_required).await?;
+    // ECS stops the collector before this one as soon as this one answers here, so everything that
+    // can fail at the start has gone well by now.
+    let live_addr = env_trimmed("OTEL_LIVE_ADDR").unwrap_or_else(|| "0.0.0.0:4317".into());
+    let live_listener = tokio::net::TcpListener::bind(&live_addr)
+        .await
+        .with_context(|| format!("binding {live_addr}"))?;
+    tokio::spawn(async move {
+        let live = Router::new().route("/live", get(|| async { "ok" }));
+        if let Err(error) = axum::serve(live_listener, live).await {
+            tracing::error!(?error, "liveness server stopped");
+        }
+    });
 
+    collector.old_files.wait_for_old_collectors().await?;
+
+    let (stop, stopped) = watch::channel(false);
+    let days = TraceDays::default();
+    let queue = |kind| WorkQueue::new(pg.pool().clone(), kind);
+    let loader = Loader {
+        lake: lake.clone(),
+        intake: collector.intake.clone(),
+        scores: queue(WorkKind::Score),
+        signals: queue(WorkKind::Signals),
+        days: days.clone(),
+        old_files: collector.old_files.clone(),
+    };
+    let mut workers = tokio::task::JoinSet::new();
+    workers.spawn(loader.run(stopped.clone()));
+    workers.spawn(days.keep(
+        pg.clone(),
+        lake.clone(),
+        collector.old_files.clone(),
+        stopped.clone(),
+    ));
+    workers.spawn(keep_tidy(lake.clone(), stopped.clone()));
+    let old_files = collector.old_files.clone();
+    workers.spawn(signaler::run(lake.clone(), pg.clone(), old_files.clone(), stopped.clone()));
+    let intake = collector.intake.clone();
+    workers.spawn(scorer::run(lake, pg, intake, Arc::clone(&judges), old_files, stopped));
+
+    let addr = std::env::var("OTEL_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:4318".into());
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-
-    let addr = listener.local_addr()?;
-    let cfg = pool.config();
     tracing::info!(
-        %addr,
-        data_dir = %cfg.data_dir.display(),
+        addr = %listener.local_addr()?,
+        location,
         auth_required,
         memory_mib = memory_bytes / (1024 * 1024),
-        max_open_projects = cfg.max_open,
-        project_mib = cfg.project_bytes.map(|bytes| bytes / (1024 * 1024)),
-        ingest_buffered = cfg.ingest_buffered,
-        signals_interval_secs,
-        signals_window_days = cfg.signals_window_days,
-        "unified multi-project otel + signals server listening"
+        "collector listening"
     );
-
-    let (stopped, stop_reason) = tokio::sync::oneshot::channel();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let lost = tokio::select! {
-                _ = shutdown_signal() => None,
-                err = lease.lost() => Some(err),
-            };
-            if let Some(error) = &lost {
-                tracing::error!(?error, "writer lease lost");
-                std::thread::spawn(|| {
-                    std::thread::sleep(LOST_LEASE_STOP);
-                    std::process::exit(1);
-                });
-            }
-            let _ = stopped.send((lease, lost));
-        })
+    // The workers stop beside the requests that still run: together they have a minute. Exports
+    // that nobody loaded yet stay in the inbox for the next collector.
+    let stopping = async move {
+        shutdown_signal().await;
+        let _ = stop.send(true);
+    };
+    axum::serve(listener, collector.router(auth, judges))
+        .with_graceful_shutdown(stopping)
         .await?;
-    let (lease, lost) = stop_reason.await.context("server stopped on its own")?;
-
-    tracing::info!("stopping background workers and draining projects");
-    // A tick that already started holds project files on a blocking thread, which
-    // abort() cannot stop.
-    let _ = stop_worker.send(());
-    let _ = stop_tasks.send(true);
-    if tokio::time::timeout(WORKER_STOP, async {
-        let _ = (&mut worker_handle).await;
-        let _ = tokio::join!(backfill, days, moving);
-    })
-    .await
-    .is_err()
-    {
-        worker_handle.abort();
+    if tokio::time::timeout(WORKER_STOP, workers.join_all()).await.is_err() {
+        tracing::warn!("a worker was still busy when the collector stopped");
     }
-    pool.shutdown_all().await;
-    if let Some(err) = lost {
-        return Err(err.context("writer lease lost"));
-    }
-    // Unlock only after the project files are closed so the waiter cannot open them early. Without
-    // the unlock it takes over once this process is silent.
-    anyhow::ensure!(
-        pool.all_closed(FILE_CLOSE).await,
-        "a project file is still in use"
-    );
-    lease.release().await
+    Ok(())
 }
 
-/// Spawns ONE unified async background scheduler that periodically ticks signals
-/// and Rust live span/trajectory evals across all open projects
-/// without ever blocking OTLP ingest.
-fn spawn_unified_worker(
-    pool: Arc<ProjectStorePool>,
-    controlplane: PgControlPlaneStore,
-    judges: Arc<OpenRouterJevClient>,
-    signals_interval: Duration,
-    mut stop: tokio::sync::oneshot::Receiver<()>,
-) -> tokio::task::JoinHandle<()> {
-    let eval_state = EvalWorkerConfig::from_env().map(|cfg| {
-        let (backend, spend) = eval_worker::live_backend(&judges);
-        let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
-            Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
-        tracing::info!(
-            decision_model = %cfg.jev.decision_model,
-            jev_configured = cfg.jev.is_configured(),
-            interval_secs = cfg.interval.as_secs(),
-            max_spans_per_tick = cfg.max_spans_per_tick,
-            "starting unified multi-project rust eval worker"
-        );
-        (matrix_provider, backend, cfg, spend)
-    });
-    if eval_state.is_none() {
-        tracing::info!("async rust eval worker disabled (EVALS_ENABLED=0)");
+/// A release migrates the database beside the deploy of its collector. Until its tables are there
+/// this one does not answer on its live port, and the collector before it goes on.
+async fn wait_for_migration(pg: &PgControlPlaneStore) -> anyhow::Result<()> {
+    let ready = "SELECT to_regclass('overbae_tracework') IS NOT NULL";
+    while !sqlx::query_scalar::<_, bool>(ready).fetch_one(pg.pool()).await? {
+        tracing::info!("waiting for the database migration of this release");
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
-
-    tokio::spawn(async move {
-        let now = tokio::time::Instant::now();
-        let mut signals_tick =
-            tokio::time::interval_at(now + Duration::from_secs(2), signals_interval);
-        signals_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-
-        let eval_interval = eval_state
-            .as_ref()
-            .map(|(_, _, cfg, _)| cfg.interval)
-            .unwrap_or_else(|| Duration::from_secs(3600));
-        let mut eval_tick = tokio::time::interval_at(now + Duration::from_secs(10), eval_interval);
-        eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-        // Projects closed after a fatal error. Nothing else may open them again soon, and their
-        // background work waits for them.
-        let mut reopen: HashSet<String> = HashSet::new();
-        loop {
-            tokio::select! {
-                _ = &mut stop => break,
-                _ = signals_tick.tick() => {
-                    let pending = std::mem::take(&mut reopen);
-                    let recovering = Arc::clone(&pool);
-                    let recovery = tokio::task::spawn_blocking(move || {
-                        let mut ids = pending;
-                        ids.extend(recovering.close_failed());
-                        // Opening waits until nothing holds the failed instance any more.
-                        ids.retain(|id| {
-                            recovering.get_or_open(id).inspect_err(|error| {
-                                tracing::warn!(project_id = %id, ?error, "opening a failed project database again failed");
-                            }).is_err()
-                        });
-                        ids
-                    });
-                    match recovery.await {
-                        Ok(left) => reopen = left,
-                        Err(error) => tracing::warn!(?error, "reopening failed project databases panicked"),
-                    }
-                    pool.close_surplus();
-                    for pid in pool.open_project_ids() {
-                        if !stop.is_empty() {
-                            break;
-                        }
-                        let Some(ctx) = pool.peek(&pid) else { continue };
-                        if ctx.trace_store.is_invalidated()
-                            || !ctx.trace_store.is_complete()
-                            || !ctx.signal_pace.is_due()
-                        {
-                            continue;
-                        }
-                        let started = Instant::now();
-                        let latest = ctx.trace_store.last_change();
-                        let runner = Arc::clone(&ctx.signal_runner);
-                        match tokio::task::spawn_blocking(move || runner.run_for(PROJECT_SLICE)).await {
-                            Ok(Ok(0)) => {}
-                            Ok(Ok(created)) => {
-                                tracing::info!(project_id = %pid, created, "background signals tick completed");
-                            }
-                            Ok(Err(error)) => {
-                                tracing::warn!(project_id = %pid, ?error, "background signals tick failed");
-                            }
-                            Err(error) => {
-                                tracing::warn!(project_id = %pid, ?error, "background signals tick panicked");
-                            }
-                        }
-                        let took = started.elapsed();
-                        ctx.signal_pace.ran(took, (took < PROJECT_SLICE).then_some(latest));
-                    }
-                }
-                _ = eval_tick.tick(), if eval_state.is_some() => {
-                    if let Some((ref matrix_provider, ref backend, ref cfg, ref spend)) = eval_state {
-                        for pid in pool.open_project_ids() {
-                            if !stop.is_empty() {
-                                break;
-                            }
-                            let Some(ctx) = pool.peek(&pid) else { continue };
-                            if ctx.trace_store.is_invalidated() || !ctx.trace_store.is_complete() {
-                                continue;
-                            }
-                            eval_worker::tick_project(
-                                &ctx,
-                                Arc::clone(matrix_provider),
-                                Arc::clone(backend),
-                                cfg,
-                                Some(&controlplane),
-                                Some(spend),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-        }
-    })
+    Ok(())
 }
 
-/// Moves the older rows of projects, a slice of each in turn, so that a small project does not wait
-/// for a large one. The signals, scores and day counts of a project wait for its rows.
-async fn move_old_rows(pool: Arc<ProjectStorePool>, mut stop: tokio::sync::watch::Receiver<bool>) {
+/// The upkeep of the store that needs no turn. When two collectors do the same at once, one of them
+/// fails and changes nothing.
+async fn keep_tidy(lake: Lake, mut stop: watch::Receiver<bool>) {
+    let mut tidy_at = tokio::time::Instant::now() + TIDY_FIRST;
     loop {
-        let mut more = false;
-        for pid in pool.open_project_ids() {
-            if *stop.borrow() {
-                return;
-            }
-            let Some(ctx) = pool.peek(&pid) else { continue };
-            if ctx.trace_store.is_complete() || ctx.trace_store.is_invalidated() {
-                continue;
-            }
-            let config = pool.config().clone();
-            let work = move || ctx.move_old_rows(&config, PROJECT_SLICE);
-            match tokio::task::spawn_blocking(work).await.map_err(Into::into).flatten() {
-                // Its days can be counted now.
-                Ok(true) => pool.note_change(&pid),
-                Ok(false) => more = true,
-                Err(error) => {
-                    tracing::warn!(project_id = %pid, ?error, "moving older rows failed");
-                }
-            }
+        tokio::select! {
+            () = tokio::time::sleep(CLEAN_UP_EVERY) => {}
+            _ = stop.changed() => return,
         }
-        if !more {
-            tokio::select! {
-                _ = stop.changed() => return,
-                () = tokio::time::sleep(MOVE_INTERVAL) => {}
-            }
+        let (lake, tidy) = (lake.clone(), tidy_at <= tokio::time::Instant::now());
+        if tidy {
+            tidy_at = tokio::time::Instant::now() + TIDY_EVERY;
+        }
+        let kept = blocking(move || {
+            lake.clean_up()?;
+            if tidy { lake.tidy() } else { Ok(()) }
+        });
+        if let Err(error) = kept.await {
+            tracing::warn!(?error, "the upkeep of the telemetry store failed; the next run does it");
         }
     }
+}
+
+fn is_off(raw: &str) -> bool {
+    matches!(raw.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")
 }
 
 fn env_trimmed(key: &str) -> Option<String> {

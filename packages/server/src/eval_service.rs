@@ -1,6 +1,7 @@
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    iter,
+    pin::pin,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -9,57 +10,48 @@ use buffa::Message;
 use connectrpc::{
     ConnectError, ErrorCode, Limits, RequestContext, Response, ServiceRequest, ServiceResult,
 };
-use controlplane::{PgSignalEventRow, normalize_uuid};
+use controlplane::{Asked, Claim, WorkKind, WorkQueue, signals::without_nul};
 use evals::{
-    DecisionError, EvalMatrixRow, EvalRowType, JudgeOption, OpenRouterJevClient, Output, PastEval,
+    DecisionError, EvalMatrixRow, EvalRowType, JudgeOption, OpenRouterJevClient, Output,
     SpanEvalState, SpendQueue, output::RETRY_DELAY, score_output,
 };
-use sha2::{Digest, Sha256};
-use tokio::sync::watch;
-
-use crate::{
-    MAX_BODY_BYTES, ProjectStorePool,
-    backfill::{blocking, import_signal_events},
+use otel::{
     pb::{
-        Criterion, CriterionScore, EvalService, ImportHistoryRequest, ImportHistoryResponse,
-        ProviderCharge, ScoreOutputRequest, ScoreOutputResponse,
+        Criterion, CriterionScore, EvalService, ProviderCharge, ScoreOutputRequest,
+        ScoreOutputResponse,
     },
-    service::from_struct,
+    service::project,
 };
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+
+use crate::{MAX_BODY_BYTES, scorer::insist};
 
 /// Shorter than the 60 seconds after which a load balancer drops a silent request.
 const ANSWER_WITHIN: Duration = Duration::from_secs(45);
 /// How long a result waits for a caller that lost its connection.
 const KEEP_RESULT: Duration = Duration::from_secs(15 * 60);
-
-/// The project a service token was authorized for.
-#[derive(Debug, Clone)]
-pub struct ScoringProject(pub String);
-
-/// The project, and the SHA-256 of the request.
-type ScoringKey = (String, [u8; 32]);
-type Scoring = watch::Receiver<Option<(Instant, ScoreOutputResponse)>>;
+/// Another collector scores an output this long after the one that was at it died.
+const HOLD: Duration = Duration::from_secs(60);
+/// How often a request looks for the result of another one.
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Scoring runs apart from the request that asked for it, so a dropped connection loses neither
-/// the score nor what its judges cost.
+/// the score nor what its judges cost. Any collector finds the result in the queue of work.
 #[derive(Clone)]
 pub struct EvalServer {
     judges: Arc<OpenRouterJevClient>,
-    pool: Arc<ProjectStorePool>,
-    scorings: Arc<Mutex<HashMap<ScoringKey, Scoring>>>,
+    outputs: WorkQueue,
 }
 
 impl EvalServer {
-    pub fn router(judges: Arc<OpenRouterJevClient>, pool: Arc<ProjectStorePool>) -> Router {
+    pub fn router(judges: Arc<OpenRouterJevClient>, pool: PgPool) -> Router {
         let limits = Limits::default()
             .with_max_request_body_size(MAX_BODY_BYTES)
             .with_max_message_size(MAX_BODY_BYTES);
+        let outputs = WorkQueue::new(pool, WorkKind::Output);
         let service = connectrpc::Router::new()
-            .add_service(Arc::new(Self {
-                judges,
-                pool,
-                scorings: Arc::default(),
-            }))
+            .add_service(Arc::new(Self { judges, outputs }))
             .into_axum_service()
             .with_limits(limits);
         Router::new()
@@ -67,36 +59,28 @@ impl EvalServer {
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
     }
 
-    fn join(&self, key: ScoringKey, request: ScoreOutputRequest) -> Scoring {
-        let mut scorings = self.scorings.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(known) = scorings.get(&key) {
-            return known.clone();
-        }
-        scorings.retain(|_, scoring| {
-            let result = scoring.borrow();
-            result
-                .as_ref()
-                .is_none_or(|(finished, _)| finished.elapsed() < KEEP_RESULT)
+    /// Scores an output and leaves the result to whoever asks for it.
+    async fn run(self, claim: Claim, request: ScoreOutputRequest) {
+        let project_id = claim.project.to_string();
+        let mut scoring = pin!(self.score(&project_id, request));
+        let response = loop {
+            tokio::select! {
+                response = &mut scoring => break response,
+                () = tokio::time::sleep(HOLD / 3) => {
+                    if let Err(error) = self.outputs.keep(iter::once(&claim), HOLD).await {
+                        tracing::warn!(?error, "the scoring of an output could not be held");
+                    }
+                }
+            }
+        };
+        let result = without_nul(serde_json::json!(response));
+        let left = insist(|| async {
+            let kept = self.outputs.later(&claim, KEEP_RESULT, 0, &result).await?;
+            anyhow::ensure!(kept, "another request took the work over");
+            Ok(())
         });
-        let (finished, scoring) = watch::channel(None);
-        let project_id = key.0.clone();
-        scorings.insert(key, scoring.clone());
-        let server = self.clone();
-        tokio::spawn(async move {
-            let response = server.score(&project_id, request).await;
-            let _ = finished.send(Some((Instant::now(), response)));
-        });
-        scoring
-    }
-
-    /// A failed scoring starts again when it is asked for again, once a caller has its charges.
-    fn forget(&self, key: &ScoringKey, failed: &Scoring) {
-        let mut scorings = self.scorings.lock().unwrap_or_else(|p| p.into_inner());
-        if scorings
-            .get(key)
-            .is_some_and(|kept| kept.same_channel(failed))
-        {
-            scorings.remove(key);
+        if let Err(error) = left.await {
+            tracing::error!(project_id, ?error, "the charges of a scored output were lost");
         }
     }
 
@@ -104,11 +88,7 @@ impl EvalServer {
         let judges = self
             .judges
             .with_judges(&request.decision_model, request.explanation_models.clone());
-        let criteria: Vec<EvalMatrixRow> = request
-            .criteria
-            .iter()
-            .filter_map(|criterion| matrix_row(project_id, criterion))
-            .collect();
+        let criteria: Vec<_> = request.criteria.iter().filter_map(matrix_row).collect();
         let output = Output {
             project_id,
             row_id: &request.row_id,
@@ -129,7 +109,7 @@ impl EvalService for EvalServer {
         ctx: RequestContext,
         request: ServiceRequest<'_, ScoreOutputRequest>,
     ) -> ServiceResult<ScoreOutputResponse> {
-        let project_id = authorized_project(&ctx)?;
+        let project_id = project(&ctx)?;
         let request = request.to_owned_message();
         if let Some(unknown) = request
             .criteria
@@ -141,92 +121,42 @@ impl EvalService for EvalServer {
                 format!("unknown criterion type: {}", unknown.r#type),
             ));
         }
-        let key = (project_id, Sha256::digest(request.encode_to_vec()).into());
-        let mut scoring = self.join(key.clone(), request);
-        let finished = tokio::time::timeout(ANSWER_WITHIN, scoring.wait_for(Option::is_some))
-            .await
-            .map(|result| result.map(|result| result.clone().map(|(_, response)| response)));
-        match finished {
-            Ok(Ok(Some(response))) => {
-                if !response.error.is_empty() {
-                    self.forget(&key, &scoring);
+        let hash = Sha256::digest(request.encode_to_vec());
+        let key: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let began = Instant::now();
+        let scored = loop {
+            let left = ANSWER_WITHIN.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                return Err(unavailable("scoring is still running"));
+            }
+            let asked = self.outputs.ask(project_id, &key, HOLD).await;
+            match asked.map_err(|error| unavailable(&error.to_string()))? {
+                Asked::Mine(claim) => {
+                    let run = tokio::spawn(self.clone().run(claim, request.clone()));
+                    let _ = tokio::time::timeout(left, run).await;
                 }
-                Response::ok(response)
+                Asked::Running => tokio::time::sleep(LOOK).await,
+                Asked::Done(scored) => break scored,
             }
-            Ok(_) => {
-                self.forget(&key, &scoring);
-                Err(ConnectError::new(ErrorCode::Internal, "scoring stopped"))
+        };
+        let response: ScoreOutputResponse = serde_json::from_value(scored.state.clone())
+            .map_err(|error| ConnectError::new(ErrorCode::Internal, error.to_string()))?;
+        if !response.error.is_empty() {
+            // It starts again when it is asked for again, because this caller has its charges.
+            if let Err(error) = self.outputs.done(iter::once(&scored)).await {
+                tracing::warn!(?error, "a failed scoring stays for some minutes");
             }
-            Err(_) => Err(ConnectError::new(
-                ErrorCode::Unavailable,
-                "scoring is still running",
-            )),
         }
-    }
-
-    async fn import_history(
-        &self,
-        ctx: RequestContext,
-        request: ServiceRequest<'_, ImportHistoryRequest>,
-    ) -> ServiceResult<ImportHistoryResponse> {
-        let project_id = authorized_project(&ctx)?;
-        let request = request.to_owned_message();
-        let past: Vec<PastEval> = request
-            .evaluations
-            .into_iter()
-            .map(|past| PastEval {
-                span_id: past.span_id,
-                trace_id: past.trace_id,
-                evaluation: from_struct(past.evaluation.into_option().unwrap_or_default()),
-                at_ms: past.scored_at_ms,
-            })
-            .collect();
-        let mut events = Vec::with_capacity(request.signal_events.len());
-        for event in request.signal_events {
-            events.push(PgSignalEventRow {
-                id: normalize_uuid(&event.id)
-                    .map_err(|e| ConnectError::new(ErrorCode::InvalidArgument, e.to_string()))?,
-                signal_type: event.signal_type,
-                trace_id: event.trace_id,
-                message: event.message,
-                details: from_struct(event.details.into_option().unwrap_or_default()),
-                dedupe_key: event.dedupe_key,
-                occurred_at_ms: event.occurred_at_ms,
-                seen_at_ms: event.seen_at_ms,
-                conversation_id: Some(event.conversation_id).filter(|id| !id.is_empty()),
-            });
-        }
-        let failed =
-            |error: anyhow::Error| ConnectError::new(ErrorCode::Internal, error.to_string());
-        let project = self
-            .pool
-            .get_or_open_async(&project_id)
-            .await
-            .map_err(failed)?;
-        let imported = blocking(move || {
-            let evaluations = project.eval_store.import_past(&past)?;
-            let signal_events = import_signal_events(&project, events)?;
-            Ok(ImportHistoryResponse {
-                evaluations: evaluations as i64,
-                signal_events: signal_events as i64,
-                ..Default::default()
-            })
-        })
-        .await
-        .map_err(failed)?;
-        Response::ok(imported)
+        Response::ok(response)
     }
 }
 
-fn authorized_project(ctx: &RequestContext) -> Result<String, ConnectError> {
-    let project: Option<&ScoringProject> = ctx.extensions().get();
-    project
-        .map(|project| project.0.clone())
-        .ok_or_else(|| ConnectError::new(ErrorCode::PermissionDenied, "service token required"))
+fn unavailable(reason: &str) -> ConnectError {
+    ConnectError::new(ErrorCode::Unavailable, reason)
 }
 
 /// Every criterion sent applies to the output, whatever the span its row names.
-fn matrix_row(project_id: &str, criterion: &Criterion) -> Option<EvalMatrixRow> {
+fn matrix_row(criterion: &Criterion) -> Option<EvalMatrixRow> {
     let options: Vec<JudgeOption> = criterion
         .options
         .iter()
@@ -236,15 +166,12 @@ fn matrix_row(project_id: &str, criterion: &Criterion) -> Option<EvalMatrixRow> 
         })
         .collect();
     Some(EvalMatrixRow {
-        id: None,
-        project_id: project_id.to_string(),
         capability_id: None,
         name: criterion.name.clone(),
         row_type: EvalRowType::parse(&criterion.r#type)?,
         source: criterion.source.clone(),
         span_type: String::new(),
         span_name: String::new(),
-        enabled: true,
         judge_options: (!options.is_empty()).then_some(options),
     })
 }

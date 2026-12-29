@@ -17,12 +17,8 @@ pub const TRACE_SPAN_CAP: usize = 2_000;
 pub const JEV_STATE_LIMIT: usize = 30_000;
 /// Cap on per-span expectation judge calls.
 pub const MAX_EXPECTATIONS: usize = 64;
-/// Maximum concurrent span evaluations inside a batch.
-pub const MAX_CONCURRENT_SPANS: usize = 64;
 /// Process-wide cap on concurrent Jev / explanation HTTP calls.
 pub const MAX_CONCURRENT_JUDGES: usize = 32;
-/// Stale claim expiry (10 minutes), matching Python `CLAIM_TTL`.
-pub const CLAIM_TTL_MS: i64 = 10 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,54 +50,37 @@ pub struct JudgeOption {
     pub score: f64,
 }
 
-/// Mirrors `overbae.models.EvalMatrix` (plus optional benchmark `judge_options`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A check, as `overbae.models.EvalMatrix` has it, with the answers a benchmark allows.
+#[derive(Debug, Clone, PartialEq)]
 pub struct EvalMatrixRow {
-    pub id: Option<String>,
-    pub project_id: String,
     pub capability_id: Option<String>,
     pub name: String,
     pub row_type: EvalRowType,
     pub source: String,
     pub span_type: String,
     pub span_name: String,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_options: Option<Vec<JudgeOption>>,
 }
 
 impl EvalMatrixRow {
-    pub fn deterministic(project_id: impl Into<String>, name: impl Into<String>) -> Self {
+    /// The shipped check of this name.
+    pub fn deterministic(name: impl Into<String>) -> Self {
         Self {
-            id: None,
-            project_id: project_id.into(),
             capability_id: None,
             name: name.into(),
             row_type: EvalRowType::Deterministic,
             source: String::new(),
             span_type: String::new(),
             span_name: String::new(),
-            enabled: true,
             judge_options: None,
         }
     }
 
-    pub fn llm(
-        project_id: impl Into<String>,
-        name: impl Into<String>,
-        expectation: impl Into<String>,
-    ) -> Self {
+    pub fn llm(name: impl Into<String>, expectation: impl Into<String>) -> Self {
         Self {
-            id: None,
-            project_id: project_id.into(),
-            capability_id: None,
-            name: name.into(),
             row_type: EvalRowType::Llm,
             source: expectation.into(),
-            span_type: String::new(),
-            span_name: String::new(),
-            enabled: true,
-            judge_options: None,
+            ..Self::deterministic(name)
         }
     }
 
@@ -178,8 +157,7 @@ impl Metric {
     }
 }
 
-/// Wire shape stored inside `span_evals.metrics` / `eval_scores.metrics`,
-/// matching Python `Metric.as_dict(row_type)`.
+/// A check's result as `ScoreRecord::metrics` holds it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpanMetric {
     #[serde(rename = "type")]
@@ -191,50 +169,22 @@ pub struct SpanMetric {
     pub error: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The final result of a span. It can be one without a number.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpanEvalState {
-    pub span_id: String,
-    pub trace_id: String,
-    pub version: u32,
     pub intent: String,
-    pub fingerprint: String,
-    /// `true` once the span has a final evaluation (even if `score` is `None`).
-    pub has_score: bool,
     pub score: Option<f64>,
     pub metrics: BTreeMap<String, SpanMetric>,
-    pub partial: BTreeMap<String, SpanMetric>,
-    pub attempts: u32,
+    /// The judge's last error, when it left a check without an answer.
     pub error: String,
 }
 
-impl SpanEvalState {
-    pub fn empty(span_id: impl Into<String>, trace_id: impl Into<String>) -> Self {
-        Self {
-            span_id: span_id.into(),
-            trace_id: trace_id.into(),
-            version: 0,
-            intent: String::new(),
-            fingerprint: String::new(),
-            has_score: false,
-            score: None,
-            metrics: BTreeMap::new(),
-            partial: BTreeMap::new(),
-            attempts: 0,
-            error: String::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The final result of a trace.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TrajectoryEvalState {
-    pub trace_id: String,
-    pub root_span_id: String,
-    pub span_count: usize,
-    pub has_trajectory: bool,
     pub score: Option<f64>,
     pub passed: Option<bool>,
     pub metrics: BTreeMap<String, Metric>,
-    pub attempts: u32,
 }
 
 /// `None` when nothing was scored (every metric abstained or errored).
@@ -262,7 +212,7 @@ pub fn is_failing(score: Option<f64>) -> bool {
 }
 
 /// The trace root, or the topmost span of a capability: the span that carries its answer.
-pub fn answers_for_capability(span: &SpanRecord, trace: &HashMap<String, SpanRecord>) -> bool {
+pub fn answers_for_capability(span: &SpanRecord, trace: &HashMap<&str, &SpanRecord>) -> bool {
     if evidence::is_root(span) {
         return true;
     }

@@ -1,26 +1,12 @@
 # syntax=docker/dockerfile:1
-# Build unified Rust server binary against official prebuilt DuckDB v2.0.0.
+# Build the Rust server against DuckDB's own shared library.
 # Context is the repo root: docker build -f collector/Dockerfile .
 # The Console calls this process over ConnectRPC.
 FROM rust:1-bookworm AS rust-builder
 COPY --from=bufbuild/buf:1 /usr/local/bin/buf /usr/local/bin/buf
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    protobuf-compiler \
-    cmake \
-    g++ \
-    pkg-config \
-    libssl-dev \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
 ARG TARGETARCH
-RUN case "$TARGETARCH" in \
-      amd64|arm64) ;; \
-      *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; \
-    esac \
-    && mkdir -p /opt/duckdb \
-    && curl -fsSL "https://install.duckdb.org/v2.0.0/duckdb-shared-libs-linux-$TARGETARCH.tar.gz" \
-       | tar -xzf - -C /opt/duckdb \
+COPY scripts/install_duckdb.sh /tmp/install_duckdb.sh
+RUN bash /tmp/install_duckdb.sh "$TARGETARCH" \
     && cp /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so \
     && ldconfig
 WORKDIR /app
@@ -35,17 +21,15 @@ RUN for package in packages/*/; do \
       && echo 'fn main() {}' > "$package/build.rs" || exit 1; \
     done \
     && echo 'fn main() {}' > packages/server/src/main.rs \
-    && echo 'fn main() {}' > packages/otel/src/main.rs \
-    && cargo build --release --locked --no-default-features -p server \
+    && cargo build --release --locked -p server \
     && cargo clean --release $(for package in packages/*/; do echo "-p $(basename "$package")"; done) \
     && rm -r packages
-COPY buf.yaml buf.lock ./
+COPY buf.yaml ./
 COPY api/ ./api/
-COPY scripts/connect_rust.rs ./scripts/connect_rust.rs
 COPY packages/ ./packages/
 # The checks and the runner that isolates them are compiled into the server.
 COPY overbae/innermind/checks/ ./overbae/innermind/checks/
-RUN cargo build --release --no-default-features -p server \
+RUN cargo build --release -p server \
     && cp /app/target/release/server /app/server-bin
 
 # Official Caddy release binaries are static, so the alpine image's binary runs on glibc.
@@ -60,6 +44,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=rust-builder /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so
+COPY --from=rust-builder /root/.duckdb/extensions /usr/local/lib/duckdb-extensions
+ENV DUCKDB_EXTENSION_DIRECTORY=/usr/local/lib/duckdb-extensions
 RUN ldconfig
 COPY --from=rust-builder /app/server-bin /usr/local/bin/server
 COPY --from=caddy-bin /usr/bin/caddy /usr/bin/caddy

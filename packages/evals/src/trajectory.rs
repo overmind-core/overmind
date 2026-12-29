@@ -1,15 +1,18 @@
-//! Trace/trajectory-level evaluation, matching `overbae/innermind/trajectory.py`:
-//! - Single-span trace: `outcome` only.
-//! - Multi-span trace: `outcome`, `weakest_step`, `efficiency`, `path_judge`, `reference`.
+//! The checks of a whole trace. One with a single span has its `outcome` only, the others have
+//! `weakest_step`, `efficiency`, `path_judge` and, when the root names one, `reference` too.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
+};
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use trace_types::SpanRecord;
 
 use crate::{
     evidence,
-    jev::{DecisionBackend, DecisionError, judge_expectation},
+    jev::{ChoiceQuestion, DecisionBackend, DecisionError, judge_expectation},
     model::{
         FAIL_BELOW, JEV_STATE_LIMIT, MAX_ATTEMPTS, Metric, SpanEvalState, TrajectoryEvalState,
         answers_for_capability, is_failing, mean_of,
@@ -22,7 +25,16 @@ const EFFICIENCY_EXPECTATION: &str =
     "The agent makes no redundant calls and recovers from every error.";
 const PATH_JUDGE_EXPECTATION: &str = "Each step moves toward the intent, no step is unnecessary or out of order, and the agent recovers sensibly from errors.";
 const REFERENCE_EXPECTATION: &str = "The agent calls the reference tools in order.";
-const PATH_STEP_CHARS: usize = 300;
+/// The question and its options are sent beside the state.
+const PATH_STATE_BYTES: usize = JEV_STATE_LIMIT - 2_000;
+const PATH_INTENT_CHARS: usize = 4_000;
+const PATH_ERROR_CHARS: usize = 300;
+/// The longest output shown of a step: the first of these at which every step fits.
+const PATH_OUTPUT_CHARS: [usize; 4] = [1_500, 1_000, 600, 300];
+/// Room for the entry that counts the steps left out.
+const PATH_OMITTED_BYTES: usize = 60;
+/// A shorter output can occur in a message by chance.
+const PATH_REPEAT_CHARS: usize = 20;
 
 pub fn is_in_order(expected: &[String], actual: &[String]) -> bool {
     let mut idx = 0usize;
@@ -47,28 +59,9 @@ pub fn roots_of(spans: &[SpanRecord]) -> Vec<&SpanRecord> {
     spans.iter().filter(|s| evidence::is_root(s)).collect()
 }
 
-pub fn is_ready(
-    spans: &[SpanRecord],
-    span_evals: &HashMap<String, SpanEvalState>,
-    existing_trajectory: Option<&TrajectoryEvalState>,
-) -> bool {
-    let roots = roots_of(spans);
-    if roots.len() != 1 {
-        return false;
-    }
-    if existing_trajectory.is_some_and(|t| t.has_trajectory) {
-        return false;
-    }
-    spans
-        .iter()
-        .all(|s| span_evals.get(&s.span_id).is_some_and(|e| e.has_score))
-}
-
 fn eval_outcome(spans: &[SpanRecord], span_evals: &HashMap<String, SpanEvalState>) -> Metric {
-    let trace_map: HashMap<String, SpanRecord> = spans
-        .iter()
-        .map(|s| (s.span_id.clone(), s.clone()))
-        .collect();
+    let trace_map: HashMap<&str, &SpanRecord> =
+        spans.iter().map(|s| (s.span_id.as_str(), s)).collect();
     let score = mean_of(
         spans
             .iter()
@@ -169,6 +162,133 @@ fn eval_efficiency(spans: &[SpanRecord]) -> Metric {
     Metric::scored(EFFICIENCY_EXPECTATION, score, "", measured.join(", "))
 }
 
+/// What one span added to the run.
+struct PathStep<'a> {
+    span: &'a SpanRecord,
+    input: String,
+    output: String,
+}
+
+impl PathStep<'_> {
+    fn shown(&self, output_chars: usize) -> Value {
+        let mut step = Map::new();
+        step.insert("name".into(), json!(self.span.name));
+        step.insert(
+            "type".into(),
+            json!(evidence::classify_span_type(self.span)),
+        );
+        if evidence::status(self.span) == "error" {
+            step.insert("status".into(), json!("error"));
+            if !self.span.status_message.is_empty() {
+                let error = clip_middle(&self.span.status_message, PATH_ERROR_CHARS);
+                step.insert("error".into(), json!(error));
+            }
+        }
+        if !self.input.is_empty() {
+            let input = clip_middle(&self.input, output_chars / 2);
+            step.insert("input".into(), json!(input));
+        }
+        if !self.output.is_empty() {
+            let output = clip_middle(&self.output, output_chars);
+            step.insert("output".into(), json!(output));
+        }
+        Value::Object(step)
+    }
+}
+
+/// The steps in the order they finished, so a group's result follows the work inside it and the
+/// root's answer comes last.
+fn path_steps<'a>(spans: &'a [SpanRecord], intent: &str) -> Vec<PathStep<'a>> {
+    let groups: HashSet<&str> = spans
+        .iter()
+        .filter_map(|span| span.parent_span_id.as_deref())
+        .collect();
+    let mut finished: Vec<&SpanRecord> = spans.iter().collect();
+    finished.sort_by_key(|span| {
+        (
+            span.end_time_ns.max(span.start_time_ns),
+            Reverse(span.start_time_ns),
+            evidence::is_root(span),
+        )
+    });
+
+    let mut steps: Vec<PathStep> = Vec::new();
+    // What a model call can be told that is listed already: the request, then any result since the
+    // call before.
+    let (mut request, mut since) = (Some(intent), 0);
+    for span in finished {
+        let is_group = groups.contains(span.span_id.as_str());
+        let is_model = !is_group && evidence::is_llm(span);
+        let failed = evidence::status(span) == "error";
+        let output = evidence::read_output(span);
+        // A group, or a step that hands text on, is plumbing unless it brings a new output.
+        if !failed && !is_model && (is_group || !evidence::is_tool(span)) {
+            let adds_nothing = if output.is_empty() {
+                is_group
+            } else {
+                steps.iter().any(|step| step.output == output)
+            };
+            if adds_nothing {
+                continue;
+            }
+        }
+        let input = if is_group {
+            String::new()
+        } else if is_model {
+            // The whole conversation so far would show every call as the same system prompt.
+            let told = evidence::newest_message(span).unwrap_or_else(|| evidence::read_input(span));
+            let listed = steps[since..]
+                .iter()
+                .map(|step| step.output.as_str())
+                .chain(request.take())
+                .filter(|text| !text.is_empty())
+                .any(|text| {
+                    text.contains(&told)
+                        || (text.chars().nth(PATH_REPEAT_CHARS - 1).is_some()
+                            && told.contains(text))
+                });
+            since = steps.len();
+            if listed { String::new() } else { told }
+        } else {
+            evidence::read_input(span)
+        };
+        if failed || !input.is_empty() || !output.is_empty() {
+            steps.push(PathStep {
+                span,
+                input,
+                output,
+            });
+        }
+    }
+    steps
+}
+
+/// As much of every step as fits in `room` bytes. A run that is still too long loses its middle.
+fn fit_steps(steps: &[PathStep], room: usize) -> Vec<Value> {
+    let mut shown = Vec::new();
+    for output_chars in PATH_OUTPUT_CHARS {
+        shown = steps.iter().map(|step| step.shown(output_chars)).collect();
+        if json_bytes(&shown) <= room {
+            return shown;
+        }
+    }
+    let mut used = PATH_OMITTED_BYTES;
+    let (mut head, mut tail) = (0, shown.len());
+    while head < tail {
+        let from_head = head <= shown.len() - tail;
+        let next = if from_head { head } else { tail - 1 };
+        used += json_bytes(&shown[next]) + 1;
+        if used > room {
+            break;
+        }
+        if from_head { head += 1 } else { tail -= 1 }
+    }
+    if head < tail {
+        shown.splice(head..tail, [json!({ "omitted_steps": tail - head })]);
+    }
+    shown
+}
+
 async fn eval_path_judge(
     backend: &dyn DecisionBackend,
     project_id: &str,
@@ -176,56 +296,50 @@ async fn eval_path_judge(
     span_evals: &HashMap<String, SpanEvalState>,
 ) -> Result<Metric, DecisionError> {
     let root = roots_of(spans)[0];
+    // A root that only wraps the agent has no input; the agent below it does.
     let intent = span_evals
         .get(&root.span_id)
-        .map(|e| e.intent.as_str())
-        .unwrap_or("");
-    if intent.is_empty() {
-        return Ok(Metric::errored(
+        .map(|eval| eval.intent.trim().to_string())
+        .filter(|intent| !intent.is_empty())
+        .or_else(|| {
+            spans
+                .iter()
+                .map(evidence::read_input)
+                .find(|input| !input.is_empty())
+        });
+    let Some(intent) = intent else {
+        return Ok(Metric::abstained(
             PATH_JUDGE_EXPECTATION,
-            "root span has no intent",
+            "no input recorded",
+        ));
+    };
+    let steps = path_steps(spans, &intent);
+    if steps.len() < 2 {
+        return Ok(Metric::abstained(
+            PATH_JUDGE_EXPECTATION,
+            "fewer than two steps recorded",
         ));
     }
 
-    let mut steps: Vec<Value> = spans
-        .iter()
-        .filter(|s| s.span_id != root.span_id)
-        .map(|s| {
-            let score = span_evals.get(&s.span_id).and_then(|e| e.score);
-            json!({
-                "name": s.name,
-                "type": evidence::classify_span_type(s),
-                "status": evidence::status(s),
-                "score": score,
-                "input": clip_chars(&evidence::read_input(s), PATH_STEP_CHARS),
-                "output": clip_chars(&evidence::read_output(s), PATH_STEP_CHARS),
-            })
-        })
-        .collect();
-
-    let root_output = evidence::read_output(root);
-    let state = loop {
-        let mut map = Map::new();
-        map.insert("intent".into(), Value::String(intent.to_string()));
-        map.insert(
-            "expectation".into(),
-            Value::String(PATH_JUDGE_EXPECTATION.to_string()),
-        );
-        map.insert(
-            "input".into(),
-            Value::String(serde_json::to_string(&steps).unwrap_or_else(|_| "[]".into())),
-        );
-        map.insert("output".into(), Value::String(root_output.clone()));
-        let size = serde_json::to_vec(&map).map(|b| b.len()).unwrap_or(0);
-        if size <= JEV_STATE_LIMIT || steps.len() <= 2 {
-            break map;
-        }
-        // Keep the first and last steps; the middle of a long run is the least telling.
-        let mid = steps.len() / 2;
-        steps.remove(mid);
-    };
-
-    judge_expectation(backend, project_id, &state, PATH_JUDGE_EXPECTATION, None, None).await
+    let mut state = Map::new();
+    state.insert(
+        "intent".into(),
+        json!(clip_middle(&intent, PATH_INTENT_CHARS)),
+    );
+    state.insert("expectation".into(), json!(PATH_JUDGE_EXPECTATION));
+    state.insert("steps".into(), json!([]));
+    let room = PATH_STATE_BYTES.saturating_sub(json_bytes(&state));
+    state.insert("steps".into(), Value::Array(fit_steps(&steps, room)));
+    let question = ChoiceQuestion::path();
+    judge_expectation(
+        backend,
+        project_id,
+        &state,
+        PATH_JUDGE_EXPECTATION,
+        Some(&question),
+        None,
+    )
+    .await
 }
 
 fn eval_reference(spans: &[SpanRecord]) -> Option<Metric> {
@@ -263,8 +377,22 @@ fn eval_reference(spans: &[SpanRecord]) -> Option<Metric> {
     ))
 }
 
-fn clip_chars(s: &str, max_chars: usize) -> String {
-    s.chars().take(max_chars).collect()
+fn json_bytes(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
+}
+
+/// The first two thirds and the last third of a text over `max_chars`, and how much is gone.
+fn clip_middle(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let head_chars = max_chars * 2 / 3;
+    let tail_chars = max_chars - head_chars;
+    let head: String = text.chars().take(head_chars).collect();
+    let tail: String = text.chars().skip(count - tail_chars).collect();
+    let cut = count - max_chars;
+    format!("{head} …[{cut} characters cut]… {tail}")
 }
 
 fn format_g(v: f64) -> String {
@@ -277,23 +405,14 @@ fn format_g(v: f64) -> String {
     }
 }
 
-pub struct TrajectoryEvalOptions<'a> {
-    pub project_id: &'a str,
-    pub judge: bool,
-    pub last_attempt: bool,
-    pub attempts: u32,
-}
-
-/// Evaluates a complete single-root trace.
-///
-/// Mirrors `overbae/innermind/trajectory.py::TrajectoryProcessor.evaluate`.
+/// Judges a trace with one root whose spans all have their result. Without a `judge` the check
+/// that needs one gets an error in place of a score.
 pub async fn evaluate_trajectory(
-    backend: &dyn DecisionBackend,
+    judge: Option<&dyn DecisionBackend>,
+    project_id: &str,
     spans: &[SpanRecord],
     span_evals: &HashMap<String, SpanEvalState>,
-    opts: TrajectoryEvalOptions<'_>,
 ) -> Result<TrajectoryEvalState, DecisionError> {
-    let root = roots_of(spans)[0];
     let mut metrics = BTreeMap::new();
 
     let outcome = eval_outcome(spans, span_evals);
@@ -306,24 +425,12 @@ pub async fn evaluate_trajectory(
         }
         metrics.insert("efficiency".to_string(), eval_efficiency(spans));
 
-        let path_metric = if !opts.judge {
-            Metric::errored(
+        let path_metric = match judge {
+            Some(judge) => eval_path_judge(judge, project_id, spans, span_evals).await?,
+            None => Metric::errored(
                 PATH_JUDGE_EXPECTATION,
                 format!("scoring failed after {MAX_ATTEMPTS} attempts"),
-            )
-        } else {
-            match eval_path_judge(backend, opts.project_id, spans, span_evals).await {
-                Ok(m) => m,
-                Err(err) => {
-                    if !opts.last_attempt {
-                        return Err(err);
-                    }
-                    Metric::errored(
-                        PATH_JUDGE_EXPECTATION,
-                        format!("scoring failed after {MAX_ATTEMPTS} attempts"),
-                    )
-                }
-            }
+            ),
         };
         metrics.insert("path_judge".to_string(), path_metric);
 
@@ -337,20 +444,13 @@ pub async fn evaluate_trajectory(
         .any(|s| is_failing(span_evals.get(&s.span_id).and_then(|e| e.score)));
     let passed = outcome_score.map(|score| score >= FAIL_BELOW && !any_span_failing);
 
-    Ok(TrajectoryEvalState {
-        trace_id: root.trace_id.clone(),
-        root_span_id: root.span_id.clone(),
-        span_count: spans.len(),
-        has_trajectory: true,
-        score: outcome_score,
-        passed,
-        metrics,
-        attempts: opts.attempts,
-    })
+    Ok(TrajectoryEvalState { score: outcome_score, passed, metrics })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use serde_json::json;
     use trace_types::SpanUsage;
 
@@ -423,31 +523,221 @@ mod tests {
         }
     }
 
-    fn final_eval(span_id: &str, score: Option<f64>, intent: &str) -> SpanEvalState {
-        let mut e = SpanEvalState::empty(span_id, "trace-1");
-        e.has_score = true;
-        e.score = score;
-        e.intent = intent.into();
-        e
+    fn final_eval(score: Option<f64>, intent: &str) -> SpanEvalState {
+        SpanEvalState { score, intent: intent.into(), ..SpanEvalState::default() }
+    }
+
+    /// Keeps what it is asked, and finds every path bad.
+    #[derive(Default)]
+    struct StrictJudge {
+        states: Mutex<Vec<Value>>,
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl DecisionBackend for StrictJudge {
+        fn decide<'a>(
+            &'a self,
+            _project_id: &'a str,
+            _workload: &'a str,
+            _contract: &'a str,
+            state: &'a Value,
+            question: &'a ChoiceQuestion,
+        ) -> BoxFuture<'a, Result<ChoiceAnswer, DecisionError>> {
+            self.states.lock().unwrap().push(state.clone());
+            Box::pin(async move {
+                Ok(ChoiceAnswer {
+                    kind: "choice".into(),
+                    choice: "no".into(),
+                    probabilities: question
+                        .criteria
+                        .iter()
+                        .map(|(label, _)| (label.clone(), f64::from(u8::from(label == "no"))))
+                        .collect(),
+                    confidence: 1.0,
+                })
+            })
+        }
+
+        fn explain<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<String, String>> {
+            self.prompts.lock().unwrap().push(prompt.into());
+            Box::pin(async { Ok("because".into()) })
+        }
+    }
+
+    /// The path metric of a run whose spans have no other score, and what the judge was asked.
+    async fn judged_path(spans: &[SpanRecord]) -> (Metric, Vec<Value>, Vec<String>) {
+        let trace: HashMap<&str, &SpanRecord> =
+            spans.iter().map(|s| (s.span_id.as_str(), s)).collect();
+        let evals = spans
+            .iter()
+            .map(|s| {
+                (
+                    s.span_id.clone(),
+                    final_eval(None, &evidence::read_intent(s, &trace, "")),
+                )
+            })
+            .collect();
+        let judge = StrictJudge::default();
+        let mut result = evaluate_trajectory(Some(&judge), "p1", spans, &evals)
+            .await
+            .unwrap();
+        (
+            result.metrics.remove("path_judge").unwrap(),
+            judge.states.into_inner().unwrap(),
+            judge.prompts.into_inner().unwrap(),
+        )
+    }
+
+    fn timed(
+        (id, parent): (&str, Option<&str>),
+        name: &str,
+        span_type: &str,
+        (start, end): (i64, i64),
+        attrs: Value,
+    ) -> SpanRecord {
+        SpanRecord {
+            start_time_ns: start,
+            end_time_ns: end,
+            ..span(id, parent, name, span_type, 1, attrs, SpanUsage::default())
+        }
+    }
+
+    fn chat(messages: &[(&str, &str)]) -> String {
+        let messages: Vec<Value> = messages
+            .iter()
+            .map(|(role, text)| json!({ "role": role, "parts": [{ "type": "text", "content": text }] }))
+            .collect();
+        json!(messages).to_string()
+    }
+
+    #[tokio::test]
+    async fn the_path_judge_reads_what_each_step_did() {
+        let order = format!("order 42 {} status: delivered", "x".repeat(20_000));
+        let asked = [
+            ("system", "You are a support agent."),
+            ("user", "Refund order 42"),
+        ];
+        let told = [
+            asked[0],
+            asked[1],
+            ("assistant", "I look it up."),
+            ("tool", &order),
+        ];
+        let spans = [
+            timed(("r", None), "main", "workflow", (0, 100), json!({})),
+            timed(
+                ("a", Some("r")),
+                "agent",
+                "workflow",
+                (1, 99),
+                json!({ "overmind.input": "Refund order 42", "overmind.output": "Refunded." }),
+            ),
+            timed(
+                ("m1", Some("a")),
+                "plan",
+                "llm_call",
+                (2, 10),
+                json!({ "gen_ai.input.messages": chat(&asked), "overmind.output": "I look it up." }),
+            ),
+            timed(
+                ("t", Some("a")),
+                "lookup_order",
+                "tool_call",
+                (11, 20),
+                json!({ "overmind.input": "42", "overmind.output": order }),
+            ),
+            timed(
+                ("m2", Some("a")),
+                "reply",
+                "llm_call",
+                (21, 98),
+                json!({ "gen_ai.input.messages": chat(&told), "overmind.output": "Refunded." }),
+            ),
+        ];
+
+        let (metric, states, prompts) = judged_path(&spans).await;
+
+        assert_eq!(metric.score, Some(0.0), "{metric:?}");
+        assert_eq!(states[0]["intent"], "Refund order 42");
+        let steps = states[0]["steps"].as_array().unwrap();
+        // The agent's own answer is the last call's, and the root recorded nothing.
+        let names: Vec<_> = steps
+            .iter()
+            .map(|step| step["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["plan", "lookup_order", "reply"]);
+        let found = steps[1]["output"].as_str().unwrap();
+        assert!(found.starts_with("order 42") && found.ends_with("status: delivered"));
+        // Neither the system prompt nor the result above is shown as the reply's input.
+        assert_eq!(steps[2].get("input"), None);
+        assert!(prompts[0].contains("the path falls short"));
+    }
+
+    #[tokio::test]
+    async fn a_run_without_a_path_is_not_judged() {
+        let root = |attrs| timed(("r", None), "agent", "workflow", (0, 100), attrs);
+        let step = timed(
+            ("s", Some("r")),
+            "classify",
+            "function",
+            (1, 2),
+            json!({ "overmind.output": "billing" }),
+        );
+        let request = json!({ "overmind.input": "Sort this ticket" });
+        let answered =
+            json!({ "overmind.input": "Sort this ticket", "overmind.output": "Sent to billing." });
+
+        for (root, reason) in [
+            (root(request), "fewer than two steps recorded"),
+            (root(json!({})), "no input recorded"),
+        ] {
+            let (metric, states, _) = judged_path(&[root, step.clone()]).await;
+            assert_eq!((metric.verdict.as_str(), metric.score), ("abstain", None));
+            assert_eq!(metric.reason, reason);
+            assert!(states.is_empty());
+        }
+
+        let (metric, states, _) = judged_path(&[root(answered), step]).await;
+        assert_eq!(metric.verdict, "no");
+        assert_eq!(states[0]["steps"][1]["output"], "Sent to billing.");
+    }
+
+    #[tokio::test]
+    async fn a_long_run_loses_its_middle_and_says_so() {
+        let request = json!({ "overmind.input": "r".repeat(700_000) });
+        let mut spans = vec![timed(("r", None), "agent", "workflow", (0, 9_999), request)];
+        for i in 0..900 {
+            let attrs = json!({ "overmind.input": "q".repeat(5_000), "overmind.output": format!("{i}é").repeat(900) });
+            let id = i.to_string();
+            spans.push(timed(
+                (&id, Some("r")),
+                &format!("step {i}"),
+                "tool_call",
+                (i, i + 1),
+                attrs,
+            ));
+        }
+
+        let (_, states, _) = judged_path(&spans).await;
+
+        assert!(serde_json::to_vec(&states[0]).unwrap().len() <= JEV_STATE_LIMIT);
+        let steps = states[0]["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["name"], "step 0");
+        assert_eq!(steps.last().unwrap()["name"], "step 899");
+        let omitted = steps
+            .iter()
+            .find_map(|step| step["omitted_steps"].as_u64())
+            .unwrap();
+        assert!(steps.len() > 20, "{}", steps.len());
+        assert_eq!(steps.len() as u64 - 1 + omitted, 900);
     }
 
     #[tokio::test]
     async fn single_step_runs_outcome_only() {
         let root = span("r", None, "agent", "llm_call", 1, json!({}), SpanUsage::default());
-        let evals = HashMap::from([("r".into(), final_eval("r", Some(0.9), "greet"))]);
-        let res = evaluate_trajectory(
-            &StaticBackend,
-            &[root],
-            &evals,
-            TrajectoryEvalOptions {
-                project_id: "p1",
-                judge: true,
-                last_attempt: true,
-                attempts: 1,
-            },
-        )
-        .await
-        .unwrap();
+        let evals = HashMap::from([("r".into(), final_eval(Some(0.9), "greet"))]);
+        let res =
+            evaluate_trajectory(Some(&StaticBackend), "p1", &[root], &evals).await.unwrap();
         assert_eq!(res.metrics.len(), 1);
         assert!(res.metrics.contains_key("outcome"));
         assert_eq!(res.passed, Some(true));
@@ -518,27 +808,16 @@ mod tests {
         );
         let spans = vec![root, t1, t1_dup, t2_err, t2_ok, llm];
         let evals = HashMap::from([
-            ("r".into(), final_eval("r", Some(0.9), "book a flight")),
-            ("t1".into(), final_eval("t1", Some(1.0), "book a flight")),
-            ("t1b".into(), final_eval("t1b", Some(0.4), "book a flight")),
-            ("t2e".into(), final_eval("t2e", None, "book a flight")),
-            ("t2o".into(), final_eval("t2o", Some(1.0), "book a flight")),
-            ("l1".into(), final_eval("l1", Some(0.8), "book a flight")),
+            ("r".into(), final_eval(Some(0.9), "book a flight")),
+            ("t1".into(), final_eval(Some(1.0), "book a flight")),
+            ("t1b".into(), final_eval(Some(0.4), "book a flight")),
+            ("t2e".into(), final_eval(None, "book a flight")),
+            ("t2o".into(), final_eval(Some(1.0), "book a flight")),
+            ("l1".into(), final_eval(Some(0.8), "book a flight")),
         ]);
 
-        let res = evaluate_trajectory(
-            &StaticBackend,
-            &spans,
-            &evals,
-            TrajectoryEvalOptions {
-                project_id: "p1",
-                judge: true,
-                last_attempt: true,
-                attempts: 1,
-            },
-        )
-        .await
-        .unwrap();
+        let res =
+            evaluate_trajectory(Some(&StaticBackend), "p1", &spans, &evals).await.unwrap();
 
         assert_eq!(res.metrics.len(), 5);
         assert_eq!(res.metrics["outcome"].score, Some(0.9));

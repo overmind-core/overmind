@@ -1,940 +1,134 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+//! The collector over HTTP, with its loader and workers, on a real Postgres (`DATABASE_URL`).
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode},
-};
+mod common;
+
+use std::sync::{Arc, atomic::Ordering};
+
+use axum::{Router, http::StatusCode};
+use common::{Sent, collector, export, judges, pg, send, waiting};
+use controlplane::fixtures;
 use serde_json::{Value, json};
-use signals::{SignalRunner, SignalStore};
-use tower::ServiceExt;
+use uuid::Uuid;
 
-const TRACE_ERR: &str = "0af7651916cd43dd8448eb211c80319c";
-const TRACE_SLOW: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
-
-fn test_app() -> Router {
-    let trace_store = otel::Store::in_memory().unwrap();
-    let signal_store = SignalStore::in_memory().unwrap();
-    let runner = Arc::new(SignalRunner::new(
-        Arc::new(trace_store.clone()),
-        signal_store.clone(),
-    ));
-    server::router(
-        trace_store,
-        signal_store,
-        runner,
-    )
-}
-
-async fn post_json(app: &Router, path: &str, body: Value) -> (StatusCode, Value) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::post(path)
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
-}
-
-fn now_ns() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as u64
-}
-
-fn judges() -> Arc<evals::OpenRouterJevClient> {
-    Arc::new(evals::OpenRouterJevClient::new(evals::JevClientConfig::from_env()).unwrap())
-}
+const LIST: &str = "/api.v1.TraceService/ListTraces";
 
 #[tokio::test]
-async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
-    let app = test_app();
-
-    let t0 = now_ns() - 10_000_000_000;
-    let export = json!({
-        "resourceSpans": [{
-            "resource": {"attributes": [
-                {"key": "service.name", "value": {"stringValue": "support-agent"}}
-            ]},
-            "scopeSpans": [{
-                "scope": {"name": "agent", "version": "1.0"},
-                "spans": [
-                    {
-                        "traceId": TRACE_ERR,
-                        "spanId": "1111111111111111",
-                        "name": "llm.chat",
-                        "kind": 1,
-                        "startTimeUnixNano": t0.to_string(),
-                        "endTimeUnixNano": (t0 + 500_000_000).to_string(),
-                        "status": {"code": 2, "message": "upstream 502"},
-                        "attributes": [
-                            {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}},
-                            {"key": "overmind.output", "value": {"stringValue": "leaked sk-live-secret1234567890"}}
-                        ]
-                    },
-                    {
-                        "traceId": TRACE_SLOW,
-                        "spanId": "2222222222222222",
-                        "name": "agent.run",
-                        "kind": 1,
-                        "startTimeUnixNano": t0.to_string(),
-                        "endTimeUnixNano": (t0 + 7_000_000_000).to_string(),
-                        "status": {"code": 1},
-                        "attributes": [
-                            {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}}
-                        ]
-                    }
-                ]
-            }]
-        }]
-    });
-
-    let (status, _) = post_json(&app, "/api/v1/traces", export).await;
-    assert_eq!(status, StatusCode::OK);
-
-    // TraceService is still mounted on the same router.
-    let (status, traces) = post_json(&app, "/api.v1.TraceService/ListTraces", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(traces["totalCount"], "2");
-
-    // RunSignals evaluates rules over ingested traces.
-    let (status, run) = post_json(&app, "/api.v1.SignalService/RunSignals", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(run["createdCount"], "3"); // errors, secret_leak, slow_trace
-
-    // ListSignalEvents returns all 3 events with redacted secret evidence.
-    let (status, list) = post_json(&app, "/api.v1.SignalService/ListSignalEvents", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["totalCount"], "3");
-    assert_eq!(list["unseenCount"], "3");
-
-    let secret_event = list["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["signalType"] == "secret_leak")
-        .unwrap();
-    let (status, selected) = post_json(
-        &app,
-        "/api.v1.SignalService/ListSignalEvents",
-        json!({"eventId": secret_event["id"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(selected["totalCount"], "1");
-    assert_eq!(selected["events"][0]["id"], secret_event["id"]);
-    let evidence_out = secret_event["details"]["evidence"][0]["output"]
-        .as_str()
-        .unwrap();
-    assert!(!evidence_out.contains("sk-live-secret1234567890"));
-    assert!(evidence_out.contains("[REDACTED]"));
-
-    // GetSignalInsights aggregates counts and daily series.
-    let (status, insights) = post_json(
-        &app,
-        "/api.v1.SignalService/GetSignalInsights",
-        json!({"days": 14}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(insights["totalEvents"], "3");
-    assert_eq!(insights["totalUnseen"], "3");
-    assert_eq!(insights["insights"].as_array().unwrap().len(), 3);
-
-    // SetSignalSubscription disables slow_trace globally and ListSignalCatalog reflects it.
-    let (status, sub) = post_json(
-        &app,
-        "/api.v1.SignalService/SetSignalSubscription",
-        json!({
-            "serviceName": "",
-            "signalType": "slow_trace",
-            "enabled": false,
-            "config": {"threshold_ms": 8000}
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    // Proto3 JSON omits false booleans; absent means false.
-    assert!(!sub["subscription"]["enabled"].as_bool().unwrap_or(false));
-
-    let (status, catalog) =
-        post_json(&app, "/api.v1.SignalService/ListSignalCatalog", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    let slow_item = catalog["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["signalType"] == "slow_trace")
-        .unwrap();
-    assert!(!slow_item["enabled"].as_bool().unwrap_or(false));
-
-    // MarkSignalsSeen marks one event seen, then marks all remaining seen.
-    let first_id = list["events"][0]["id"].as_str().unwrap();
-    let (status, marked) = post_json(
-        &app,
-        "/api.v1.SignalService/MarkSignalsSeen",
-        json!({"ids": [first_id]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(marked["updatedCount"], "1");
-
-    let (status, marked_all) = post_json(
-        &app,
-        "/api.v1.SignalService/MarkSignalsSeen",
-        json!({"markAll": true}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(marked_all["updatedCount"], "2");
-
-    let (_, after) = post_json(
-        &app,
-        "/api.v1.SignalService/ListSignalEvents",
-        json!({"unseenOnly": true}),
-    )
-    .await;
-    assert_eq!(after["totalCount"].as_str().unwrap_or("0"), "0");
-}
-
-#[tokio::test]
-async fn serves_healthz_alongside_connect_rpcs() {
-    let trace_store = otel::Store::in_memory().unwrap();
-    let signal_store = SignalStore::in_memory().unwrap();
-    let runner = Arc::new(SignalRunner::new(
-        Arc::new(trace_store.clone()),
-        signal_store.clone(),
-    ));
-
-    let app = server::router(
-        trace_store,
-        signal_store,
-        runner,
-    );
-
-    let health = app
-        .clone()
-        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(health.status(), StatusCode::OK);
-    let health_body: Value =
-        serde_json::from_slice(&to_bytes(health.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(health_body, json!({"status": "ok"}));
-
-    let (status, traces) = post_json(&app, "/api.v1.TraceService/ListTraces", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(traces["totalCount"].as_str().unwrap_or("0"), "0");
-
-    let (status, catalog) =
-        post_json(&app, "/api.v1.SignalService/ListSignalCatalog", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!catalog["items"].as_array().unwrap().is_empty());
-}
-
-async fn send_json(
-    app: &Router,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(path);
-    for (k, v) in headers {
-        builder = builder.header(*k, *v);
-    }
-    let req = if let Some(b) = body {
-        builder
-            .header("content-type", "application/json")
-            .body(Body::from(serde_json::to_vec(&b).unwrap()))
-            .unwrap()
-    } else {
-        builder.body(Body::empty()).unwrap()
+async fn every_credential_reaches_its_own_projects_only() {
+    let store = pg().await;
+    let tenant = async |name: &str| {
+        let email = format!("{name}-{}@overmind.test", Uuid::new_v4());
+        fixtures::seed_tenant(&store, &email, false, &["read", "write"]).await.unwrap()
     };
-    let response = app.clone().oneshot(req).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let parsed = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }))
-    };
-    (status, parsed)
-}
-
-fn single_trace_export(
-    trace_id: &str,
-    span_id: &str,
-    service_name: &str,
-    output: &str,
-    error: bool,
-) -> Value {
-    let t0 = now_ns() - 5_000_000_000;
-    json!({
-        "resourceSpans": [{
-            "resource": {"attributes": [
-                {"key": "service.name", "value": {"stringValue": service_name}}
-            ]},
-            "scopeSpans": [{
-                "scope": {"name": "agent", "version": "1.0"},
-                "spans": [{
-                    "traceId": trace_id,
-                    "spanId": span_id,
-                    "name": "llm.chat",
-                    "kind": 1,
-                    "startTimeUnixNano": t0.to_string(),
-                    "endTimeUnixNano": (t0 + 400_000_000).to_string(),
-                    "status": {"code": if error { 2 } else { 1 }, "message": if error { "boom" } else { "" }},
-                    "attributes": [
-                        {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
-                        {"key": "gen_ai.request.model", "value": {"stringValue": "openai/gpt-5-mini"}},
-                        {"key": "overmind.output", "value": {"stringValue": output}},
-                        {"key": "overmind.output.label", "value": {"stringValue": "done"}}
-                    ]
-                }]
-            }]
-        }]
-    })
-}
-
-async fn test_store() -> controlplane::PgControlPlaneStore {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://overbae:overbae@127.0.0.1:5432/overbae".into());
-    controlplane::PgControlPlaneStore::connect(&url)
-        .await
-        .expect("django postgres")
-}
-
-#[tokio::test]
-async fn multi_project_isolation_single_duckdb_per_project() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "overmind_multiproj_test_{}_{}",
-        std::process::id(),
-        now_ns()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let store = test_store().await;
-    let stamp = now_ns();
-    let alice = controlplane::fixtures::seed_tenant(
-        &store,
-        &format!("alice-{stamp}@overmind.test"),
-        false,
-        &["read", "write"],
-    )
-    .await
-    .unwrap();
-    let bob = controlplane::fixtures::seed_tenant(
-        &store,
-        &format!("bob-{stamp}@overmind.test"),
-        false,
-        &["read", "write"],
-    )
-    .await
-    .unwrap();
-    let proj_a = alice.project_id.to_string();
-    let proj_b = bob.project_id.to_string();
-
-    let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
-        data_dir: tmp_dir.clone(),
-        max_open: 8,
-        ingest_buffered: true,
-        ..Default::default()
-    }));
+    let (alice, bob) = (tenant("alice").await, tenant("bob").await);
+    let reads = fixtures::seed_key(&store, alice.user_id, alice.project_id, &["read"]);
+    let reads = reads.await.unwrap();
     let auth =
         controlplane::AuthRegistry::new(store.clone(), b"test-secret".to_vec(), None).unwrap();
-    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), judges(), true);
+    let session = |user| auth.jwt().unwrap().sign("access", user, 4_102_444_800).unwrap();
+    let (alice_session, bob_session) = (session(alice.user_id), session(bob.user_id));
+    let app = collector(&store, true).await.router(auth, judges());
+    let bearer = |token: &str| format!("Bearer {token}");
 
-    let trace_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let trace_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let bearer_a = format!("Bearer {}", alice.raw_key);
-    let bearer_b = format!("Bearer {}", bob.raw_key);
-
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/v1/traces",
-        &[
-            ("authorization", &bearer_a),
-            ("x-overmind-ingest-sync", "true"),
-        ],
-        Some(single_trace_export(
-            trace_a,
-            "1111111111111111",
-            "alpha-svc",
-            "alpha error output",
-            true,
-        )),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/api/v1/traces",
-        &[
-            ("authorization", &bearer_b),
-            ("x-overmind-ingest-sync", "true"),
-        ],
-        Some(single_trace_export(
-            trace_b,
-            "2222222222222222",
-            "beta-svc",
-            "leaked sk-live-secret9876543210",
-            false,
-        )),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let db_a = tmp_dir.join("projects").join(format!("{proj_a}.duckdb"));
-    let db_b = tmp_dir.join("projects").join(format!("{proj_b}.duckdb"));
-    assert!(db_a.exists(), "expected {}", db_a.display());
-    assert!(db_b.exists(), "expected {}", db_b.display());
-
-    let (status, traces_a) = send_json(
-        &app,
-        "POST",
-        "/api.v1.TraceService/ListTraces",
-        &[("authorization", &bearer_a)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{traces_a}");
-    assert_eq!(traces_a["totalCount"], "1");
-    assert_eq!(traces_a["rows"][0]["span"]["serviceName"], "alpha-svc");
-
-    let (status, traces_b) = send_json(
-        &app,
-        "POST",
-        "/api.v1.TraceService/ListTraces",
-        &[("x-project-id", &proj_b), ("authorization", &bearer_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(traces_b["rows"][0]["span"]["serviceName"], "beta-svc");
-
-    let (status, body) = send_json(
-        &app,
-        "POST",
-        "/api.v1.TraceService/ListTraces",
-        &[("authorization", &bearer_a), ("x-project-id", &proj_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-
-    let (status, run_a) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/RunSignals",
-        &[("x-project-id", &proj_a), ("authorization", &bearer_a)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{run_a}");
-    assert_eq!(run_a["createdCount"], "1");
-    let (status, ev_a) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/ListSignalEvents",
-        &[("authorization", &bearer_a)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(ev_a["events"][0]["signalType"], "errors");
-
-    let (status, run_b) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/RunSignals",
-        &[("authorization", &bearer_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(run_b["createdCount"], "1");
-    let (_status, ev_b) = send_json(
-        &app,
-        "POST",
-        "/api.v1.SignalService/ListSignalEvents",
-        &[("authorization", &bearer_b)],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(ev_b["events"][0]["signalType"], "secret_leak");
-
-    pool.shutdown_all().await;
-    controlplane::fixtures::delete_user(&store, alice.user_id).await;
-    controlplane::fixtures::delete_user(&store, bob.user_id).await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-}
-
-#[tokio::test]
-async fn concurrent_otel_and_signals_writes_on_shared_single_project_duckdb() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "overmind_concurrent_shared_db_{}_{}",
-        std::process::id(),
-        now_ns()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-
-    let project_id = controlplane::new_project_id();
-    let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
-        data_dir: tmp_dir.clone(),
-        max_open: 4,
-        ingest_buffered: false,
-        ..Default::default()
-    }));
-
-    let ctx = pool.get_or_open(&project_id).unwrap();
-    let t0 = now_ns() - 5_000_000_000;
-
-    // Seed an initial span so signals immediately have work alongside concurrent writes.
-    let initial_span = otel::SpanRecord {
-        span_id: "0000000000000001".into(),
-        trace_id: "10000000000000000000000000000001".into(),
-        parent_span_id: None,
-        name: "llm.chat".into(),
-        kind: 1,
-        start_time_ns: t0 as i64,
-        end_time_ns: (t0 + 300_000_000) as i64,
-        duration_ns: 300_000_000,
-        status_code: 2,
-        status_message: "upstream error".into(),
-        service_name: "concurrent-svc".into(),
-        resource_attrs: json!({}),
-        scope_name: "test".into(),
-        scope_version: "1.0".into(),
-        attributes: json!({"gen_ai.request.model": "openai/gpt-5-mini"}),
-        events: json!([]),
-        links: json!([]),
-        usage: otel::SpanUsage::default(),
-        received_at_ms: (t0 / 1_000_000) as i64,
-    };
-    ctx.trace_store.insert_spans(vec![initial_span]).unwrap();
-
-    let otel_store = ctx.trace_store.clone();
-    let signal_runner = Arc::clone(&ctx.signal_runner);
-
-    let otel_task = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        for i in 2..=12u64 {
-            let span = otel::SpanRecord {
-                span_id: format!("{i:016x}"),
-                trace_id: format!("100000000000000000000000000000{i:02x}"),
-                parent_span_id: None,
-                name: "llm.chat".into(),
-                kind: 1,
-                start_time_ns: (t0 + i * 1_000_000) as i64,
-                end_time_ns: (t0 + i * 1_000_000 + 250_000_000) as i64,
-                duration_ns: 250_000_000,
-                status_code: 2,
-                status_message: "concurrent error".into(),
-                service_name: "concurrent-svc".into(),
-                resource_attrs: json!({}),
-                scope_name: "test".into(),
-                scope_version: "1.0".into(),
-                attributes: json!({"gen_ai.request.model": "openai/gpt-5-mini"}),
-                events: json!([]),
-                links: json!([]),
-                usage: otel::SpanUsage::default(),
-                received_at_ms: (t0 / 1_000_000) as i64,
-            };
-            otel_store.insert_spans(vec![span])?;
-        }
-        Ok(())
-    });
-
-    let signals_task = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        for _ in 0..5 {
-            signal_runner.run_once()?;
-        }
-        Ok(())
-    });
-
-    let (r1, r2) = tokio::join!(otel_task, signals_task);
-    r1.unwrap().unwrap();
-    r2.unwrap().unwrap();
-
-    // Final convergence pass ensures all 12 traces are visible across both subsystems in ONE file.
-    ctx.signal_runner.run_once().unwrap();
-    let events = ctx
-        .signal_store
-        .list_events(&signals::ListEventsFilter::default(), 0, 50)
-        .unwrap();
-    assert_eq!(events.total_count, 12);
-
-    // Only the single <project_id>.duckdb file exists in projects/.
-    let db_files: Vec<_> = std::fs::read_dir(tmp_dir.join("projects"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".duckdb"))
-        .collect();
-    assert_eq!(db_files, vec![format!("{project_id}.duckdb")]);
-
-    pool.shutdown_all().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-}
-
-#[tokio::test]
-async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
-    // 1. Single-project router /healthz
-    let trace_store = otel::Store::in_memory().unwrap();
-    let signal_store = SignalStore::in_memory().unwrap();
-    let runner = Arc::new(SignalRunner::new(
-        Arc::new(trace_store.clone()),
-        signal_store.clone(),
-    ));
-    let single_app = server::router(
-        trace_store.clone(),
-        signal_store,
-        runner,
-    );
-
-    let (status, body) = send_json(&single_app, "GET", "/healthz", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "status": "ok" }));
-
-    trace_store.mark_invalidated("FATAL Error: database has been invalidated");
-    let (status, body) = send_json(&single_app, "GET", "/healthz", &[], None).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["status"], "unhealthy");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("invalidated")
-    );
-
-    // 2. Multi-project pool router /healthz
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "overmind_healthz_test_{}_{}",
-        std::process::id(),
-        now_ns()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let cp = test_store().await;
-    let project_id = controlplane::new_project_id();
-    let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
-        data_dir: tmp_dir.clone(),
-        max_open: 2,
-        ingest_buffered: false,
-        ..Default::default()
-    }));
-    let ctx = pool.get_or_open(&project_id).unwrap();
-    let auth = controlplane::AuthRegistry::new(cp.clone(), b"test-secret".to_vec(), None).unwrap();
-    let multi_app = server::multi_project_router(cp, auth, Arc::clone(&pool), judges(), false);
-
-    let (status, body) = send_json(&multi_app, "GET", "/healthz", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "status": "ok" }));
-
-    ctx.trace_store
-        .mark_invalidated("FATAL Error: Failed: database has been invalidated");
-    let (status, body) = send_json(&multi_app, "GET", "/healthz", &[], None).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["status"], "unhealthy");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("invalidated")
-    );
-
-    pool.shutdown_all().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-}
-
-fn scored_trace_export(trace_id: &str, service_name: &str, score: f64) -> Value {
-    let t0 = now_ns() - 5_000_000_000;
-    json!({
-        "resourceSpans": [{
-            "resource": {"attributes": [
-                {"key": "service.name", "value": {"stringValue": service_name}}
-            ]},
-            "scopeSpans": [{
-                "scope": {"name": "agent", "version": "1.0"},
-                "spans": [{
-                    "traceId": trace_id,
-                    "spanId": "5555555555555555",
-                    "name": "agent.run",
-                    "kind": 1,
-                    "startTimeUnixNano": t0.to_string(),
-                    "endTimeUnixNano": (t0 + 300_000_000).to_string(),
-                    "status": {"code": 1},
-                    "attributes": [
-                        {"key": "overmind.span.type", "value": {"stringValue": "agent"}}
-                    ],
-                    "events": [{
-                        "name": "overmind.score",
-                        "timeUnixNano": (t0 + 200_000_000).to_string(),
-                        "attributes": [
-                            {"key": "name", "value": {"stringValue": "helpfulness"}},
-                            {"key": "score", "value": {"doubleValue": score}}
-                        ]
-                    }]
-                }]
-            }]
-        }]
-    })
-}
-
-async fn rpc(app: &Router, method: &str, headers: &[(&str, &str)]) -> (StatusCode, Value) {
-    send_json(app, "POST", method, headers, Some(json!({}))).await
-}
-
-/// Without it a buffered write answers before a read can see its spans.
-const SYNC: (&str, &str) = ("x-overmind-ingest-sync", "true");
-
-#[tokio::test]
-async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "overmind_tenant_auth_test_{}_{}",
-        std::process::id(),
-        now_ns()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let store = test_store().await;
-    let stamp = now_ns();
-    let alice = controlplane::fixtures::seed_tenant(
-        &store,
-        &format!("alice-{stamp}@tenant-a.dev"),
-        false,
-        &["read", "write"],
-    )
-    .await
-    .unwrap();
-    let key_a_read =
-        controlplane::fixtures::seed_key(&store, alice.user_id, alice.project_id, &["read"])
-            .await
-            .unwrap();
-    let bob = controlplane::fixtures::seed_tenant(
-        &store,
-        &format!("bob-{stamp}@tenant-b.dev"),
-        false,
-        &["read", "write"],
-    )
-    .await
-    .unwrap();
-
-    let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
-        data_dir: tmp_dir.clone(),
-        max_open: 8,
-        ingest_buffered: true,
-        ..Default::default()
-    }));
-    let auth = controlplane::AuthRegistry::new(store.clone(), b"tenant-test-secret".to_vec(), None)
-        .unwrap();
-    let alice_jwt = auth
-        .jwt()
-        .unwrap()
-        .sign("access", alice.user_id, 4_102_444_800)
-        .unwrap();
-    let bob_jwt = auth
-        .jwt()
-        .unwrap()
-        .sign("access", bob.user_id, 4_102_444_800)
-        .unwrap();
-    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), judges(), true);
-
-    let proj_b = bob.project_id.to_string();
-    let key_a = alice.raw_key.clone();
-    let key_b = bob.raw_key.clone();
-    let key_a_bearer = format!("Bearer {key_a}");
-    let alice_bearer = format!("Bearer {alice_jwt}");
-    let bob_bearer = format!("Bearer {bob_jwt}");
-
-    for path in [
-        "/v1/traces",
-        "/api/v1/traces",
-        "/v1/metrics",
-        "/api/v1/metrics",
-        "/v1/logs",
-        "/api/v1/logs",
-    ] {
-        let (status, _) = send_json(&app, "POST", path, &[], Some(json!({}))).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    for path in ["traces", "metrics", "logs"].iter().flat_map(|kind| {
+        [format!("/v1/{kind}"), format!("/api/v1/{kind}")]
+    }) {
+        assert_eq!(send(&app, &path, &[], json!({})).await.status, StatusCode::UNAUTHORIZED);
     }
-    let forged = format!("{}x", &alice_jwt[..alice_jwt.len() - 1]);
-    for bad in ["ovr_not-a-real-key", forged.as_str(), "not-a-known-format"] {
-        let (status, _) = send_json(
-            &app,
-            "POST",
-            "/v1/traces",
-            &[("authorization", &format!("Bearer {bad}"))],
-            Some(single_trace_export(
-                "dddddddddddddddddddddddddddddddd",
-                "1111111111111111",
-                "x",
-                "x",
-                false,
-            )),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{bad}");
+    let forged = format!("{}x", &alice_session[..alice_session.len() - 1]);
+    for bad in ["ovr_not-a-real-key", &forged, "not-a-known-format"] {
+        let headers = [("authorization", bearer(bad))];
+        let refused = send(&app, "/v1/traces", &headers, export("d0", "x", "ok", false)).await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{bad}");
     }
 
-    let ingest_variants: [(&str, String, &str); 5] = [
-        (
-            "x-overmind-api-key",
-            key_a.clone(),
-            "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-        ),
-        (
-            "x-api-key",
-            key_a.clone(),
-            "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
-        ),
-        (
-            "x-auth-token",
-            key_a.clone(),
-            "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
-        ),
-        (
-            "authorization",
-            key_a_bearer.clone(),
-            "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
-        ),
-        (
-            "authorization",
-            alice_bearer.clone(),
-            "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
-        ),
+    let accepted = [
+        ("x-overmind-api-key", alice.raw_key.clone()),
+        ("x-api-key", alice.raw_key.clone()),
+        ("x-auth-token", alice.raw_key.clone()),
+        ("authorization", bearer(&alice.raw_key)),
+        ("authorization", bearer(&alice_session)),
     ];
-    for (header, value, trace_id) in &ingest_variants {
-        let (status, body) = send_json(
-            &app,
-            "POST",
-            "/v1/traces",
-            &[(header, value), SYNC],
-            Some(single_trace_export(
-                trace_id,
-                &trace_id[..16],
-                "alpha-svc",
-                "ok",
-                false,
-            )),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{header}: {body}");
+    let mut last = String::new();
+    for (index, header) in accepted.into_iter().enumerate() {
+        let body = export(&format!("a{index}"), "alpha", "ok", false);
+        let sent = send(&app, "/v1/traces", std::slice::from_ref(&header), body).await;
+        assert_eq!(sent.status, StatusCode::OK, "{header:?}: {}", sent.body);
+        last = sent.receipt.unwrap();
     }
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/v1/traces",
-        &[("x-overmind-api-key", &key_a), SYNC],
-        Some(scored_trace_export(
-            "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
-            "alpha-svc",
-            0.8,
-        )),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/api/v1/traces",
-        &[("authorization", &format!("Bearer {key_b}")), SYNC],
-        Some(single_trace_export(
-            "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
-            "2222222222222222",
-            "beta-svc",
-            "leaked sk-live-secret9876543210",
-            true,
-        )),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let body = export("b0", "beta", "leaked sk-live-secret9876543210", true);
+    let sent = send(&app, "/api/v1/traces", &[("authorization", bearer(&bob.raw_key))], body).await;
+    let bobs = sent.receipt.unwrap();
+    let read_only = [("x-overmind-api-key", reads.clone())];
+    let refused = send(&app, "/v1/traces", &read_only, export("a9", "alpha", "ok", false)).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
 
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/v1/traces",
-        &[("x-overmind-api-key", &key_a_read)],
-        Some(single_trace_export(
-            "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
-            "1111111111111111",
-            "alpha-svc",
-            "ok",
-            false,
-        )),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    for headers in [
-        vec![("authorization", key_a_bearer.as_str())],
-        vec![("x-overmind-api-key", key_a_read.as_str())],
-        vec![("authorization", alice_bearer.as_str())],
+    for credential in [
+        ("authorization", bearer(&alice.raw_key)),
+        ("x-overmind-api-key", reads),
+        ("authorization", bearer(&alice_session)),
     ] {
-        let (status, traces) = rpc(&app, "/api.v1.TraceService/ListTraces", &headers).await;
-        assert_eq!(status, StatusCode::OK, "{headers:?}: {traces}");
-        assert_eq!(traces["totalCount"], "6", "{headers:?}");
+        let headers = [credential.clone(), ("x-overmind-after", last.clone())];
+        let list = send(&app, LIST, &headers, json!({})).await;
+        assert_eq!(list.body["totalCount"], "5", "{credential:?}: {}", list.body);
+
+        let elsewhere = [credential, ("x-project-id", bob.project_id.to_string())];
+        let refused = send(&app, LIST, &elsewhere, json!({})).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert_eq!(refused.body["code"], "permission_denied");
     }
-    let (status, traces_b) = rpc(
-        &app,
-        "/api.v1.TraceService/ListTraces",
-        &[("authorization", &bob_bearer)],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(traces_b["totalCount"], "1");
-    assert_eq!(traces_b["rows"][0]["span"]["serviceName"], "beta-svc");
+    let headers = [("authorization", bearer(&bob_session)), ("x-overmind-after", bobs)];
+    let list = send(&app, LIST, &headers, json!({})).await;
+    assert_eq!(list.body["totalCount"], "1");
+    assert_eq!(list.body["rows"][0]["span"]["serviceName"], "beta");
 
-    for headers in [
-        vec![
-            ("authorization", alice_bearer.as_str()),
-            ("x-project-id", proj_b.as_str()),
-        ],
-        vec![
-            ("authorization", key_a_bearer.as_str()),
-            ("x-project-id", proj_b.as_str()),
-        ],
-    ] {
-        let (status, body) = rpc(&app, "/api.v1.TraceService/ListTraces", &headers).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}: {body}");
-        assert_eq!(body["code"], "permission_denied");
-    }
+    fixtures::delete_user(&store, alice.user_id).await;
+    fixtures::delete_user(&store, bob.user_id).await;
+}
 
-    let (status, run_b) = rpc(
-        &app,
-        "/api.v1.SignalService/RunSignals",
-        &[
-            ("authorization", &bob_bearer),
-            ("x-project-id", proj_b.as_str()),
-        ],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(run_b["createdCount"], "2");
-    let (status, ev_a) = rpc(
-        &app,
-        "/api.v1.SignalService/ListSignalEvents",
-        &[("authorization", &alice_bearer)],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(ev_a["totalCount"].as_str().unwrap_or("0"), "0");
+#[tokio::test]
+async fn an_export_becomes_a_trace_and_its_signals() {
+    let store = pg().await;
+    let auth = controlplane::AuthRegistry::new(store.clone(), b"secret".to_vec(), None).unwrap();
+    let app = collector(&store, false).await.router(auth, judges());
+    let email = format!("{}@overmind.test", Uuid::new_v4());
+    let tenant = fixtures::seed_tenant(&store, &email, false, &["read"]).await.unwrap();
+    let project = ("x-project-id", tenant.project_id.to_string());
+    let leak = export("c0", "support", "leaked sk-live-secret1234567890", true);
+    let sent = send(&app, "/v1/traces", std::slice::from_ref(&project), leak).await;
+    let headers = [project, ("x-overmind-after", sent.receipt.unwrap())];
 
+    let list = send(&app, LIST, &headers, json!({})).await;
+    assert_eq!(list.body["rows"][0]["span"]["name"], "llm.chat");
+    let run = send(&app, "/api.v1.SignalService/RunSignals", &headers, json!({})).await;
+    assert_eq!(run.status, StatusCode::OK, "{}", run.body);
+    let events = send(&app, "/api.v1.SignalService/ListSignalEvents", &headers, json!({})).await;
+    let mut found: Vec<&str> =
+        events.body["events"].as_array().unwrap().iter().filter_map(|e| e["signalType"].as_str()).collect();
+    found.sort_unstable();
+    assert_eq!(found, ["errors", "secret_leak"]);
+    assert!(!events.body.to_string().contains("secret1234567890"));
+    fixtures::delete_user(&store, tenant.user_id).await;
+}
 
-    pool.shutdown_all().await;
-    controlplane::fixtures::delete_user(&store, alice.user_id).await;
-    controlplane::fixtures::delete_user(&store, bob.user_id).await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+#[tokio::test]
+async fn a_broken_export_is_refused_and_so_is_one_that_finds_too_many_waiting() {
+    let store = pg().await;
+    let auth = controlplane::AuthRegistry::new(store.clone(), b"secret".to_vec(), None).unwrap();
+    let collector = collector(&store, false).await;
+    let backlog = Arc::clone(&collector.intake.waiting);
+    let app = collector.router(auth, judges());
+    let email = format!("{}@overmind.test", Uuid::new_v4());
+    let tenant = fixtures::seed_tenant(&store, &email, false, &["read"]).await.unwrap();
+    let project = [("x-project-id", tenant.project_id.to_string())];
+    let broken = json!({ "resourceSpans": [{ "scopeSpans": "none" }] });
+    assert_eq!(send(&app, "/v1/traces", &project, broken).await.status, StatusCode::BAD_REQUEST);
+    backlog.store(i64::MAX, Ordering::Relaxed);
+    let refused = send(&app, "/v1/traces", &project, export("e0", "agent", "ok", false)).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(waiting(&store, tenant.project_id).await, 0);
+    let Sent { status, body, .. } = common::get(&app, "/healthz").await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "status": "ok" })));
+    fixtures::delete_user(&store, tenant.user_id).await;
 }
 
 /// Answers every judge call after a pause, and counts them.
@@ -963,10 +157,10 @@ async fn slow_judge(calls: Arc<std::sync::atomic::AtomicUsize>) -> String {
 
 #[tokio::test]
 async fn scoring_takes_only_the_service_token_and_pays_once_for_a_repeated_request() {
-    let store = test_store().await;
+    let store = pg().await;
     let tenant = controlplane::fixtures::seed_tenant(
         &store,
-        &format!("scoring-{}@overmind.test", now_ns()),
+        &format!("scoring-{}@overmind.test", Uuid::new_v4()),
         false,
         &["read", "write"],
     )
@@ -991,13 +185,12 @@ async fn scoring_takes_only_the_service_token_and_pays_once_for_a_repeated_reque
         base_url: slow_judge(Arc::clone(&calls)).await,
         ..evals::JevClientConfig::from_env()
     };
-    let app = server::multi_project_router(
-        store.clone(),
-        auth,
-        Arc::new(server::ProjectStorePool::new(Default::default())),
-        Arc::new(evals::OpenRouterJevClient::new(config).unwrap()),
-        true,
-    );
+    // Each collector has a client of its own.
+    let mut apps = Vec::new();
+    for auth in [auth.clone(), auth] {
+        let judges = Arc::new(evals::OpenRouterJevClient::new(config.clone()).unwrap());
+        apps.push(collector(&store, true).await.router(auth, judges));
+    }
     let body = json!({
         "rowId": "0000000000000001",
         "input": "Question?",
@@ -1011,27 +204,34 @@ async fn scoring_takes_only_the_service_token_and_pays_once_for_a_repeated_reque
         ],
     });
     let path = "/api.v1.EvalService/ScoreOutput";
-    let score = |authorization: String| {
-        let (app, body, project) = (app.clone(), body.clone(), project.clone());
+    let score = |collector: usize, authorization: String| {
+        let (app, body, project) = (apps[collector].clone(), body.clone(), project.clone());
         async move {
             let headers = [
                 ("authorization", authorization.as_str()),
                 ("x-project-id", project.as_str()),
             ];
-            send_json(&app, "POST", path, &headers, Some(body)).await
+            let headers = headers.map(|(name, value)| (name, value.to_string()));
+            let sent = send(&app, path, &headers, body).await;
+            (sent.status, sent.body)
         }
     };
 
     for refused in [user, api_key] {
-        assert_eq!(score(refused).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(score(0, refused).await.0, StatusCode::FORBIDDEN);
     }
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
-    let (first, second) = tokio::join!(score(service.clone()), score(service.clone()));
+    let asked = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    let (first, second, third) = tokio::join!(
+        score(0, service.clone()),
+        score(1, service.clone()),
+        score(0, service.clone())
+    );
     assert_eq!(first.0, StatusCode::OK, "{:?}", first.1);
-    assert_eq!(first.1, second.1);
-    assert_eq!(first.1, score(service).await.1);
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!((&second, &third), (&first, &first));
+    assert_eq!(score(1, service.clone()).await, first);
+    assert_eq!(asked(), 1);
     assert_eq!(first.1["score"], 0.5);
     assert_eq!(first.1["charges"][0]["generationId"], "gen-0");
     assert_eq!(first.1["charges"][0]["usd"], 0.25);
@@ -1042,5 +242,16 @@ async fn scoring_takes_only_the_service_token_and_pays_once_for_a_repeated_reque
         .map(|criterion| &criterion["verdict"])
         .collect();
     assert_eq!(verdicts, ["yes", "no"]);
+
+    // The collector that scored it died before it was done.
+    let left = "UPDATE overbae_tracework SET held = TRUE, state = '{}', due_at = now() + $1
+        WHERE kind = 'output' AND project_id = $2";
+    let hold = std::time::Duration::from_millis(1_500);
+    let left = sqlx::query(left).bind(hold).bind(tenant.project_id).execute(store.pool());
+    assert_eq!(left.await.unwrap().rows_affected(), 1);
+    let again = tokio::time::timeout(hold / 3, score(1, service.clone())).await;
+    assert!(again.is_err(), "the work was taken from its holder");
+    let again = score(1, service).await;
+    assert_eq!((again.0, &again.1["score"]), (StatusCode::OK, &first.1["score"]));
     controlplane::fixtures::delete_user(&store, tenant.user_id).await;
 }
