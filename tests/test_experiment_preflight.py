@@ -13,7 +13,6 @@ from overbae.services import (
     experiment_training,
     research_experiments,
 )
-from overbae.services.datasets import land
 from overbae.services.decision_providers import qualify_participants
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
@@ -106,9 +105,7 @@ def test_drafting_reports_configuration_and_input_errors_together_before_executi
 
 @pytest.mark.parametrize("named", [False, True])
 def test_future_checkpoint_binds_once_with_the_baseline_preserved(named):
-    experiment, _, dataset = setup_experiment()
-    land.land_rows(
-        dataset,
+    experiment, _, dataset = setup_experiment(
         [
             {
                 "input": {
@@ -126,7 +123,7 @@ def test_future_checkpoint_binds_once_with_the_baseline_preserved(named):
                     {"role": "assistant", "content": "yes"},
                 ],
             }
-        ],
+        ]
     )
     dataset.refresh_from_db()
     document = training_document(experiment)

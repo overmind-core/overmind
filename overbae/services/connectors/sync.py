@@ -10,6 +10,7 @@ from django.db import transaction
 from overbae.core.errors import InputValidationError
 from overbae.jobs import enqueue
 from overbae.services import otel_collector
+from overbae.services.datasets import live_traces
 
 
 def boundary_import_key(mapping: dict | None) -> str:
@@ -40,14 +41,14 @@ def import_projects(credential) -> set:
     return {credential.project_id, *targets}
 
 
-def count_imported(credential, trace_attribute, **window) -> tuple[int, int]:
+def count_imported(credential, **window) -> tuple[int, int]:
     """The spans and the source traces this connector imported (``count_connector_spans``)."""
     projects = import_projects(credential)
     # Two projects can hold the same source trace, after the connector changed its target.
     shared = len(projects) > 1
     counts = [
         otel_collector.count_connector_spans(
-            project_id, str(credential.pk), trace_attribute, with_trace_ids=shared, **window
+            project_id, str(credential.pk), with_trace_ids=shared, **window
         )
         for project_id in projects
     ]
@@ -62,10 +63,10 @@ def reset_connector_import(credential) -> int:
     chunk calls this, so ``next_poll_at``, its lease, stays as it is."""
     from overbae.models import ConnectorCredential
 
-    count = sum(
-        otel_collector.delete_connector_spans(project_id, str(credential.pk))
-        for project_id in import_projects(credential)
-    )
+    count = 0
+    for project_id in import_projects(credential):
+        count += otel_collector.delete_connector_spans(project_id, str(credential.pk))
+        live_traces.read_again(project_id)
     ConnectorCredential.objects.filter(pk=credential.pk).update(
         sync_cursor={},
         sync_status=ConnectorCredential.SyncStatus.IDLE,

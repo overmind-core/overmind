@@ -43,7 +43,7 @@ from overbae.services import (
     research_tools,
     research_workspace,
 )
-from overbae.services.datasets import partition_plans, rows, store
+from overbae.services.datasets import frames, partition_plans, store
 from overbae.services.research_contract import Artifact, Finish
 from tests.fakes.llm import tool_call
 
@@ -81,7 +81,7 @@ def test_native_data_review_reloads_every_record_without_model_or_workspace(
         budget={},
     )
     lead = work.agents.get(parent__isnull=True)
-    exported = list(store.iter_rows(rows.frame_path(source)))
+    exported = list(store.iter_rows(frames.of(source)))
     if fault == "changed":
         exported[-1]["input"] = "wrong value"
     elif fault == "missing":

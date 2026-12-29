@@ -89,7 +89,7 @@ def execute_jsonl(
             raise RuntimeUnavailableError("The encoded package exceeds 20 MiB.")
         phase("input_transfer")
         incoming = root / "input.parquet"
-        store.write_rows(incoming, records)
+        store.write_file(incoming, store.write_rows(root, records))
         metadata = pq.read_metadata(incoming)
         header = {
             "mode": "package",

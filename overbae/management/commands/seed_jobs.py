@@ -146,7 +146,8 @@ def unfinished():
     )
 
 
-# Attachments that the release with two import tables left open. The next release drops this.
+# Attachments that the release with two import tables left open. One whose dataset went on without
+# it, or was cancelled, stays gone. The next release drops this.
 ADOPT = """
 WITH open AS (
     DELETE FROM overbae_datasetlandingwork
@@ -162,6 +163,8 @@ SELECT
         WHERE id::text = open.inputs -> 'split' ->> 'eval_dataset_id'),
     true, 'queued', open.inputs, '[]', open.queued_at, 0, '', '', '{}', open.created_at, now()
 FROM open JOIN overbae_dataset AS dataset ON dataset.id = open.dataset_id
+WHERE dataset.state = 'landing' AND dataset.operation ->> 'task_id' = open.id::text
+    AND dataset.operation ->> 'state' IS DISTINCT FROM 'cancelled'
 ON CONFLICT (id) DO NOTHING
 """
 

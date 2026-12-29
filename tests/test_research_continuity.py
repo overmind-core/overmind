@@ -23,7 +23,7 @@ from overbae.services import (
     research_tools,
     training_monitoring,
 )
-from overbae.services.datasets import land, rows, store
+from overbae.services.datasets import frames, land, store
 from overbae.services.research_contract import TOOLS
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
@@ -302,7 +302,7 @@ def test_large_source_pages_preserve_whole_rows_and_exact_continuation():
     work, lead = assignment(
         project=project, user=user, context_roots=[f"cell:{cell.pk}"], sealed_cells=()
     )
-    expected = list(store.iter_rows(rows.frame_path(cell)))
+    expected = list(store.iter_rows(frames.of(cell)))
     offset, collected = 0, []
     while offset is not None:
         result = invoke(
@@ -334,7 +334,7 @@ def test_source_inspection_preserves_stored_columns_without_consumer_defaults(re
         project=project, user=user, context_roots=[f"cell:{cell.pk}"], sealed_cells=()
     )
     result = invoke(lead, "inspect_source", {"cell": str(cell.pk)}).result
-    assert result["rows"] == list(store.iter_rows(rows.frame_path(cell)))
+    assert result["rows"] == list(store.iter_rows(frames.of(cell)))
     assert set(result["rows"][0]) == {column["name"] for column in result["schema"]}
 
 

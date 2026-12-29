@@ -18,7 +18,7 @@ from typing import Any
 
 from modal_shared.decisions import decision_line
 from overbae.models import Cell, Dataset
-from overbae.services.datasets import lineage
+from overbae.services.datasets import frames, lineage
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets.contract import training_line
 from overbae.services.datasets.examples import normalize_record
@@ -140,7 +140,7 @@ def _validate_native_dataset(
                 method=split_method,
                 group_by=split.get("group_by", []),
                 stratify_by=split.get("stratify_by"),
-                lineage=lineage.stream(checkpoint),
+                lineage=lineage.stream(frames.of(checkpoint)),
             )
             result.stats.update(
                 train_examples=len(training), val_examples=len(validation), validation_mode="split"
@@ -243,7 +243,7 @@ def validate_dataset(
                 method=split_method,
                 group_by=split.get("group_by", []),
                 stratify_by=split.get("stratify_by"),
-                lineage=lineage.stream(checkpoint),
+                lineage=lineage.stream(frames.of(checkpoint)),
             )
             split_stats.update(
                 train_examples=len(training), val_examples=len(validation), validation_mode="split"
@@ -302,7 +302,7 @@ def stream_chat_validation(cell):
         )
     if long_examples:
         result.warnings.append(
-            f"{long_examples} example(s) may exceed {_long_row_warning_threshold():,} tokens; exact preprocessing checks the selected model."
+            f"{long_examples} example(s) may exceed {long_row_warning_threshold():,} tokens; exact preprocessing checks the selected model."
         )
     result.stats.update(format=result.format, total_examples=result.num_examples)
     return result
@@ -314,7 +314,7 @@ def row_to_finetuning_line(row) -> dict:
     return training_line(row.extra)
 
 
-def _long_row_warning_threshold() -> int | None:
+def long_row_warning_threshold() -> int | None:
     """Smallest max fine-tuning context in the active backend's models.json catalog —
     rows above it cannot train on at least one model. ``None`` disables the warning.
     """
@@ -345,7 +345,6 @@ def _apply_tool_calling_checks(
 
 def _openai_format_check(rows: list[dict], *, max_errors: int = 20) -> ValidationResult:
     errors: list[str] = []
-    warnings: list[str] = []
 
     if not rows:
         return ValidationResult(
@@ -377,31 +376,34 @@ def _openai_format_check(rows: list[dict], *, max_errors: int = 20) -> Validatio
                 f"{label}: unrecognised format — row must have 'messages' or 'prompt'+'completion'."
             )
 
-    if len(rows) < 10:
-        warnings.append(
-            f"Only {len(rows)} example(s). At least 10 are recommended for reliable results."
-        )
-
     long = 0
-    if detected_format == "conversational":
-        threshold = _long_row_warning_threshold()
-        if threshold:
-            long = sum(1 for r in rows if approx_tokens(r) > threshold)
-            if long:
-                warnings.append(
-                    f"{long} example(s) may exceed {threshold:,} tokens — "
-                    "rows longer than the model's max fine-tuning context will fail "
-                    "pre-flight validation before training."
-                )
+    if detected_format == "conversational" and (threshold := long_row_warning_threshold()):
+        long = sum(1 for r in rows if approx_tokens(r) > threshold)
 
     return ValidationResult(
         valid=len(errors) == 0,
         format=detected_format,
         num_examples=len(rows),
         errors=errors,
-        warnings=warnings,
+        warnings=size_warnings(len(rows), long),
         stats={"total_examples": len(rows), "format": detected_format, "long_examples": long},
     )
+
+
+def size_warnings(examples: int, long: int) -> list[str]:
+    """What to know about a training set of ``examples``, of which ``long`` are long ones."""
+    warnings = []
+    if examples < 10:
+        warnings.append(
+            f"Only {examples} example(s). At least 10 are recommended for reliable results."
+        )
+    if long:
+        warnings.append(
+            f"{long} example(s) may exceed {long_row_warning_threshold():,} tokens — "
+            "rows longer than the model's max fine-tuning context will fail "
+            "pre-flight validation before training."
+        )
+    return warnings
 
 
 def _validate_conversational_row(label: str, row: dict) -> list[str]:

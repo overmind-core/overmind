@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from datetime import timedelta
 from itertools import batched
 from math import ceil
@@ -18,7 +18,7 @@ from overbae.services.connectors.capabilities import relabel_connector_capabilit
 from overbae.services.connectors.progress import checkpoint_progress
 from overbae.services.connectors.sync import count_imported
 from overbae.services.datasets import heartbeat
-from overbae.services.otel_collector import ingest_spans
+from overbae.services.otel_collector import ingest_spans, wait_until_stored
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +30,14 @@ _MAX_SYNC_RETRIES = 12
 _CHUNK_DEADLINE = 60 * 18
 
 
-def upsert_spans(project, span_dicts: Iterable[dict[str, Any]]) -> Iterator[int]:
-    """Store imported spans; yields how many are new after each export, so that a failure keeps
-    the count of what is stored. The collector keeps the span it has unless the incoming one has
-    a higher ``connector.version`` or repairs an incomplete ancestry."""
-    # Every export is one durable transaction in the collector, so a small one costs as much.
+def upsert_spans(project, span_dicts: Iterable[dict[str, Any]]) -> None:
+    """Store imported spans, and return once every read sees them. The collector keeps the span
+    it has unless the incoming one has a higher ``connector.version`` or repairs an incomplete
+    ancestry."""
+    receipt = ""
     for batch in batched(span_dicts, 500, strict=False):
-        yield ingest_spans(project.id, batch)
+        receipt = ingest_spans(project.id, batch)
+    wait_until_stored(project.id, receipt)
 
 
 def _save_sync_state(credential, **fields) -> None:
@@ -145,17 +146,15 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
     )
 
     run.traces_seen = len(page.units)
-    trace_attribute = f"{adapter.source}.trace_id"
     page_spans = (
         span
         for unit in page.units
         for span in adapter.to_span_dicts(unit, credential=credential, project=target_project)
     )
     try:
-        for created in upsert_spans(target_project, page_spans):
-            run.spans_created += created
+        upsert_spans(target_project, page_spans)
         # Pages can repeat a tree and chunks can retry or die, so the stored spans are counted.
-        spans, traces = count_imported(credential, trace_attribute)
+        spans, traces = count_imported(credential)
     except Exception as exc:
         run.status = ConnectorSyncRun.Status.FAILED
         run.error = str(exc)[:1000]
@@ -163,11 +162,12 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
         run.save()
         raise
 
+    credential.refresh_from_db()
+    run.spans_created = max(0, spans - credential.total_spans_imported)
     run.status = ConnectorSyncRun.Status.COMPLETED
     run.finished_at = timezone.now()
     run.save()
 
-    credential.refresh_from_db()
     gained, new_traces = max(0, traces - credential.total_traces_imported), traces
     _save_sync_state(credential, total_spans_imported=spans, total_traces_imported=traces)
 

@@ -1,7 +1,7 @@
 from asgiref.sync import sync_to_async
 
 from overbae.core.errors import DatasetError
-from overbae.models import Capability
+from overbae.models import Capability, Cell
 from overbae.services.datasets import partition_plans, pipeline_bindings, prepare, workbench
 from overbae.services.datasets.workbench_requests import PrepareInput
 from overbae.services.mcp.contracts.common import ResourceLinkContract
@@ -26,16 +26,18 @@ from overbae.services.mcp.resources import resource_link
 def invoke(name, payload, context):
     dataset = mcp_dataset(context, payload.dataset) if getattr(payload, "dataset", None) else None
     args = payload.model_dump(exclude={"dataset"}, exclude_unset=True)
-    result = {}
+    result, summary = {}, "Dataset workbench updated."
     try:
         if name == "inspect_dataset_workbench":
             result = workbench.describe(dataset, project=context.project, **args)
+            summary = "Dataset workbench."
         elif name == "save_dataset_pipeline":
             result["pipeline"] = workbench.pipeline_record(
                 workbench.save_pipeline(context.project, context.user, dataset=dataset, **args)
             )
         elif name == "validate_dataset_pipeline":
             result["validation"] = workbench.validate_pipeline(context.project, **args)
+            summary = "Pipeline validation."
         elif name == "cancel_dataset_pipeline_run":
             result["run"] = workbench.run_record(workbench.cancel_run(context.project, args["run"]))
         elif name == "save_dataset_pipeline_binding":
@@ -47,9 +49,16 @@ def invoke(name, payload, context):
                 pipeline_bindings.set_state(context.project, **args)
             )
         elif name == "run_dataset_pipeline_binding":
-            run = pipeline_bindings.advance(context.project, args["binding"], manual=True)
-            if run:
-                result["run"] = workbench.run_record(run)
+            made = pipeline_bindings.advance(context.project, args["binding"], manual=True)
+            if isinstance(made, Cell):
+                dataset, summary = made.dataset, f"New version: {made.note}."
+            elif made:
+                result["run"] = workbench.run_record(made)
+            else:
+                summary = (
+                    "Nothing new, or a binding run is already pending. A trace counts a minute "
+                    "after its last span."
+                )
         elif name in {"run_dataset_pipeline", "import_dataset_version", "prepare_dataset"}:
             workbench.caller_key(args["request_key"])
             # A transform or import of a final holdout would carry its rows to another version.
@@ -123,15 +132,7 @@ def invoke(name, payload, context):
     return Output(
         project_id=str(context.project.pk),
         next_actions=next_actions,
-        summary=(
-            "Source unchanged or a binding run is already pending."
-            if name == "run_dataset_pipeline_binding" and "run" not in result
-            else "Pipeline validation."
-            if name == "validate_dataset_pipeline"
-            else "Dataset workbench."
-            if name == "inspect_dataset_workbench"
-            else "Dataset workbench updated."
-        ),
+        summary=summary,
         dataset=str(dataset.pk) if dataset else None,
         **{k: v for k, v in result.items() if k != "dataset"},
         resource_links=(
@@ -216,7 +217,7 @@ def register_workbench_tools(catalog):
             "save_dataset_pipeline_binding",
             SaveBindingInput,
             False,
-            "Save paused binding to active dataset version or traces; rebuild snapshots with late edits/removals. Pin revision/parameters/interval/run/row limits. Revise with expected_version; pauses until enabled.",
+            "Save paused binding to a dataset's active version or to traces, added a minute after their last span. No pipeline: a trace dataset follows its own selection. Pin limits; revise with expected_version.",
         ),
         (
             "set_dataset_pipeline_binding_state",
@@ -228,7 +229,7 @@ def register_workbench_tools(catalog):
             "run_dataset_pipeline_binding",
             BindingInput,
             False,
-            "Run bound snapshot with saved limits; unchanged source is a no-op. No agent or paid provider.",
+            "Look at the source once with saved limits; nothing new is a no-op. No agent or paid provider.",
         ),
         (
             "import_dataset_version",

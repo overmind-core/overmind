@@ -40,7 +40,7 @@ from overbae.services import (
     training_campaigns,
 )
 from overbae.services.compute_costs import training_cost
-from overbae.services.datasets import pipeline_packages, preparation, rows, store
+from overbae.services.datasets import frames, pipeline_packages, preparation, rows, store
 from overbae.services.research_contract import ServingExample
 
 
@@ -662,7 +662,7 @@ def review_data(assignment, artifact):
                 )
             )
             for index, (expected, actual) in enumerate(
-                zip_longest(store.iter_rows(rows.frame_path(source)), exported, fillvalue=missing)
+                zip_longest(store.iter_rows(frames.of(source)), exported, fillvalue=missing)
             ):
                 total += 1
                 if (

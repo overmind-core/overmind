@@ -13,9 +13,9 @@ from overbae.core.errors import DatasetError
 from overbae.models import Capability, Dataset
 from overbae.services.datasets import (
     dispatch,
+    frames,
     imports,
     partition_plans,
-    paths,
     store,
     workbench,
 )
@@ -139,7 +139,7 @@ def _query_dataset_sync(payload: QueryDatasetInput, context: MCPContext) -> Quer
                     max_bytes=32768,
                     max_columns=200,
                     execution_check=check,
-                    t=paths.cell_path(dataset.id, cell.id),
+                    t=frames.of(cell),
                 )
                 phases.append(("release", time.monotonic()))
             phases.append(("response", time.monotonic()))
@@ -164,6 +164,8 @@ def _query_dataset_sync(payload: QueryDatasetInput, context: MCPContext) -> Quer
                     "global_concurrency": str(settings.DATASET_QUERY_MAX_IN_FLIGHT),
                 },
             ) from None
+        except frames.RowStoreError as exc:
+            raise MCPError("query_invalid", str(exc)) from exc
         except store.QueryTimeoutError as exc:
             raise MCPError("query_timeout", str(exc), retryable=False) from exc
         except store.QuerySizeError as exc:

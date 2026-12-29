@@ -5,6 +5,7 @@ from overbae import jobs
 from overbae.core.errors import InputValidationError
 from overbae.models import ConnectorCredential, ConnectorSyncRun, ResearchAction
 from overbae.services.connectors import get_adapter, registered_sources
+from overbae.services.connectors.sync import count_imported
 from overbae.services.context_graph import fingerprint
 
 
@@ -179,8 +180,9 @@ def advance(credential_id, run_id):
                 unit, credential=credential, project=credential.project
             )
         ]
-        for created in upsert_spans(credential.project, spans):
-            run.spans_created += created
+        before, _ = count_imported(credential)
+        upsert_spans(credential.project, spans)
+        run.spans_created += max(0, count_imported(credential)[0] - before)
         traces.update(str(span["trace_id"]) for span in spans)
         if len(traces) > 10000:
             raise InputValidationError(

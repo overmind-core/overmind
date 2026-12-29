@@ -46,12 +46,13 @@ class OldRelease:
             **fields,
         )
 
-    def attached(self, state, **fields):
-        """More rows for a dataset that has some."""
-        dataset = self.dataset("landing")
+    def attached(self, state, operation=None, dataset_state="landing", **fields):
+        """More rows for a dataset that has some, which works on them unless told otherwise."""
+        pk = uuid.uuid4()
+        dataset = self.dataset(dataset_state, operation={"task_id": str(pk), **(operation or {})})
         self.models["Cell"].objects.create(dataset_id=dataset.pk, position=0)
         inputs = {"source": {"rows": [{"a": 1}]}, "attachment_request": "r"}
-        return self.work(dataset, state, inputs=inputs, **fields)
+        return self.work(dataset, state, pk=pk, inputs=inputs, **fields)
 
 
 def test_every_import_keeps_its_state_and_the_old_release_can_still_write(django_db_blocker):
@@ -135,6 +136,12 @@ def test_every_import_keeps_its_state_and_the_old_release_can_still_write(django
         assert not works.filter(pk=waiting.pk).exists()
         assert imported.objects.get(pk=waiting.pk).owner == owner
 
+        given_up = [
+            old.attached("waiting", operation={"state": "cancelled"}),
+            old.attached("admitted", operation={"task_id": str(uuid.uuid4())}, admitted_at=NOW),
+            old.attached("running", dataset_state="idle", started_at=NOW),
+        ]
+
         # Once the old release is gone, what it left open waits in the one table.
         for _ in range(2):
             with database.cursor() as cursor:
@@ -144,6 +151,7 @@ def test_every_import_keeps_its_state_and_the_old_release_can_still_write(django
             row = imported.objects.get(pk=work.pk)
             assert (row.state, row.attachment, row.owner) == ("queued", True, None)
             assert (row.inputs, row.project_id) == (work.inputs, old.project.pk)
+        assert not imported.objects.filter(pk__in=[work.pk for work in given_up]).exists()
         assert imported.objects.get(pk=running.pk).owner == owner
 
         # A dataset can be deleted while its old row is still there.

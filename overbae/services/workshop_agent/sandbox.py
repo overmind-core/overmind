@@ -17,6 +17,7 @@ from django.utils import timezone
 from overbae.core.errors import DatasetError
 from overbae.models import WorkshopTask
 from overbae.services import research_workspace
+from overbae.services.datasets import store
 from overbae.services.workshop_agent import lifecycle
 
 APP = "overmind-workshop"
@@ -128,12 +129,13 @@ def record(task, **fields):
     task.workspace = locked.workspace
 
 
-def stage(task, sandbox, path, source):
-    """Place the file at ``source`` read-only at ``inputs/<path>``, once per sandbox."""
+def stage(task, sandbox, path, frame):
+    """Place ``frame`` as one file read-only at ``inputs/<path>``, once per sandbox."""
     staged = task.workspace.get("staged", [])
     if path in staged:
         return
-    research_workspace.stage(None, path, source.read_bytes(), sandbox=sandbox)
+    with store.as_file(frame) as source:
+        research_workspace.stage(None, path, source.read_bytes(), sandbox=sandbox)
     record(task, staged=[*staged, path])
 
 

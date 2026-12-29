@@ -56,6 +56,7 @@ from overbae.services import (
 from overbae.services.datasets import (
     column_profile,
     context,
+    frames,
     partition_plans,
     paths,
     pipeline_packages,
@@ -356,7 +357,7 @@ def readable_input(cell, *, details=True):
         return cell_identity(cell) | {"access": "readable"}
     entry = cell_identity(cell) | {
         "access": "readable",
-        "schema": store.read_manifest(rows.frame_path(cell)),
+        "schema": store.read_manifest(frames.of(cell)),
     }
     if len(cell.columns) <= column_profile.SHOWN_COLUMNS:
         entry["profile"] = column_profile.of(cell)
@@ -1253,13 +1254,12 @@ def invoke(action, *, workspace=None):
 
         def records():
             rows.verify(cell)
-            path = rows.frame_path(cell)
+            frame = frames.of(cell)
             return (
-                store.iter_rows(path)
+                store.iter_rows(frame)
                 if request.export
                 else store.read_rows(
-                    path,
-                    list(range(request.offset, min(cell.rows, request.offset + request.limit))),
+                    frame, list(range(request.offset, request.offset + request.limit))
                 )
             )
 
@@ -1292,7 +1292,7 @@ def invoke(action, *, workspace=None):
         return {
             **cell_identity(cell),
             "access": "readable",
-            "schema": store.read_manifest(rows.frame_path(cell)),
+            "schema": store.read_manifest(frames.of(cell)),
             # Measured over the stored rows: what a transform spec is chosen from.
             **({"profile": column_profile.of(cell)} if request.offset == 0 else {}),
             "partition": cell.dataset.source_spec.get("partition_plan"),

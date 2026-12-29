@@ -29,6 +29,7 @@ from overbae.services.connectors.schema import (
     CapabilityMappingSource,
 )
 from overbae.services.connectors.sync import import_projects
+from overbae.services.datasets import live_traces
 
 logger = logging.getLogger(__name__)
 
@@ -329,4 +330,5 @@ def relabel_connector_capabilities(credential) -> int:
                 groups.append({"agentKey": agent_key, "spanName": name, "capabilityId": target})
         if groups:
             updated += otel_collector.relabel_connector_spans(project.pk, credential_id, groups)
+            live_traces.read_again(project.pk)
     return updated

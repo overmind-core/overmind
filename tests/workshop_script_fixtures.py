@@ -74,9 +74,9 @@ def identity_script(**graph):
     return script_step("def transform(rows, parameters):\n    yield from rows\n", **graph)
 
 
-def retained_package(project, user, steps):
+def retained_package(project, user, steps, **settings):
     stream = io.BytesIO()
-    manifest = {"version": 1, "runtime": pipeline_packages.runtime_id(), "steps": []}
+    manifest = {"version": 1, "runtime": pipeline_packages.runtime_id(), "steps": [], **settings}
     with zipfile.ZipFile(stream, "w") as archive:
         for index, definition in enumerate(steps):
             step = dict(definition)

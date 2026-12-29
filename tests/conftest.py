@@ -232,11 +232,19 @@ def slept(monkeypatch) -> list[float]:
     return naps
 
 
-def read_table(path):
-    """A small frame file as one pandas frame."""
-    from overbae.services.datasets import store
+def read_table(cell):
+    """A small version as one pandas frame."""
+    from overbae.services.datasets import frames, store
 
-    return store.read_frame(path)
+    return store.read_frame(frames.of(cell))
+
+
+def stored_file(cell):
+    """The one file of a small version."""
+    from overbae.services.datasets import frames
+
+    [part] = frames.of(cell).parts
+    return part.path
 
 
 @pytest.fixture

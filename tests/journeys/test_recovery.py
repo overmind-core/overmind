@@ -8,7 +8,7 @@ from overbae.jobs import enqueue
 from overbae.tasks.finetuning import collect_training_evidence
 
 from .conftest import GOOD_REPLY
-from .otlp import Trace, score_history, trace_spans
+from .otlp import Trace, trace_scores, trace_spans
 from .stack import drain, drain_scoring
 
 pytestmark = pytest.mark.covers("recovery")
@@ -55,7 +55,7 @@ def test_a_failing_judge_is_tried_three_times_then_scored_with_errors(
     }
     path_judge = attributes["trajectory"]["metrics"]["path_judge"]
     assert path_judge["error"] == "scoring failed after 3 attempts"
-    assert {row["source_type"] for row in score_history(rest, project_id, trace)} == {
+    assert {row["source_type"] for row in trace_scores(rest, project_id, trace)} == {
         "span",
         "trajectory",
     }

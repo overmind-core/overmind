@@ -31,6 +31,7 @@ from overbae.models import Cell, Dataset, DatasetPipelineRun, Project, WorkshopA
 from overbae.services import research_telemetry, research_wakes
 from overbae.services.datasets import (
     column_profile,
+    frames,
     partition_plans,
     paths,
     pipeline_packages,
@@ -338,9 +339,7 @@ def briefing(task, source, previous):
                 if profiled
                 else {"columns": [[c["name"], c["type"]] for c in source.columns]}
             ),
-            "sample_rows": compact(
-                store.head(paths.cell_path(source.dataset_id, source.pk), 3), text_limit=400
-            ),
+            "sample_rows": compact(store.head(frames.of(source), 3), text_limit=400),
         },
         **({"published_preparation": previous} if previous else {}),
         "context_datasets": [
@@ -517,31 +516,20 @@ class Turn:
     def workspace(self):
         lifecycle.source(self.task, self.source)
         attached = sandbox.attach(self.task)
-        sandbox.stage(
-            self.task,
-            attached,
-            "source.parquet",
-            paths.cell_path(self.source.dataset_id, self.source.pk),
-        )
+        sandbox.stage(self.task, attached, "source.parquet", frames.of(self.source))
         for item in self.task.context_sources:
             record = lifecycle.source(
                 self.task, Cell.objects.select_related("dataset").get(pk=item["cell"])
             )
             if record.fingerprint != item["fingerprint"]:
                 raise DatasetError("The selected source fingerprint changed.")
-            sandbox.stage(
-                self.task,
-                attached,
-                f"context/{item['cell']}.parquet",
-                paths.cell_path(item["dataset"], item["cell"]),
-            )
+            sandbox.stage(self.task, attached, f"context/{item['cell']}.parquet", frames.of(record))
         for cell in conversation.chat_cells(self.task):
-            lifecycle.source(self.task, Cell.objects.select_related("dataset").get(pk=cell["id"]))
+            record = lifecycle.source(
+                self.task, Cell.objects.select_related("dataset").get(pk=cell["id"])
+            )
             sandbox.stage(
-                self.task,
-                attached,
-                f"chat-cells/{cell['id']}.parquet",
-                paths.cell_path(cell["dataset"], cell["id"]),
+                self.task, attached, f"chat-cells/{cell['id']}.parquet", frames.of(record)
             )
         return attached
 
@@ -675,12 +663,11 @@ class Turn:
 
     def read_rows(self, cell, offset=0, limit=20, **_):
         record = lifecycle.retain_source(self.task, cell)
-        path = paths.cell_path(record.dataset_id, record.pk)
         return {
             "cell": cell,
             "fingerprint": record.fingerprint,
             "path": f"/workspace/inputs/context/{record.pk}.parquet",
-            "rows": store.read_rows(path, list(range(offset, min(record.rows, offset + limit)))),
+            "rows": store.read_rows(frames.of(record), list(range(offset, offset + limit))),
             "next_offset": offset + limit if offset + limit < record.rows else None,
         }
 

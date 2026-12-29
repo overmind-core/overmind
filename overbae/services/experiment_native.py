@@ -27,7 +27,7 @@ from overbae.services import (
     research_team,
 )
 from overbae.services.connectors import imports as connector_imports
-from overbae.services.datasets import dispatch, rows, store
+from overbae.services.datasets import dispatch, frames, rows, store
 from overbae.services.research_contract import Artifact
 
 
@@ -48,7 +48,7 @@ def check_data(source, row_schema, minimum_rows):
     Draft202012Validator.check_schema(row_schema)
     validator = Draft202012Validator(row_schema, format_checker=FormatChecker())
     errors, count, invalid = [], 0, 0
-    for index, row in enumerate(store.iter_rows(rows.frame_path(source))):
+    for index, row in enumerate(store.iter_rows(frames.of(source))):
         count += 1
         failures = list(validator.iter_errors(row))
         invalid += bool(failures)
@@ -121,14 +121,15 @@ def invoke(action, name, request, *, source=None):
                 "outputs": {"report": binding},
                 "passed": report["passed"],
             }
-        path = rows.frame_path(source)
-        if path.stat().st_size > 64 * 1024 * 1024:
+        frame = frames.of(source)
+        if sum(part.path.stat().st_size for part in frame.parts) > 64 * 1024 * 1024:
             raise InputValidationError("Dataset export exceeds the 64 MiB artifact limit")
         if request.format == "parquet":
-            data = path.read_bytes()
+            with store.as_file(frame) as path:
+                data = path.read_bytes()
         else:
             chunks, size = [], 0
-            for row in store.iter_rows(path):
+            for row in store.iter_rows(frame):
                 chunk = (json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode()
                 size += len(chunk)
                 if size > 64 * 1024 * 1024:

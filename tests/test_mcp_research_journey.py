@@ -24,7 +24,7 @@ from overbae.models import (
     User,
 )
 from overbae.services import native_evaluation, native_evaluation_monitor, training_experiments
-from overbae.services.datasets import exploration, land, rows, store
+from overbae.services.datasets import exploration, frames, land, rows, store
 from overbae.services.datasets.exploration import advance
 from overbae.services.decision_providers import external_step
 from overbae.services.mcp.server import create_mcp_application
@@ -246,7 +246,7 @@ def test_target_sampling_profiles_mean_and_probability_supervision():
         {"values": ["ordinal_mean"], "count": 1, "allocation": 1},
         {"values": ["soft"], "count": 1, "allocation": 1},
     ]
-    assert [row["decision"] for row in store.iter_rows(rows.frame_path(dataset.active_cell))] == [
+    assert [row["decision"] for row in store.iter_rows(frames.of(dataset.active_cell))] == [
         row["decision"] for row in examples
     ]
 

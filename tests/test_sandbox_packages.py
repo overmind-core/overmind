@@ -65,9 +65,8 @@ def run_package(
     package = json.dumps(files or {"step.py": code}).encode()
     rows = rows or [{"source_row": 0, "value": 9007199254740993}]
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "input.parquet"
-        store.write_rows(path, rows)
-        source = path.read_bytes()
+        [part] = store.write_rows(Path(directory), rows).parts
+        source = part.path.read_bytes()
     header = {
         "mode": "package",
         "runtime": runtime or packages.runtime_id(),

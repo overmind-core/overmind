@@ -89,7 +89,8 @@ class Trace:
         assert response.status_code == 200, response.text
 
 
-def score_history(rest, project_id: str, trace: Trace) -> list[dict]:
+def trace_scores(rest, project_id: str, trace: Trace) -> list[dict]:
+    """The latest score of each span, and of the trace."""
     result = rest.request(
         "POST",
         "/api.v1.TraceService/ListTraceScores",

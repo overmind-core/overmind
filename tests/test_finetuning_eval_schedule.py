@@ -1,4 +1,3 @@
-import shutil
 from itertools import product
 from types import SimpleNamespace
 
@@ -23,8 +22,6 @@ from overbae.models import (
     User,
 )
 from overbae.services import deployment, finetuning_eval, training_preparation, training_release
-from overbae.services.datasets import paths as dataset_paths
-from overbae.services.datasets import rows as dataset_rows
 from overbae.services.finetuning_eval import (
     baseline_needs_base_deploy,
     reset_before_evals_for_retry,
@@ -861,13 +858,13 @@ def test_shared_baseline_requires_identical_pinned_inputs(job, changed):
     )
     if changed == "cell":
         cell = job.eval_cell
-        source = dataset_rows.frame_path(cell)
+        parts = list(cell.parts.all())
         cell.pk = None
         cell.position += 1
         cell.save()
-        destination = dataset_paths.cell_path(cell.dataset_id, cell.id)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+        for part in parts:
+            part.pk, part.cell = None, cell
+            part.save()
         sibling.eval_cell = cell
         sibling.save(update_fields=["eval_cell"])
     elif changed == "matrix":

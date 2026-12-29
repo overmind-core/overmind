@@ -17,6 +17,7 @@ from procrastinate.contrib.django import app
 from procrastinate.contrib.django.models import ProcrastinateJob
 
 from overbae import jobs
+from overbae.models import TelemetryInbox, TraceWork
 from overbae.worker import wait_process
 
 RUNS = Path(__file__).parent / ".runs" / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -159,25 +160,27 @@ class Worker:
 
 
 def drain(worker: Worker, timeout: float = 120) -> None:
+    """Wait until every job has ended and the collector has stored what it received."""
+    received = TelemetryInbox.objects.filter(error="")
     deadline = time.monotonic() + timeout
-    while pending := worker.pending():
+    while (pending := worker.pending()) or received.exists():
         if time.monotonic() > deadline:
-            raise TimeoutError(f"Jobs still running after {timeout}s: {pending}")
+            raise TimeoutError(f"Jobs still running after {timeout}s: {pending or 'the collector'}")
         time.sleep(0.05)
 
 
 def drain_scoring(worker: Worker, timeout: float = 120) -> None:
-    from collector import stored_spans
-    from overbae.models import Project
+    """Wait until every received span and trace has its scores, and skip the pauses: for a trace
+    that may grow, and for a judge that did not answer."""
+    # Its spans are scored. The trace is looked at again when the root comes, or much later.
+    rootless = {"unanswered": {"spans": {}, "trace": None}}
 
     def scored():
-        for project in Project.objects.all():
-            for span in stored_spans(project):
-                if not (span.eval_attributes or {}).get("metrics"):
-                    return False
-                if span.parent_span_id is None and not span.eval_attributes.get("trajectory"):
-                    return False
-        return True
+        left = TraceWork.objects.filter(kind=TraceWork.Kind.SCORE).exclude(
+            state=rootless, held=False, changed_at=None
+        )
+        left.filter(held=False).update(due_at=timezone.now())
+        return not left.exists()
 
     settle(worker, scored, timeout=timeout)
 

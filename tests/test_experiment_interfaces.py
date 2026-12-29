@@ -12,7 +12,6 @@ from overbae.services import (
     experiment_stages,
     research_experiments,
 )
-from overbae.services.datasets import land
 from overbae.services.experiment_interfaces import validate_availability
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("experiments")]
@@ -324,9 +323,7 @@ def test_declared_flow_output_must_be_produced_by_the_configured_operation(produ
     "fault", ["baseline", "inference", "connected_model", "checkpoint", "connected_default"]
 )
 def test_benchmark_contract_is_validated_before_graph_admission(fault):
-    experiment, user, dataset = setup_experiment()
-    land.land_rows(
-        dataset,
+    experiment, user, dataset = setup_experiment(
         [
             {
                 "input": {
@@ -339,9 +336,8 @@ def test_benchmark_contract_is_validated_before_graph_admission(fault):
                 },
                 "expected_output": {"probabilities": [1, 0]},
             }
-        ],
+        ]
     )
-    dataset.refresh_from_db()
     document = deepcopy(experiment.revisions.get(number=1).document)
     document["nodes"][0]["config"] = {
         "cell": str(dataset.active_cell.pk),

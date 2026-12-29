@@ -4,7 +4,7 @@ import duckdb
 from django.core.cache import cache
 
 from modal_shared.decisions import DECISION_OBJECTIVES, decision_request
-from overbae.services.datasets import rows, store
+from overbae.services.datasets import frames, rows, store
 from overbae.services.training_contract import dataset_objective
 
 logger = logging.getLogger(__name__)
@@ -30,9 +30,7 @@ def prediction_labels(job):
             "reason": "The training version no longer matches the launch receipt.",
         }
     try:
-        path = rows.frame_path(cell)
-        stat = path.stat()
-        key = f"training-labels:2:{cell.pk}:{cell.fingerprint}:{stat.st_mtime_ns}:{stat.st_size}"
+        key = f"training-labels:2:{cell.pk}:{cell.fingerprint}"
         cached = cache.get(key)
         if cached is not None:
             return cached
@@ -58,7 +56,7 @@ def prediction_labels(job):
             """,
             limit=LABEL_SET_LIMIT,
             max_bytes=32_000,
-            t=path,
+            t=frames.of(cell),
         )["rows"]
         for group in result:
             decision_request(
